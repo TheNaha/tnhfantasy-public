@@ -441,7 +441,7 @@ export const useParseStory = () => {
             });
             queryClient.invalidateQueries({ queryKey: STORY_LIST_KEY });
             if (variables?.storyId) {
-                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, variables.storyId), exact: true });
+                queryClient.invalidateQueries({ queryKey: STORY_DETAIL_KEY(variables.storyId), exact: true });
             }
         }
     });

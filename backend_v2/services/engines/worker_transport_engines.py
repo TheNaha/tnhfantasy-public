@@ -891,6 +891,12 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
             return
         finally:
             self.register_abort(job_id, None)
+            # A caller that closes this generator (run_inference's `aclosing`)
+            # before the first yield gets GeneratorExit out of `await
+            # synth_task`; without this the POST keeps running on the container
+            # and bills a clip nobody will collect.
+            if synth_task is not None and not synth_task.done():
+                synth_task.cancel()
 
         if job_id and job_id in self._cancelled_jobs:
             # A cancel that arrived after the response did: the clip exists but

@@ -956,7 +956,20 @@ async def _finalize_llm_job(
                 if chat_obj and getattr(chat_obj, "director_enabled", True):
                     char_obj = session.get(Character, character_id or chat_obj.character_id) if (character_id or chat_obj.character_id) else None
                     msg_repo = MessageRepository(session)
-                    recent_msgs_objs = msg_repo.list_by_chat(chat_id, limit=8, newest_first=True)
+                    # Scoped to the job's branch, like every other post-turn
+                    # read. `create_branch` copies messages with their
+                    # originals' `chat_id` AND `created_at`, so an unscoped read
+                    # interleaves every branch: the Director saw a conversation
+                    # that never happened in one thread, and the audit's
+                    # "already the transcript tail?" test could match another
+                    # branch's copy and re-introduce the duplicate it exists to
+                    # prevent.
+                    recent_msgs_objs = msg_repo.list_by_chat(
+                        chat_id,
+                        limit=8,
+                        newest_first=True,
+                        branch_id=(job.metadata_ or {}).get("branch_id"),
+                    )
                     recent_msgs = [
                         {
                             "role": m.role.value if hasattr(m.role, "value") else str(m.role),

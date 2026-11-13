@@ -521,6 +521,41 @@ def test_persisted_chat_reply_is_not_reported(session, wired_engine):
     assert wis.find_unpersisted_chat_replies(session) == []
 
 
+def test_reconciler_reports_a_handler_that_wrote_nothing_as_failed(
+    session, wired_engine, monkeypatch
+):
+    """A handler that swallows its own write failure must not read as a repair.
+
+    `_write_chat_reply` rolls back and returns normally when the insert fails,
+    so "the handler returned" is not "the artefact exists". The sweep re-runs
+    the detector and classifies by its answer; before that, an operator saw
+    `repaired: [job]` while the reply was found lost again on the next sweep.
+    """
+    import asyncio
+
+    char = Character(name="Aria")
+    session.add(char)
+    session.commit()
+    session.refresh(char)
+    chat = Chat(name="C", character_id=char.id)
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+
+    _completed_chat_reply_job(session, chat.id, "never lands", "job-swallowed")
+
+    async def _noop_handler(job_data, session_arg=None):
+        return None
+
+    monkeypatch.setitem(wis._EVENT_DISPATCH, "chat_reply", _noop_handler)
+
+    result = asyncio.run(wis.reconcile_unpersisted_chat_replies())
+
+    assert result["found"] == 1
+    assert result["repaired"] == []
+    assert result["failed"] == ["job-swallowed"]
+
+
 def test_reconciler_writes_the_lost_reply_back(session, wired_engine):
     import asyncio
 

@@ -832,6 +832,12 @@ def apply_updater_result(
     through used to leave half-applied `add`/`flush` state on that session, so
     the failure write itself could hit `PendingRollbackError`. The inner function
     is unchanged; this wrapper only owns the rollback.
+
+    NOT atomic. `_apply_updater_result` commits internally (the lore write and
+    the final snapshot), so a raise after one of those commits leaves it
+    applied; and because the session is shared, rolling back here also discards
+    anything else the caller had pending. What this guarantees is narrower and
+    is what the failure path needs: the session is usable again.
     """
     try:
         return _apply_updater_result(
