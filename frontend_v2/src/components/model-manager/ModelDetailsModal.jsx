@@ -562,8 +562,14 @@ export default function ModelDetailsModal({ file, providers = [], onClose }) {
                                         {trainedWords.map(word => (
                                             <span key={word} className="px-2 py-1 bg-blue-500/20 text-blue-300 rounded text-xs border border-blue-500/30 select-all cursor-pointer hover:bg-blue-500/30"
                                                 onClick={async () => {
-                                                    await copyToClipboard(word);
-                                                    toast.success("Copied!");
+                                                    // The helper resolves true/false and never
+                                                    // rejects; claiming success regardless made a
+                                                    // failed copy look like it worked.
+                                                    if (await copyToClipboard(word)) {
+                                                        toast.success("Copied!");
+                                                    } else {
+                                                        toast.error("Could not copy to the clipboard");
+                                                    }
                                                 }}
                                             >
                                                 {word}

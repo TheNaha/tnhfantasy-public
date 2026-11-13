@@ -17,10 +17,12 @@ import { useDebounce } from '../hooks/useDebounce';
 import { useChatStreaming } from '../hooks/useChatStreaming';
 import { CHAT_LIST_KEY } from '../hooks/useChats';
 import { setStreamingJob, useActiveChatStreams } from '../hooks/useStreamingJobs';
+import { JOB_STATUS } from '../utils/jobStatus';
 import { buildContinuationTimeline } from '../utils/continuationText';
 import { COMMANDS } from '../components/chat/chatCommands';
 import { warnIfWorldIgnored, WORLD_IGNORED_MESSAGE } from '../utils/worldLinkWarning';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
+import { triggerFile } from '../utils/download';
 
 const ChatWorkspaceContext = createContext(null);
 
@@ -615,7 +617,7 @@ export function ChatWorkspaceProvider({ children }) {
             if (res.job_id) {
                 setStreamingJob(queryClient, res.job_id, {
                     text: '',
-                    status: 'running',
+                    status: JOB_STATUS.SENT_TO_PROVIDER,
                     chatId: chatIdToUse,
                     directorDecision: res.director_decision || null,
                     contextTrace: res.context_trace || null,
@@ -980,7 +982,7 @@ export function ChatWorkspaceProvider({ children }) {
         try {
             const res = await regenerateMutation.mutateAsync({ chatId: activeChatId, messageId: msgId, directive: turnDirective || undefined });
             if (turnDirective) setTurnDirective('');
-            if (res?.job_id) setStreamingJob(queryClient, res.job_id, { text: '', status: 'running', chatId: activeChatId, type: 'llm' });
+            if (res?.job_id) setStreamingJob(queryClient, res.job_id, { text: '', status: JOB_STATUS.SENT_TO_PROVIDER, chatId: activeChatId, type: 'llm' });
         } catch { toast.error('Failed to regenerate'); }
     }, [activeChatId, confirm, regenerateMutation, queryClient, turnDirective]);
 
@@ -989,7 +991,7 @@ export function ChatWorkspaceProvider({ children }) {
         try {
             const res = await impersonateMutation.mutateAsync({ chatId: activeChatId, hint });
             if (res?.job_id) {
-                setStreamingJob(queryClient, res.job_id, { text: '', status: 'running', chatId: activeChatId, type: 'impersonation' });
+                setStreamingJob(queryClient, res.job_id, { text: '', status: JOB_STATUS.SENT_TO_PROVIDER, chatId: activeChatId, type: 'impersonation' });
                 toast('Impersonating...', { icon: '👤' });
             }
         } catch { toast.error('Impersonation failed'); }
@@ -1013,7 +1015,7 @@ export function ChatWorkspaceProvider({ children }) {
             const res = await generateSwipeMutation.mutateAsync({ chatId: activeChatId, msgId, directive: turnDirective || undefined });
             if (turnDirective) setTurnDirective('');
             if (res?.job_id) {
-                setStreamingJob(queryClient, res.job_id, { text: '', status: 'running', chatId: activeChatId, type: 'llm' });
+                setStreamingJob(queryClient, res.job_id, { text: '', status: JOB_STATUS.SENT_TO_PROVIDER, chatId: activeChatId, type: 'llm' });
                 toast('Generating alternate reply...', { icon: '✨' });
             }
         } catch { toast.error('Failed to generate swipe'); }
@@ -1041,7 +1043,7 @@ export function ChatWorkspaceProvider({ children }) {
                 branchId: msg?.branch_id || activeBranch,
             });
             if (res?.job_id) {
-                setStreamingJob(queryClient, res.job_id, { text: '', status: 'running', chatId: activeChatId, type: 'image' });
+                setStreamingJob(queryClient, res.job_id, { text: '', status: JOB_STATUS.SENT_TO_PROVIDER, chatId: activeChatId, type: 'image' });
                 toast.success('Illustration started', { icon: '✨' });
             }
         } catch { toast.error('Failed to start illustration'); }
@@ -1063,14 +1065,7 @@ export function ChatWorkspaceProvider({ children }) {
                 chatId: activeChatId,
                 chatName: activeChat?.name,
             });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            URL.revokeObjectURL(url);
+            triggerFile(blob, filename);
             toast.success(`Exported ${filename} (SillyTavern-compatible)`);
         } catch (err) {
             toast.error(err.message || 'Failed to export JSONL');
@@ -1179,13 +1174,10 @@ export function ChatWorkspaceProvider({ children }) {
             lines.push('');
         }
 
-        const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
-        const url  = URL.createObjectURL(blob);
-        const a    = document.createElement('a');
-        a.href     = url;
-        a.download = `${chatName.replace(/[^a-z0-9_\- ]/gi, '_')}.md`;
-        a.click();
-        URL.revokeObjectURL(url);
+        triggerFile(
+            new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' }),
+            `${chatName.replace(/[^a-z0-9_\- ]/gi, '_')}.md`,
+        );
         toast.success('Chat exported as Markdown');
     }, [messages, linkedCharacter, activeChat]);
 

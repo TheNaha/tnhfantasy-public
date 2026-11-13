@@ -160,7 +160,8 @@ export function useStoryStreaming({
                     // invalidation — which made narration look like it had done
                     // nothing at all.
                     queryClient.invalidateQueries({ queryKey: STORY_CHAPTERS_KEY(activeStoryId) });
-                    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, activeStoryId, 'beats') });
+                    // No `...,'beats'` invalidation: chapters live under
+                    // `...'chapters'`, so that key matched no query.
                     toast.success('Narration ready');
                 } else if (meta.type === 'story_continue') {
                     const finalStreamedText = streamingRef.current;

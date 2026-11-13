@@ -8,6 +8,7 @@ import { assetUrl } from '../utils/assetUrl';
 import { copyToClipboard } from '../utils/clipboard';
 import toast from 'react-hot-toast';
 import ExportModal from '../components/story/ExportModal';
+import { triggerFile } from '../utils/download';
 
 export default function StoryReader() {
     const { token } = useParams();
@@ -78,12 +79,10 @@ export default function StoryReader() {
                 blob = new Blob([json], { type: 'application/json' });
                 filename = 'story.json';
             }
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            a.click();
-            URL.revokeObjectURL(url);
+            // `triggerFile`, not a hand-rolled anchor: revoking the object URL
+            // in the same tick as click() drops the download in Firefox, and
+            // the anchor must be in the document for Safari.
+            triggerFile(blob, filename);
             toast.success(`Exported as ${format.toUpperCase()}`);
         } catch (err) {
             toast.error(`Export failed: ${err.message}`);

@@ -16,6 +16,7 @@ import toast from 'react-hot-toast';
 import { useConfirmation } from '../../store/confirmationStore';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { QueryErrorState } from '../common/QueryState';
+import { triggerFile } from '../../utils/download';
 
 /**
  * Prompt Library Modal Component
@@ -112,12 +113,7 @@ export const PromptLibrary = ({ isOpen, onClose, onSelectPrompt }) => {
             const { prompts: exportData } = await promptsApi.exportPrompts();
             const json = JSON.stringify(exportData, null, 2);
             const blob = new Blob([json], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `prompt-library-${Date.now()}.json`;
-            a.click();
-            URL.revokeObjectURL(url);
+            triggerFile(blob, `prompt-library-${Date.now()}.json`);
             toast.success('Exported prompt library', { icon: '📥' });
         } catch (error) {
             toast.error(`Export failed: ${error.message}`);

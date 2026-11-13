@@ -1,7 +1,6 @@
 import { useState, useCallback, useEffect, useRef, memo } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { X, Download, Trash2, Loader2, RefreshCw, ChevronLeft, ChevronRight, Clock, Server, Hash, Maximize2, Minimize2, Expand, Shrink, Copy, Check } from 'lucide-react';
-import { jobsApi } from '../../api/jobs';
+import { useJobStatus } from '../../hooks/useJobStatus';
 import ProgressiveImage from '../ProgressiveImage';
 import { getProviderDisplayName } from '../../utils/providerUtils';
 import { assetUrl, assetPath } from '../../utils/assetUrl';
@@ -55,12 +54,12 @@ export default memo(function ImageLightbox({
     const displayPath = assetPath(displayImage);
 
     const activeJobId = job?.id || metadata?.job_id || displayImage?.metadata?.job_id;
-    const { data: fetchedJob } = useQuery({
-        queryKey: ['job', activeJobId],
-        queryFn: () => jobsApi.get(activeJobId),
-        enabled: !job && !!activeJobId,
-        staleTime: 60000,
-    });
+    // `useJobStatus`, not a local query: it reads the canonical ['jobs', id]
+    // cache that `useJobsRealtime` keeps live over the socket. This used to
+    // cache under ['job', id], which nothing merged or invalidated — so the
+    // timings and provider shown here froze at first fetch while the job was
+    // still running.
+    const { data: fetchedJob } = useJobStatus(activeJobId, { enabled: !job && !!activeJobId });
 
     const effectiveJob = job || fetchedJob;
     const timings = effectiveJob?.timings || metadata?.timings || displayImage?.metadata?.timings || metadata?.job?.timings || effectiveJob?.diagnostics?.timings || metadata?.diagnostics?.timings;

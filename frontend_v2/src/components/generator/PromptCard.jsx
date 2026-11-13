@@ -12,7 +12,9 @@ export const PromptCard = ({ prompt, onUse, onEdit, onDelete, onToggleFavorite }
     const [isCopied, setIsCopied] = useState(false);
 
     const handleCopyToClipboard = async () => {
-        await copyToClipboard(prompt.text);
+        // `copyToClipboard` resolves a boolean; showing the "copied" state on a
+        // failure is the one thing this control must not do.
+        if (!(await copyToClipboard(prompt.text))) return;
         setIsCopied(true);
         setTimeout(() => setIsCopied(false), 2000);
     };

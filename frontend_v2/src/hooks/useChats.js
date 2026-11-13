@@ -293,9 +293,16 @@ export const useSendMessage = () => {
             // Non-array entries are left alone, as in useEditMessage: spreading
             // a non-iterable `old` throws inside the updater and takes the whole
             // mutation (and its rollback) down with it.
-            queryClient.setQueriesData({ queryKey: keyPrefix }, (old) =>
-                Array.isArray(old) ? [...old, optimisticMessage] : old
-            );
+            queryClient.setQueriesData({ queryKey: keyPrefix }, (old, cachedQuery) => {
+                if (!Array.isArray(old)) return old;
+                // Never touch a SEARCH-filtered list: its rows are a server
+                // answer to `?q=`, and appending a bubble that does not match
+                // the query shows a message in a result set it is not part of.
+                // The search slot is second from the end ([...,search,tail]).
+                const searchSlot = cachedQuery?.queryKey?.[cachedQuery.queryKey.length - 2];
+                if (searchSlot) return old;
+                return [...old, optimisticMessage];
+            });
             return { previous };
         },
         onError: (error, { chatId }, context) => {

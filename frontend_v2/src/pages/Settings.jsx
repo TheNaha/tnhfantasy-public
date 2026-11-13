@@ -1504,6 +1504,7 @@ function SettingGroup({ title, description, children, action }) {
 
 // AI Settings Component
 function AISettings({ settings, onUpdate, onSync, onReset }) {
+    const queryClient = useQueryClient();
     const { providers = [] } = useProvidersPageData();
     const setDefaultMutation = useSetLLMDefault();
     const llmStatus = useLLMProviderStatus();
@@ -1574,6 +1575,10 @@ function AISettings({ settings, onUpdate, onSync, onReset }) {
                     idleSimIntervalSeconds: Number(settings.idleSimIntervalSeconds) || 600,
                 }
             });
+            // See the note in LLMStudio.handleSaveAiSettings: the other AI
+            // editor seeds its mirror from this query, so a stale cache there
+            // silently reverts what was just saved.
+            await queryClient.invalidateQueries({ queryKey: SETTINGS_CONFIG_QUERY_KEY });
             toast.success('AI settings saved to backend');
             setAiSyncState('saved');
         } catch (err) {
