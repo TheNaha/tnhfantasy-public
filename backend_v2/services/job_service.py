@@ -1131,6 +1131,14 @@ class JobService:
     def get_running_queue_items(self) -> list[JobQueueItem]:
         """Get running/processing queue items (lightweight)."""
         return self.repo.get_queue_items(list(ACTIVE_JOB_STATUSES))
+
+    def get_pending_queue_count(self) -> int:
+        """Real pending depth, not the capped page length."""
+        return self.repo.count_by_statuses([JobStatus.PENDING])
+
+    def get_running_queue_count(self) -> int:
+        """Real active depth, not the capped page length."""
+        return self.repo.count_by_statuses(list(ACTIVE_JOB_STATUSES))
     
     def get_average_duration(self, task_type: str | None = None, sample_size: int = 10) -> float:
         """

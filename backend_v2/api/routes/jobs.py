@@ -381,12 +381,19 @@ def get_queue_status(service: JobService = Depends(get_job_service)):
         })
         cumulative_by_type[job.task_type] = eta
 
+    # The item lists are capped (`MAX_QUEUE_ITEMS`), so their lengths are not
+    # the queue depth. The real counts come from a COUNT with the same
+    # predicate, and `truncated` is what the repository's docstring promised
+    # the UI so it can say "500+ shown" instead of quietly under-reporting.
+    total_pending = service.get_pending_queue_count()
+    total_running = service.get_running_queue_count()
     return {
         "queue": queue,
         "avg_duration_seconds": avg_durations,
         "has_history": any(v != 30.0 for v in avg_durations.values()),
-        "total_pending": len(pending),
-        "total_running": len(running),
+        "total_pending": total_pending,
+        "total_running": total_running,
+        "truncated": len(pending) < total_pending or len(running) < total_running,
     }
 
 

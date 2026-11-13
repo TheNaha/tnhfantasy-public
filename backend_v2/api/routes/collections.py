@@ -22,6 +22,7 @@ from sqlmodel import Session
 from api.deps import get_collection_repo, get_session
 from core.entities import Collection, CollectionImage
 from core.exceptions import NotFoundError
+from core.upload_validation import require_batch_size
 from infrastructure.repositories.collection_repo import CollectionRepository
 
 router = APIRouter(prefix="/api/v2/collections", tags=["collections"])
@@ -46,9 +47,21 @@ class AddImages(BaseModel):
     images: list[str]  # List of image filenames
 
 
+class CollectionImportItem(BaseModel):
+    """One collection from a localStorage migration.
+
+    Typed rather than `dict`: the handler iterates `images`, and a client that
+    sent a bare string made that iteration produce one row per character.
+    """
+    name: str = "Untitled"
+    color: str = "#3B82F6"
+    description: str | None = None
+    images: list[str] = []
+
+
 class CollectionBulkImport(BaseModel):
     """For migrating from localStorage."""
-    collections: list[dict]  # { name, color, images: [filenames] }
+    collections: list[CollectionImportItem]
 
 
 class CollectionMove(BaseModel):
@@ -74,15 +87,19 @@ def import_collections(data: CollectionBulkImport, session: Session = Depends(ge
     """Bulk import collections (for migration from localStorage)."""
     imported = []
     
+    # Every batch here feeds an unbounded `add_all` / `IN (...)`, so they are
+    # capped at the boundary like every other batch route in this API.
+    require_batch_size(data.collections, field="collections")
     for col_data in data.collections:
+        require_batch_size(col_data.images, field="collections[].images")
         collection = Collection(
-            name=col_data.get("name", "Untitled"),
-            color=col_data.get("color", "#3B82F6"),
-            description=col_data.get("description")
+            name=col_data.name,
+            color=col_data.color,
+            description=col_data.description
         )
         repo.create_collection(collection)
         
-        images = col_data.get("images", [])
+        images = col_data.images
         new_images = []
         for filename in images:
             img = CollectionImage(
@@ -385,6 +402,7 @@ def add_images_to_collection(
     repo: CollectionRepository = Depends(get_collection_repo)
 ):
     """Add images to a collection."""
+    require_batch_size(data.images, field="images")
     collection = repo.get_collection(collection_id)
     if not collection:
         raise NotFoundError("Collection", str(collection_id))
@@ -423,6 +441,7 @@ def remove_images_from_collection(
     repo: CollectionRepository = Depends(get_collection_repo)
 ):
     """Remove images from a collection."""
+    require_batch_size(data.images, field="images")
     collection = repo.get_collection(collection_id)
     if not collection:
         raise NotFoundError("Collection", str(collection_id))

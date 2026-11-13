@@ -373,6 +373,15 @@ class JobRepository:
         self.session.commit()
         return count or 0
     
+    def count_by_statuses(self, statuses: list[JobStatus]) -> int:
+        """How many jobs are in any of `statuses` — the real queue depth.
+
+        `get_queue_items` caps its page, so the route's totals were the length
+        of the truncated list and under-reported forever past the cap.
+        """
+        stmt = select(func.count()).select_from(Job).where(Job.status.in_(statuses))
+        return int(self.session.scalar(stmt) or 0)
+
     def count_by_status(self) -> dict[str, int]:
         """Get count of jobs by status using efficient GROUP BY query."""
         # Single query with GROUP BY instead of N separate queries

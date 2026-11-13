@@ -101,6 +101,12 @@ async def download_provider_models(
     session: Session = Depends(get_session),
 ):
     """Trigger targeted download of specific model files to a provider."""
+    # Both lists feed an `IN (...)` and a per-file download request, so they are
+    # capped at the boundary like every other batch route.
+    from core.upload_validation import require_batch_size
+
+    require_batch_size(request.file_ids, field="file_ids")
+    require_batch_size(request.model_ids, field="model_ids")
     file_ids = list(request.file_ids)
     if request.model_ids:
         from core.entities import ModelFile, ModelVersion
