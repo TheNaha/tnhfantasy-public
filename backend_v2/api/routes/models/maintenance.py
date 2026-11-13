@@ -139,11 +139,10 @@ def list_model_tags(session: Session, model_id: str) -> list[dict]:
 
 
 def _civitai_headers() -> dict[str, str]:
-    headers = {"User-Agent": "TNHFantasy/1.0"}
-    token = os.getenv("CIVITAI_TOKEN", "").strip()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
+    """CivitAI request headers — the service's single implementation."""
+    from services.external_model_service import civitai_headers
+
+    return civitai_headers()
 
 
 def _apply_civitai_metadata(model, civitai_data: dict, session) -> None:

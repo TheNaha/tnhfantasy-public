@@ -25,6 +25,7 @@ import os
 import re
 
 from core.exceptions import ValidationError
+from core.workflow_parser import iter_graph_nodes
 from infrastructure.logging import get_logger
 
 logger = get_logger("workflow_postprocess")
@@ -224,39 +225,6 @@ def postprocess_prompt_text(text: str, *, field: str = "prompt", seed: int | Non
     return expanded
 
 
-def _iter_text_nodes(workflow: dict):
-    """Yield `(node_id, node)` for every node in a compiled ComfyUI graph.
-
-    The compiled form is `{"<id>": {"class_type": ..., "inputs": {...}}}`.
-    The editor form is `{"nodes": [{"id": ..., "type": ..., ...}]}`, which a
-    hand-written Raw JSON graph may use, so it is handled too.
-    """
-    if not isinstance(workflow, dict):
-        return
-
-    nodes = workflow.get("nodes")
-    if isinstance(nodes, dict):
-        for node_id, node in nodes.items():
-            if isinstance(node, dict):
-                yield str(node_id), node
-        return
-
-    if isinstance(nodes, list):
-        for node in nodes:
-            if not isinstance(node, dict):
-                continue
-            node_id = node.get("id")
-            if node_id is None:
-                continue
-            yield str(node_id), node
-        return
-
-    # The compiled form: the mapping IS the nodes.
-    for node_id, node in workflow.items():
-        if isinstance(node, dict) and "class_type" in node:
-            yield str(node_id), node
-
-
 def _node_class_type(node: dict) -> str:
     return str(node.get("class_type") or node.get("type") or "")
 
@@ -276,7 +244,7 @@ def postprocess_graph(workflow: dict) -> list[str]:
     if not isinstance(workflow, dict):
         return warnings
 
-    for _node_id, node in _iter_text_nodes(workflow):
+    for _node_id, node in iter_graph_nodes(workflow):
         if _node_class_type(node) != "CLIPTextEncode":
             continue
         inputs = node.get("inputs")

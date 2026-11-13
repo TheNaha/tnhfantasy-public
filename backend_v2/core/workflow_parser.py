@@ -5,6 +5,45 @@ Used for pre-flight validation to check if required models are available on prov
 """
 from typing import Any
 
+def iter_graph_nodes(graph: dict):
+    """Yield `(node_id, node)` for every node in a ComfyUI graph.
+
+    Two shapes are in play: the compiled form
+    (`{"<id>": {"class_type": ..., "inputs": {...}}}`), which the builder
+    produces, and the editor form (`{"nodes": [{"id": ..., "type": ...}]}`),
+    which a hand-written Raw JSON graph may use.
+
+    This was copied verbatim into `workflow_postprocess` and
+    `workflow_metadata`; both change for the same reason (a graph shape), so
+    they share one walk. `provider_capabilities` keeps its own because it also
+    understands the object_info form, where the key IS the class type.
+    """
+    if not isinstance(graph, dict):
+        return
+
+    nodes = graph.get("nodes")
+    if isinstance(nodes, dict):
+        for node_id, node in nodes.items():
+            if isinstance(node, dict):
+                yield str(node_id), node
+        return
+
+    if isinstance(nodes, list):
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            node_id = node.get("id")
+            if node_id is None:
+                continue
+            yield str(node_id), node
+        return
+
+    # The compiled form: the mapping IS the nodes.
+    for node_id, node in graph.items():
+        if isinstance(node, dict) and "class_type" in node:
+            yield str(node_id), node
+
+
 # Node types that load model files, mapped to (input_key, directory)
 MODEL_LOADER_NODES: dict[str, tuple[str, str]] = {
     # Checkpoint loaders

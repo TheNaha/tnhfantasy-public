@@ -209,12 +209,7 @@ def get_agent(
     session: Session = Depends(get_session),
 ) -> AgentProfile:
     """Get an agent profile by ID or slug."""
-    profile = session.get(AgentProfile, agent_id)
-    if not profile:
-        profile = session.exec(select(AgentProfile).where(AgentProfile.slug == agent_id)).first()
-    if not profile:
-        raise NotFoundError("AgentProfile", agent_id)
-    return profile
+    return _get_agent_or_404(session, agent_id)
 
 
 @router.put("/{agent_id}", response_model=AgentProfile)
@@ -224,11 +219,7 @@ def update_agent(
     session: Session = Depends(get_session),
 ) -> AgentProfile:
     """Update an existing agent profile."""
-    profile = session.get(AgentProfile, agent_id)
-    if not profile:
-        profile = session.exec(select(AgentProfile).where(AgentProfile.slug == agent_id)).first()
-    if not profile:
-        raise NotFoundError("AgentProfile", agent_id)
+    profile = _get_agent_or_404(session, agent_id)
 
     if req.name is not None:
         profile.name = req.name.strip()
