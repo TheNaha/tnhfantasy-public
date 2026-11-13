@@ -158,11 +158,29 @@ class Model:
         except Exception:
             ngl = 50
 
+        # The context window is the registry's `ctx` times the parallel slots —
+        # the same expression `backend_v2/modal_llm/registry.py:llama_args`
+        # uses for the Modal twin, from the same models.json. This used to be
+        # `min(ctx * parallel, 8192)`, which silently clamped every model to 8k
+        # on this transport alone: replies truncated a quarter as far as the
+        # same model on Modal, with nothing in any log saying why.
+        #
+        # A ceiling is still available for a box that cannot afford the KV
+        # cache: REMOTE_AGENT_MAX_CTX=8192 restores the old behaviour
+        # explicitly. 0 (the default) means "honour the registry".
+        context = self.ctx * self.parallel
+        try:
+            ceiling = int(os.getenv("REMOTE_AGENT_MAX_CTX", "0") or 0)
+        except (TypeError, ValueError):
+            ceiling = 0
+        if ceiling > 0:
+            context = min(context, ceiling)
+
         args = [
             "-m", model_path,
             "--alias", self.id,
             "-ngl", str(ngl),
-            "-c", str(min(self.ctx * self.parallel, 8192)),
+            "-c", str(context),
             "--parallel", str(self.parallel),
             "--jinja",
         ]
@@ -470,6 +488,11 @@ class LlamaStack:
         deadline = launched_at + MODEL_LOAD_TIMEOUT_SECONDS
         while time.time() < deadline:
             if process.poll() is not None:
+                # Reap it. `poll()` reaps only when the child has already been
+                # waited on; an exited-but-unwaited Popen is a zombie, and its
+                # CUDA context is not confirmed released before the next launch
+                # tries to allocate the same VRAM.
+                _terminate_and_reap(process)
                 raise RuntimeError(
                     f"llama-server exited {process.returncode} for {model.id} "
                     f"after {time.time() - launched_at:.1f}s"

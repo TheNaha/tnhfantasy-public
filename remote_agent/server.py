@@ -4,6 +4,7 @@ import atexit
 import base64
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -579,7 +580,11 @@ async def info():
     token does not look like a dead container; `/info` has the opposite
     requirement.
     """
-    payload = _topology()
+    # `_topology` shells out to nvidia-smi and asks every launched llama-server
+    # for /health, and `STACK.health` does one urlopen per registry role — all
+    # blocking, all on the single-process uvicorn loop that must stay responsive
+    # while a provider is being polled. Same rule as `/ram-cache/status`.
+    payload = await _bounded_to_thread(_topology)
     if WORKER_MODE in ("llm", "hybrid"):
         # Which models this container actually holds, per role, with the reason a
         # missing one is missing. `modal_llm` answers the same shape, so a caller
@@ -588,7 +593,7 @@ async def info():
         # a crash-loop to infer from retries.
         llm_health = {}
         if REGISTRY is not None and STACK is not None:
-            llm_health = STACK.health(REGISTRY)
+            llm_health = await _bounded_to_thread(STACK.health, REGISTRY)
             llm_health["registry"] = str(REGISTRY_PATH) if REGISTRY_PATH else None
         payload["llm"] = {
             **llm_health,
@@ -1662,6 +1667,13 @@ if WORKER_MODE in ("llm", "hybrid"):
 # System 1 Decision Maker (Laya CPU/RAM Engine) — 0 MB GPU VRAM
 # ---------------------------------------------------------------------------
 _LAYA_LOADED_MODELS: Dict[str, Any] = {}
+#: Single-flight for the fallback Laya load below. That path runs on a worker
+#: thread (`_bounded_to_thread`), so two concurrent `/v1/decisions` could both
+#: miss the dict and both call `laya.load(...)`: the dict keeps one instance and
+#: the other's tensors leak for the life of the container. The VRAM manager's
+#: own cache is locked; this fallback (taken when it or its module raises) was
+#: not.
+_LAYA_LOAD_LOCK = threading.Lock()
 
 _LAYA_REPO_MAP = {
     "laya_multilingual": "convaiinnovations/laya-multilingual",
@@ -1728,27 +1740,32 @@ def _evaluate_laya_sync(model_id: str, context_text: str, questions: Any) -> Dic
     except Exception:
         laya_model = _LAYA_LOADED_MODELS.get(repo_or_path)
         if laya_model is None:
-            target_dev = "cuda:0"
-            try:
-                from vram_manager import get_vram_manager
-                target_dev = f"cuda:{get_vram_manager().laya_gpu_device}"
-            except Exception:
-                pass
-            try:
-                import torch
-                if not torch.cuda.is_available():
-                    target_dev = "cpu"
-            except Exception:
-                target_dev = "cpu"
-            hf_token = HF_TOKEN or os.getenv("HF_TOKEN") or None
-            try:
-                laya_model = laya.load(repo_or_path, device=target_dev, token=hf_token)
-                m_dev = getattr(laya_model, "device", None)
-                device = "cuda" if "cuda" in str(m_dev or target_dev).lower() else "cpu"
-            except Exception:
-                laya_model = laya.load(repo_or_path, device="cpu", token=hf_token)
-                device = "cpu"
-            _LAYA_LOADED_MODELS[repo_or_path] = laya_model
+            with _LAYA_LOAD_LOCK:
+                # Re-check under the lock: another thread may have loaded it
+                # while this one waited.
+                laya_model = _LAYA_LOADED_MODELS.get(repo_or_path)
+                if laya_model is None:
+                    target_dev = "cuda:0"
+                    try:
+                        from vram_manager import get_vram_manager
+                        target_dev = f"cuda:{get_vram_manager().laya_gpu_device}"
+                    except Exception:
+                        pass
+                    try:
+                        import torch
+                        if not torch.cuda.is_available():
+                            target_dev = "cpu"
+                    except Exception:
+                        target_dev = "cpu"
+                    hf_token = HF_TOKEN or os.getenv("HF_TOKEN") or None
+                    try:
+                        laya_model = laya.load(repo_or_path, device=target_dev, token=hf_token)
+                        m_dev = getattr(laya_model, "device", None)
+                        device = "cuda" if "cuda" in str(m_dev or target_dev).lower() else "cpu"
+                    except Exception:
+                        laya_model = laya.load(repo_or_path, device="cpu", token=hf_token)
+                        device = "cpu"
+                    _LAYA_LOADED_MODELS[repo_or_path] = laya_model
 
     if isinstance(questions, dict):
         q_list = [{"key": k, **v} for k, v in questions.items() if isinstance(v, dict)]
@@ -1997,7 +2014,9 @@ async def vram_status():
     """Report live GPU VRAM usage, device details, and component states."""
     from vram_manager import get_vram_manager
     mgr = get_vram_manager()
-    return mgr.get_vram_info()
+    # A torch CUDA query plus an nvidia-smi subprocess; off the loop like every
+    # other probe route here.
+    return await _bounded_to_thread(mgr.get_vram_info)
 
 
 @app.post("/vram/stop-llm", dependencies=[Depends(verify_token)])

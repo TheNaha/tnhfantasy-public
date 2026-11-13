@@ -59,6 +59,7 @@ from services.engines.base import (
     clamp_timeout,
     get_file_size_cap,
     is_auth_error,
+    normalize_validation_result,
 )
 from services.engines.beam_engine import BeamEngine
 from services.engines.llm_engine import OpenAICompatLLMEngine
@@ -452,7 +453,11 @@ class BeamLLMEngine(_BeamLLMEngineBase):
         resp = await client.post(
             self._http_url("/validate-models"),
             json={"directory": directories, "delete_invalid": delete_invalid},
-            timeout=60.0,
+            # 600, matching the Modal engines and the Modal app's own
+            # VALIDATE_TIMEOUT. The sweep stats every model in every directory;
+            # a 60s budget abandoned it and reported a validation failure for a
+            # scan that was still running.
+            timeout=600.0,
         )
         if resp.status_code in (401, 403):
             raise EngineAuthError(
@@ -461,12 +466,19 @@ class BeamLLMEngine(_BeamLLMEngineBase):
             )
         if resp.status_code != 200:
             raise RuntimeError(f"Beam LLM /validate-models failed: HTTP {resp.status_code} {resp.text[:200]}")
-        return resp.json()
+        # Normalized to the totals contract reconciliation reads, like the Modal
+        # and Direct engines. Returning the raw body let a payload without
+        # top-level totals read as "0 invalid" — a clean sweep over a corrupt tree.
+        return normalize_validation_result(resp.json(), directories)
 
     async def validate_all_models(
         self, directories: Optional[list[str]] = None, delete_invalid: bool = False
     ) -> Dict[str, Any]:
-        return await self.validate_models(directories or list(self._MODEL_DIRS), delete_invalid)
+        # Beam stores its LLM tree directly under MODELS_ROOT, so the whole-tree
+        # sweep is the root itself ("" — the same key `/list-models` uses). The
+        # generic reconciler calls this with the IMAGE model directories, none
+        # of which exist here.
+        return await self.validate_models(directories or [""], delete_invalid)
 
     async def delete_file(self, path: str) -> bool:
         try:
