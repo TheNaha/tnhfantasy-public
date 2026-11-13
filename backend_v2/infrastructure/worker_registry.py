@@ -389,8 +389,18 @@ async def register_worker(provider_id: str, ws: WebSocket) -> ConnectedWorker:
 async def unregister_worker(provider_id: str, worker: ConnectedWorker | None = None) -> None:
     """Remove a worker and fail any dispatch still waiting on it."""
     async with _workers_lock:
-        if worker is not None and connected_workers.get(provider_id) is not worker:
+        holder = connected_workers.get(provider_id)
+        if worker is not None and holder is not None and holder is not worker:
+            # A REPLACEMENT worker already took the slot (the old socket died and
+            # a new one registered before this handler ran). Leave it alone.
             return
+        # `holder is None` is NOT "already unregistered": `_get_live_worker`
+        # pops a worker whose socket or heartbeat looks dead before the
+        # disconnect handler runs, so an empty slot is exactly the state this
+        # call has to clean up after. Returning early there left the
+        # `provider_ws_connections` row behind, so sibling processes kept
+        # dispatching to a worker that was gone and blocked for the full job
+        # timeout.
         connected_workers.pop(provider_id, None)
         current_job = worker.current_job if worker is not None else None
         if worker is not None:
@@ -734,6 +744,143 @@ async def request_worker_job_cancel(provider_id: str, job_id: str) -> bool:
         return False
 
 
+#: Threads that carry one claimed dispatch each (send + wait for the job
+#: future). The LISTEN thread used to do this inline, which made forwarding
+#: strictly serial across every provider this process holds.
+_DISPATCH_POOL_SIZE = max(1, int(os.getenv("COMFY_DISPATCH_POOL_SIZE", "8") or 8))
+_dispatch_pool: Any = None
+_dispatch_pool_lock = threading.Lock()
+
+
+def _get_dispatch_pool():
+    """The lazily-created dispatch pool (bounded, named threads)."""
+    global _dispatch_pool
+    with _dispatch_pool_lock:
+        if _dispatch_pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+
+            _dispatch_pool = ThreadPoolExecutor(
+                max_workers=_DISPATCH_POOL_SIZE,
+                thread_name_prefix="worker-dispatch",
+            )
+        return _dispatch_pool
+
+
+def _dispatch_and_await(
+    loop: asyncio.AbstractEventLoop,
+    worker: "ConnectedWorker",
+    job_id: str | None,
+    job_data: dict,
+    future: asyncio.Future,
+    stop_event: threading.Event | None = None,
+) -> None:
+    """Send the dispatch, wait for the worker's answer, and record the outcome.
+
+    Runs on a dispatch-pool thread. Every exit path clears the job future and
+    releases the worker slot, which used to be the listener's own inline code.
+    """
+    try:
+        _dispatch_and_await_inner(loop, worker, job_id, job_data, future, stop_event)
+    except Exception as exc:  # never let a pool thread die silently
+        logger.error(
+            "cross_process_dispatch_task_failed",
+            job_id=job_id,
+            error=str(exc),
+        )
+
+
+def _dispatch_and_await_inner(
+    loop: asyncio.AbstractEventLoop,
+    worker: "ConnectedWorker",
+    job_id: str | None,
+    job_data: dict,
+    future: asyncio.Future,
+    stop_event: threading.Event | None,
+) -> None:
+    try:
+        asyncio.run_coroutine_threadsafe(
+            worker.ws.send_json(
+                JobDispatchMessage(data=job_data).model_dump()
+            ),
+            loop,
+        ).result(timeout=5.0)
+    except Exception as exc:
+        asyncio.run_coroutine_threadsafe(
+            forget_job_future(job_id), loop
+        ).result(timeout=5.0)
+        asyncio.run_coroutine_threadsafe(
+            _release_worker_slot(worker, job_id), loop
+        ).result(timeout=5.0)
+        try:
+            asyncio.run_coroutine_threadsafe(
+                _mark_send_failed_async(job_id, str(exc)), loop
+            ).result(timeout=5.0)
+        except Exception:
+            pass
+        return
+
+    try:
+        import time as _time
+        _deadline = _time.monotonic() + 300.0
+        while not future.done():
+            if stop_event and stop_event.is_set():
+                raise TimeoutError("Dispatch listener stopped")
+            if _time.monotonic() > _deadline:
+                raise TimeoutError()
+            _time.sleep(0.5)
+        result = future.result()
+    except TimeoutError:
+        asyncio.run_coroutine_threadsafe(
+            forget_job_future(job_id), loop
+        ).result(timeout=5.0)
+        asyncio.run_coroutine_threadsafe(
+            _release_worker_slot(worker, job_id), loop
+        ).result(timeout=5.0)
+        try:
+            asyncio.run_coroutine_threadsafe(
+                _mark_timeout_async(job_id), loop
+            ).result(timeout=5.0)
+        except Exception:
+            pass
+        return
+    except Exception as exc:
+        asyncio.run_coroutine_threadsafe(
+            forget_job_future(job_id), loop
+        ).result(timeout=5.0)
+        asyncio.run_coroutine_threadsafe(
+            _release_worker_slot(worker, job_id), loop
+        ).result(timeout=5.0)
+        try:
+            asyncio.run_coroutine_threadsafe(
+                _write_result_async(job_id, "failed", None, str(exc)),
+                loop,
+            ).result(timeout=5.0)
+        except Exception:
+            pass
+        return
+
+    asyncio.run_coroutine_threadsafe(
+        forget_job_future(job_id), loop
+    ).result(timeout=5.0)
+    asyncio.run_coroutine_threadsafe(
+        _release_worker_slot(worker, job_id), loop
+    ).result(timeout=5.0)
+    status = "done" if result.get("__handled_by_external_worker") else "failed"
+    result_payload = result.get("outputs", {})
+    error_payload = result.get("error")
+
+    try:
+        asyncio.run_coroutine_threadsafe(
+            _write_result_async(job_id, status, result_payload or None, error_payload), loop
+        ).result(timeout=5.0)
+    except Exception as exc:
+        logger.warning(
+            "cross_process_dispatch_write_result_failed",
+            job_id=job_id,
+            error=str(exc),
+        )
+
+
 async def start_cross_process_dispatch_listener() -> None:
     """LISTEN on the worker_dispatch channel and forward jobs to local WebSocket workers.
 
@@ -867,88 +1014,16 @@ def _run_notify_listener(
                     _create_and_track_job_future_async(loop, job_id), loop
                 ).result(timeout=5.0)
 
-                try:
-                    asyncio.run_coroutine_threadsafe(
-                        worker.ws.send_json(
-                            JobDispatchMessage(data=job_data).model_dump()
-                        ),
-                        loop,
-                    ).result(timeout=5.0)
-                except Exception as exc:
-                    asyncio.run_coroutine_threadsafe(
-                        forget_job_future(job_id), loop
-                    ).result(timeout=5.0)
-                    asyncio.run_coroutine_threadsafe(
-                        _release_worker_slot(worker, job_id), loop
-                    ).result(timeout=5.0)
-                    try:
-                        asyncio.run_coroutine_threadsafe(
-                            _mark_send_failed_async(job_id, str(exc)), loop
-                        ).result(timeout=5.0)
-                    except Exception:
-                        pass
-                    continue
+                # Hand the send-and-wait to a worker thread. This loop used to
+                # wait `future` out inline (up to 300 s per job), so one
+                # in-flight job blocked forwarding for EVERY provider whose
+                # socket this process holds. The outbox row is already claimed
+                # (`_claim_outbox_async`) and the worker slot is already taken,
+                # so returning to `select()` cannot double-dispatch it.
+                _get_dispatch_pool().submit(
+                    _dispatch_and_await, loop, worker, job_id, job_data, future, stop_event
+                )
 
-                try:
-                    import time as _time
-                    _deadline = _time.monotonic() + 300.0
-                    while not future.done():
-                        if stop_event and stop_event.is_set():
-                            raise TimeoutError("Dispatch listener stopped")
-                        if _time.monotonic() > _deadline:
-                            raise TimeoutError()
-                        _time.sleep(0.5)
-                    result = future.result()
-                except TimeoutError:
-                    asyncio.run_coroutine_threadsafe(
-                        forget_job_future(job_id), loop
-                    ).result(timeout=5.0)
-                    asyncio.run_coroutine_threadsafe(
-                        _release_worker_slot(worker, job_id), loop
-                    ).result(timeout=5.0)
-                    try:
-                        asyncio.run_coroutine_threadsafe(
-                            _mark_timeout_async(job_id), loop
-                        ).result(timeout=5.0)
-                    except Exception:
-                        pass
-                    continue
-                except Exception as exc:
-                    asyncio.run_coroutine_threadsafe(
-                        forget_job_future(job_id), loop
-                    ).result(timeout=5.0)
-                    asyncio.run_coroutine_threadsafe(
-                        _release_worker_slot(worker, job_id), loop
-                    ).result(timeout=5.0)
-                    try:
-                        asyncio.run_coroutine_threadsafe(
-                            _write_result_async(job_id, "failed", None, str(exc)),
-                            loop,
-                        ).result(timeout=5.0)
-                    except Exception:
-                        pass
-                    continue
-
-                asyncio.run_coroutine_threadsafe(
-                    forget_job_future(job_id), loop
-                ).result(timeout=5.0)
-                asyncio.run_coroutine_threadsafe(
-                    _release_worker_slot(worker, job_id), loop
-                ).result(timeout=5.0)
-                status = "done" if result.get("__handled_by_external_worker") else "failed"
-                result_payload = result.get("outputs", {})
-                error_payload = result.get("error")
-
-                try:
-                    asyncio.run_coroutine_threadsafe(
-                        _write_result_async(job_id, status, result_payload or None, error_payload), loop
-                    ).result(timeout=5.0)
-                except Exception as exc:
-                    logger.warning(
-                        "cross_process_dispatch_write_result_failed",
-                        job_id=job_id,
-                        error=str(exc),
-                    )
     except asyncio.CancelledError:
         raise
     except Exception as exc:

@@ -843,9 +843,26 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
                 payload[field] = workflow[field]
 
         timeout = clamp_timeout(timeout or self.timeout, default=1800.0)
+        # A `/synthesize` call can run for minutes. Without an abort registered,
+        # `cancel_job` only set a flag nothing read until *after* the response
+        # arrived — so a user cancel reported success while the container
+        # finished the clip and billed it, and the job then finalised as
+        # completed. The POST runs as a task whose `cancel` is the job's abort.
+        synth_task: Optional[asyncio.Task] = None
         try:
             client = self.get_http_client()
-            response = await client.post("/synthesize", json=payload, timeout=timeout)
+            synth_task = asyncio.create_task(
+                client.post("/synthesize", json=payload, timeout=timeout)
+            )
+            self.register_abort(job_id, synth_task.cancel)
+            try:
+                response = await synth_task
+            except asyncio.CancelledError:
+                if job_id and job_id in self._cancelled_jobs:
+                    self._cancelled_jobs.discard(job_id)
+                    yield {"event": "cancelled", "job_id": job_id, "message": "Job cancelled by user"}
+                    return
+                raise
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -859,6 +876,15 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
                 "message": f"TTS container request failed: {type(exc).__name__}: {exc}",
                 "retryable": True,
             }
+            return
+        finally:
+            self.register_abort(job_id, None)
+
+        if job_id and job_id in self._cancelled_jobs:
+            # A cancel that arrived after the response did: the clip exists but
+            # the user does not want it, so do not report a completed job.
+            self._cancelled_jobs.discard(job_id)
+            yield {"event": "cancelled", "job_id": job_id, "message": "Job cancelled by user"}
             return
 
         if response.status_code != 200:

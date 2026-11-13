@@ -731,3 +731,50 @@ class TestTheContinuationAuditDoesNotRepeatTheBeat:
         )
 
         assert captured["generated_text"] == "A fresh, unwritten reply."
+
+    async def test_a_persisted_plain_reply_is_not_listed_twice(
+        self, session, no_enqueue, monkeypatch
+    ):
+        """A plain turn whose reply is already the transcript's tail must not be
+        appended again.
+
+        `_finalize_llm_job` finalizes chat replies with `await_completion=True`,
+        so the reply row is written and committed before this stage reads the
+        transcript. Appending `assistant_content` on top of that showed the
+        Director the same beat twice, which reads as a beat that happened twice
+        — the failure the continuation path already guarded against."""
+        from services.pipeline_stages import audit_stage
+
+        chat, char = _seed_chat(session)
+        captured = {}
+
+        async def _fake_audit(self, **kwargs):
+            captured.update(kwargs)
+            return _audit_decision()
+
+        monkeypatch.setattr(
+            "services.decision_service.DecisionService.evaluate_post_generation_audit",
+            _fake_audit,
+        )
+        monkeypatch.setattr(
+            "services.updater_service.record_director_decision",
+            lambda *args, **kwargs: None,
+        )
+
+        reply = "North, before the bridge burns."
+        await audit_stage(
+            self._ctx(
+                session,
+                chat,
+                char,
+                [
+                    {"role": "user", "content": "Where are we going?"},
+                    {"role": "char", "content": reply},
+                ],
+                generated=reply,
+                continuation_count=0,
+            )
+        )
+
+        assert captured["generated_text"] == ""
+        assert captured["recent_messages"][-1]["content"] == reply

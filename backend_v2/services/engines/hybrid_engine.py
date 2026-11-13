@@ -302,6 +302,14 @@ class HybridRemoteEngine(InProcessEngine):
         if job_id:
             child_engine._cancelled_jobs.discard(job_id)
             child_engine._active_jobs.add(job_id)
+            # A cancel that landed while this engine was resolving the GPU
+            # policy or moving VRAM (up to tens of seconds) was stored on
+            # `self._cancelled_jobs`, and nothing downstream consulted it: the
+            # children had no active job yet, so their own `cancel_job`
+            # answered False and the work went on to completion (and to the
+            # bill). Now that the child holds the id, hand the flag over.
+            if self.is_cancelled(job_id):
+                await child_engine.cancel_job(job_id)
         try:
             async for event in child_engine.inference(
                 workflow, job_id=job_id, use_snapshot=use_snapshot, timeout=timeout, **kwargs

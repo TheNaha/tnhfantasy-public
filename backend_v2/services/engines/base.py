@@ -673,6 +673,21 @@ class InProcessEngine(ABC):
     def is_cancelled(self, job_id: str | None) -> bool:
         return bool(job_id) and job_id in self._cancelled_jobs
 
+    def take_cancel(self, job_id: str | None) -> bool:
+        """Consume a pending user cancel for `job_id`, clearing the flag.
+
+        Used by inference loops that check the flag *outside* their normal
+        frame loop — notably a catch-all that sees the exception raised when a
+        registered abort closes the HTTP response mid-read. That exception is
+        the cancel arriving, not a provider failure, and reporting it as
+        `failed` let `job_runner` see a retryable classification and move a
+        user-cancelled job to RETRYING (a second paid dispatch).
+        """
+        if bool(job_id) and job_id in self._cancelled_jobs:
+            self._cancelled_jobs.discard(job_id)
+            return True
+        return False
+
     async def _on_cancel(self, job_id: str) -> None:
         """Hook for engines that can interrupt the upstream (e.g. ComfyUI)."""
         return None

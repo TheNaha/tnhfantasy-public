@@ -82,17 +82,26 @@ Conversation:
 """
 
 
-def _recent_messages(session: Session, chat_id: str) -> list[Message]:
-    """The newest 20 messages, newest first. One query, shared by both callers.
+def _recent_messages(session: Session, chat_id: str, branch_id: str | None = None) -> list[Message]:
+    """The newest 20 messages of ONE thread, newest first. One query, shared by both callers.
 
     `should_extract_memories` and `build_extraction_messages` each ran this same
     `select(...).order_by(created_at.desc()).limit(20)`, so every chat reply
     fetched the same twenty rows twice.
+
+    `branch_id` is the branch filter, and `None` means the ORIGINAL thread —
+    the same rule `MessageRepository.list_by_chat` states. An unfiltered read
+    returned every branch's copies interleaved, and those copies are what the
+    extraction prompt was given.
     """
+    thread = (
+        (Message.branch_id == branch_id) if branch_id is not None
+        else Message.branch_id.is_(None)
+    )
     return list(
         session.exec(
             select(Message)
-            .where(Message.chat_id == chat_id)
+            .where(Message.chat_id == chat_id, thread)
             .order_by(Message.created_at.desc())
             .limit(MEMORY_EXTRACTION_WINDOW)
         ).all()
@@ -142,12 +151,18 @@ async def enqueue_memory_extraction(
     chat_id: str,
     character_id: str,
     job_service,
+    branch_id: str | None = None,
 ) -> bool:
-    """Enqueue a background LLM job to extract memories from a chat."""
+    """Enqueue a background LLM job to extract memories from a chat.
+
+    `branch_id` scopes the transcript to the thread the reply belongs to;
+    extraction from an interleaved multi-branch transcript produced memories
+    of conversations that never happened in one thread.
+    """
     if not memory_extraction_enabled():
         logger.debug("memory_extraction_disabled", chat_id=chat_id)
         return False
-    recent = _recent_messages(session, chat_id)
+    recent = _recent_messages(session, chat_id, branch_id)
     if not should_extract_memories(recent):
         return False
 
@@ -177,6 +192,7 @@ async def enqueue_memory_extraction(
         # background work generally.
         model=memory_extraction_model(session),
         background=True,
+        extra_metadata={"branch_id": branch_id} if branch_id else None,
     )
 
     try:

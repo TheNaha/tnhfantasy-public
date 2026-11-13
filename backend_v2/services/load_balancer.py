@@ -583,6 +583,7 @@ class LoadBalancer:
         scheduler_name: str | None = None,
         exclude_provider_ids: set[str] | None = None,
         task_type: str = "image",
+        track: bool = True,
     ) -> Provider | None:
         """
         Get the next provider to handle a job.
@@ -594,6 +595,12 @@ class LoadBalancer:
                           don't advertise it are excluded (hard block).
             scheduler_name: Optional scheduler name the job requires; providers
                           that don't advertise it are excluded (hard block).
+            track: Whether to count this selection as an assigned job. Pass False
+                   when the caller only wants a routing *answer* (the Director's
+                   Tier-3 provider pick) and will not dispatch a job there:
+                   `release_job` is the only decrementer, so a caller that never
+                   dispatches never releases and the count leaks into
+                   least-connections and the persisted snapshot.
             
         Returns:
             Provider or None if no providers available
@@ -675,7 +682,8 @@ class LoadBalancer:
             else:
                 selected_provider = await self._select_by_strategy(eligible)
 
-            await self._track_job(selected_provider.id)
+            if track:
+                await self._track_job(selected_provider.id)
             return selected_provider
         
         # Filter by model availability if required
@@ -736,14 +744,16 @@ class LoadBalancer:
                     # Check if preferred provider is in eligible list (serves task_type, models, sampler/scheduler)
                     if provider.id not in {p.id for p in providers}:
                         return None
-                    await self._track_job(provider.id)
+                    if track:
+                        await self._track_job(provider.id)
                     return provider
             
             # Apply load balancing strategy
             provider = await self._select_by_strategy(providers)
             
             # Track job assigned to this provider
-            await self._track_job(provider.id)
+            if track:
+                await self._track_job(provider.id)
             return provider
 
         # Health-aware routing
@@ -803,7 +813,8 @@ class LoadBalancer:
                 )
 
         if selected_provider:
-            await self._track_job(selected_provider.id)
+            if track:
+                await self._track_job(selected_provider.id)
             return selected_provider
         return None
 

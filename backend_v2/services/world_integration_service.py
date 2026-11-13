@@ -2050,6 +2050,7 @@ async def reconcile_unpersisted_chat_replies(
 
     repaired: list[str] = []
     failed: list[str] = []
+    driven: list[str] = []
     for event_type, job_data in found:
         handler = _EVENT_DISPATCH.get(event_type)
         if handler is None:
@@ -2059,7 +2060,7 @@ async def reconcile_unpersisted_chat_replies(
             continue
         try:
             await handler(job_data)
-            repaired.append(job_data["id"])
+            driven.append(job_data["id"])
         except Exception as exc:  # pragma: no cover - handler swallows its own errors
             logger.error(
                 "chat_reply_reconcile_failed",
@@ -2068,6 +2069,39 @@ async def reconcile_unpersisted_chat_replies(
                 error=str(exc),
             )
             failed.append(job_data["id"])
+
+    # "The handler returned" is not "the artefact exists". `_write_chat_reply`
+    # rolls back and returns normally when its insert fails, so the sweep used
+    # to report a repair that never happened — the operator saw a clean result
+    # while the artefact was found again on the next sweep. Re-run the same
+    # detector and classify by its answer.
+    if driven:
+        if session is None:
+            from infrastructure.deps import get_session_context
+
+            async with get_session_context() as verify_session:
+                still_lost = {
+                    job_data["id"]
+                    for _event_type, job_data in find_unpersisted_chat_replies(
+                        verify_session, limit=limit
+                    )
+                }
+        else:
+            # The caller's session may hold the pre-write state in its identity
+            # map; drop it so the detector's queries answer from the database.
+            session.expire_all()
+            still_lost = {
+                job_data["id"]
+                for _event_type, job_data in find_unpersisted_chat_replies(
+                    session, limit=limit
+                )
+            }
+        for job_id in driven:
+            if job_id in still_lost:
+                logger.error("chat_reply_reconcile_not_persisted", job_id=job_id)
+                failed.append(job_id)
+            else:
+                repaired.append(job_id)
 
     if found:
         logger.warning(

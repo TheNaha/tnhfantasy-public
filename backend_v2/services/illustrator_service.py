@@ -158,11 +158,28 @@ def _available_scene_models(session: Session) -> dict[str, list[str]]:
     return out
 
 
-def _load_session_messages(session: Session, chat_id: str, limit: int = _RECENT_SCENE_MESSAGES) -> list[Message]:
+def _load_session_messages(
+    session: Session,
+    chat_id: str,
+    limit: int = _RECENT_SCENE_MESSAGES,
+    branch_id: Optional[str] = None,
+) -> list[Message]:
+    """The newest scene messages of ONE thread, oldest first.
+
+    `branch_id` defaults to the original thread, the same rule
+    `MessageRepository.list_by_chat` states: `create_branch` copies messages
+    with their originals' `chat_id`, so an unfiltered read hands the Illustrator
+    every branch's copies and asks it to illustrate a conversation that never
+    happened.
+    """
+    thread = (
+        (Message.branch_id == branch_id) if branch_id is not None
+        else Message.branch_id.is_(None)
+    )
     newest = list(
         session.exec(
             select(Message)
-            .where(Message.chat_id == chat_id)
+            .where(Message.chat_id == chat_id, thread)
             .order_by(Message.created_at.desc())
             .limit(limit)
         ).all()
@@ -222,7 +239,7 @@ async def enqueue_scene_illustration_job(
         story_time=chat.story_time or "",
     )
 
-    recent_messages = _load_session_messages(session, chat_id)
+    recent_messages = _load_session_messages(session, chat_id, branch_id=branch_id)
     if use_scene_graph:
         context = _scene_graph_context(
             chat,

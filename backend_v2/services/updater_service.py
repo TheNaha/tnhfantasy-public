@@ -670,8 +670,15 @@ async def enqueue_state_updater_if_needed(
     job_service: Any,
     force: bool = False,
     pending_chain: Optional[Dict[str, Any]] = None,
+    branch_id: Optional[str] = None,
 ) -> Optional[str]:
-    """Enqueue a background `state_updater` LLM job on the `util` role if gates fired."""
+    """Enqueue a background `state_updater` LLM job on the `util` role if gates fired.
+
+    `branch_id` scopes the transcript to the thread the turn belongs to. The
+    read used to have no branch predicate at all, so on a forked chat the
+    Statekeeper was shown every branch's copy of the conversation interleaved
+    and wrote state deltas for a thread that never happened.
+    """
     if not force and not decision.should_run_updater:
         return None
 
@@ -683,10 +690,14 @@ async def enqueue_state_updater_if_needed(
     char_name = character.name if character else "Character"
     user_name = chat.persona_name or "User"
 
+    thread = (
+        (Message.branch_id == branch_id) if branch_id is not None
+        else Message.branch_id.is_(None)
+    )
     recent_msgs = list(
         session.exec(
             select(Message)
-            .where(Message.chat_id == chat_id)
+            .where(Message.chat_id == chat_id, thread)
             .order_by(Message.created_at.desc())
             .limit(10)
         ).all()
@@ -806,6 +817,39 @@ def parse_updater_json(raw_text: str) -> Dict[str, Any]:
 
 
 def apply_updater_result(
+    session: Session,
+    *,
+    chat_id: str,
+    character_id: Optional[str],
+    raw_text: str,
+    triggered_gates: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Apply the Statekeeper's deltas, rolling the session back if anything raises.
+
+    This runs on the JOB RUNNER's session (`job_processing` passes
+    `job_service.session`), which stays alive for the rest of the job — and the
+    caller's failure handler reuses it to write the FAILED row. A raise part-way
+    through used to leave half-applied `add`/`flush` state on that session, so
+    the failure write itself could hit `PendingRollbackError`. The inner function
+    is unchanged; this wrapper only owns the rollback.
+    """
+    try:
+        return _apply_updater_result(
+            session,
+            chat_id=chat_id,
+            character_id=character_id,
+            raw_text=raw_text,
+            triggered_gates=triggered_gates,
+        )
+    except Exception:
+        try:
+            session.rollback()
+        except Exception:
+            pass
+        raise
+
+
+def _apply_updater_result(
     session: Session,
     *,
     chat_id: str,
