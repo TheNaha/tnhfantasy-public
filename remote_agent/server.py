@@ -40,11 +40,14 @@ app = FastAPI(title="TNHFantasy Remote Agent")
 @app.middleware("http")
 async def log_incoming_requests(request: Request, call_next):
     start = time.monotonic()
+    skip = request.url.path in ("/health",)
+    if not skip:
+        logger.info(f"--> {request.method} {request.url.path} (received)")
     response = await call_next(request)
-    duration_ms = round((time.monotonic() - start) * 1000, 1)
-    if request.url.path not in ("/health",):
+    if not skip:
+        duration_ms = round((time.monotonic() - start) * 1000, 1)
         logger.info(
-            f"--> {request.method} {request.url.path} "
+            f"<-- {request.method} {request.url.path} "
             f"status={response.status_code} ({duration_ms}ms)"
         )
     return response
