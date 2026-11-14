@@ -362,6 +362,8 @@ class ActiveDeploy:
 
 
 _active_deploy: ActiveDeploy | None = None
+#: Strong reference to the running deploy task (the loop only holds it weakly).
+_deploy_task: asyncio.Task[None] | None = None
 
 
 def get_active_deploy(provider_id: str | None = None) -> dict[str, Any] | None:
@@ -450,6 +452,19 @@ async def _run_deploy_process(
             logger.error("provider_deploy_timeout", target=active.target, elapsed=round(elapsed, 1))
             active.fail(err_msg)
             return
+        except BaseException:
+            # Cancellation (app shutdown) or any other escape: the vendor CLI is
+            # a child process and outlives us unless it is killed here.
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=5)
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    pass
+            raise
 
         elapsed = asyncio.get_running_loop().time() - started
         raw_output = b"".join(captured_chunks)
@@ -590,6 +605,9 @@ async def stream_deploy(
     
     def _handle_deploy_task_done(t):
         """Ensure any uncaught exceptions in deploy process are logged."""
+        global _deploy_task
+        if _deploy_task is t:
+            _deploy_task = None
         try:
             exc = t.exception()
             if exc:
@@ -597,8 +615,12 @@ async def stream_deploy(
                 active.fail(f"Deploy process crashed: {str(exc)}")
         except asyncio.CancelledError:
             pass
-    
+
     task.add_done_callback(_handle_deploy_task_done)
+    # A bare `create_task` is only weakly held by the loop: if the client
+    # disconnects and this generator is closed, the task could be collected
+    # mid-deploy and the vendor CLI would keep running with nobody to reap it.
+    _deploy_task = task
 
     try:
         while True:

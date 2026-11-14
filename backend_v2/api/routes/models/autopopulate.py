@@ -13,6 +13,7 @@ from api.deps import (
 )
 from api.routes.websocket import broadcast_to_all
 from core.exceptions import ComfyError, NotFoundError, ValidationError
+from core.upload_validation import require_batch_size
 from infrastructure.background_tasks import start_background_task
 from infrastructure.repositories.model_repo_v2 import ModelRepositoryV2
 from services.model_civitai_sync import ModelCivitaiSyncService
@@ -72,6 +73,10 @@ async def batch_get_autopopulate_candidates(
     service: ModelCivitaiSyncService = Depends(get_model_civitai_sync_service)
 ):
     """Batch fetch CivitAI search candidates for multiple models."""
+    # One outbound CivitAI search per id: an unbounded list would queue as many
+    # upstream calls as the caller cares to send. Every sibling batch route
+    # bounds its list the same way.
+    require_batch_size(request.model_ids, field="model_ids")
     semaphore = asyncio.Semaphore(3)
     
     async def fetch_one(model_id: str):

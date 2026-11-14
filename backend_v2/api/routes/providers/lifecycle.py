@@ -17,7 +17,7 @@ from api.deps import (
     get_session,
 )
 from core.entities import Provider
-from core.exceptions import ComfyError, NotFoundError, ProviderError, ValidationError
+from core.exceptions import ComfyError, NotFoundError, ValidationError
 from infrastructure.http_client import get_http_client
 from infrastructure.logging import api_logger
 from infrastructure.repositories.model_repo_v2 import ModelRepositoryV2
@@ -296,10 +296,10 @@ async def setup_provider(
     """Run the engine's setup_models to initialize remote storage."""
     try:
         return await lifecycle.setup_provider(provider_id)
-    except ProviderError as exc:
-        detail = str(exc)
-        raise ComfyError(detail) from exc
     except ValueError as exc:
+        # `ProviderError` is deliberately not caught: its own handler answers
+        # 502 with the provider code, and re-wrapping it as ComfyError used to
+        # turn a worker outage into an opaque 500.
         raise ComfyError(f"Failed to run provider setup: {exc!s}") from exc
 
 

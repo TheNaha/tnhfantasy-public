@@ -540,11 +540,11 @@ class HybridRemoteEngine(InProcessEngine):
         if directory in ("llm", "models/llm", "models", "gguf") or (directory and directory.startswith("models/llm")):
             return await self.llm_engine.list_models("models")
         if not directory:
+            # A partial listing must not be returned as if it were complete:
+            # the reconciler records `list_errors` only when a call RAISES, and
+            # a silently short list reads as "these models are gone".
             img_models = await self.image_engine.list_models("")
-            try:
-                llm_models = await self.llm_engine.list_models("models")
-            except Exception:
-                llm_models = []
+            llm_models = await self.llm_engine.list_models("models")
             return img_models + llm_models
         return await self.image_engine.list_models(directory)
 
@@ -571,10 +571,7 @@ class HybridRemoteEngine(InProcessEngine):
             return await self.llm_engine.list_models(directory="models")
         if not directory:
             img_models = await self.image_engine.list_models_with_metadata("")
-            try:
-                llm_models = await self.llm_engine.list_models(directory="models")
-            except Exception:
-                llm_models = []
+            llm_models = await self.llm_engine.list_models(directory="models")
             return img_models + llm_models
         return await self.image_engine.list_models_with_metadata(directory)
 
@@ -582,14 +579,15 @@ class HybridRemoteEngine(InProcessEngine):
         return await self.image_engine.validate_models(directories=directories, delete_invalid=delete_invalid)
 
     async def validate_all_models(self, directories: Optional[List[str]] = None, delete_invalid: bool = False) -> Dict[str, Any]:
-        try:
-            return await asyncio.wait_for(
-                self.image_engine.validate_all_models(directories=directories, delete_invalid=delete_invalid),
-                timeout=30.0,
-            )
-        except Exception as exc:
-            logger.warning("hybrid_validate_all_models_skipped", provider_id=self.provider_id, error=str(exc))
-            return {"total_invalid": 0, "total_partial": 0, "valid": [], "invalid": [], "partial": []}
+        # Raise, never report a clean sweep. The only caller
+        # (`in_process_reconciliation`) reads `total_invalid` as the number of
+        # models to clean up, so returning zeros on a timeout or an unreachable
+        # worker made a failed validation look like "every model is valid" —
+        # exactly what that caller's own error branch exists to prevent.
+        return await asyncio.wait_for(
+            self.image_engine.validate_all_models(directories=directories, delete_invalid=delete_invalid),
+            timeout=30.0,
+        )
 
     async def download_file(self, download_url: str, storage_path: str, token: Optional[str] = None, timeout: float = 1800.0) -> Dict[str, Any]:
         return await self.image_engine.download_file(download_url, storage_path, token=token, timeout=timeout)
