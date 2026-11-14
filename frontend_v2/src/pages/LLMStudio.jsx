@@ -547,6 +547,11 @@ export default function LLMStudio() {
             if (updateCategory) {
                 updateCategory('ai', { ...aiSettings });
             }
+            // The Zustand mirror is UI state; the server copy lives in the
+            // `settings_config` query. Without this the Settings page re-seeds
+            // its mirror from a pre-save cache within the 30s stale time and
+            // its next save writes the old defaults back.
+            await queryClient.invalidateQueries({ queryKey: ['settings_config'] });
             toast.success('Inference and runtime defaults saved to backend');
         } catch {
             toast.error('Failed to save AI settings');

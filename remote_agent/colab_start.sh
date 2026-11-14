@@ -160,7 +160,17 @@ esac
 mkdir -p "$ROOT"
 
 export WORKER_MODE="$MODE"
-export DATA_ROOT="$ROOT"
+# Per-mode, because that is the variable `_resolve_data_root` reads
+# (`server.py`): `LLM_DATA_DIR` / `TTS_DATA_DIR` / `DATA_DIR`. This exported a
+# single `DATA_ROOT`, which NO agent code reads — so with the script's own
+# documented `colab_start.sh llm` invocation the agent served `./data` while
+# this banner advertised `/content/agent-data/llm`, and downloads landed
+# somewhere the operator was not looking.
+case "$MODE" in
+    llm) export LLM_DATA_DIR="$ROOT" ;;
+    tts) export TTS_DATA_DIR="$ROOT" ;;
+    *)   export DATA_DIR="$ROOT" ;;
+esac
 export HOST="0.0.0.0"
 
 # `llm` mode serves its OWN weights, which is the parity setting.

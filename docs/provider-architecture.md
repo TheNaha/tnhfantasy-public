@@ -9,7 +9,7 @@ something is to know which tree you are in.
 | `backend_v2/services/engines/` | **in-process**, in the backend container | yes — this *is* the backend's provider layer | nothing to deploy |
 | `deployables/` | on **Modal** and **Beam** | never | `bash scripts/deploy.sh <target>` |
 | `deployables/modal/llm/` | on **Modal** (llama.cpp) | never | `bash scripts/deploy.sh llm` |
-| `backend_v2/modal_llm/` | nowhere — it is the **shared registry** | yes (`llm_router`) and `remote_agent/` | not a deployable |
+| `backend_v2/modal_llm/` | nowhere — it is the **shared registry** | yes (`llm_router`); `remote_agent/` reads its `models.json` for the model catalogue | not a deployable |
 | `remote_agent/` | on **your own** Docker host | never | `docker compose` in that directory |
 
 ## The rule that explains the layout
@@ -18,14 +18,14 @@ something is to know which tree you are in.
 backend.** Everything crossing that line crosses it over the network.
 
 That is why `deployables/` and `remote_agent/` are not packages, why nothing in
-`backend_v2/` imports them, and why the backend's test suite does not run them.
-It is also why each deployable resolves its own imports from the repo root at
-import time instead of assuming a sibling package — see the bootstrap at
-`deployables/modal/image/modal_app.py:27`,
-`deployables/modal/tts/modal_app.py:65` and `deployables/beam/beam_app.py:53`.
-When `provider_core` moved out from next to the app files (commit `acc86aa3`),
-every one of those assumptions broke at once and the whole tree became
-un-deployable.
+`backend_v2/` imports them at runtime, and why each deployable resolves its own
+imports from the repo root at import time instead of assuming a sibling package.
+The contract tests (`tests/test_deployable_contract.py`,
+`tests/test_provider_core_parity.py`) do read both trees — statically, by AST and
+by importing the shared modules — which is how a name that drifts is caught in CI
+rather than at first dispatch. When `provider_core` moved out from next to the
+app files, every one of those import-time assumptions broke at once and the whole
+tree became un-deployable; that is the failure the bootstrap prevents.
 
 ## The split that is not clean
 
@@ -60,7 +60,7 @@ which is deliberate:
 
 Provider *selection* is not in the factory: it is the load balancer's job, and it
 filters by **capability**, not by worker type
-(`backend_v2/services/load_balancer.py:447`, `provider.serves(task_type)`).
+(`backend_v2/services/load_balancer.py`, `provider.serves(task_type)`).
 
 ### One exception: the Director does not go through the load balancer
 
@@ -142,5 +142,10 @@ bash scripts/deploy.sh check     # preconditions only
 bash scripts/deploy.sh image --dry-run
 ```
 
-There is no `POST /providers/{id}/deploy`, on purpose. See the header of
-`scripts/deploy.sh`.
+`POST /api/v2/providers/deploy` runs the same script when the backend serves on
+the host that has the vendor CLI, with credentials resolved from the provider row
+you name. It waits for the build, caps the output, allows one deploy at a time,
+and streams NDJSON progress when the request sets `stream: true`; the blast
+radius is documented in the module docstring of
+`backend_v2/services/provider_deploy.py`. See `docs/scripts.md` for the full
+argument list and the credential rules.

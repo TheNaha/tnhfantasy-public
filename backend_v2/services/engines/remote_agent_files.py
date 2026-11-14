@@ -32,6 +32,7 @@ import httpx
 from infrastructure.logging import get_logger
 
 from .base import (
+    EngineAuthError,
     clamp_timeout,
     encoded_upload_over_cap,
     is_auth_error,
@@ -288,11 +289,33 @@ class RemoteAgentFileMixin:
                 json={"directory": directory, "recursive": True},
                 timeout=clamp_timeout(120.0, default=120.0),
             )
+            if resp.status_code in (401, 403):
+                # The siblings (direct_comfy, modal, beam) all map this to
+                # `EngineAuthError`; answering `[]` here turned a credential
+                # failure into "this rig has no models", which reconciliation
+                # then read as "everything is missing" and re-downloaded.
+                raise EngineAuthError(
+                    f"Remote agent rejected credentials for /list-models ({directory}): "
+                    f"HTTP {resp.status_code}: {resp.text[:200]}",
+                    status_code=resp.status_code,
+                )
             if resp.status_code != 200:
-                return []
+                raise RuntimeError(
+                    f"Remote agent /list-models failed for {directory}: "
+                    f"HTTP {resp.status_code}: {resp.text[:200]}"
+                )
             payload = resp.json()
-        except Exception:
-            return []
+        except (EngineAuthError, RuntimeError):
+            raise
+        except Exception as exc:
+            # An unreachable agent has told us nothing about its storage. The
+            # old `return []` could not be told apart from an empty directory:
+            # `in_process_reconciliation._fetch_dir` records `list_errors`
+            # only when this raises, and aborts a partial listing precisely so
+            # it does not re-download the world.
+            raise RuntimeError(
+                f"Remote agent /list-models failed for {directory}: {exc}"
+            ) from exc
         entries = payload.get("models") or payload.get("files") or []
         return [e for e in entries if isinstance(e, dict)]
 

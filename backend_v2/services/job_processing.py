@@ -775,7 +775,11 @@ async def _finalize_llm_job(
         assistant_content = ""
         assistant_output: dict[str, Any] = {}
         if final_result.get("outputs") and isinstance(final_result.get("outputs"), list):
-            assistant_output = final_result.get("outputs")[0]
+            # `outputs: [null]` (or a non-dict element) must not turn a paid
+            # generation into `FAILURE_UNEXPECTED` before it is persisted; the
+            # `suggest_reply` branch already guards this the same way.
+            first_output = final_result.get("outputs")[0]
+            assistant_output = first_output if isinstance(first_output, dict) else {}
             assistant_content = assistant_output.get("content", "")
         if not assistant_content and final_result.get("text"):
              assistant_content = final_result.get("text")
@@ -952,7 +956,20 @@ async def _finalize_llm_job(
                 if chat_obj and getattr(chat_obj, "director_enabled", True):
                     char_obj = session.get(Character, character_id or chat_obj.character_id) if (character_id or chat_obj.character_id) else None
                     msg_repo = MessageRepository(session)
-                    recent_msgs_objs = msg_repo.list_by_chat(chat_id, limit=8, newest_first=True)
+                    # Scoped to the job's branch, like every other post-turn
+                    # read. `create_branch` copies messages with their
+                    # originals' `chat_id` AND `created_at`, so an unscoped read
+                    # interleaves every branch: the Director saw a conversation
+                    # that never happened in one thread, and the audit's
+                    # "already the transcript tail?" test could match another
+                    # branch's copy and re-introduce the duplicate it exists to
+                    # prevent.
+                    recent_msgs_objs = msg_repo.list_by_chat(
+                        chat_id,
+                        limit=8,
+                        newest_first=True,
+                        branch_id=(job.metadata_ or {}).get("branch_id"),
+                    )
                     recent_msgs = [
                         {
                             "role": m.role.value if hasattr(m.role, "value") else str(m.role),
@@ -990,6 +1007,7 @@ async def _finalize_llm_job(
                             "character": char_obj,
                             "chat_id": chat_id,
                             "character_id": character_id,
+                            "branch_id": (job.metadata_ or {}).get("branch_id"),
                             "assistant_content": assistant_content,
                             "final_result": final_result,
                             "outputs": outputs,
@@ -1023,6 +1041,7 @@ async def _finalize_llm_job(
                                 chat_id=chat_id,
                                 character_id=character_id,
                                 job_service=job_service,
+                                branch_id=(job.metadata_ or {}).get("branch_id"),
                             )
                     elif (
                         audit_decision.updater_gates.get("gate_durable_memory", 0.0) >= UPDATER_GATE_THRESHOLD
@@ -1034,6 +1053,7 @@ async def _finalize_llm_job(
                             chat_id=chat_id,
                             character_id=character_id or chat_obj.character_id,
                             job_service=job_service,
+                            branch_id=(job.metadata_ or {}).get("branch_id"),
                         )
                 elif character_id:
                     from services.memory_extraction import enqueue_memory_extraction
@@ -1042,6 +1062,7 @@ async def _finalize_llm_job(
                         chat_id=chat_id,
                         character_id=character_id,
                         job_service=job_service,
+                        branch_id=(job.metadata_ or {}).get("branch_id"),
                     )
             except Exception as exc:
                 # WARNING, not debug. This handler wraps the post-turn

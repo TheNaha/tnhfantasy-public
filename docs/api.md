@@ -3,16 +3,21 @@
 TNHFantasy exposes REST and WebSocket APIs for job lifecycle, model management, providers, and runtime state.
 
 > **The full route index below is generated from the live OpenAPI schema; it**
-> **is the source of truth.** The index is **301 paths / 389 operations** as of
-> 2026-11-09 (regenerate with `scripts/generate_api_docs.py` after changing any
-> router; `tests/test_api_docs_contract.py` fails on drift). Read `/openapi.json`
-> (or `/docs`) for the whole surface.
+> **is the source of truth.** The generated block states the live count (as of
+> 2026-11-14: 302 paths / 390 operations) and is rewritten on every
+> regeneration — read it there rather than in this paragraph. Regenerate with
+> `scripts/generate_api_docs.py` after changing any router;
+> `tests/test_api_docs_contract.py` fails on drift. Read `/openapi.json` (or
+> `/docs`) for the whole surface.
 >
 > Every entry in the generated index was checked against `app.openapi()["paths"]` on 2026-11-09,
 > after this file was found to carry 26 endpoints that do not exist — two whole
 > sections under the wrong URL prefix, plus invented model routes. A green test
 > suite says nothing about whether a document matches the code; that check is
-> this line, and it is the reason the note is here.
+> this line, and it is the reason the note is here. The hand-written prose in
+> this file is **not** drift-checked (the test only reads the generated block
+> between the markers), which is how a stale path count and two phantom socket
+> events survived several regenerations.
 
 ## Base URL
 
@@ -51,7 +56,7 @@ the backend is published only on named addresses — `127.0.0.1:8002` and
 `${COMFY_BACKEND_BIND:-100.150.0.4}:8002` — never on a wildcard, and Traefik
 reaches it on the `proxy` Docker network under an ACL the reverse proxy
 enforces. If you add a host port or a public router, the whole API becomes
-unauthenticated and reachable — `PATCH /api/v2/providers/{id}` and
+unauthenticated and reachable — `PATCH /api/v2/providers/{provider_id}` and
 `DELETE /api/jobs` included.
 
 ## Idempotency-Key
@@ -243,7 +248,7 @@ The prefix is `/llm`, not `/llm-config`; this file used to document both, and th
 - `GET /api/v2/llm/agents/with-variants` — Every agent profile with its prompt variants and its resolved active variant, in one response. The Agent tab uses this instead of one request per agent.
 - `GET /api/v2/llm/pipeline` — The roleplay chat pipeline manifest: the stages, their order, their executors and their limits. The numbers come from `core/pipeline_limits`, which the code also imports, so this cannot quote a limit the pipeline does not enforce.
 - `GET /api/v2/llm/director/gates` — The canonical Statekeeper gate registry: the categories, the gates, the fields each gate unlocks, and the activation threshold. The chat panel renders this rather than a hand-copied list.
-- `GET /api/v2/llm/decisions/evaluate` — Evaluate a Director decision against a supplied context.
+- `POST /api/v2/llm/decisions/evaluate` — Evaluate a Director decision against a supplied context.
 
 ### Agents (`/api/v2/agents`)
 
@@ -344,32 +349,56 @@ paginated, filterable, DB-backed listing is `GET /api/v2/assets`.
 
 ## WebSocket / Socket.IO (`/socket.io`)
 
-Real-time job lifecycle, downloads, reconciliation, and provider status (replaces SSE for these streams).
+Real-time job lifecycle, reconciliation, model and provider status (replaces SSE
+for these streams). The full taxonomy, rooms and client protocol are in
+`docs/events.md`.
 
-- `job.progress` / `job.completed` / `job.failed` / `job.cancelled` — per-`job_id` updates (primary transport for `useJobStatus` / `useLLMJobResult`; JS polling fallback).
-- `provider.status` — live provider-worker alive checks (worker-only, per Vision #4).
-- `reconciliation.update` — asset-reconciliation progress.
-- `download.progress` — file download progress.
+- `job.created` / `job.updated` / `job.progress` / `job.post_processing` /
+  `job.completed` / `job.failed` / `job.cancelled` — per-`job_id` updates
+  (primary transport for `useJobStatus` / `useLLMJobResult`; JS polling
+  fallback). These are the members that exist; there is no `download.*` family.
+- `provider.status` — live provider health/connection changes.
+- `provider.stats_update` — Modal stats and sync counts.
+- `model.status_update`, `model.sync_*` — per-provider model state and
+  download/reconcile progress.
+- `reconciliation.started` / `.progress` / `.completed` / `.failed` — model
+  reconciliation. There is no `reconciliation.update`.
 
 ### Providers (`/api/v2/providers`)
 
+The list below is a summary of the main operations; the generated index at the
+end of this file is the complete surface (31 paths, including the lifecycle,
+credential, diagnostics and deploy groups added below).
+
 - `GET /api/v2/providers`: List all configured providers.
 - `POST /api/v2/providers`: Register a new provider.
-- `GET /api/v2/providers/{id}`: Get provider details.
-- `PUT /api/v2/providers/{id}`: Update provider config/credentials.
-- `PATCH /api/v2/providers/{id}`: Update provider (alias for PUT).
-- `DELETE /api/v2/providers/{id}`: Remove provider.
+- `GET /api/v2/providers/{provider_id}`: Get provider details.
+- `PUT /api/v2/providers/{provider_id}`: Update provider config/credentials.
+- `PATCH /api/v2/providers/{provider_id}`: Update provider (alias for PUT).
+- `DELETE /api/v2/providers/{provider_id}`: Remove provider.
+- `GET /api/v2/providers/schemas`: Per-type credential/config schema. The Providers UI is rendered entirely from it.
+- `POST /api/v2/providers/test-connection`: Probe credentials before saving a row.
+- `GET|PUT /api/v2/providers/{provider_id}/credentials` and `DELETE …/credentials/{key}`: Read (masked), set, and remove individual credential keys.
+- `POST /api/v2/providers/{provider_id}/worker-token` / `DELETE`: Issue or revoke a worker token for a remote-agent provider.
+- `GET …/diagnostics`, `GET …/live-metrics`, `POST …/ping`, `POST …/test`,
+  `POST …/free-vram`, `POST …/vram-refresh`, `POST …/shutdown`: liveness and
+  VRAM probes for one provider.
+- `GET /api/v2/providers/deploy/targets`: What this host can deploy, and whether `scripts/deploy.sh` is present.
+- `POST /api/v2/providers/deploy`: Run `scripts/deploy.sh` for one target (`stream: true` for NDJSON). See `docs/scripts.md`.
+- `GET /api/v2/providers/{provider_id}/logs`: Latest deploy, recent job errors and diagnostics for one provider.
 - `GET /api/v2/providers/config/load-balancing`: Current load-balancer configuration with stats.
 - `PUT /api/v2/providers/config/load-balancing`: Update load-balancer configuration.
-- `POST /api/v2/providers/{id}/reconcile`: Trigger model sync for a provider.
-- `GET /api/v2/providers/{id}/reconciliation-status`: Get reconciliation status for a provider.
-- `POST /api/v2/providers/{id}/reconciliation-event`: Trigger a reconciliation event.
-- `GET /api/v2/providers/{id}/modal-stats`: Provider storage/model counts (cached 30s).
-- `GET /api/v2/providers/{id}/sync-status`: V2-backed sync counts for a provider.
-- `GET /api/v2/providers/{id}/models`: Provider models grouped by directory.
-- `DELETE /api/v2/providers/{id}/models`: Delete a model file from a provider.
+- `POST /api/v2/providers/{provider_id}/reconcile`: Trigger model sync for a provider.
+- `GET /api/v2/providers/{provider_id}/reconciliation-status`: Get reconciliation status for a provider.
+- `POST /api/v2/providers/{provider_id}/reconciliation-event`: Trigger a reconciliation event.
+- `GET /api/v2/providers/{provider_id}/modal-stats`: Provider storage/model counts (cached 30s).
+- `GET /api/v2/providers/{provider_id}/sync-status`: V2-backed sync counts for a provider.
+- `GET /api/v2/providers/{provider_id}/models`: Provider models grouped by directory.
+- `GET /api/v2/providers/{provider_id}/models/discovered`: Files found on the provider but not yet in the model table.
+- `POST /api/v2/providers/{provider_id}/models/sync` and `…/models/download`: Start a manifest sync or a single-file download.
+- `DELETE /api/v2/providers/{provider_id}/models`: Delete a model file from a provider.
 - `POST /api/v2/providers/models/custom`: Create a custom model entry and trigger downloads.
-- `POST /api/v2/providers/{id}/setup`: Run provider setup (initialize directories).
+- `POST /api/v2/providers/{provider_id}/setup`: Run provider setup (initialize directories).
 - `POST /api/v2/providers/cleanup-orphaned-statuses`: Clean up orphaned provider status records.
 - `POST /api/v2/providers/state/cleanup`: Maintenance cleanup for provider state.
 
@@ -461,8 +490,9 @@ exposed `/live` and the compose healthcheck used `/api/ready`. The provider
 
 - Endpoint: the socket.io path on the same origin as the frontend —
   `ws://localhost:5174/socket.io` locally, `wss://comfy.lan.thenaha.my.id/socket.io`
-  through Traefik. There is no `ws://localhost:8002`, because the backend has no
-  host port (see "Base URL").
+  through Traefik. The backend also answers `ws://127.0.0.1:8002/socket.io` on
+  the host (see "Base URL"), but the frontend always connects through its own
+  origin.
 - Clients subscribe to job/provider events and receive real-time updates (created, progress, completed, failed, cancelled).
 
 ---
@@ -473,7 +503,7 @@ exposed `/live` and the compose healthcheck used `/api/ready`. The provider
 
 <!-- Generated by scripts/generate_api_docs.py. Do not edit by hand. -->
 
-The live surface is **301 paths / 389 operations**. Everything below is
+The live surface is **302 paths / 390 operations**. Everything below is
 derived from `app.openapi()`, so it cannot name a route that does not exist.
 
 ### Characters
@@ -678,6 +708,7 @@ derived from `app.openapi()`, so it cannot name a route that does not exist.
 - `GET` `/api/v2/models/providers/{provider_id}/sync-manifest`
 - `GET` `/api/v2/models/search`
 - `GET` `/api/v2/models/search/tag/{tag}`
+- `GET` `/api/v2/models/storage-breakdown`
 - `GET` `/api/v2/models/sync-manifest`
 - `PUT` `/api/v2/models/versions/{version_id}/toggle`
 - `GET`, `DELETE` `/api/v2/models/{model_id}`

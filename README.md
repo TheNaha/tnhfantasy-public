@@ -40,10 +40,11 @@ An open-source **AI fantasy engine** combining image generation, roleplay chat, 
 
 ```bash
 # 1. Clone and configure
-git clone https://github.com/yourusername/tnhfantasy-public.git
+git clone https://github.com/TheNaha/tnhfantasy-public.git
 cd tnhfantasy-public
 cp .env.example .env
-# Edit .env with your Modal/Beam/ComfyUI credentials
+# Edit .env with your Modal/Beam/ComfyUI credentials (provider credentials live in
+# .env.example.provider.engines)
 
 # 2. Setup external networks (first time only)
 bash scripts/preflight.sh
@@ -76,10 +77,16 @@ bun run dev -- --host 127.0.0.1 --port 5174
 
 ## Configuration
 
-See `.env.example` for all environment variables. Config precedence:
-1. `COMFY_*` environment variables
-2. `config.json` (generated on first run)
+Config precedence:
+1. `COMFY_*` environment variables (only the leaves a getter actually guards)
+2. `config.json` (generated on first run, editable through the Settings UI)
 3. Hardcoded defaults in `backend_v2/config.py`
+
+Three example files, three jobs: `.env.example` is the canonical backend/compose
+reference, `.env.example.provider.engines` holds engine credentials and their
+fallbacks (per-provider `.env.<provider_id>` templates), and
+`.env.example.provider` is legacy and read by nothing. See `docs/config.md` for
+the `config.json` leaves.
 
 ## Project Structure
 
@@ -88,23 +95,31 @@ backend_v2/          FastAPI server + job queue + provider engines
 ├── api/             Routes and request handlers
 ├── core/            Domain logic, events, exceptions
 ├── services/        Business logic, repositories, job queue
-├── infrastructure/  Database, migrations, caching
+├── infrastructure/  Database, migrations, caching, worker registry
 └── tests/           Pytest suite (run via `pytest`)
 
 frontend_v2/         React + Vite web client
 ├── src/
 │   ├── api/         HTTP client and WebSocket handlers
-│   ├── stores/      Zustand state (client/realtime)
+│   ├── store/       Zustand state (client/realtime)
 │   ├── components/  React components
 │   └── hooks/       Custom React hooks
-└── tests/           Vitest suite (run via `bun run test`)
+├── src/test/        Vitest suite (run via `bun run test`)
+└── e2e/             Playwright specs (run via `bun run test:e2e`)
 
-remote_agent/        Optional remote compute agent
+deployables/         Cloud worker source — Modal apps and Beam deployments
+├── modal/           image/, tts/, llm/ (llama.cpp)
+├── beam/            beam_app.py, llm_tts_app.py
+└── provider_worker_core/  Shared helper library the cloud apps import
+
+remote_agent/        Optional remote compute agent (own compose file)
 ├── provider_core/   Shared library for provider integration
-├── daemon.py        Agent lifecycle and NDJSON streaming
-└── tnhfantasy-agent.spec  PyInstaller spec for standalone binary
+├── server.py        Agent HTTP surface and NDJSON streaming
+├── vram_manager.py  Model residency / VRAM arbitration (Colab, llama-server)
+└── tnhcomfy-agent.spec  PyInstaller spec for the standalone binary
 
 docs/                Architecture, API, deployment guides
+openspec/            Published behaviour specs (world vault, pipelines, providers)
 scripts/             Setup, build, and utility scripts
 ```
 
@@ -135,7 +150,7 @@ See [docs/deployment.md](docs/deployment.md) for production setup, scaling, moni
 Key points:
 - Backend is stateless and horizontally scalable
 - Job queue persists pending/running jobs to DB; startup recovery is automatic
-- Configure provider credentials in `.env` (Modal token, Beam API key, etc.)
+- Configure provider credentials in `.env` (Modal token, Beam API key, etc. — see `.env.example.provider.engines`)
 - Use managed PostgreSQL (AWS RDS, Azure Database, etc.) for production
 
 ## Contributing

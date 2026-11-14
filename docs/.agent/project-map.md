@@ -3,7 +3,15 @@
 **Recorded commit:** `69e7148e`
 **Commit date:** 2026-11-08 12:09:18 +0700
 **Branch:** `master`. (Worktree carries the scheduler-observability feature set — `/tasks` page, `POST/PATCH /api/settings/scheduler/{job_id}`, CivitAI resync batching, model-preview DB fallback, `/api/files` `images` field.)
-**Env vars:** this map abbreviates the env list; `.env.example`, `.env.example.provider.engines` and `remote_agent/.env.example` are canonical. **Route groups:** see `docs/.agent/project-map.md` §2 and `docs/.audit/docs-audit-2026-11-09.md` for the re-recording notes.
+**Env vars:** this map abbreviates the env list; `.env.example`, `.env.example.provider.engines` and `remote_agent/.env.example` are canonical. **Route groups:** see `docs/api.md`, which is generated from the live schema.
+
+> **Not re-verified since 2026-11-08.** HEAD is many commits ahead and the code
+> has moved (the deploy route below, the dispatch pool, branch-scoped post-turn
+> reads, `/api/jobs/queue` totals). Treat every path here as a pointer to check,
+> not as a fact; `AGENTS.md`, `docs/architecture.md` and the newest maintenance
+> audit are the maintained descriptions. Commit hashes in this tree (including
+> the one above) may not resolve — the history was rewritten for the public
+> remote.
 
 This map is dense and scannable, not a code dump. File/module paths are absolute under the repo root `/home/thenaha/containers/stacks/comfyui`. Claims marked `unverified` were not directly confirmed by reading code.
 
@@ -89,7 +97,7 @@ Any change must keep working across all three pillars (a stated design rule).
 1. Frontend generator page (`SimpleGenerator`/`AdvancedGenerator`) builds ComfyUI workflow + metadata from `generatorStore` draft. `useGeneratorJob` wires `handleGenerate`.
 2. `api/jobs.js` `POST /api/jobs` `{workflow, metadata, task_type:"image"}` + idempotency key. `frontend_v2/src/api/websocket.js` `cancelJob`, Socket.IO to `/ws`, subscribes to `job.*` events.
 3. Backend `api/routes/jobs.py` `create_job` → `JobService.create_job` → validation → DB insert (initial status) → `job_queue.enqueue`.
-4. Worker pool claims job → `_process_job` → `_call_provider`: `load_balancer` picks provider (gates on `status=="healthy"`), `engine_factory` builds engine (reads config before fallback; registry `default` seeds `ProviderModal`), engine calls provider worker over network (Modal/Beam HTTP/WebSocket, direct URL, or remote agent). Retries via tenacity (base 1s, max 60s); 400 bypasses retries; `COMFY_JOB_TIMEOUT` (default 3600s) client stream timeout.
+4. Worker pool claims job → `_process_job` → `_call_provider`: `load_balancer` picks provider (gates on `status=="healthy"`), `engine_factory` builds engine (reads config before fallback; registry `default` seeds `ProviderModal`), engine calls provider worker over network (Modal/Beam HTTP/WebSocket, direct URL, or remote agent). Retries via a hand-rolled equal-jitter backoff in `job_runner` (base 1s, max 60s); 4xx bypasses retries; `COMFY_JOB_TIMEOUT` (default 3600s) client stream timeout.
 5. Images returned → `asset_reconciler` → `/api/files` (thumbnails + blurhash) → `job.status = COMPLETED` → WebSocket event (`emit_job_event`, `CROSS_PROCESS_EVENT_CHANNEL = tnhfantasy_job_events`) → frontend gallery refresh.
 6. Error paths: retryable vs non-retryable; job failure states. `enabled:false` on a provider means paused on purpose — never treated as broken.
 
@@ -110,7 +118,7 @@ Any change must keep working across all three pillars (a stated design rule).
 `StorySandbox` → story CRUD via `api/routes/world_vault/stories.py`; chapters nested `/stories/{id}/chapters`; revisions via story revision repo. `character_ids`/`lorebook_ids` persisted through `updateStory.mutate` (not transient UI state). Images finalize → `asset_reconciler` → `/api/files`. Comic/webtoon export via `comic_exporter.py`. `reference_cleanup.scrub_entity_references` scrubs Story+Chat references on delete.
 
 ### D. Provider lifecycle
-Register/update via `services/provider_service.py` `ProviderService` (`create_provider`, `update_provider`; whitelisted fields; `null` clears). `enabled` defaults True. `enabled:false` = paused on purpose. Setup via `provider_lifecycle_service.py` `setup_provider` (requires in-process engine; 30s `wait_for` `engine.setup_models()`). Health: `check_health` config-only; `load_balancer` gates `status=="healthy"`. Telemetry continuous polling; telemetry status engine; warm-window lifecycle; boot times; VRAM chart. Deploy only via `scripts/deploy.sh` {image,tts,llm,beam,all} [--dry-run] from repo root; no deploy route.
+Register/update via `services/provider_service.py` `ProviderService` (`create_provider`, `update_provider`; whitelisted fields; `null` clears). `enabled` defaults True. `enabled:false` = paused on purpose. Setup via `provider_lifecycle_service.py` `setup_provider` (requires in-process engine; 30s `wait_for` `engine.setup_models()`). Health: `check_health` config-only; `load_balancer` gates `status=="healthy"`. Telemetry continuous polling; telemetry status engine; warm-window lifecycle; boot times; VRAM chart. Deploy via `scripts/deploy.sh` {image,tts,llm,beam,all} [--dry-run] from repo root, or `POST /api/v2/providers/deploy` (same script, synchronous, NDJSON with `stream:true`).
 
 ### E. WebSocket / realtime
 `api/routes/websocket.py` `ws_manager`; Socket.IO app `socket_app` on `/socket.io`; cross-process NOTIFY channel `tnhfantasy_job_events`; each worker's `WebSocketManager` LISTENs and re-broadcasts to local Socket.IO clients. Frontend `api/websocket.js` `cancelJob` + `job.*` subscriptions.

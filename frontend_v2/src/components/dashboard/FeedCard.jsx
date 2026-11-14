@@ -489,8 +489,11 @@ const FeedCard = memo(function FeedCard({
         onCopySeed: async () => {
           const meta = await ensureMetadata();
           if (meta?.seed) {
-              await copyToClipboard(String(meta.seed));
-              toast.success(`Seed copied: ${meta.seed}`, { icon: "📋" });
+              if (await copyToClipboard(String(meta.seed))) {
+                toast.success(`Seed copied: ${meta.seed}`, { icon: "📋" });
+              } else {
+                toast.error("Could not copy the seed to the clipboard");
+              }
             } else {
               toast.error("Seed not available");
             }

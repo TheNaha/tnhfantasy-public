@@ -411,8 +411,9 @@ except Exception:
 
 def build_cell_4_source() -> list[str]:
     code = """#@title 4. 📦 Install Dependencies & Prepare Environment
+# `sys` is bound by cell 2; re-importing it here tripped F811 across cell
+# boundaries. Cells run in order.
 import os
-import sys
 
 is_modal = os.path.exists("/mnt/data") or ("MODAL_ENVIRONMENT" in os.environ)
 import importlib.util
@@ -1309,15 +1310,16 @@ print("\\n🎉 Environment setup complete!")
 
 def build_cell_5_source() -> list[str]:
     code = """#@title 5. 🚀 Launch Worker & Start Networking
+# `os`, `sys`, `re`, `shutil`, `subprocess` and `urllib.request` are bound by
+# cells 2-4; re-importing them here made `ruff check --select F` report F811
+# across cell boundaries, which the tree is kept clean of. Run the cells in
+# order (the titles are numbered) — the Colab flow is "Run all".
 import os
-import sys
 import time
-import re
 import secrets
 import shutil
 import subprocess
 import json
-import urllib.request
 import urllib.parse
 import urllib.error
 import uuid
@@ -3714,13 +3716,10 @@ DOWNLOAD_TARGET = "ComfyUI Checkpoint" #@param ["ComfyUI Checkpoint", "ComfyUI L
 DOWNLOAD_URL = "" #@param {type:"string"}
 FILENAME_OVERRIDE = "" #@param {type:"string"}
 
+# Bound by cells 2-5; see the note in cell 5 on why they are not re-imported.
 import os
-import sys
 import time
-import shutil
-import subprocess
 import json
-import urllib.request
 import urllib.error
 from IPython.display import display, HTML
 

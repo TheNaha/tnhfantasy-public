@@ -21,7 +21,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 
 # Backend tests: prefer running them inside the container (it has the right deps, /comfyui mount and Postgres)
 docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py
-docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py::test_create_job
+docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py::test_create_job_returns_job
 # Lint on the host:
 cd backend_v2 && ruff check .
 
@@ -49,7 +49,7 @@ bun run test:e2e                                 # Playwright; starts its own de
   - `test_deployable_contract.py` AST-checks `services/engines/` against `deployables/` in both directions.
   - `test_provider_core_parity.py` pins the fork between `deployables/provider_worker_core` and `remote_agent/provider_core`. Do **not** unify the two.
 - Frontend `vi.mock` factories must list every hook the page imports. Page tests also need a `confirmationStore` mock.
-- `ruff.toml` selects `F` only, and F401 is on. Each `# noqa: F401` needs a stated reason (a re-export, a star-import consumer, or a `patch()` string target). Never blanket-ignore a rule. Running ruff from the repo root reports ~450 unrelated style errors, so run it from `backend_v2/`.
+- `ruff.toml` selects `F` only, and F401 is on. Each `# noqa: F401` needs a stated reason (a re-export, a star-import consumer, or a `patch()` string target). Per-file exemptions are limited to `__init__.py` (re-export surface) and `tests/**` (F811); do not widen them. Running ruff from the repo root reports ~450 unrelated style errors, so run it from `backend_v2/`.
 
 ## Backend conventions
 
@@ -68,14 +68,14 @@ bun run test:e2e                                 # Playwright; starts its own de
 ## Providers
 
 - Execution is in-process only: `backend_v2/services/engines/` (contract in `base.py`). Never run ComfyUI inside the backend; inference always goes to a worker.
-- Deploying a cloud worker is done **only from the host CLI**: `bash scripts/deploy.sh {list,check,image,tts,llm,beam,all} [--dry-run]`. There is deliberately no deploy route.
+- Deploying a cloud worker is a host operation: `bash scripts/deploy.sh {list,check,image,tts,llm,beam,all} [--dry-run]` is the interactive path, and `POST /api/v2/providers/deploy` runs the same script synchronously (NDJSON when `stream: true`). Both need the vendor CLI and the script on the machine doing the deploy, so the API route is only usable when the backend runs on that host — never add a deploy path that shells out from a cloud-hosted backend.
 - `modal_llm` (alias `modal_vllm`) runs llama.cpp, not vLLM.
 - `enabled: false` on a provider means the user paused it on purpose (cost, billing, maintenance). Never treat it as broken, raise "needs attention" for it, or propose deleting it.
 - Do not add a parallel provider cache or a standalone provider websocket hook. Provider data flows through `useProvidersPageData`.
 
 ## Frontend conventions
 
-- Zustand holds UI state, drafts and realtime job updates. React Query holds server data. Do not store server data in Zustand.
+- Zustand holds UI state and drafts. React Query holds server data **and** realtime job/cache updates (`useJobsRealtime` writes `['jobs', …]`, provider events go through `useProvidersPageData`). Do not store server data in Zustand.
 - Persist World Vault relationships (for example a Story's `character_ids` or `lorebook_ids`) through mutations like `updateStory.mutate`, not through transient UI state.
 - Read `frontend_v2/STATE_MANAGEMENT.md` before changing state logic.
 - In Docker, the Vite proxy target is `backend_v2`, not `localhost`. The fallback chain is `VITE_PROXY_TARGET` → `VITE_API_URL` → `http://localhost:8002`.
@@ -87,13 +87,15 @@ Workflows run on push or PR to `master`, filtered by path:
 - `frontend_v2/**` → `frontend-tests.yml`: lint, then vitest, then build.
 - `frontend_v2/**` or `backend_v2/**` → `frontend-e2e.yml`.
 - `remote_agent/**`, `scripts/**`, `docker-compose*.yml` → `provider-tests.yml`.
+- `remote_agent/**` → `build-agent-binaries.yml` (matrix build of the standalone agent on Ubuntu and Windows); also on release and by manual dispatch.
 - Any path → `secret-scan.yml` (gitleaks).
 
 Never commit checkpoints, outputs, or `.env` / `.env.*` files. Only `.env.example*` is tracked. The repo root holds several real `.env.*` files with credentials, and gitignore is the only thing keeping them out.
 
 ## Docs
 
-- `docs/STATUS.md` is the authoritative status. The newest code audit is `docs/maintenance/audit-2026-11-09.md`; the prior consolidated reference is `docs/audit-2026-11-02.md` (root `docs/audit-2026-11-*.md` and `docs/.audit/docs-audit-*`). Each audit supersedes the earlier ones for every item it marks fixed.
+- `docs/STATUS.md` is the running status log; its newest measurements are from 2026-11-01 and the sections below that describe dated passes are historical. The newest code audit is `docs/maintenance/audit-2026-11-14.md`; the prior consolidated reference is `docs/audit-2026-11-02.md` (root `docs/audit-2026-11-*.md` and `docs/.audit/docs-audit-*`). Each audit supersedes the earlier ones for every item it marks fixed.
+- Commit hashes cited by old audits often do not resolve: history was rewritten for the public remote. Treat them as labels, not references.
 - `docs/audit-2026-11-*.md` (root) and `docs/maintenance/audit-2026-11-*.md` are historical audits; `docs/features/` holds planning drafts. There is no `docs/archive/` in this checkout.
 - `.github/instructions/backend.instructions.md` holds backend rules scoped to `backend_v2/**`.
 - `deployables/README.md` maps each deployable to its engine. `docs/provider-architecture.md` explains which tree runs where.

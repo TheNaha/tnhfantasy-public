@@ -11,11 +11,11 @@ line-length = 120
 # `compute_hashes` flag it discarded, both of which are invisible to a linter but
 # are the exact shape of drift item 21's runtime_config bug had.
 #
-# There is no per-file F401 exemption anywhere below, which is the point: the
-# Modal apps import provider_core names for use inside container-side functions
-# (the image is a different filesystem at deploy time, so "only used in a
-# function that runs remotely" still counts as a use to pyflakes), and a
-# side-effect-only import is better written as one.
+# The only per-file exemption is the package's own `__init__.py` re-export
+# surface. The Modal apps import provider_core names for use inside
+# container-side functions (the image is a different filesystem at deploy time,
+# so "only used in a function that runs remotely" still counts as a use to
+# pyflakes), and a side-effect-only import is better written as one.
 lint.select = ["F"]
 lint.per-file-ignores = {
   # The package's own re-export surface.

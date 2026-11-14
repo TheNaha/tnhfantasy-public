@@ -229,7 +229,15 @@ async def run_data_cleanup() -> None:
     return {"orphaned_models_removed": removed_orphans, "status": "completed"}
 
 async def prune_stale_providers() -> None:
-    """Remove provider records that have not sent a discovery heartbeat in 24 hours."""
+    """Remove provider records whose server-recorded discovery heartbeat is over 24 h old.
+
+    The stamp this reads (`config["_server_last_seen_at"]`) is owned by the
+    server; nothing writes it today, so this is a no-op until a discovery path
+    starts recording one. That is deliberate: the policy question of whether an
+    unused provider should be hard-deleted at all is open (see the maintenance
+    audit), and until it is answered this may only act on data the server
+    itself produced.
+    """
     from datetime import datetime, timedelta, timezone
 
     from infrastructure.deps import get_session_sync
@@ -246,7 +254,13 @@ async def prune_stale_providers() -> None:
             pruned = 0
             for p in all_providers:
                 config = p.config or {}
-                last_seen = config.get("last_seen_at")
+                # Only the namespaced, server-owned stamp is trusted. The
+                # plain `last_seen_at` is client-writable through
+                # `PATCH /providers/{id}` (`config` merges verbatim), and the
+                # action here is a hard delete — so a request could schedule
+                # any provider for removal. `provider_service` now strips both
+                # keys from client payloads; this side reads only `_server.*`.
+                last_seen = config.get("_server_last_seen_at")
                 if last_seen and isinstance(last_seen, str):
                     try:
                         seen = datetime.fromisoformat(last_seen)

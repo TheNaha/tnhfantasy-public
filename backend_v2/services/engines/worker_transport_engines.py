@@ -59,6 +59,7 @@ from services.engines.base import (
     clamp_timeout,
     get_file_size_cap,
     is_auth_error,
+    normalize_validation_result,
 )
 from services.engines.beam_engine import BeamEngine
 from services.engines.llm_engine import OpenAICompatLLMEngine
@@ -452,7 +453,11 @@ class BeamLLMEngine(_BeamLLMEngineBase):
         resp = await client.post(
             self._http_url("/validate-models"),
             json={"directory": directories, "delete_invalid": delete_invalid},
-            timeout=60.0,
+            # 600, matching the Modal engines and the Modal app's own
+            # VALIDATE_TIMEOUT. The sweep stats every model in every directory;
+            # a 60s budget abandoned it and reported a validation failure for a
+            # scan that was still running.
+            timeout=600.0,
         )
         if resp.status_code in (401, 403):
             raise EngineAuthError(
@@ -461,12 +466,19 @@ class BeamLLMEngine(_BeamLLMEngineBase):
             )
         if resp.status_code != 200:
             raise RuntimeError(f"Beam LLM /validate-models failed: HTTP {resp.status_code} {resp.text[:200]}")
-        return resp.json()
+        # Normalized to the totals contract reconciliation reads, like the Modal
+        # and Direct engines. Returning the raw body let a payload without
+        # top-level totals read as "0 invalid" — a clean sweep over a corrupt tree.
+        return normalize_validation_result(resp.json(), directories)
 
     async def validate_all_models(
         self, directories: Optional[list[str]] = None, delete_invalid: bool = False
     ) -> Dict[str, Any]:
-        return await self.validate_models(directories or list(self._MODEL_DIRS), delete_invalid)
+        # Beam stores its LLM tree directly under MODELS_ROOT, so the whole-tree
+        # sweep is the root itself ("" — the same key `/list-models` uses). The
+        # generic reconciler calls this with the IMAGE model directories, none
+        # of which exist here.
+        return await self.validate_models(directories or [""], delete_invalid)
 
     async def delete_file(self, path: str) -> bool:
         try:
@@ -843,9 +855,26 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
                 payload[field] = workflow[field]
 
         timeout = clamp_timeout(timeout or self.timeout, default=1800.0)
+        # A `/synthesize` call can run for minutes. Without an abort registered,
+        # `cancel_job` only set a flag nothing read until *after* the response
+        # arrived — so a user cancel reported success while the container
+        # finished the clip and billed it, and the job then finalised as
+        # completed. The POST runs as a task whose `cancel` is the job's abort.
+        synth_task: Optional[asyncio.Task] = None
         try:
             client = self.get_http_client()
-            response = await client.post("/synthesize", json=payload, timeout=timeout)
+            synth_task = asyncio.create_task(
+                client.post("/synthesize", json=payload, timeout=timeout)
+            )
+            self.register_abort(job_id, synth_task.cancel)
+            try:
+                response = await synth_task
+            except asyncio.CancelledError:
+                if job_id and job_id in self._cancelled_jobs:
+                    self._cancelled_jobs.discard(job_id)
+                    yield {"event": "cancelled", "job_id": job_id, "message": "Job cancelled by user"}
+                    return
+                raise
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -859,6 +888,21 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
                 "message": f"TTS container request failed: {type(exc).__name__}: {exc}",
                 "retryable": True,
             }
+            return
+        finally:
+            self.register_abort(job_id, None)
+            # A caller that closes this generator (run_inference's `aclosing`)
+            # before the first yield gets GeneratorExit out of `await
+            # synth_task`; without this the POST keeps running on the container
+            # and bills a clip nobody will collect.
+            if synth_task is not None and not synth_task.done():
+                synth_task.cancel()
+
+        if job_id and job_id in self._cancelled_jobs:
+            # A cancel that arrived after the response did: the clip exists but
+            # the user does not want it, so do not report a completed job.
+            self._cancelled_jobs.discard(job_id)
+            yield {"event": "cancelled", "job_id": job_id, "message": "Job cancelled by user"}
             return
 
         if response.status_code != 200:

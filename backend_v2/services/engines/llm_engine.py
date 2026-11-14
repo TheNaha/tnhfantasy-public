@@ -36,6 +36,24 @@ from services.engines.base import (
 
 logger = get_logger("llm_engine")
 
+
+def _cancelled_event(job_id: Optional[str], partial_text: str) -> Dict[str, Any]:
+    """The canonical `cancelled` TaskEvent, carrying what was streamed so far.
+
+    Shared by the three streaming engines' catch-all handlers, which see the
+    exception raised when the registered abort closes the response mid-read.
+    """
+    return {
+        "event": "cancelled",
+        "job_id": job_id,
+        "message": "Job cancelled by user",
+        "outputs": [{
+            "role": "assistant",
+            "content": partial_text,
+            "cancelled": True,
+        }],
+    }
+
 try:
     import modal
     HAS_MODAL = True
@@ -609,6 +627,14 @@ class OpenAICompatLLMEngine(InProcessEngine):
             logger.exception("llm_inference_error", provider_id=self.provider_id, job_id=job_id, error=str(exc))
             yield {"event": "failed", "job_id": job_id, "message": f"LLM generation error: {exc}", "retryable": retryable_for_exception(exc)}
         except Exception as exc:
+            # The abort that stops an upstream generation closes the response,
+            # and the in-flight read then raises. That is the user's cancel
+            # arriving, not a provider failure: yielding `failed` here let a
+            # retryable classification move a cancelled job to RETRYING and
+            # dispatch it again.
+            if self.take_cancel(job_id):
+                yield _cancelled_event(job_id, full_content)
+                return
             logger.exception("llm_inference_error", provider_id=self.provider_id, job_id=job_id, error=str(exc))
             yield {"event": "failed", "job_id": job_id, "message": f"LLM generation error: {exc}", "retryable": retryable_for_exception(exc)}
 
@@ -1476,6 +1502,9 @@ class AnthropicLLMEngine(InProcessEngine):
             # openai_compat and vLLM engines do.
             raise
         except Exception as exc:
+            if self.take_cancel(job_id):
+                yield _cancelled_event(job_id, full_content)
+                return
             logger.exception("llm_inference_error", provider_id=self.provider_id, job_id=job_id, error=str(exc))
             yield {"event": "failed", "job_id": job_id, "message": f"LLM generation error: {exc}",
                    "retryable": retryable_for_exception(exc)}
@@ -1722,6 +1751,9 @@ class GoogleLLMEngine(InProcessEngine):
             # cancelled event (with partial content) for a real cancel.
             raise
         except Exception as exc:
+            if self.take_cancel(job_id):
+                yield _cancelled_event(job_id, full_content)
+                return
             message = redact_api_key(str(exc), self.api_key)
             logger.exception("llm_inference_error", provider_id=self.provider_id, job_id=job_id, error=message)
             yield {"event": "failed", "job_id": job_id, "message": f"LLM generation error: {message}",

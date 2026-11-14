@@ -169,4 +169,5 @@ correctly scoped; `Session` remains a purely visual concept that lives in
 character card's SillyTavern fields (`alternate_greetings`, `group_greetings`,
 `suggested_persona`, `creator_notes`, `lora_triggers`) are still write-only.
 Those are a SillyTavern-import completeness question, not an integration one,
-and are listed in `docs/audit-2026-09-29b.md`.
+and were catalogued in the 2026-09-29 audit, which is only in git history (it is
+not in this checkout — see `docs/README.md`).

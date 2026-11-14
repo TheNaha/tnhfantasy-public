@@ -429,10 +429,20 @@ export const useParseStory = () => {
     const queryClient = useQueryClient();
     return useMutation({
         mutationFn: ({ storyId, text }) => api.post(`/api/v2/stories/parse`, { story_id: storyId, text }),
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOREBOOKS) });
+        onSuccess: (_, variables) => {
+            // The same blast radius the `story_parse` WS handler invalidates:
+            // a parse creates characters, LOCATIONS and lorebooks and links
+            // them onto the story (`_handle_story_parse`). Locations and the
+            // story detail were missing here, so a caller that awaited the
+            // response (rather than the completion event) kept a stale
+            // location list and story for the 5-minute global stale time.
+            [QUERY_KEYS.CHARACTERS, QUERY_KEYS.LOREBOOKS, QUERY_KEYS.LOCATIONS].forEach((resource) => {
+                queryClient.invalidateQueries({ queryKey: buildQueryKey(resource) });
+            });
             queryClient.invalidateQueries({ queryKey: STORY_LIST_KEY });
+            if (variables?.storyId) {
+                queryClient.invalidateQueries({ queryKey: STORY_DETAIL_KEY(variables.storyId), exact: true });
+            }
         }
     });
 };

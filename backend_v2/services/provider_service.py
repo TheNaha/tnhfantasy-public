@@ -143,6 +143,17 @@ class ProviderService:
         merged_config = clean_dict(existing_config)
         merged_config.update(clean_dict(payload.get("config")))
 
+        # Liveness stamps are SERVER state, never client input.
+        #
+        # `prune_stale_providers` hard-deletes a row whose
+        # `config["last_seen_at"]` is older than 24 h, and `config` is merged
+        # verbatim from the request body — so one PATCH could schedule any
+        # provider for deletion. Nothing server-side wrote that key anyway
+        # (telemetry keeps its own in-memory dict), so it is dropped here and
+        # the pruner reads only the namespaced key it owns.
+        for server_key in ("last_seen_at", "_server_last_seen_at"):
+            merged_config.pop(server_key, None)
+
         # `runtime_config` is legacy placement: an explicit payload value
         # (including null, which is what the current UI sends) wins, otherwise
         # the stored value round-trips untouched.

@@ -4,7 +4,7 @@ Context for any agent picking up this work. Written 2026-10-10 from a planning c
 
 ## 1. Project in one paragraph
 
-TNHFantasy is a self-hosted, personal-use-only "Fantasy Engine" web app. It began as a containerized ComfyUI wrapper and now has three pillars sharing one data layer (the "World Vault": Characters, Chats, Lorebooks, Stories, Locations, Personas, Scenarios, Tags, Memories in PostgreSQL + pgvector):
+TNHFantasy is a self-hosted, personal-use-only "Fantasy Engine" web app. It began as a containerized ComfyUI wrapper and now has three pillars sharing one data layer (the "World Vault": Characters, Chats, Lorebooks, Stories, Locations, Personas, Scenarios, Voices, Memories in PostgreSQL + pgvector; tags exist on assets and models, not as a standalone entity):
 
 1. **Image generation**: ComfyUI workflows dispatched to serverless workers (Modal, Beam) or a remote ComfyUI sidecar via the in-process engines; Postgres job queue, WebSocket progress, Civitai model discovery.
 2. **LLM roleplay**: SillyTavern-style chats and group chats, ST JSONL import/export, autonomous agentic tools (scene narration, image generation, memory recall), autobiographical memory (auto-extraction + `rag_pipeline` over pgvector), idle simulation (characters reply while the user is away), per-entity sampler overrides, `llm_config` routes.
@@ -47,7 +47,7 @@ Pick open-weight LLMs and a Modal deployment for the roleplay pillar that satisf
 
 ## 4. Deliverables so far
 
-- ~~`modal_llm.py`~~ **superseded.** The draft referenced here is archived at `docs/archive/modal_llm_app_draft.py`. The shipped app is `deployables/modal/llm/app.py`: same `llama-server`, but the `MODELS` literal became `models.json` (shared with the backend's `llm_router` and with `remote_agent/llama_server.py`), and the per-model `serve_rp`/`serve_util` **web servers** became one SDK-only `ChatLLM` class parametrized by model id — no public URLs, because `modal.web_server` publishes them. Deploy it with `bash scripts/deploy.sh llm`.
+- ~~`modal_llm.py`~~ **superseded and not retained** (there is no `docs/archive/` in this checkout). The shipped app is `deployables/modal/llm/app.py`: same `llama-server`, but the `MODELS` literal became `models.json` (shared with the backend's `llm_router` and with `remote_agent/llama_server.py`), and the per-model `serve_rp`/`serve_util` **web servers** became one SDK-only `ChatLLM` class parametrized by model id — no public URLs, because `modal.web_server` publishes them. Deploy it with `bash scripts/deploy.sh llm`.
 - Documentation advice given: split the summary file into `README.md` (what/quick start), `ARCHITECTURE.md` (chat-turn data flow: context builder → pgvector retrieval → LLM call → tool calls → job queue → Modal), and `CONFIG.md` (env vars). Fold backend/frontend conventions into an agent instruction file. The doc should state where the LLM runs, which protocol the backend uses, what `llm_config` points at, and the embedding model and dimension (changing it forces re-embedding all memories). Drop the commit hash and date from the roadmap line.
 
 ## 5. Unverified items (check before relying on them)

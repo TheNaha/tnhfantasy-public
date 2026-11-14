@@ -7,9 +7,19 @@ TNHFantasy has evolved from a simple ComfyUI image generator wrapper into a **Co
 
 ## Massive Future Frontiers
 
-We are building towards these massive future frontiers:
-1. **Autobiographical Memory (RAG)**: Indexing all past chat messages and story beats into `pgvector` so the LLM can perfectly recall distant events across long campaigns.
-2. **Visual Novel / Comic Compiler**: An exporter that reads a Story Sandbox chapter and automatically generates images, panels, and speech bubbles to output a formatted web-comic or PDF.
-3. **Relationship Graph UI**: A living, node-based wiki (similar to Obsidian) visualizing the connections between Characters, Locations, and Lorebooks.
-4. **Agentic Idle Simulation**: Background cron jobs where characters autonomously live, craft, and interact while the user is offline, summarizing their actions upon return. 
-5. **Video / Animation**: Expanding the ComfyUI payload to support AnimateDiff for looping character avatars.
+We are building towards these massive future frontiers. Status is what the code
+does today, not what the page promises:
+
+1. **Autobiographical Memory (RAG)** — **shipped, in use**: `services/rag_pipeline.py`
+   + `embedding_service.py` over `character_memories` and lorebook embeddings;
+   toggled by `ai.ragEnabled`.
+2. **Visual Novel / Comic Compiler** — **shipped as export**: `services/comic_exporter.py`
+   and the story chapter illustration routes produce a webtoon/comic export.
+3. **Relationship Graph UI** — **shipped**: `frontend_v2/src/pages/RelationshipGraph.jsx`
+   drawn from `world_edges`.
+4. **Agentic Idle Simulation** — **shipped, opt-in**: `services/agent_simulation.py`,
+   registered only when `COMFY_IDLE_SIM_ENABLED` is set.
+5. **Video / Animation** — **partially shipped**: `core/animatediff_builder.py` +
+   `build_video_job_workflow` render an AnimateDiff graph, exposed as
+   `POST /api/v2/characters/{character_id}/avatar/animate` (animated character
+   avatars). There is no general video surface in the generator UI.

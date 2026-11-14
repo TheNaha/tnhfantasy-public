@@ -719,3 +719,61 @@ def test_provider_has_ws_connection_is_synchronous():
     from infrastructure.worker_registry import _provider_has_ws_connection
 
     assert not inspect.iscoroutinefunction(_provider_has_ws_connection)
+
+
+@pytest.mark.asyncio
+async def test_unregister_worker_cleans_up_after_a_stale_pop():
+    """A worker popped by `_get_live_worker` must still be unregistered.
+
+    `_get_live_worker` drops a worker whose socket or heartbeat looks dead
+    before the disconnect handler runs. The handler's guard used to treat an
+    empty slot as "already unregistered" and return early, which skipped the
+    job-future cleanup and the shared-table DELETE — so sibling processes kept
+    dispatching to a worker that was gone.
+    """
+    from infrastructure.worker_registry import unregister_worker
+
+    worker = ConnectedWorker(None, "provider-stale")
+    worker.current_job = "job-stale"
+    connected_workers["provider-stale"] = worker
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+    pending_job_futures["job-stale"] = future
+
+    # The pop `_get_live_worker` performs on a dead socket.
+    connected_workers.pop("provider-stale", None)
+
+    try:
+        await unregister_worker("provider-stale", worker)
+    finally:
+        pending_job_futures.pop("job-stale", None)
+        connected_workers.pop("provider-stale", None)
+
+    assert future.done()
+    with pytest.raises(ProviderCallError):
+        future.result()
+    assert worker.current_job is None
+
+
+@pytest.mark.asyncio
+async def test_unregister_worker_leaves_a_replacement_worker_alone():
+    from infrastructure.worker_registry import unregister_worker
+
+    old = ConnectedWorker(None, "provider-replaced")
+    old.current_job = "job-old"
+    new = ConnectedWorker(None, "provider-replaced")
+    connected_workers["provider-replaced"] = new
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+    pending_job_futures["job-old"] = future
+
+    try:
+        await unregister_worker("provider-replaced", old)
+
+        # The replacement keeps the slot and its own job ownership; the old
+        # worker's in-flight future is NOT failed by this call.
+        assert connected_workers.get("provider-replaced") is new
+        assert not future.done()
+    finally:
+        pending_job_futures.pop("job-old", None)
+        connected_workers.pop("provider-replaced", None)

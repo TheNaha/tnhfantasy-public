@@ -70,11 +70,17 @@ describe('narration completion is visible', () => {
         expect(HOOK).toContain('Narration ready');
     });
 
-    it('refetches both the chapter and the beats', () => {
+    it('refetches the chapter the narration was written into', () => {
         const block = HOOK.slice(HOOK.indexOf("job.task_type === 'tts'"));
         const arm = block.slice(0, block.indexOf('} else if'));
         expect(arm).toContain('invalidateQueries');
-        expect(arm.match(/invalidateQueries/g) || []).toHaveLength(2);
+        // ONE invalidation. The second one this test used to require targeted
+        // `['world_vault','stories',id,'beats']`, a key no query in the app
+        // uses — chapters live under `...,'chapters'` (see
+        // `cacheKeyCoherence.test.js`). It was a dead write, and requiring it
+        // kept it alive.
+        expect(arm.match(/invalidateQueries/g) || []).toHaveLength(1);
+        expect(arm).toContain('STORY_CHAPTERS_KEY');
     });
 });
 

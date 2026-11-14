@@ -35,7 +35,9 @@ export default function CardSourceInspector({ sourceCard, onCopyField, className
 
     const handleCopy = async (key, text) => {
         if (!text) return;
-        await copyToClipboard(text);
+        // Boolean result, not an exception: only light the "copied" state when
+        // the copy actually happened.
+        if (!(await copyToClipboard(text))) return;
         setCopiedKey(key);
         if (onCopyField) onCopyField(key, text);
         setTimeout(() => setCopiedKey(null), 1800);

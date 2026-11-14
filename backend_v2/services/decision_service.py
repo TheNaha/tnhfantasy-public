@@ -363,7 +363,13 @@ class DecisionService:
             from services.load_balancer_factory import create_load_balancer
 
             lb = create_load_balancer(self.session, task_type="llm")
-            provider = await lb.get_next_provider(task_type="llm")
+            # `track=False`: this is a routing *answer*, not a dispatch. The
+            # LoadBalancer's `provider_job_counts` is only decremented by
+            # `release_job`, which the job runner calls when the job it
+            # dispatched finishes — the Director never dispatches, so counting
+            # its pick here leaked one in-flight slot per decision (up to three
+            # per turn) into least-connections and the persisted snapshot.
+            provider = await lb.get_next_provider(task_type="llm", track=False)
             if provider is not None:
                 return provider
         except Exception as exc:

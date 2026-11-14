@@ -23,9 +23,12 @@ bun run dev
 |---------|-------------|
 | `bun run dev` | Start dev server (port 5174) |
 | `bun run build` | Production build |
-| `bun run test` | Run tests |
+| `bun run test` | Run tests once (`vitest run`) |
 | `bun run test:watch` | Run tests in watch mode |
 | `bun run lint` | Run ESLint |
+| `bun run verify` | `lint && test && build` — the same order CI uses |
+| `bun run test:e2e` | Playwright specs; starts its own dev server on 5174 |
+| `bun run test:e2e:ui` / `test:e2e:fullstack` | Playwright without / only the `@fullstack` specs |
 
 ## State Management
 

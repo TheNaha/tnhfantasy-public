@@ -496,6 +496,25 @@ async def stream_deploy(
     # If an active deploy is already running for this target or provider, attach to it
     if _active_deploy is not None and not _active_deploy.done:
         active = _active_deploy
+        # Attach ONLY when it is the same deploy. The guard used to be "any
+        # deploy is running", so a Beam-TTS stream request attached to a running
+        # Modal-image deploy, replayed its log and reported its result as its
+        # own. There is one active deploy per process, so a different request
+        # gets an explicit refusal instead of someone else's output.
+        same_provider = (
+            provider_id is None
+            or active.provider_id is None
+            or active.provider_id == provider_id
+        )
+        if active.target != target or not same_provider or active.dry_run != dry_run:
+            yield json.dumps({
+                "type": "error",
+                "error": (
+                    f"A deploy of {active.target!r} is already running for this process. "
+                    "Wait for it to finish before deploying again."
+                ),
+            }) + "\n"
+            return
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         # Replay chunks already accumulated
         for chunk in list(active.chunks):

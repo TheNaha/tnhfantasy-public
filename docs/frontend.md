@@ -33,8 +33,13 @@ Zustand is used for things that don't need a server round-trip or are driven by 
 
 - **UI state:** modal states, active tabs, sidebar toggles.
 - **Form state:** draft inputs, temporary selections before submission.
-- **Collection UI state:** active collection selection in `useStore`.
-- **Realtime job updates:** Socket.IO events bridge into job state.
+- **Collection UI state:** the active collection selection in `useStore`.
+- **Other stores:** `settingsStore` (the settings mirror the AI pages read),
+  `generatorStore` (an in-progress generation form and its preview blob URLs),
+  `confirmationStore` (the shared confirm dialog — page tests must mock it).
+
+Realtime **job** updates are *not* Zustand: `useJobsRealtime` writes the React
+Query caches directly (`queryClient.setQueryData(['jobs', …])`).
 
 ### 2. React Query (server state)
 
@@ -60,13 +65,16 @@ This keeps provider badges, cards, and realtime updates in sync without parallel
 
 ## Collections flow
 
-Collections are server-backed and bootstrapped during app startup:
+Collections are server-backed and fully React Query-owned:
 
-1. `App.jsx` calls `initCollections()` once.
-2. `useStore` loads collection metadata and canonical `imageCount` values from the backend.
-3. Full `images[]` lists are loaded lazily with `loadCollectionImages()` when a collection is opened.
+1. `useCollections` lists collections with their `imageCount`, scoped to the
+   workspace in the query key.
+2. `useCollectionImages` loads a collection's `images[]` only when it is opened.
+3. `App.jsx` runs a one-time `migrateLegacyCollections()` (localStorage → API)
+   at startup; `useStore` keeps only the active collection selection.
 
-This avoids requiring eager image hydration just to display collection counts or filters.
+This avoids eager image hydration just to display counts or filters, and keeps
+server data out of Zustand.
 
 ## Core features
 
@@ -75,11 +83,18 @@ This avoids requiring eager image hydration just to display collection counts or
 - **Provider management:** shared provider status, reconciliation, and storage state via `/api/v2/providers`.
 - **Generation parameters:** interfaces for adjusting prompts, negative prompts, steps, CFG scale, models, and LoRAs.
 - **Background tasks (`/tasks`):** scheduler control centre (`frontend_v2/src/pages/BackgroundTasks.jsx`). Reads `GET /api/settings/scheduler` (job metadata, run history, live worker pools, active background tasks, resync snapshot) and controls jobs via `POST /run` / `PATCH /{job_id}` (trigger, interval, pause/resume). The Settings Scheduled Tasks panel links here; the legacy `/settings/background-tasks` route redirects to it.
-- **Optimistic updates:** immediate UI feedback for actions like deleting a job before the server confirms.
+- **Optimistic updates:** immediate UI feedback on mutations that can be applied locally first — favouriting an image, sending a chat message, editing a story beat (`onMutate` in `useFavorites`, `useMessages`, `useStories`).
 
 ## Reaching the backend
 
-In production, nginx proxies `/api/` to the backend. In development, Vite's proxy handles CORS. The fallback chain for the API URL is `VITE_PROXY_TARGET` → `VITE_API_URL` → `http://localhost:8002`. Only use an absolute URL when the user explicitly sets `VITE_API_URL` or `localStorage`.
+In production, nginx proxies `/api/` to the backend. In development, Vite's proxy
+does, and its target falls back through `VITE_PROXY_TARGET` → `VITE_API_URL` →
+`http://localhost:8002` (in Docker the target is `VITE_PROXY_TARGET=http://backend_v2:8002`).
+
+The browser client is separate from the proxy: `src/api/config.js` resolves an
+**empty base** (relative URLs, the normal case) → `VITE_API_URL` →
+`localStorage["comfy_backend_url"]`. Only set one of the latter two when you
+deliberately want absolute URLs.
 
 The frontend is a reverse proxy to the API, so its bind address is the API's reach. `COMFY_FRONTEND_BIND` in `.env` names the one address to serve on; unset means loopback only. `0.0.0.0` publishes the whole unauthenticated API and `scripts/preflight.sh` fails on it.
 

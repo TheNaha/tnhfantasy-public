@@ -26,39 +26,7 @@ from typing import Any
 # The KSampler family, shared with graph parsing so "metadata from the
 # graph" and "sampler extraction" can never disagree about which node
 # classes carry seed/steps/sampler inputs.
-from core.workflow_parser import KSAMPLER_NODE_CLASSES
-
-
-def _iter_nodes(workflow: dict):
-    """Yield `(node_id, node)` for every node in a graph.
-
-    The compiled form is `{"<id>": {"class_type": ..., "inputs": {...}}}`.
-    The editor form is `{"nodes": [{"id": ..., "type": ..., ...}]}`, which a
-    hand-written Raw JSON graph may use, so it is handled too.
-    """
-    if not isinstance(workflow, dict):
-        return
-
-    nodes = workflow.get("nodes")
-    if isinstance(nodes, dict):
-        for node_id, node in nodes.items():
-            if isinstance(node, dict):
-                yield str(node_id), node
-        return
-
-    if isinstance(nodes, list):
-        for node in nodes:
-            if not isinstance(node, dict):
-                continue
-            node_id = node.get("id")
-            if node_id is None:
-                continue
-            yield str(node_id), node
-        return
-
-    for node_id, node in workflow.items():
-        if isinstance(node, dict) and "class_type" in node:
-            yield str(node_id), node
+from core.workflow_parser import KSAMPLER_NODE_CLASSES, iter_graph_nodes
 
 
 def _class_type(node: dict) -> str:
@@ -125,7 +93,7 @@ def derive_metadata_from_workflow(workflow: dict) -> dict[str, Any]:
     if not isinstance(workflow, dict):
         return metadata
 
-    nodes = {node_id: node for node_id, node in _iter_nodes(workflow)}
+    nodes = {node_id: node for node_id, node in iter_graph_nodes(workflow)}
     if not nodes:
         return metadata
 

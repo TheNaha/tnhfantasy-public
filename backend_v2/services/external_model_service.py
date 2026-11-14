@@ -74,16 +74,26 @@ class ExternalModelServiceError(Exception):
         return self.detail
 
 
+def civitai_headers() -> dict[str, str]:
+    """The CivitAI request headers, from the one place that builds them.
+
+    `api/routes/models/maintenance.py` carried a byte-identical copy; it calls
+    this now, so a change to the auth scheme cannot update one and miss the
+    other.
+    """
+    headers = {"User-Agent": "TNHFantasy/1.0"}
+    token = os.getenv("CIVITAI_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 class ExternalModelService:
     """Service for external model parsing and search APIs."""
 
     @staticmethod
     def _civitai_headers() -> dict[str, str]:
-        headers = {"User-Agent": "TNHFantasy/1.0"}
-        token = os.getenv("CIVITAI_TOKEN", "").strip()
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        return headers
+        return civitai_headers()
 
     @staticmethod
     def _hf_headers() -> dict[str, str]:

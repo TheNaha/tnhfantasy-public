@@ -232,6 +232,10 @@ async def test_illustrator_agent_uses_active_variant_and_tools(
     session.add(chat)
     session.add(Message(
         chat_id=chat.id,
+        # On the branch the illustration is enqueued for: the Illustrator's
+        # transcript read is branch-scoped now (the branch's copies share the
+        # original's chat_id, so an unscoped read returned every thread).
+        branch_id="branch-1",
         role=MessageRole.USER,
         content="The storm breaks as I raise my blade.",
     ))

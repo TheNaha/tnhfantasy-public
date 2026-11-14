@@ -233,6 +233,22 @@ describe('useChats mutations', () => {
         expect(queryClient.getQueryData(['world_vault', 'messages', 'c1'])).toBeUndefined();
     });
 
+    it('useSendMessage leaves a search-filtered page alone', async () => {
+        apiMock.post.mockResolvedValue({ id: 'm-new' });
+        const { wrapper, queryClient } = createWrapper();
+
+        // Same shape, but the search slot (second from the end) is populated:
+        // these rows are a server answer to `?q=`, so an optimistic bubble that
+        // does not match the query must not appear in them.
+        const searchKey = ['world_vault', 'messages', 'c1', 100, 0, 'active', 'dragon', 'asc'];
+        queryClient.setQueryData(searchKey, [{ id: 'm1', content: 'a dragon appears' }]);
+
+        const { result } = renderHook(() => useSendMessage(), { wrapper });
+        await act(async () => result.current.mutateAsync({ chatId: 'c1', message: { role: 'user', content: 'hi' } }));
+
+        expect(queryClient.getQueryData(searchKey)).toHaveLength(1);
+    });
+
     it('useIllustrateChat posts with an empty image_prompt fallback', async () => {
         apiMock.post.mockResolvedValue({ ok: true });
         const { wrapper } = createWrapper();

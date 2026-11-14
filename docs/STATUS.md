@@ -1,27 +1,29 @@
 # TNHFantasy — Project Status
 
-**The single authoritative status document.** Everything here was verified
-against the code on **2026-11-01** (see the "Verified state" section below and
-`docs/audit-2026-11-02.md`), not carried over from an earlier plan.
+**A running status log, not a snapshot.** It is kept as history: each section
+describes the tree as it was on the date it names, and many of the audits it
+cites exist only in git history (history was rewritten for the public remote, so
+commit hashes here often do not resolve — treat them as labels).
 
-If you are about to make a decision about what to work on next, read this file
-and then the **most recent** maintenance audit, which is
-`docs/maintenance/audit-2026-11-09.md` (code + integration). The root-level
-`docs/audit-2026-11-02.md` remains the prior consolidated reference; for the
-consolidated engine picture, `docs/audit-2026-11-01.md` remains the prior
-reference. Earlier audits (`docs/audit-2026-10-*.md`) are not present in this
-checkout. Each audit supersedes its predecessors for everything it marks fixed;
-reading an older one tells you about defects that no longer exist. Historical
-planning documents that used to sit at the repo root live in `docs/features/`;
-they are kept for provenance, not for guidance. There is no `docs/archive/`
-directory in this checkout.
+For the **current** state, in order:
+
+1. the newest maintenance audit — `docs/maintenance/audit-2026-11-14.md`;
+2. the "Verified state" section below (2026-11-01 numbers, kept for provenance);
+3. `docs/api.md`'s generated block for the live route surface.
+
+Earlier: `docs/audit-2026-11-02.md` is the prior consolidated reference and
+`docs/audit-2026-11-01.md` the one before it. Each audit supersedes its
+predecessors for everything it marks fixed; reading an older one tells you about
+defects that no longer exist. Historical planning documents live in
+`docs/features/`; there is no `docs/archive/` in this checkout.
 
 ## What this is
 
-A ComfyUI wrapper with a friendly UI, built on provider containers (Modal, Beam,
-direct_url, remote_comfy) that hold their own credentials under a
-one-account-one-container policy. Three pillars over one World Vault data layer
-(Postgres + pgvector):
+A self-hosted fantasy engine with three pillars over one World Vault data layer
+(Postgres + pgvector), executed by **in-process provider engines** (the container
+workers were removed in 2026-10-08). Provider rows come in 16 types across four
+transports (`modal`, `beam`, `remote`, `direct`); a provider's `enabled: false`
+means the owner paused it on purpose.
 
 1. **Image generation** — the original core. Jobs are dispatched to whichever
    provider the load balancer picks.
@@ -45,7 +47,8 @@ one-account-one-container policy. Three pillars over one World Vault data layer
 > workers were folded into in-process engines; `provider_core` relocated to
 > `remote_agent/provider_core`. `EventType.PROVIDER_CONTAINER_STATUS`,
 > `PROVIDER_DEPLOY_*`, the discovery/health/deploy worker HTTP endpoints, and the
-> `tnhfantasy-{ID}` container-naming convention are all gone.
+> `tnhfantasy-{ID}` container-naming convention are all gone. `COMFY_USE_IN_PROCESS_ENGINES`
+> no longer exists either — in-process is the only runtime.
 
 Conventions live in `AGENTS.md` and are worth reading before changing anything:
 error handling via the `ComfyError` hierarchy, `metadata_` in Python and
@@ -54,16 +57,19 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 
 ## Verified state
 
-All three suites green as of **2026-11-01**, re-measured after the
-maintenance sweep recorded in `docs/audit-2026-11-01.md`:
+This table records the 2026-11-01 measurement, kept for provenance. The current
+measurement is in `docs/maintenance/audit-2026-11-14.md`: backend **4,279 passed,
+5 skipped** (`pytest -n 2 -q`), frontend **2,111 passed across 243 files**, both
+linters and the build clean.
 
-| Suite | Count | Command |
+| Suite | Count (2026-11-01) | Command |
 |---|---|---|
-| Backend | **4200 passed, 5 skipped** (~6 min) | `cd backend_v2 && .venv/bin/python -m pytest` |
-| Frontend | **2059 passed across 232 files** (~4 min) | `cd frontend_v2 && bun run test -- --run` |
-| remote_agent | exports clean (no tests of its own) | covered by `tests/test_in_process_engines.py` contract tests |
+| Backend | **4,200 passed, 5 skipped** (~6 min) | `docker exec tnhfantasy-backend python -m pytest -q` (or `cd backend_v2 && .venv/bin/python -m pytest` when a host venv exists) |
+| Frontend | **2,059 passed across 232 files** (~4 min) | `cd frontend_v2 && bun run test -- --run` |
+| remote_agent / deployables | no suite of their own | covered by `tests/test_deployable_contract.py` and `tests/test_provider_core_parity.py` |
 
-`bun run lint` is **0 errors / 3 warnings** and `ruff check .` is clean from `backend_v2/`.
+`bun run lint` is **0 errors / 0 warnings** and `ruff check .` is clean from
+`backend_v2/` (2026-11-14).
 
 Stack verified live after the changes: `localhost:5174` → 200,
 `/api/live` and `/api/ready` → 200, and the negative-`limit` probes that used to
@@ -73,15 +79,6 @@ mounts `backend_v2` at `/app`, so a plain restart picks the changes up.
 Both suites were **red** at the start of that pass — 4 failed + 5 errored on the
 backend, 2 failed on the frontend, 2 lint errors — all caused by `9a91e6f2`
 deleting code without updating its consumers. See the entry below.
-
-> Container removal (2026-10-08): the `provider_containers/` tree
-> (`image_worker/`, `llm_worker/`, `tts_worker/`, and the shared `provider_core/`)
-> and the `--profile providers` compose profile have been removed. Provider
-> workers were folded into in-process engines; `provider_core` relocated to
-> `remote_agent/provider_core`. `EventType.PROVIDER_CONTAINER_STATUS`,
-> `PROVIDER_DEPLOY_*`, the discovery/health/deploy worker HTTP endpoints, and the
-> `tnhfantasy-{ID}` container-naming convention are all gone. `COMFY_USE_IN_PROCESS_ENGINES`
-> no longer exists — in-process is the only runtime.
 
 > **The "known flaky" backend test was not flaky.** This section previously carried
 > `test_lifespan_runs_every_declared_startup_phase` as a load-sensitive flake that
@@ -109,7 +106,7 @@ property that makes an invariant test worth more than the list it replaces.
 `no_table_class_request_bodies`, and a cross-module await-chain resolver in
 `test_event_loop_invariant`.
 
-**2026-10-03b added nine more**, seven frontend and two backend:
+**2026-10-03b added eight more** (the list as it stands today):
 
 | Test | Retires |
 |---|---|
@@ -121,9 +118,8 @@ property that makes an invariant test worth more than the list it replaces.
 | `test_batch_endpoint_bounds` | an unbounded batch request body |
 | `test_published_story_redaction` | the published export leaking a key the published read withholds |
 | `test_like_pattern_escaping` (AST guard) | escaping a LIKE pattern without the `ESCAPE` clause |
-| `test_validation_twin_parity` (providers) | the image and LLM sweeps disagreeing on what `indeterminate` means |
 
-Three of the four guards in this table are **generated from the thing they
+Three of the guards in this table are **generated from the thing they
 constrain** rather than hand-maintained: `hoverRevealInvariants` reads every
 `group-hover/<name>` out of `src/**`, `eventContractInvariants` parses both event
 enums, and `chatWorkspaceContextMemo` parses both sides of the memo. A
@@ -135,15 +131,16 @@ check and this pass's hover-reveal block both failed by being one.
 > `frontend_v2/src` is bind-mounted into a Vite dev server with `usePolling`, and
 > `backend_v2` is bind-mounted with `COMFY_UVICORN_RELOAD=1` — so no rebuild is
 > needed for a source change, and a stale-container class of defect cannot occur
-> here: `http://localhost:5174` → 200, the backend → healthy with all 9
-> containers running.
+> here: `http://localhost:5174` → 200, the backend → healthy, with the three
+> compose services (`db`, `backend_v2`, `frontend_v2`) running.
 >
 The backend is published from the host on two named addresses —
 `127.0.0.1:8002` and `${COMFY_BACKEND_BIND:-100.150.0.4}:8002` — never a
 wildcard, so `http://localhost:8002` answers `200` from the host. Verify from
 inside the container as a fallback: `docker compose exec backend_v2 curl -s
 localhost:8002/api/live`. The 0.0.0.0 publish that exposed `DELETE /api/jobs`
-to the LAN is gone; see `docs/api.md:23-32` and `docs/deployment.md`.
+to the LAN is gone; see `docs/api.md` ("Base URL" and "Authentication") and
+`docs/deployment.md`.
 >
 > That hot-reload is also a hazard worth knowing about: editing
 > `infrastructure/database.py` re-resolves the DSN within a second of the save,
@@ -155,11 +152,9 @@ state had drifted from the measured state while both kept looking authoritative.
 The compose defect in the next paragraph is the same failure in a different place:
 CI had been green — or red — about a file the suites never read.
 
-Lint: `ruff check .` clean in the backend. `bun run lint` reports **0 errors and 3
-warnings**: `react-hooks/exhaustive-deps` in `src/contexts/ChatWorkspaceContext.jsx`
-and `src/pages/BatchGenerate.jsx`, plus one `react-hooks/incompatible-library` each in
-`src/hooks/useScrollRoot.js` (TanStack Virtual's `useVirtualizer()`) and
-`src/pages/StorySandbox.jsx`. `bun run build` is clean.
+Lint: `ruff check .` clean in the backend. `bun run lint` reports **0 errors and 0
+warnings** (2026-11-14; `react-hooks/incompatible-library` is disabled in
+`frontend_v2/eslint.config.js`). `bun run build` is clean.
 
 Compose: `docker compose config --quiet` (the deprecated `--profile providers` is
 gone; provider workers are in-process now) exits 0, and the `app-images` job in
@@ -201,11 +196,11 @@ notice that the image no longer builds — a bad `COPY`, a system package the
 runtime needs, a requirements pin that no longer resolves. A new `app-images` job
 in `provider-tests.yml` builds the backend image and both frontend targets, and the
 two Dockerfiles (plus `backend_v2/requirements.txt` and
-`frontend_v2/package-lock.json`) are in that workflow's `paths:` filter. It lives
+`frontend_v2/bun.lock`) are in that workflow's `paths:` filter. It lives
 there because GitHub has no job-level `paths:` — `on.<event>.paths` filters the
 whole workflow — and it is a few minutes on a Dockerfile change.
 
-`docs/api.md` is generated from `app.openapi()` and drift-checked in both directions; its own header ("301 paths / 389 operations as of 2026-11-09") is the current figure, regenerated with `scripts/generate_api_docs.py` after any router change. It had 26 endpoints that did not exist until 2026-09-29, including two
+`docs/api.md` is generated from `app.openapi()` and drift-checked in both directions; the count lives in its generated block (302 paths / 390 operations as of 2026-11-14), rewritten by `scripts/generate_api_docs.py` after any router change. It had 26 endpoints that did not exist until 2026-09-29, including two
 whole sections under the wrong URL prefix. It is checked against
 `app.openapi()["paths"]`, not against itself — but the check's assertion is
 `pair & {real_paths, real_ops}`, so one of the two matching is enough for it to
@@ -325,7 +320,7 @@ Architect) and the match already chosen. The file input takes many cards
 and queues them.
 
 **The export can now say what it cannot carry.**
-`GET /characters/<built-in function id>/export/preview` lists the features a card cannot
+`GET /api/v2/characters/{character_id}/export/preview` lists the features a card cannot
 express — the expressions, the voice binding, the world and its
 locations, the vault's lorebooks, the gallery, the chats, the memories —
 and the export menu shows that list before the download.
@@ -609,7 +604,7 @@ heuristic on every single decision, whatever the provider was doing.
 **Why the suite was green.** The post-turn Director block is wrapped in
 `except Exception → logger.debug`. That is *why* three defects produced a
 passing build. Every one of those log statements is now `logger.warning`, and
-`backend_v2/tests/test_chat_pipeline_execution.py` (17 tests) exercises the
+`backend_v2/tests/test_chat_pipeline_execution.py` (26 tests) exercises the
 stages that had no coverage at all: the Statekeeper's enqueue half, the
 autonomous chain, the continuation, the Director's Tier 3, the manifest's
 contract with the code, and the agents endpoint with a **seeded** agent.
@@ -871,7 +866,7 @@ A second pass, scoped to the compute tier `9a91e6f2` made the only execution pat
   engines already used, because that is what gave it a lever at all.
 
 **Open after the pass** — the audit's §2. Its top item is
-`remote_agent/provider_core/downloads.py:899`, which puts the CivitAI token in
+`remote_agent/provider_core/downloads.py` (`_append_query_param(url, "token", …)`), which puts the CivitAI token in
 the URL query string where the rest of the flow uses `Authorization: Bearer`;
 §3 records the six candidates that did not survive verification, including two
 that pointed at files the 10-08 consolidation had already deleted.
@@ -1159,7 +1154,8 @@ Items 1-6 of the previous list were fixed — see §1b of the follow-up.
 Every registered provider reports discovered, connected and healthy, heartbeating
 within the same second. Five are `enabled=false`, which is a per-provider field
 the Providers page owns rather than an environment variable:
-`/api/v2/providers/load-balancer/stats` reports `total_providers: 1`.
+the Providers page shows a single enabled provider at this point (the
+load-balancer stats route that used to report it was removed on 2026-10-21).
 
 Consequences: no failover for image jobs; `direct_url` (the free local GPU path)
 is off; `llm-local` is off, so every chat turn bills a remote model while five
@@ -1215,7 +1211,7 @@ deliberately left alone — this is a capacity and billing decision, not a bug f
    routes now build the same projection, and the export cannot become wider than
    the read without a test failing.
 2. **A 7 GB checkpoint is now servable, but slowly on Modal.** All four engines
-   stream instead of buffering, and the backend has a `stream_file` path. Modal is
+   stream instead of buffering, and the backend has a `get_file_stream` path. Modal is
    the exception: a modal method serialises its return value across RPC, so the
    client pulls fixed 8 MiB ranges — one RPC per slice. Correct, memory-safe, and
    slower than the others. Streaming that engine properly means a presigned URL or
@@ -1223,8 +1219,8 @@ deliberately left alone — this is a capacity and billing decision, not a bug f
 3. ~~**Provider model downloads still have no resume.**~~ **Fixed** — already
    shipped before this audit: `downloads.py` has `_transfer_with_resume`,
    `_claim_resume_slot`, `Content-Range` parsing, `If-Range`, and a "server
-   ignored Range" restart path, pinned by `tests/test_download_resume.py` (29
-   tests). The 2026-09-28 audit additionally removed an `os.remove` that sat
+   ignored Range" restart path. There is no resume unit test in this checkout;
+   the behaviour is covered only by the remote-agent download code itself. The 2026-09-28 audit additionally removed an `os.remove` that sat
    immediately before the atomic `os.replace`, which opened a window where a kill
    left neither the old nor the new model.
 4. ~~**`world_hub.get_relationships` applies its `limit`/`offset` to one of five
@@ -1242,19 +1238,13 @@ deliberately left alone — this is a capacity and billing decision, not a bug f
 6. **The embedding model still loads inside the reindex request** — seconds on
    first call. Moving it to startup needs `services/embedding_service.py`. (The
    two *inference* call sites are now off the event loop; this one is not.)
-7. ~~**The two `worker.py` bootstraps share ~35 lines.**~~ **Fixed** —
-   `provider_core/worker_bootstrap.py` exists and both entrypoints import from
-   it. Residual duplication is ~35 lines of env-parsing preamble in each, plus
-   the **seven** "method not supported" tails and the **three** hand-rolled SSE
-   parsers on the LLM side. The tails are four in
-   `image_worker/engines/direct_url/client.py` (download_model :283, delete_model
-   :304, delete_file :342, upload_file :349 — the first is a 501, the rest 405)
-   and three in `llm_worker/engines/openai_compat/client.py` (get_file :305,
-   delete_file :309, upload_file :313; all 404). The SSE parsers are now **one**
-   function, `provider_core/sse.py:iter_sse_data`, which also owns the
-   cancellation probe the three copies each re-implemented; each engine keeps only
+7. ~~**The two `worker.py` bootstraps share ~35 lines.**~~ **Obsolete** — the
+   `image_worker/` and `llm_worker/` trees this item describes were deleted in the
+   2026-10-08 consolidation, so there are no two bootstraps to share. The single
+   SSE parser that survived lives in `backend_v2/services/engines/base.py`
+   (`iter_sse_data`, ported from `provider_core/sse.py`); every engine keeps only
    its payload→TaskEvent mapping. That consolidation fixed a live bug: all three
-   copies read `line.startswith("data: ")` and `line[6:]`, and SSE permits
+   former copies read `line.startswith("data: ")` and `line[6:]`, and SSE permits
    `data:{...}` with no space, so a frame in that form was dropped whole,
    mid-stream, with no error — a silently truncated answer.
 8. **33 inline empty states against one shared `EmptyState`.** The shared
@@ -1263,15 +1253,17 @@ deliberately left alone — this is a capacity and billing decision, not a bug f
    ended up reporting an outage as an empty vault. Adding an error slot and
    migrating them is the largest line-count reduction available and structurally
    prevents that class from recurring. This is the **first** thing to do next.
-9. **29 more routes block the event loop**, the same shape as the four converted
+9. **24 routes block the event loop**, the same shape as the four converted
    on 2026-10-03, now enumerated in `SYNC_CHAINED` in
-   `tests/test_event_loop_invariant.py` with each one's service method named. A
-   new test now resolves awaited callees across modules and fails on any *new*
-   offender, so the list can only shrink deliberately.
-10. **65 backend routes have no frontend caller**, four of them returning the same
-    1.5 MB model dump (`/api/v2/models/all`,
-    `/api/v2/providers/model-cache`, `/api/v2/gallery`) in four separate
-    implementations. Removing them is an API-surface decision, not a cleanup.
+   `tests/test_event_loop_invariant.py` with each one's service method named
+   (plus 11 in `AWAIT_CHAINED_TO_SYNC_SERVICE`). A new test resolves awaited
+   callees across modules and fails on any *new* offender, so the list can only
+   shrink deliberately.
+10. **Backend routes with no frontend caller.** The 2026-10-20 count (65) cannot
+    be re-derived from this checkout: the four duplicate model-dump endpoints it
+    named (`/api/v2/models/all`, `/api/v2/providers/model-cache`,
+    `/api/v2/gallery`) were removed on 2026-10-21. Re-measure before acting;
+    removing the remainder is an API-surface decision, not a cleanup.
 
 ### Added by the 2026-10-20 image-generation audit
 
@@ -1292,7 +1284,7 @@ worth doing:
 
 2. **There is no provider picker.** The Enhancements panel asks about the
    first ENABLED image provider, which is the target in every current
-   deployment — `load-balancer/stats` reports `total_providers: 1`, five of
+   deployment — one provider was enabled, five of
    six being disabled. With two enabled providers the panel would describe
    one and the balancer might run the other. The plumbing is already there:
    `preferred_provider_id` is honoured end to end by the backend
@@ -1319,28 +1311,27 @@ worth doing:
    both, would settle it.
 
 6. **There is no integrity verification anywhere.** The `.sha256` sidecar IS
-   read (`image_worker/comfy/models_utils.py`), but it holds a locally
+   read (`deployables/beam/models_utils.py`, `deployables/beam/beam_app.py`), but it holds a locally
    computed hash that is never compared to the upstream one, and
    `ProviderVersionStatus.verified_at` has zero writers. The download gate
    is size plus magic bytes. `ModelFile.hash_sha256` also conflates the
    upstream expected hash with the provider's local one in a single column.
 
 7. **`jobs_cleanup` has zero consumers**, so the `jobs` table grows without
-   bound, and **`get_pending_downloads` has no per-provider assignment
-   filter**, so every provider converges on the whole catalogue. Coherent as
-   a policy, but undocumented.
+   bound. The second half of this item is **fixed**: `get_pending_downloads`
+   now takes `provider_id` and joins `ProviderVersionStatus`.
 
 8. **`/api/v2/models/catalog` returns the LLM registry, not models.** An
    API-surface decision rather than a cleanup.
 
 ### Added by the 2026-10-21 consolidation sweep
 
-9. **The `charGen*` prompts are never seeded from the server.** Eight
-   server-owned generation prompts are mirrored into the generator settings
-   store (`frontend_v2/src/store/settingsStore.js`) and exposed on the
-   Characters page, but nothing reads them from `config.json`, so editing them
-   there has no effect and the Settings page reports success while the value
-   goes nowhere. An inert control.
+9. **The `charGen*` prompts are read from the frontend's own copy.** Eight
+   generation prompts are mirrored into `frontend_v2/src/constants/charGenPrompts.js`
+   and `store/settingsStore.js`; the Characters page reads that copy
+   (`frontend_v2/src/pages/Characters.jsx`), and no backend code reads the
+   `config.json` values, so a server-side edit reaches the UI only through the
+   settings fetch the store already makes. See `docs/backend.md`.
 10. **Three orphaned scripts.** `backend_v2/scripts/{backfill_download_urls,
     benchmark_statistics,clean_preview_cache}.py` (286 lines) are referenced
     from nothing but a `.kilo/plans` file. Safe to delete once that plan file
@@ -1367,11 +1358,12 @@ rather than tidying:
   it always had a height, so it always rendered *something*.
 
 The story editor was shipping all 594 of `refractor`'s syntax grammars to render
-prose; `refractor` is now absent from the `StorySandbox` chunk and
-`StorySandbox` is at 242.36 kB raw / 70.89 kB gzip.
+prose; `refractor` is now absent from the `StorySandbox` chunk.
 
-Current build, 2026-10-05 (re-measured, because the figures in the previous
-revision of this paragraph were wrong in both directions):
+Bundle sizes as measured on 2026-10-05 — **historical**, re-measure with
+`bun run build` before quoting any of these (the checked-in `dist/` is already
+larger: eager payload ~932 kB raw / ~233 kB gzip across the same 8 files, 88
+files total):
 
 | chunk | raw | gzip |
 |---|---|---|
@@ -1385,16 +1377,17 @@ revision of this paragraph were wrong in both directions):
 
 The bundle is split and every route is `React.lazy`; "the heaviest chunk" is a
 fact about a different file each time the router moves. `vendor-motion`
-(framer-motion, 113.1 kB raw / 37.3 kB gzip) is eagerly preloaded and is 19% of
-the gzip eager payload — it is not removable, 60 source files import it.
+(framer-motion; ~127 kB raw / ~42 kB gzip in the current `dist/`) is eagerly
+preloaded and is ~18% of the gzip eager payload — it is not removable, ~63 source
+files import it.
 
 ### Dropped after investigation, not overlooked
 
 `inference_loop` extraction was on the deferred list for months. It was
 investigated and is not worth doing as described:
 
-- The named loops do not exist. `image_worker/worker.py` and
-  `llm_worker/worker.py` are app entrypoints with only `reconciliation_loop` and
+- The named loops did not exist: the `image_worker/` and `llm_worker/`
+  entrypoints (deleted 2026-10-08) held only `reconciliation_loop` and
   `auto_discovery_loop` — model *discovery*, not job dispatch.
 - The shared lifecycle already exists, once, in the backend. Claim is
   `job_queue._worker`; dispatch, retry, failover, completion and cancellation are
@@ -1413,8 +1406,12 @@ investigated and is not worth doing as described:
 # reports the config that silently disables features.
 bash scripts/preflight.sh
 
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -d
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 ```
+
+`-V` is required in dev: the frontend's `node_modules` is an anonymous volume
+seeded from the image, and without it a lockfile bump serves the old tree with no
+error.
 
 The frontend serves on **:5174** (not 5173) and proxies `/api` and
 `/socket.io` to the backend on :8002. See `AGENTS.md` for the rest.
@@ -1423,11 +1420,11 @@ The frontend serves on **:5174** (not 5173) and proxies `/api` and
 
 | I want to… | Look in |
 |---|---|
-| Know what's left to do | this file, then the most recent audit's open-findings table |
-| Understand the code | `AGENTS.md`, then the module itself |
-| Understand the product intent | `VISION.md` |
-| Understand a past decision | `docs/archive/` (historical; may be wrong) |
-| See what the last audit found | `docs/maintenance/audit-2026-11-09.md` |
+| Know what's left to do | the newest audit's open-findings table (`docs/maintenance/audit-2026-11-14.md` §6), then this file |
+| Understand the code | `AGENTS.md`, then `docs/architecture.md`, then the module itself |
+| Understand the product intent | `VISION.md` (each frontier marked with what has shipped) |
+| Understand a past decision | `docs/features/` and the dated audits (`docs/audit-2026-11-*.md`, `docs/maintenance/audit-2026-11-*.md`) |
+| See what the last audit found | `docs/maintenance/audit-2026-11-14.md` |
 | Rebuild the frontend | `cd frontend_v2 && bun run build` |
 | Re-measure mobile after a layout change | `cd frontend_v2 && bun run test:e2e` |
-| See earlier audits | `docs/audit-2026-09-29b.md`, then `docs/audit-2026-09-29.md` (each superseded by the next) |
+| See earlier audits | they are in git history only; this checkout starts at `docs/audit-2026-11-01.md`. Commit hashes cited in the older sections here may not resolve (history was rewritten) |

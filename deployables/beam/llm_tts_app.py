@@ -613,11 +613,80 @@ async def list_models(req: ListModelsRequest):
 
 @llm_app.post("/validate-models", dependencies=[Depends(verify_beam_token)])
 async def validate_models(req: ValidateModelsRequest):
-    dirs = [req.directory] if isinstance(req.directory, str) else req.directory
-    results = {}
-    for d in dirs:
-        results[d] = {"valid": [], "invalid": [], "corrupted": []}
-    return results
+    """Classify every model file under the requested directories.
+
+    Mirrors `deployables/modal/llm/app.py::validate_models`: the backend's
+    `normalize_validation_result` reads the top-level `total_valid` /
+    `total_invalid` / `total_partial` contract, and reconciliation's step 0
+    treats "0 invalid, 0 partial" as a clean sweep. This handler used to return
+    empty per-directory buckets without stat-ing anything, so a truncated GGUF
+    was reported as fine on every reconcile.
+
+    A file is invalid when it has no bytes — the shape an interrupted download
+    leaves behind. Partial needs a declared size and the registry carries none
+    for GGUF weights, so `partial` stays empty rather than guessing.
+
+    `""` (or a missing directory) means the whole LLM root, the same meaning it
+    has for `/list-models`.
+    """
+    from provider_core.utils import get_safe_path, is_model_candidate
+
+    def _classify() -> dict:
+        dirs = req.directory if isinstance(req.directory, list) else [req.directory]
+        valid: list = []
+        invalid: list = []
+        by_directory: dict = {}
+        for directory in dirs or [""]:
+            if directory:
+                try:
+                    root = get_safe_path(MODELS_ROOT, directory)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            else:
+                root = os.path.realpath(MODELS_ROOT)
+            seen_valid: list = []
+            seen_invalid: list = []
+            if os.path.isdir(root):
+                for dirpath, _dirnames, filenames in os.walk(root):
+                    for name in filenames:
+                        if not is_model_candidate(name):
+                            continue
+                        full = os.path.join(dirpath, name)
+                        rel = os.path.relpath(full, MODELS_ROOT)
+                        try:
+                            size = os.path.getsize(full)
+                        except OSError:
+                            continue
+                        if size == 0:
+                            seen_invalid.append(rel)
+                            if req.delete_invalid:
+                                try:
+                                    os.remove(full)
+                                except OSError:
+                                    pass
+                            continue
+                        seen_valid.append(rel)
+            valid.extend(seen_valid)
+            invalid.extend(seen_invalid)
+            by_directory[directory] = {
+                "valid": seen_valid,
+                "partial": [],
+                "invalid": seen_invalid,
+            }
+        return {
+            "status": "ok",
+            "total_valid": len(valid),
+            "total_invalid": len(invalid),
+            "total_partial": 0,
+            "valid": valid,
+            "invalid": invalid,
+            "partial": [],
+            "by_directory": by_directory,
+        }
+
+    import asyncio
+
+    return await asyncio.to_thread(_classify)
 
 
 @llm_app.post("/delete-model", dependencies=[Depends(verify_beam_token)])

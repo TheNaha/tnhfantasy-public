@@ -173,15 +173,21 @@ async def audit_stage(ctx: dict[str, Any]) -> Any:
     # the messages on top of that, so the director was shown the same beat twice —
     # and the gate questions ask about "this exchange", meaning a beat that shows
     # up twice reads as a beat that happened twice.
+    #
+    # The same is true of a PLAIN turn now: `_finalize_llm_job` finalizes with
+    # `await_completion=True`, so the reply is written and committed before this
+    # stage reads the transcript — the guard used to be gated on
+    # `continuation_count > 0`, which made the duplicate deterministic for every
+    # ordinary reply (it was a race before the await was added).
     generated_for_audit = assistant_content or ""
-    if continuation_count > 0 and recent_msgs and generated_for_audit:
+    if recent_msgs and generated_for_audit:
         # Passing "" lets the merged transcript carry the full text, so the
         # audit's tail — and the syntax completion check on it — reads the
-        # real end of the bubble. If the chunk is NOT in the last row (the
+        # real end of the bubble. If the turn is NOT in the last row (the
         # parent bubble was swiped away mid-continuation and
-        # `_append_chat_continuation` no-opped), the text passes through
-        # unchanged; losing it from the audit would be the bigger of the two
-        # harms.
+        # `_append_chat_continuation` no-opped, or the reply was never
+        # persisted), the text passes through unchanged; losing it from the
+        # audit would be the bigger of the two harms.
         last_line = recent_msgs[-1].get("content") or ""
         if generated_for_audit in last_line:
             generated_for_audit = ""
@@ -463,6 +469,7 @@ async def update_stage(ctx: dict[str, Any]) -> str | None:
             decision=audit_decision,
             job_service=ctx["job_service"],
             pending_chain=chain_payload,
+            branch_id=job_meta.get("branch_id"),
         )
 
     ctx["updater_job_id"] = updater_job_id
@@ -557,7 +564,9 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
 
 
     msg_repo = MessageRepository(session)
-    recent_msgs_objs = msg_repo.list_by_chat(chat_id, limit=8, newest_first=True)
+    recent_msgs_objs = msg_repo.list_by_chat(
+        chat_id, limit=8, newest_first=True, branch_id=branch_id
+    )
     recent_msgs = [
         {
             "role": m.role.value if hasattr(m.role, "value") else str(m.role),
