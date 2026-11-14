@@ -1,12 +1,16 @@
 import sys
 import time
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-# Ensure remote_agent is on sys.path
-REMOTE_AGENT_DIR = Path(__file__).resolve().parent.parent.parent / "remote_agent"
+from tests.repo_paths import require_repo_root
+
+# Ensure remote_agent is on sys.path. `parents[2]` is only the checkout root when
+# pytest runs from a checkout; compose mounts backend_v2 at /app and the repo at
+# /comfyui, where it is `/` — so this module used to die at collection inside
+# the documented container runner.
+REMOTE_AGENT_DIR = require_repo_root("remote_agent/ram_manager.py") / "remote_agent"
 if str(REMOTE_AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(REMOTE_AGENT_DIR))
 
@@ -281,3 +285,35 @@ def test_ram_manager_rejects_unsafe_model_id_traversal(temp_env):
     (sub / "weights.bin").write_bytes(b"Y" * 1024)
     with pytest.raises(ValueError, match="Unsafe model_id"):
         mgr.ensure_dir_in_ram(str(sub), model_id="../../escape", role="decisions")
+
+
+def test_evict_lru_stops_once_enough_is_freed(temp_env):
+    """Evict only the LRU prefix that makes room — no extra victims.
+
+    `evict_lru` used to re-stat every cached file on each loop iteration
+    (`current_usage_bytes` is a stat sweep), so evicting one victim cost a
+    full directory walk. The measurement is now taken once and decremented;
+    this pins the resulting eviction set so the optimisation cannot quietly
+    over- or under-evict.
+    """
+    ram_dir, source_dir = temp_env
+    # 3 MB budget.
+    mgr = RamModelManager(ram_dir=str(ram_dir), budget_gb=3 / 1024, min_system_reserve_gb=0.0)
+
+    for name in ("oldest", "middle", "newest"):
+        src = source_dir / f"{name}.safetensors"
+        src.write_bytes(b"M" * (1024 * 1024))
+        time.sleep(0.01)
+        mgr.ensure_in_ram(str(src), model_id=name, role="image", is_anchor=False)
+
+    assert mgr.current_usage_bytes == 3 * 1024 * 1024
+
+    # 1 MB needed: 3 MB used + 1 MB needed > 3 MB budget, so exactly one
+    # victim (the oldest) has to go.
+    freed = mgr.evict_lru(1024 * 1024)
+
+    assert freed == 1024 * 1024
+    assert not mgr.is_cached("oldest")
+    assert mgr.is_cached("middle")
+    assert mgr.is_cached("newest")
+    assert mgr.current_usage_bytes == 2 * 1024 * 1024

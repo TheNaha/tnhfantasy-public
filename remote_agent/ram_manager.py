@@ -231,7 +231,26 @@ class RamModelManager:
         active_rp = os.getenv("ACTIVE_RP_MODEL") or os.getenv("DEFAULT_RP_MODEL", "")
         active_util = os.getenv("ACTIVE_UTIL_MODEL") or os.getenv("DEFAULT_UTIL_MODEL", "")
 
+        ram_root = self.ram_dir.resolve()
         for item in self.ram_dir.rglob("*"):
+            # The cache keeps real copies in role subfolders and puts SYMLINKS
+            # at the flat level (`ram_dir/<name>`) and beside the source name,
+            # for ComfyUI's extra paths. `rglob` yields a link and its target as
+            # two entries with one inode, and the link usually comes first — so
+            # the cache used to register the LINK. Eviction then unlinked the
+            # link, reported the bytes as freed and dropped the entry, while the
+            # real copy stayed resident: `/dev/shm` filled up until the next
+            # prewarm died with "Insufficient RAM cache space" on a cache that
+            # reported itself empty. Register the target, never the alias.
+            if item.is_symlink():
+                try:
+                    item = item.resolve(strict=True)
+                except OSError:
+                    continue  # dangling alias left by an earlier eviction
+                try:
+                    item.relative_to(ram_root)
+                except ValueError:
+                    continue  # alias pointing outside the cache
             if item.is_file() and not item.name.startswith(".") and not item.name.endswith(".tmp") and not item.name.endswith(".lock") and not item.name.endswith(".metadata"):
                 try:
                     stat = item.stat()
@@ -371,6 +390,39 @@ class RamModelManager:
             if target_id in self.entries:
                 self.entries[target_id].last_used = time.time()
 
+    def _remove_cache_file(self, entry: "CacheEntry") -> int:
+        """Delete an entry's copy and every alias symlink pointing at it.
+
+        Returns the bytes actually freed. Removing only `ram_path` is not enough:
+        the cache also exposes `ram_dir/<dest name>` and `ram_dir/<subfolder>/
+        <source name>` symlinks, and a dangling symlink makes
+        `Path.exists()` false, so `ensure_in_ram`'s "create the alias if it is
+        missing" guard cannot re-create it — the model would be cached but
+        invisible to ComfyUI.
+        """
+        path = Path(entry.ram_path)
+        link = path if path.is_symlink() else None
+        target = path.resolve() if link is not None else path
+
+        removed = 0
+        try:
+            if target.exists() and target.is_file():
+                removed = target.stat().st_size
+                target.unlink()
+        except OSError as exc:
+            logger.warning(f"Could not evict {entry.ram_path}: {exc}")
+            return 0
+
+        for alias in (link, self.ram_dir / target.name, target.parent / Path(entry.source_path).name):
+            if alias is None:
+                continue
+            try:
+                if alias.is_symlink():
+                    alias.unlink()
+            except OSError:
+                pass
+        return removed
+
     def evict_lru(self, needed_bytes: int) -> int:
         """Evict least-recently-used non-anchor models to free up needed_bytes."""
         with self._lock:
@@ -378,13 +430,18 @@ class RamModelManager:
             unpinned = [e for e in self.entries.values() if not e.is_anchor]
             unpinned.sort(key=lambda x: x.last_used)
 
+            # `current_usage_bytes` stats every cached file, so calling it in
+            # the loop condition was O(N) per eviction (O(N^2) overall) — and it
+            # ran inside the lock, on a path that already unlinks gigabytes.
+            # Measure once, then track the running total as files go away.
+            usage = self.current_usage_bytes
+
             for entry in unpinned:
-                if self.current_usage_bytes + needed_bytes <= self.budget_bytes:
+                if usage + needed_bytes <= self.budget_bytes:
                     break
                 try:
-                    p = Path(entry.ram_path)
-                    if p.exists():
-                        p.unlink()
+                    removed_bytes = self._remove_cache_file(entry)
+                    usage = max(0, usage - removed_bytes)
                     sz = entry.size_bytes
                     freed += sz
                     del self.entries[entry.model_id]
