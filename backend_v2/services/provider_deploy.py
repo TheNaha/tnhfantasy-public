@@ -506,7 +506,7 @@ async def stream_deploy(
     provider_id: str | None = None,
 ) -> AsyncIterator[str]:
     """Stream deployment logs in real time as NDJSON lines."""
-    global _active_deploy
+    global _active_deploy, _deploy_task
 
     # If an active deploy is already running for this target or provider, attach to it
     if _active_deploy is not None and not _active_deploy.done:

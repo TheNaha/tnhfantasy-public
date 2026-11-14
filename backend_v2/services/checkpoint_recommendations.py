@@ -127,14 +127,6 @@ def _resolve_checkpoint_metadata_batch(
     return resolved
 
 
-def _resolve_checkpoint_metadata(session: Session, filename: str) -> dict[str, Any]:
-    """Look up CivitAI and model metadata for a given checkpoint filename."""
-    basename = os.path.basename(filename.strip())
-    return _resolve_checkpoint_metadata_batch(session, [basename]).get(
-        basename, _metadata_from_filename(basename)
-    )
-
-
 def get_checkpoint_recommendations(session: Session) -> dict[str, Any]:
     """Compute project checkpoint and LoRA usage recommendations for tiered caching.
 
@@ -212,7 +204,10 @@ def get_checkpoint_recommendations(session: Session) -> dict[str, Any]:
             continue
         c_name = str(row[0])
         c_cnt = int(row[1])
-        base = os.path.basename(c_name)
+        # Strip like the batch resolver does: a value with stray whitespace would
+        # otherwise miss its key and raise KeyError, and both callers swallow
+        # exceptions — so every recommendation would silently disappear.
+        base = os.path.basename(c_name.strip())
         if base in seen_recent:
             continue
         seen_recent.add(base)

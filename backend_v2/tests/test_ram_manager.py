@@ -1,5 +1,6 @@
 import sys
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -317,3 +318,41 @@ def test_evict_lru_stops_once_enough_is_freed(temp_env):
     assert mgr.is_cached("middle")
     assert mgr.is_cached("newest")
     assert mgr.current_usage_bytes == 2 * 1024 * 1024
+
+
+def test_rescan_registers_the_real_file_not_its_alias_symlink(temp_env):
+    """Eviction must delete the copy, not just the name pointing at it.
+
+    The cache keeps the real file in the role subfolder and exposes it through
+    a flat symlink (`ram_dir/<name>`) and one beside the source name. A rescan
+    dedupes by inode, so whichever path it met first won — and `rglob` usually
+    meets the link first. Evicting then unlinked the link, reported the bytes,
+    and left the real copy resident: `/dev/shm` filled up while the manager
+    reported an empty cache.
+    """
+    ram_dir, source_dir = temp_env
+    real = ram_dir / "checkpoints" / "illustrious_v1.safetensors"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"I" * (1024 * 1024))
+    flat_alias = ram_dir / "illustrious_v1.safetensors"
+    flat_alias.symlink_to(real)
+    sub_alias = real.parent / "illustrious.safetensors"
+    sub_alias.symlink_to(real)
+
+    mgr = RamModelManager(ram_dir=str(ram_dir), budget_gb=4 / 1024, min_system_reserve_gb=0.0)
+    mgr._rescan_ram_dir()
+
+    entry = mgr.entries["illustrious_v1.safetensors"]
+    assert not Path(entry.ram_path).is_symlink(), "the cache registered the alias, not the copy"
+    assert Path(entry.ram_path) == real
+
+    # Ask for more than the budget so the single entry has to go.
+    freed = mgr.evict_lru(4096 * 1024 * 1024)
+
+    assert freed == 1024 * 1024
+    assert not real.exists(), "the real copy is still resident"
+    assert mgr.current_usage_bytes == 0
+    # The aliases are gone too: a dangling symlink would block `ensure_in_ram`
+    # from recreating it, leaving a cached model that ComfyUI cannot see.
+    assert not flat_alias.is_symlink()
+    assert not sub_alias.is_symlink()

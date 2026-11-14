@@ -2084,9 +2084,11 @@ async def shutdown_worker():
     stopped = 0
     try:
         if STACK is not None:
-            # Up to 5s per server plus a 5s wait each: blocking work, so it runs
-            # off the event loop while other requests can still be served.
-            stopped = await _bounded_to_thread(STACK.stop)
+            # A plain `to_thread`, not `_bounded_to_thread`: shutdown must not
+            # queue behind the admission gate (held by in-flight synthesis) and
+            # must not be abandoned by the call timeout.
+            # Up to 5s per server plus a 5s wait each.
+            stopped = await asyncio.to_thread(STACK.stop)
             if stopped:
                 logger.info("llama_stack_stopped", extra={"count": stopped})
     except Exception as exc:
@@ -2095,7 +2097,7 @@ async def shutdown_worker():
     try:
         from vram_manager import get_vram_manager
 
-        await _bounded_to_thread(get_vram_manager().stop_llama)
+        await asyncio.to_thread(get_vram_manager().stop_llama)
     except Exception as exc:
         logger.warning("jit_llama_stop_failed", extra={"error": str(exc)})
 
