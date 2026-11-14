@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useCallback, memo } from 'react';
 import { Search, Loader2, RotateCw, Trash2, HardDrive, Globe, Wand2, Check, CheckSquare, Download, X, Database, Images, ChevronDown, ChevronUp, PieChart } from 'lucide-react';
 import ProgressiveImage from '../ProgressiveImage';
 import { getOptimizedImageUrl } from '../../utils/imageOptimization';
-import { modelListKey } from '../../constants/queryKeys';
+import { modelListKey, QUERY_KEYS } from '../../constants/queryKeys';
 import { formatBytes } from '../../utils/bytes';
 import { nextOffsetPageParam } from '../../utils/pagination';
 import toast from 'react-hot-toast';
@@ -765,6 +765,9 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
                             try {
                                 const res = await api.post('/api/v2/models/maintenance/cleanup-orphans');
                                 toast.success(`Cleanup complete! Removed ${res.deleted_models?.length ?? 0} orphaned models.`);
+                                // The grid is query-driven, so without this the deleted rows stay
+                                // clickable until something unrelated invalidates the list.
+                                await queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
                             } catch (err) {
                                 toast.error('Failed to cleanup orphans: ' + err.message);
                             }

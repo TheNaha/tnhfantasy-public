@@ -10,6 +10,7 @@ import { formatTimestamp } from '../../../utils/dateTime';
 import { formatBytes, MB } from '../../../utils/bytes';
 import { providersApi } from '../../../api';
 import { getDeployTargetForProvider } from '../../../utils/providerStatus';
+import { PROVIDERS_PAGE_QUERY_KEYS } from '../../../hooks/useProvidersPageData';
 
 
 // ── LLM-specific panel shown inside RuntimeTab for LLM workers ──────────────
@@ -375,7 +376,10 @@ export default function RuntimeTab({
                                     try {
                                         await providersApi.refreshVram(provider.id);
                                         toast.success('VRAM sampled successfully');
-                                        await queryClient.invalidateQueries({ queryKey: ['providers'] });
+                                        // `['providers']` matches nothing: the provider list is
+                                        // keyed `['providers-page','providers']`, so this used to be
+                                        // a silent no-op and the chart kept pre-sample points.
+                                        await queryClient.invalidateQueries({ queryKey: PROVIDERS_PAGE_QUERY_KEYS.providers });
                                     } catch (e) {
                                         toast.error(e?.message || 'Failed to sample VRAM');
                                     }

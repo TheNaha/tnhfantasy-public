@@ -154,7 +154,13 @@ const FeedCard = memo(function FeedCard({
   const [reusing, setReusing] = useState(false);
   const reuseLockRef = useRef(false);
   const navigate = useNavigate();
-  const settings = useSettingsStore((state) => state.settings);
+  // One primitive, not the whole settings tree: FeedCard is mounted once per
+  // card in the dashboard feed, and subscribing to `state.settings` re-rendered
+  // every card whenever any unrelated setting changed (every slider step, every
+  // dashboard view-mode toggle).
+  const toastSuccessDuration = useSettingsStore(
+    (state) => state.settings?.ui?.toastSuccessDuration,
+  );
   const itemPath = assetPath(item);
   const metadataEndpoint = assetMetadataUrl(itemPath);
   const imageEndpoint = assetUrl(itemPath);
@@ -260,7 +266,7 @@ const FeedCard = memo(function FeedCard({
         "Parameters loaded! Auto-randomize seed disabled for reproduction.",
         {
           icon: "🎯",
-          duration: settings.ui.toastSuccessDuration,
+          duration: toastSuccessDuration,
         },
       );
 
@@ -318,7 +324,7 @@ const FeedCard = memo(function FeedCard({
 
       toast.success("Remix queued! Creating variation...", {
         icon: "✨",
-        duration: settings.ui.toastSuccessDuration,
+        duration: toastSuccessDuration,
       });
     } catch (error) {
       console.error("Remix error:", error);

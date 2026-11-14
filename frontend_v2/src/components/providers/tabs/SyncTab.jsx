@@ -93,6 +93,11 @@ export default function SyncTab({
             queryClient.invalidateQueries({ queryKey: ['provider-sync-manifest', providerId] });
         } catch (err) {
             toast.error(`Download failed: ${err.message}`);
+        } finally {
+            // Always drop the optimistic marker: the request is finished either
+            // way, and the server's own `status` takes over once the manifest
+            // refetches. Removing it only in `catch` left every successful
+            // download matching the "downloading" filter for the tab's lifetime.
             setDownloadingIds(prev => {
                 const next = new Set(prev);
                 next.delete(fileId);
@@ -114,10 +119,19 @@ export default function SyncTab({
         try {
             await providersApi.downloadModels(providerId, { file_ids: missingFileIds });
             toast.success(`Queued ${missingFileIds.length} missing models for download`);
-            setDownloadingIds(new Set(missingFileIds));
+            // Union, and cleared when the request settles: replacing the set
+            // wholesale (and never clearing it) pinned every queued id in the
+            // "downloading" filter forever.
+            setDownloadingIds(prev => new Set([...prev, ...missingFileIds]));
             queryClient.invalidateQueries({ queryKey: ['provider-sync-manifest', providerId] });
         } catch (err) {
             toast.error(`Failed to trigger downloads: ${err.message}`);
+        } finally {
+            setDownloadingIds(prev => {
+                const next = new Set(prev);
+                for (const fileId of missingFileIds) next.delete(fileId);
+                return next;
+            });
         }
     };
 
