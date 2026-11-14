@@ -4,6 +4,7 @@ import atexit
 import base64
 import json
 import re
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -209,6 +210,40 @@ async def _bounded_to_thread(fn, /, *args, timeout_seconds: Optional[float] = No
                 f"off-thread call {getattr(fn, '__name__', fn)!r} did not finish "
                 f"within {limit}s"
             ) from exc
+
+
+def _run_shell_with_deadline(
+    command: str, env: dict, timeout_seconds: float
+) -> "subprocess.CompletedProcess[bytes]":
+    """Run a shell command and kill its WHOLE process tree on timeout.
+
+    `subprocess.run(..., shell=True, timeout=...)` only signals the `sh -c`
+    wrapper. The real synthesis process is a grandchild: it survives, keeps the
+    GPU it allocated and keeps writing to TTS_OUTPUT, and repeated timeouts
+    accumulate orphans until the card OOMs. `start_new_session=True` makes the
+    wrapper a process-group leader so the group can be signalled as a unit.
+    """
+    import signal
+
+    proc = subprocess.Popen(
+        command,
+        shell=True,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+        # Reap the wrapper so it cannot linger as a zombie.
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 
 
 # Ceiling on one /upload-file body, in decoded bytes. 512 MiB is generous for the
@@ -1310,7 +1345,9 @@ async def validate_all_models(req: Optional[ValidateAllModelsRequest] = None):
 @app.get("/ram-cache/status", dependencies=[Depends(verify_token)])
 async def ram_cache_status():
     from ram_manager import get_ram_manager
-    return get_ram_manager().get_status()
+    # psutil, a disk_usage call and a per-entry stat sweep over the cache: all
+    # blocking, and this is polled by the backend's status view.
+    return await _bounded_to_thread(get_ram_manager().get_status)
 
 
 @app.post("/ram-cache/prewarm", dependencies=[Depends(verify_token)])
@@ -2028,7 +2065,8 @@ async def vram_stop_llm():
     from vram_manager import get_vram_manager
     mgr = get_vram_manager()
     stopped = await _bounded_to_thread(mgr.stop_llama)
-    return {"status": "success" if stopped else "noop", "vram": mgr.get_vram_info()}
+    # Also a torch/nvidia-smi probe.
+    return {"status": "success" if stopped else "noop", "vram": await _bounded_to_thread(mgr.get_vram_info)}
 
 
 @app.post("/shutdown", dependencies=[Depends(verify_token)])
@@ -2046,7 +2084,9 @@ async def shutdown_worker():
     stopped = 0
     try:
         if STACK is not None:
-            stopped = STACK.stop()
+            # Up to 5s per server plus a 5s wait each: blocking work, so it runs
+            # off the event loop while other requests can still be served.
+            stopped = await _bounded_to_thread(STACK.stop)
             if stopped:
                 logger.info("llama_stack_stopped", extra={"count": stopped})
     except Exception as exc:
@@ -2055,7 +2095,7 @@ async def shutdown_worker():
     try:
         from vram_manager import get_vram_manager
 
-        get_vram_manager().stop_llama()
+        await _bounded_to_thread(get_vram_manager().stop_llama)
     except Exception as exc:
         logger.warning("jit_llama_stop_failed", extra={"error": str(exc)})
 
@@ -2143,8 +2183,6 @@ if WORKER_MODE in ("tts", "hybrid"):
         fetches the bytes under the shared read cap, and a job that finalised
         with an oversized inline body would bypass it.
         """
-        import subprocess
-
         # `TTS_COMMAND` is the operator's hook: the container ships no model by
         # default, and pointing it at any `text -> wav` shell command (Qwen3-TTS CLI,
         # an in-process server) is all that is needed. Missing means no
@@ -2184,10 +2222,7 @@ if WORKER_MODE in ("tts", "hybrid"):
         timeout_seconds = float(os.getenv("TTS_COMMAND_TIMEOUT", "600"))
 
         def _run() -> tuple[int, bytes, bytes]:
-            proc = subprocess.run(
-                command, shell=True, env=env,
-                capture_output=True, timeout=timeout_seconds,
-            )
+            proc = _run_shell_with_deadline(command, env, timeout_seconds)
             return proc.returncode, proc.stdout, proc.stderr
 
         try:

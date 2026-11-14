@@ -285,13 +285,18 @@ def import_prompts(data: PromptBulkImport, session: Session = Depends(get_sessio
 @router.post("/magic")
 async def magic_prompt(
     request: PromptMagicRequest,
-    session: Session = Depends(get_session)
 ):
     """
     Enriches a simple prompt into a highly detailed ComfyUI prompt using the LLM worker.
+
+    The route owns NO request-scoped session: it waits up to 60s for the job, and a
+    `Depends(get_session)` session would pin a pooled connection (and its
+    transaction) for that whole time. Each step that touches the database opens a
+    short-lived session instead.
     """
     from core.entities import JobStatus
     from core.events import wait_for_job_completion
+    from infrastructure.database import get_session_context
     from services.job_submission_service import submit_llm_job
     from services.job_processing import cancel_job as cancel_job_processing
     from services.job_service import JobService
@@ -315,20 +320,26 @@ async def magic_prompt(
         ]
     }
 
-    job = await submit_llm_job(
-        session,
-        workflow,
-        metadata={"source": "magic_prompt"},
-    )
+    async with get_session_context() as submit_session:
+        job = await submit_llm_job(
+            submit_session,
+            workflow,
+            metadata={"source": "magic_prompt"},
+        )
+        job_id = job.id
 
-    # Wait for the LLM job to complete (enqueue + event-bus wait, no busy polling)
+    # Wait for the LLM job to complete (enqueue + event-bus wait, no busy polling).
+    # No session is open here.
     try:
-        status, output = await wait_for_job_completion(job.id, timeout=60.0)
+        status, output = await wait_for_job_completion(job_id, timeout=60.0)
     except Exception:
         try:
-            await cancel_job_processing(job_service=JobService(session), job_id=job.id, reason="magic_prompt_timeout")
+            async with get_session_context() as cancel_session:
+                await cancel_job_processing(
+                    job_service=JobService(cancel_session), job_id=job_id, reason="magic_prompt_timeout"
+                )
         except Exception:
-            logger.exception("magic_prompt_cancel_failed", job_id=job.id, reason="magic_prompt_timeout")
+            logger.exception("magic_prompt_cancel_failed", job_id=job_id, reason="magic_prompt_timeout")
             pass
         raise
     if status == JobStatus.COMPLETED.value or status == "job.completed":
@@ -339,8 +350,11 @@ async def magic_prompt(
         return {"enriched_prompt": request.prompt}
 
     try:
-        await cancel_job_processing(job_service=JobService(session), job_id=job.id, reason=f"magic_prompt_failed:{status}")
+        async with get_session_context() as cancel_session:
+            await cancel_job_processing(
+                job_service=JobService(cancel_session), job_id=job_id, reason=f"magic_prompt_failed:{status}"
+            )
     except Exception:
-        logger.exception("magic_prompt_cancel_failed", job_id=job.id, reason=f"magic_prompt_failed:{status}")
+        logger.exception("magic_prompt_cancel_failed", job_id=job_id, reason=f"magic_prompt_failed:{status}")
         pass
     raise ComfyError(f"Magic prompt failed: {status}")

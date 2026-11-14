@@ -807,13 +807,22 @@ async def _synthesise(command: str, text: str, voice: str, language: str) -> Dic
     env["TTS_OUTPUT"] = out_path
 
     timeout = float(os.getenv("TTS_COMMAND_TIMEOUT", str(TTS_TIMEOUT)))
+    # A new session, so the timeout can signal the whole tree. `create_subprocess_
+    # shell` starts `sh -c`, and killing only that leaves the real synthesis
+    # process alive: it keeps the GPU it allocated and keeps writing output.
     process = await asyncio.create_subprocess_shell(
         command, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
     try:
         _, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
-        process.kill()
+        import signal
+
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            process.kill()
         await process.wait()
         raise RuntimeError(f"TTS command exceeded {int(timeout)}s")
 

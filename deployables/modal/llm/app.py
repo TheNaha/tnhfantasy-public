@@ -295,7 +295,21 @@ def _launch(model, port: int) -> None:
         except Exception:
             pass
         time.sleep(1)
-    process.terminate()
+    # Escalate, and WAIT: llama.cpp handles SIGTERM deferred, so a server
+    # mid-prefill can ignore it and keep its CUDA context. A retried launch then
+    # fights the survivor for the same ~19 GB. The remote agent's twin
+    # (`remote_agent/llama_server.py::_terminate_and_reap`) does the same.
+    if process.poll() is None:
+        process.terminate()
+        deadline_stop = time.time() + 5
+        while time.time() < deadline_stop and process.poll() is None:
+            time.sleep(0.1)
+        if process.poll() is None:
+            process.kill()
+        try:
+            process.wait(timeout=5)
+        except Exception:
+            pass
     raise RuntimeError(
         f"llama-server for {model.id} did not become healthy within "
         f"{_MODEL_LOAD_TIMEOUT_SECONDS}s"
