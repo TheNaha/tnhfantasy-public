@@ -14,14 +14,17 @@ Verifies:
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from starlette.testclient import TestClient
 
-# Ensure remote_agent directory is in sys.path
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+from tests.repo_paths import require_repo_root
+
+# Ensure remote_agent directory is in sys.path. Resolved through the shared
+# helper rather than `parents[2]`, which is not the repo root when compose
+# mounts backend_v2 at /app (the repo then lives at /comfyui).
+REPO_ROOT = require_repo_root("remote_agent/vram_manager.py")
 REMOTE_AGENT_DIR = REPO_ROOT / "remote_agent"
 if str(REMOTE_AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(REMOTE_AGENT_DIR))

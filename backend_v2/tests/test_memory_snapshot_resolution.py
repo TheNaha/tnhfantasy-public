@@ -23,7 +23,9 @@ import pytest
 import services.engines.engine_factory as engine_factory_module
 import services.engines.modal_engine as modal_engine_module
 
-REPO = Path(__file__).resolve().parents[2] / "backend_v2"
+from tests.repo_paths import require_repo_root
+
+REPO = require_repo_root("docs/api.md") / "backend_v2"
 
 
 class TestSnapshotPrecedence:
