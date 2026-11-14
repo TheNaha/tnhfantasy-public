@@ -17,12 +17,13 @@
 # Access:
 #   Via Traefik:  https://comfy.lan.thenaha.my.id  (Vite HMR over WSS)
 #   Direct:       http://localhost:5174              (Vite HMR over WS)
-#   Backend:      NO HOST PORT in either compose file. It is reachable from
-#                 inside the `proxy` docker network (that is how Traefik reaches
-#                 it) and from a shell with
-#                 `docker compose exec backend_v2 curl -s localhost:8002/api/live`.
-#                 `http://localhost:8002` on the host answers 000 — that is the
-#                 security boundary, not a misconfiguration.
+#   Backend:      published on two named addresses by the BASE compose file —
+#                 `127.0.0.1:8002` and `${COMFY_BACKEND_BIND:-100.150.0.4}:8002`
+#                 — so `http://localhost:8002` works from the host. This
+#                 override adds no port of its own. From a shell inside the
+#                 stack: `docker compose exec backend_v2 curl -s localhost:8002/api/live`.
+#                 The publishes are named addresses, never `0.0.0.0`: the API is
+#                 unauthenticated, and a wildcard would expose every route.
 #
 #   The FRONTEND is also not published on every interface, and for the same
 #   reason rather than a different one: it proxies `/api` to that backend
@@ -43,10 +44,10 @@ services:
     environment:
       - COMFY_UVICORN_RELOAD=1
       - PYTHONUNBUFFERED=1
-    # No `ports:` — same as the base compose, and this override was silently
-    # re-adding the one that got removed. That is worth noting on its own: a
-    # dev override re-publishing a port is how a hardening change in the base
-    # file gets undone without anybody editing the base file.
+    # No `ports:` — same as the base compose (which already publishes
+    # `127.0.0.1:8002` and the one `COMFY_BACKEND_BIND` address). This override
+    # used to re-add a wildcard publish; that is how a hardening change in the
+    # base file gets undone without anybody editing the base file.
     #
     # For a shell: docker compose exec backend_v2 curl -s localhost:8002/api/live
     # Mount source code — uvicorn --reload watches /app for changes

@@ -16,19 +16,28 @@ Before deploying, copy the stack env:
 cp .env.example .env
 ```
 
-`.env.example` is the canonical reference for every `COMFY_*` setting `backend_v2` reads — its default, and what breaks when it is unset. It also documents variables for a host-only run (`setup_jules.sh`, `uvicorn` without compose), where compose's `env_file:` is not in play. It is documentation that happens to be copy-pasteable, not a template to copy blindly.
+`.env.example` is the canonical reference for every `COMFY_*` setting `backend_v2` reads — its default, and what breaks when it is unset. `COMFY_DATABASE_URL` is the exception the file itself documents: leave it out for compose runs, where the DSN is assembled from `POSTGRES_*`. It is documentation that happens to be copy-pasteable, not a template to copy blindly.
+
+Two more example files exist: `.env.example.provider.engines` holds the
+engine-side credentials and fallbacks (Modal, Beam, remote agent, LLM providers,
+direct ComfyUI) and is the template you copy to `.env.<provider_id>`;
+`.env.example.provider` is **legacy** and read by nothing — kept for reference
+only.
 
 Per-provider credentials are configured **through the Providers UI or `POST /api/v2/providers`**, not via per-worker env files. The backend passes each provider's credential row to its in-process engine; `preflight.sh` no longer demands a per-worker env file. If you prefer a file over the DB row, the backend resolves a per-provider `.env.<provider_id>` under `COMFY_PROVIDER_ENV_PATH` for engine credential discovery — see `.env.example`.
 
 Key variables surfaced by `.env.example`:
 
 - `HF_TOKEN` / `CIVITAI_TOKEN`: model download tokens.
-- `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`, `BEAM_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`: provider credentials.
 - `COMFY_PROVIDER_TOKEN`: bearer token that gates remote-agent registration and is attached to outbound calls to remote agents.
 - `COMFY_PROVIDER_ENV_PATH=/comfyui`: in-compose mount root for per-provider `.env.<provider_id>` credential discovery.
 - `COMFY_BACKEND_BIND`: the single named address the backend publishes on (default `100.150.0.4`, a NetBird address on this host). Never `0.0.0.0`.
 - `COMFY_FRONTEND_BIND`: the single address the frontend serves on (unset = loopback only). Never `0.0.0.0`.
 - `COMFY_CONFIG_PATH`: where the Settings UI writes `config.json` (Compose sets `/data/config.json`).
+
+Provider credentials (`MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET`, `BEAM_API_KEY`,
+`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `COMFYUI_URL`, …) are
+documented in **`.env.example.provider.engines`**, not in `.env.example`.
 
 ## Using Docker Compose
 
@@ -36,9 +45,9 @@ Key variables surfaced by `.env.example`:
 
 ### Architecture
 
-- **db**: PostgreSQL 16 with the `pgvector` extension. Everything else waits on its healthcheck. Published on `127.0.0.1:5432` by the dev override only.
+- **db**: PostgreSQL 16 with the `pgvector` extension, its data in `./data/pgdata`. The backend waits on its healthcheck. Published on `127.0.0.1:5432` by the dev override only.
 - **backend_v2**: FastAPI server on port 8002 inside the container. Runs as `user: "1000:1000"`. Readiness check hits `/api/ready`.
-- **frontend_v2**: React/Vite dev server (dev) or nginx (prod). Depends on backend health. Proxies `/api` to the backend.
+- **frontend_v2**: React/Vite dev server (dev) or nginx (prod). Waits on **backend** health. Proxies `/api` to the backend.
 
 ### Backend reachability
 
@@ -78,7 +87,10 @@ Compose always sets `POSTGRES_HOST=db`, so in this stack the answer is Postgres.
 
 ### Data volumes
 
-The `./data` directory is mounted into all containers at `/data`. Contains models (`data/models/`), inputs (`data/input/`), output images (`data/output/`), PostgreSQL data (`data/pgdata`), and the writable config (`data/config.json`).
+The `./data` directory is the backend's storage root: `backend_v2` mounts it at
+`/data` (models, inputs, `output/` images, the writable `config.json`), and the
+`db` service uses `./data/pgdata` as its PostgreSQL cluster directory. The
+frontend mounts nothing.
 
 ### Start the application
 
@@ -125,10 +137,11 @@ DATA_DIR=/home/user/ComfyUI/models docker compose up -d
 
 See [`remote_agent/README.md`](../remote_agent/README.md) for the binary build, the Windows path, and what `DATA_DIR` is expected to point at.
 
-To gracefully shut down the application:
+### Shut down
 
 ```bash
-docker compose down
+docker compose down          # from the repository root, for the app stack
+cd remote_agent && docker compose down   # the agent stack, if you run it
 ```
 
 ## Production considerations

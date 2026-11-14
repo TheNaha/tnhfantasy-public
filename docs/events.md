@@ -4,14 +4,18 @@ The backend pushes real-time updates to the frontend over **Socket.IO** mounted
 on `/socket.io` (one ASGI sub-app shared by all routes). Events originate on
 the in-process `EventBus` (`backend_v2/core/events.py`), a singleton pub/sub
 bus, and are broadcast into **topic rooms** derived from each event's type
-prefix (`job`, `provider`, `model`, `reconciliation`, ...).
+prefix. The room set is closed: `job`, `provider`, `model`, `reconciliation`
+(`BROADCAST_TOPICS` is computed from `EventType`). `model.sync_*` therefore
+lands in the `model` room next to `model.status_update`; there is no
+`model.sync` room.
 
 ## EventType taxonomy
 
-`backend_v2/core/events.py:126` `EventType(str, Enum)`. Every backend event
+`backend_v2/core/events.py` `EventType(str, Enum)`. Every backend event
 carries one of these; the frontend mirrors the same constants and the
 cross-tree test `frontend_v2/src/test/eventContractInvariants.test.js` fails if
-a backend member has no frontend counterpart (and vice versa).
+a backend member has no frontend counterpart (and vice versa), if a member has
+no frontend *subscriber*, or if a job payload breaks the shape it pins.
 
 ### Job events
 
@@ -45,16 +49,16 @@ a backend member has no frontend counterpart (and vice versa).
 | `RECONCILIATION_STARTED` | `reconciliation.started` | Model/directory reconciliation tick began. |
 | `RECONCILIATION_PROGRESS` | `reconciliation.progress` | Incremental reconciliation progress. |
 | `RECONCILIATION_COMPLETED` | `reconciliation.completed` | Terminal. |
-| `RECONCILIATION_FAILED` | `reconciliation.failed` | Terminal; emitted and handled nowhere until wired (see maintenance audit). |
+| `RECONCILIATION_FAILED` | `reconciliation.failed` | Terminal. Emitted by both the in-process sweep and the provider reconciliation route; the provider page invalidates the card and toasts. |
 
 ### Model sync events
 
 | EventType | Value | Meaning |
 |---|---|---|
 | `MODEL_SYNC_STARTED` | `model.sync_started` | A file download/reconcile began. |
-| `MODEL_SYNC_PROGRESS` | `model.sync_progress` | Per-download progress; frontend reads `progress` (0-100), `model_name`, `directory`, `size_bytes`, `error_message`. Emitted by `in_process_reconciliation.download_single`. |
+| `MODEL_SYNC_PROGRESS` | `model.sync_progress` | Queue progress, not per-file bytes: `{progress_scope: "batch", completed, total, progress, model_name, directory, size_bytes}`. The frontend reads `progress`, `model_name`, `directory`, `completed`, `total`. |
 | `MODEL_SYNC_COMPLETED` | `model.sync_completed` | Terminal. |
-| `MODEL_SYNC_FAILED` | `model.sync_failed` | Terminal. |
+| `MODEL_SYNC_FAILED` | `model.sync_failed` | Terminal; carries `error_message`. |
 
 ### Deliberately absent: `download.*`
 
@@ -64,8 +68,8 @@ to exist (`download.started`, `download.progress`, `download.completed`,
 producers and zero frontend subscribers — a contract implemented by neither
 side, which read as "push progress already works". Model-download status is
 served by **polling** the model-status endpoints, not pushed. Re-adding a
-member requires a producer and a frontend counterpart or
-`eventContractInvariants` fails.
+member requires a producer, a frontend counterpart **and** a frontend
+subscriber, or `eventContractInvariants` fails.
 
 ## EventBus mechanics
 
@@ -104,8 +108,14 @@ Convenience publishers (`core/events.py`):
 - `emit_model_sync_event(event_type, provider_id, file_id, **fields)` — one of
   the `model.sync_*` family.
 
-Routes and services emit through these helpers, never by sending Socket.IO
-messages directly. `emit_job_event` is the job-lifecycle entry point; the LLM
+Routes and services emit through these helpers, and every *contract* event does.
+The deliberate exception is modal progress: `AUTOPOPULATE_PROGRESS` and
+`RESYNC_PROGRESS` are broadcast with `broadcast_to_all` (no room, no
+`EventType`, no `{job|provider_id}` envelope) so a single open modal sees its
+own batch progress. They are the only events outside the room model, and
+`eventContractInvariants` does not see them.
+
+`emit_job_event` is the job-lifecycle entry point; the LLM
 path historically built payloads by hand (no `task_type`, hand-written status
 strings, replaced metadata) and was moved through `update_job` so `status`
 says what the job IS and the LLM sub-state travels as `phase`.
@@ -137,18 +147,39 @@ dispatch is safe under `FOR UPDATE SKIP LOCKED` (the claim query requires
 topic and listens for the terminal events matching `job_id`, falling back to
 DB polling (run in `asyncio.to_thread`, never on the event loop) for
 race-condition safety. The poll interval backs off from 2s to 15s because the
-event almost always arrives first. Used by the orchestrator (LLM job worker)
-with a 330s timeout.
+event almost always arrives first. Its only production caller is
+`POST /api/prompts/magic` (`api/routes/prompts.py`) with a 60 s timeout;
+the orchestrator used to wait on it with 330 s and now returns
+`{"status": "queued"}` instead.
+
+## Socket.IO surface (client → server, server → client)
+
+Handled by `api/routes/websocket.py`:
+
+| Client sends | Answer |
+|---|---|
+| `subscribe` `{topics}` | `subscribed` — joins the rooms named |
+| `unsubscribe` `{topics}` | `unsubscribed` |
+| `cancel_job` `{job_id}` | `cancel_job_ack` |
+| `ping` | `pong` |
+| `request_replay` `{last_sequence_number}` | `replay_events` — every buffered event newer than that sequence number (the bus keeps the last 100), used to resync after a reconnect |
+| connect / disconnect | `connected`; failures answer `error` |
+
+Server ping settings are `ping_interval=30`, `ping_timeout=120`. Each
+subscriber has a bounded queue (`COMFY_WS_BROADCAST_QUEUE_SIZE`, default 500);
+a full queue drops the event unless it is terminal.
 
 ## Frontend contract
 
-The frontend joins Socket.IO topic rooms and updates Zustand job state in
-realtime. A payload without `task_type` is dropped by the frontend's global
+The frontend joins Socket.IO topic rooms and writes into **React Query caches**
+(`useJobsRealtime` → `queryClient.setQueryData(['jobs', …])`), not a Zustand
+job store. A payload without `task_type` is dropped by the frontend's global
 realtime handler (a partial payload merged into the cached job drops
 `task_type` and `provider_id` and can move the status backwards), so every
 job event now carries the job's own representation — including the post-processing
-announcement (`_process_image_background`), which used to send a hand-built
-`{id, message, images_processed}` payload that no subscriber could act on.
+announcement from `_process_image_background`, which is emitted as
+`job.progress` and used to send a hand-built `{id, message, images_processed}`
+payload that no subscriber could act on.
 
 ## Logging
 

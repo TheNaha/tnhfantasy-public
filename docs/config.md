@@ -2,14 +2,28 @@
 
 `.env.example` is the canonical reference for every `COMFY_*` environment variable
 (the infra/secrets layer, highest precedence). This page covers the second
-layer: the leaves of `DEFAULT_CONFIG` in `backend_v2/config.py`, which are
-runtime-editable through the Settings UI (`GET`/`PUT /api/settings`) and
-persisted to `config.json`.
+layer: the leaves of `DEFAULT_CONFIG` in `backend_v2/config.py`, persisted to
+`config.json`.
+
+**Not every leaf is writable through the Settings UI.** `PUT /api/settings`
+accepts exactly the sections declared on `SettingsUpdate` in
+`backend_v2/api/routes/settings.py`: `worker`, `jobs`, `api`, `generator`, `ai`,
+`image_processing`, `roleplay`, `jobs_cleanup`. `model_sync`, `downloads` and
+`modal` are read by getters but are **not** on that model (and `modal` is marked
+`readonly` in `GET /api/settings/schema`), so a PUT naming them is a 422. Change
+those by editing `config.json` and restarting.
 
 ## Precedence (highest to lowest)
 
-1. `COMFY_*` environment variables (via `backend_v2/config.py` `Settings`)
-2. `config.json` — runtime-editable via the Settings UI, written atomically
+1. `COMFY_*` environment variables — **only for the leaves a getter actually
+   guards**, i.e. the entries of `ENV_VAR_OVERRIDES` in `backend_v2/config.py`
+   (`jobs.timeout`, `jobs.max_retries`, `jobs.retry_base_delay`,
+   `jobs.retry_max_delay`, `api.cors_origins`, `api.gzip_minimum_size`) plus
+   `jobs.5xx_max_retries`. `worker.*`, `model_sync.*`, `downloads.*` and
+   `modal.*` have **no** environment form: the `Settings` fields for them exist
+   but no getter consults them.
+2. `config.json` — runtime-editable via the Settings UI for the sections above,
+   written atomically
 3. `DEFAULT_CONFIG` in `backend_v2/config.py` — compiled-in fallback
 
 The loader deep-merges `config.json` over `DEFAULT_CONFIG`, so a file that
@@ -21,16 +35,27 @@ used and every change is lost on recreate).
 
 ## How validation works
 
-Every leaf written through `PUT /api/settings` is checked against
-`SECTION_LEAF_ALLOW_LISTS` (an unknown leaf is rejected with a 400) and then
-against `_validate_config` range rules. `null` clears an optional override;
+An unknown **section** in `PUT /api/settings` is a 422 (`SettingsUpdate` sets
+`extra="forbid"`; pydantic's default would have dropped it and answered 200).
+Inside a section, an unknown **leaf** becomes a domain `ValidationError` → 400.
+
+Leaf allow-listing against `SECTION_LEAF_ALLOW_LISTS` is enforced by
+`_reject_unknown_leaves`, which runs for `jobs.llm`, `ai`, `generator` and
+`system_prompts` only. The other sections (`worker`, `jobs`, `model_sync`,
+`roleplay`, `downloads`, `modal`, `api`, `jobs_cleanup`, `image_processing`)
+range-check the keys they know about but deep-merge anything else — a
+misspelled leaf there persists silently.
+
+Range rules live in `_validate_config`. `null` clears an optional override;
 `""` on `generator.default_checkpoint` means "unset" and falls back to
-`DEFAULT_CHECKPOINT` (`sd_xl_base_1.0.safetensors`). `extra="forbid"` applies
-to several request models, so a misspelled leaf is a 422, not a silent drop.
+`DEFAULT_CHECKPOINT` (`sd_xl_base_1.0.safetensors`).
 
 `jobs_cleanup.*` is a documented exception: the leaves exist, are validated and
 persisted, but nothing consumes them — the `jobs` table is not pruned by any
-scheduled job today. See `docs/maintenance/audit-2026-11-09.md` finding F1.
+scheduled job today. `run_data_cleanup()` prunes provider-state artifacts,
+stale providers and orphaned models only, and stale-provider pruning is itself
+a no-op until something writes `config["_server_last_seen_at"]`. See
+`docs/maintenance/audit-2026-11-09.md` finding F1.
 
 ## Section: `worker`
 
@@ -50,8 +75,8 @@ Env overrides: none of these have a `COMFY_*` form; they live only in
 | `max_concurrent` | int | `5` | `> 0` | Max concurrent jobs the queue runs. Editable in Settings but enforced only through the job-runner; lowering it does not throttle a job already in flight. |
 | `timeout` | int | `3600` | `> 0` | Client-side stream timeout for image jobs, seconds. Env override: `COMFY_JOB_TIMEOUT`. Do not set below the worker's own limit or a still-running workflow is abandoned. |
 | `max_retries` | int | `3` | `>= 0` | Max retries for a failed job. Env override: `COMFY_JOB_MAX_RETRIES`. |
-| `5xx_max_retries` | int | `1` | — | Max retries specifically for 5xx provider errors. Env override: `COMFY_5XX_MAX_RETRIES` (maintenance-sweep knob, auto-discovered by `test_env_contracts`). |
-| `retry_base_delay` | float | `1.0` | `> 0` | Base seconds for tenacity exponential backoff. Env override: `COMFY_JOB_RETRY_BASE_DELAY`. |
+| `5xx_max_retries` | int | `1` | — | Max retries specifically for 5xx provider errors. Env override: `COMFY_5XX_MAX_RETRIES` (read by `get_jobs_5xx_max_retries`, but not listed in `ENV_VAR_OVERRIDES` and not exposed in the Settings schema). |
+| `retry_base_delay` | float | `1.0` | `> 0` | Base seconds for the exponential backoff (`job_runner.maybe_retry_current_provider`). Env override: `COMFY_JOB_RETRY_BASE_DELAY`. |
 | `retry_max_delay` | float | `60.0` | `> 0` | Cap on the backoff delay. Env override: `COMFY_JOB_RETRY_MAX_DELAY`. |
 
 `jobs.llm` (per-task-type overrides, merged over the top-level job settings):
@@ -64,11 +89,15 @@ Env overrides: none of these have a `COMFY_*` form; they live only in
 
 ## Section: `model_sync`
 
+Not writable through `PUT /api/settings`, and no `COMFY_*` variable reaches any
+of these leaves — `get_model_sync_interval()` and friends read `config.json`
+directly.
+
 | Leaf | Type | Default | Range / rule | Purpose |
 |---|---|---|---|---|
-| `interval` | int | `300` | `> 0` | Model-sync interval, seconds. Env override: `COMFY_MODEL_SYNC_INTERVAL` (read as `model_sync_interval`). |
+| `interval` | int | `300` | `> 0` | Model-sync interval, seconds. |
 | `retry_delay` | int | `10` | `>= 0` | Retry delay after a sync failure. |
-| `reconciliation_interval` | int | `120` | — | Model-reconciliation interval. Env override: `COMFY_RECONCILIATION_INTERVAL` (read as `reconciliation_interval`). |
+| `reconciliation_interval` | int | `120` | — | Model-reconciliation interval. |
 
 ## Section: `roleplay`
 
@@ -80,18 +109,25 @@ Env overrides: none of these have a `COMFY_*` form; they live only in
 
 ## Section: `downloads`
 
+Not writable through `PUT /api/settings`; no env override — `get_download_chunk_size()`
+and `get_download_auto_remove_delay()` read `config.json`.
+
 | Leaf | Type | Default | Range / rule | Purpose |
 |---|---|---|---|---|
-| `chunk_size` | int | `8192` | `> 0` | Bytes per download chunk. Env override: `COMFY_DOWNLOAD_CHUNK_SIZE` (read as `download_chunk_size`). |
-| `auto_remove_delay` | int | `5` | `>= 0` | Seconds before a downloaded model file is auto-removed. Env override: `COMFY_DOWNLOAD_AUTO_REMOVE_DELAY` (read as `download_auto_remove_delay`). |
+| `chunk_size` | int | `8192` | `> 0` | Bytes per download chunk. |
+| `auto_remove_delay` | int | `5` | `>= 0` | Seconds before a downloaded model file is auto-removed. |
 
 ## Section: `modal`
 
+Read-only in the Settings schema (`GET /api/settings/schema` marks it
+`readonly`), not accepted by `PUT /api/settings`, and with no env override —
+`get_modal_timeout()` and friends read `config.json`.
+
 | Leaf | Type | Default | Range / rule | Purpose |
 |---|---|---|---|---|
-| `timeout` | int | `300` | `> 0` | Modal call timeout. Env override: `COMFY_MODAL_TIMEOUT` (read as `modal_timeout`). |
-| `max_containers` | int | `1` | `> 0` | Max concurrent Modal containers. Env override: `COMFY_MODAL_MAX_CONTAINERS` (read as `modal_max_containers`). |
-| `scaledown_window` | int | `5` | `>= 0` | Modal scale-down window. Env override: `COMFY_MODAL_SCALEDOWN_WINDOW` (read as `modal_scaledown_window`). |
+| `timeout` | int | `300` | `> 0` | Modal call timeout. |
+| `max_containers` | int | `1` | `> 0` | Max concurrent Modal containers. |
+| `scaledown_window` | int | `5` | `>= 0` | Modal scale-down window. |
 
 The removed `modal.vllm` block (gpu_type / timeout_seconds / max_model_len) is
 deliberately absent: nothing read it, and the LLM Modal engine reads its own
@@ -99,10 +135,15 @@ deliberately absent: nothing read it, and the LLM Modal engine reads its own
 
 ## Section: `api`
 
-| Leaf | Type | Default | Purpose |
-|---|---|---|---|
-| `gzip_minimum_size` | int | `1000` | Responses below this many bytes are not gzipped. Env override: `COMFY_GZIP_MINIMUM_SIZE`. |
-| `cors_origins` | list of strings | six origins | Every origin the stack is reached on; port and scheme matter (e.g. `https://100.150.0.4` does not match `http://100.150.0.4:5174`). Omitting the frontend's direct origin makes socket.io return 400 and realtime stays dead while HTTP looks fine. Env override: `COMFY_CORS_ORIGINS`. |
+Two leaves here are bound once at import, in `api/app_setup.py` (`CORSMiddleware`
+and `GZipMiddleware`). `PUT /api/settings` accepts a change to either and
+answers 200, but **nothing takes effect until the process restarts** — they are
+listed in `RESTART_REQUIRED_PATHS` and the Settings UI surfaces that.
+
+| Leaf | Type | Default | Range / rule | Purpose |
+|---|---|---|---|---|
+| `gzip_minimum_size` | int | `1000` | `>= 0` | Responses below this many bytes are not gzipped. Env override: `COMFY_GZIP_MINIMUM_SIZE`. |
+| `cors_origins` | list of strings | six origins | — | Every origin the stack is reached on; port and scheme matter (e.g. `https://100.150.0.4` does not match `http://100.150.0.4:5174`). Omitting the frontend's direct origin makes socket.io return 400 and realtime stays dead while HTTP looks fine. Env override: `COMFY_CORS_ORIGINS`. |
 
 The default list:
 `http://localhost:5174`, `http://localhost:8002`, `http://127.0.0.1:5174`,
@@ -113,9 +154,9 @@ The default list:
 
 | Leaf | Type | Default | Range / rule | Consumed? |
 |---|---|---|---|---|
-| `max_age_hours` | int | `24` | — | No (D2 — see above) |
-| `auto_cleanup` | bool | `false` | — | No (D2 — see above) |
-| `cleanup_interval` | int | `3600` | — | No (D2 — see above) |
+| `max_age_hours` | int | `24` | `> 0` | No (F1 — see above) |
+| `auto_cleanup` | bool | `false` | boolean | No (F1 — see above) |
+| `cleanup_interval` | int | `3600` | `> 0` | No (F1 — see above) |
 
 These are validated and persisted through Settings but `run_data_cleanup()`
 prunes provider-state artifacts, stale providers, and orphaned models only —
@@ -124,41 +165,50 @@ deletes user data.
 
 ## Section: `image_processing`
 
-| Leaf | Type | Default | Purpose |
-|---|---|---|---|
-| `thumbnail_sizes` | object | `{"medium": 512}` | Thumbnail size presets. |
-| `thumbnail_format` | string | `"webp"` | Thumbnail image format. |
-| `thumbnail_quality` | int | `90` | Thumbnail JPEG/WebP quality. |
-| `thumbnail_directory` | string | `"thumb"` | Subdirectory for thumbnails under the asset output tree. |
-| `output_date_hierarchy` | bool | `true` | Partition output images under `YYYY/MM/DD/`. |
-| `embed_metadata_in_png` | bool | `true` | Embed generation metadata in PNG sidecars. An editable Settings toggle the PNG writer consults. |
-| `blurhash_components_x` | int | `4` | Blurhash X components. |
-| `blurhash_components_y` | int | `3` | Blurhash Y components. |
-| `blurhash_resize_max` | int | `64` | Blurhash resize max dimension. |
+`thumbnail_format` and `thumbnail_directory` are **not** in
+`GET /api/settings/schema` and nothing in the frontend reads them — set those two
+by editing `config.json`.
+
+| Leaf | Type | Default | Range / rule | Purpose |
+|---|---|---|---|---|
+| `thumbnail_sizes` | object | `{"medium": 512}` | object | Thumbnail size presets. |
+| `thumbnail_format` | string | `"webp"` | non-blank string | Thumbnail image format. |
+| `thumbnail_quality` | int | `90` | 1–100 | Thumbnail JPEG/WebP quality. |
+| `thumbnail_directory` | string | `"thumb"` | non-blank string | Subdirectory for thumbnails under the asset output tree. |
+| `output_date_hierarchy` | bool | `true` | boolean | Partition output images under `YYYY/MM/DD/`. |
+| `embed_metadata_in_png` | bool | `true` | boolean | Embed generation metadata in PNG sidecars. An editable Settings toggle the PNG writer consults. |
+| `blurhash_components_x` | int | `4` | 1–9 | Blurhash X components. |
+| `blurhash_components_y` | int | `3` | 1–9 | Blurhash Y components. |
+| `blurhash_resize_max` | int | `64` | `> 0` (schema 16–1000) | Blurhash resize max dimension. |
 
 ## Section: `generator`
 
 | Leaf | Type | Default | Purpose |
 |---|---|---|---|
 | `default_checkpoint` | string | `sd_xl_base_1.0.safetensors` | Default ComfyUI checkpoint. `""` means unset → falls back to `DEFAULT_CHECKPOINT`. Env: none; resolved through `resolve_default_checkpoint()`. |
-| `preview_method` | string | `"auto"` | `"auto"` for live preview, `"none"` for max speed. |
+| `preview_method` | string | `"auto"` | `"auto"` for live preview, `"none"` for max speed, `"taesd"` for the tiny autoencoder. |
 | `live_preview` | bool | `true` | Whether live preview is enabled (overridden by `preview_method == "none"`). |
 
 ## Section: `ai`
 
-| Leaf | Type | Default | Purpose |
-|---|---|---|---|
-| `maxContextTokens` | int | `4096` | Global chat context budget, range-checked 1024–32768. |
-| `temperature` | float | `0.8` | Default sampling temperature. |
-| `idleSimEnabled` | bool | `false` | Idle simulation (autonomous character activity while away). Registration switch `COMFY_IDLE_SIM_ENABLED` checked at startup; interval overridden by `COMFY_IDLE_SIM_INTERVAL_SECONDS`. |
-| `idleSimIntervalSeconds` | int | `600` | Idle-simulation tick interval. |
-| `ragEnabled` | bool | `true` | Whether RAG/semantic memory search is enabled. |
-| `ragMaxDistance` | float | `0.6` | Cosine-distance cutoff for semantic retrieval (0 identical, 1.0 orthogonal, 2.0 opposite). Above this is noise. |
-| `memoryExtractionEnabled` | bool | `true` | Whether a chat reply may enqueue the paid background memory-extraction call. |
+| Leaf | Type | Default | Range / rule | Purpose |
+|---|---|---|---|---|
+| `maxContextTokens` | int | `4096` | 1024–32768 | Global chat context budget. |
+| `temperature` | float | `0.8` | 0–2 | Default sampling temperature. |
+| `top_p` | float \| null | `null` | 0–1 | Nucleus sampling; `null` = engine default. |
+| `max_output_tokens` | int \| null | `null` | 1–131072 | Output cap; `null` = engine default. |
+| `frequency_penalty` | float \| null | `null` | −2–2 | Repetition penalty; `null` = engine default. |
+| `presence_penalty` | float \| null | `null` | −2–2 | Topic-repetition penalty; `null` = engine default. |
+| `idleSimEnabled` | bool | `false` | boolean | Idle simulation (autonomous character activity while away). Registration switch `COMFY_IDLE_SIM_ENABLED` checked at startup; interval overridden by `COMFY_IDLE_SIM_INTERVAL_SECONDS`. |
+| `idleSimIntervalSeconds` | int | `600` | `>= 1` | Idle-simulation tick interval. |
+| `ragEnabled` | bool | `true` | boolean | Whether RAG/semantic memory search is enabled. |
+| `ragMaxDistance` | float | `0.6` | 0–2 | Cosine-distance cutoff for semantic retrieval (0 identical, 1.0 orthogonal, 2.0 opposite). Above this is noise. |
+| `memoryExtractionEnabled` | bool | `true` | boolean | Whether a chat reply may enqueue the paid background memory-extraction call. |
 
-Optional sampler-override leaves (frontend writes `null` for "engine default"):
-`top_p`, `max_output_tokens`, `frequency_penalty`, `presence_penalty`.
-Frontend-only leaf: `ttsEnabled`.
+The four sampler-override leaves (`top_p`, `max_output_tokens`,
+`frequency_penalty`, `presence_penalty`) are **not present in
+`DEFAULT_CONFIG`** — absent/`null` means "engine default", and the frontend
+writes `null` to clear one. Frontend-only leaf: `ttsEnabled`.
 
 ## Section: `system_prompts`
 

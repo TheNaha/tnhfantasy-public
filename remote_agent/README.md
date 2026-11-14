@@ -1,7 +1,7 @@
 # Remote Agent (standalone executable)
 
-The **Remote Agent** is the local file/storage daemon that the `remote-comfy`
-provider worker talks to. It must run on the **machine that hosts ComfyUI**
+The **Remote Agent** is the local file/storage daemon that the backend's
+`remote_comfy` engine talks to. It must run on the **machine that hosts ComfyUI**
 (i.e. inside the GPU rig / your Comfy Desktop install). The provider worker
 downloads models, downloads sidecars, validates storage, and uploads results
 *through* this agent instead of hitting ComfyUI directly — giving the same
@@ -20,7 +20,7 @@ ComfyUI host.
      cd remote_agent
      pip install -r build-requirements.txt
      pip install -r requirements.txt
-     pyinstaller --noconfirm --distpath ./dist --workpath ./build tnhfantasy-agent.spec
+     pyinstaller --noconfirm --distpath ./dist --workpath ./build tnhcomfy-agent.spec
      ```
      → `dist/tnhfantasy-agent`
    - **Windows**: grab the `windows` artifact from the same workflow (the
@@ -107,6 +107,8 @@ per mode, each falling back to `DATA_DIR`:
 | `model` (default) | `DATA_DIR` | `./data` |
 | `llm` | `LLM_DATA_DIR` | `DATA_DIR` |
 | `tts` | `TTS_DATA_DIR` | `DATA_DIR` |
+| `hybrid` | `DATA_DIR` | `./data` |
+| `storage` | `DATA_DIR` | `./data` |
 
 ```bash
 # image worker on its ComfyUI rig — unchanged
@@ -212,10 +214,9 @@ instead of a model server.
 ### Two things the sidecar deliberately does not copy from `backend_v2`
 
 `backend_v2` uses `logger.info("msg", key=value)` everywhere. This sidecar
-imports nothing from `backend_v2` and gets a plain stdlib `Logger`, whose
-`info(**kwargs)` forwards to `_log(level, msg, args, exc_info, extra, ...)` — so
-`key=value` raises `TypeError` at the **first** log line on a worker at INFO,
-which is every deployment. Use `extra={...}` here.
+imports nothing from `backend_v2` and gets a plain stdlib `Logger`, which does
+not accept keyword fields — so `key=value` raises `TypeError` at the **first**
+log line on a worker at INFO, which is every deployment. Use `extra={...}` here.
 
 `backend_v2/modal_llm/registry.py` is not imported either; `llama_server.py`
 carries the ~40 lines of parsing that shape needs. The *file* is shared (one
@@ -224,7 +225,7 @@ would drift, a second copy of the parser is not.
 
 ## Google Colab
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/TheNaha/TNHFantasy/blob/main/remote_agent/TNHFantasy_Colab_Worker.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/TheNaha/tnhfantasy-public/blob/master/remote_agent/TNHFantasy_Colab_Worker.ipynb)
 
 A ready-to-use Jupyter Notebook is provided at [`remote_agent/TNHFantasy_Colab_Worker.ipynb`](TNHFantasy_Colab_Worker.ipynb) (and copied to repo root [`TNHFantasy_Colab_Worker.ipynb`](../TNHFantasy_Colab_Worker.ipynb)). It provides a graphical Colab Form with step-by-step cells for:
 1. **Google Drive Persistence & GPU Detection**: Mounts `/content/drive/MyDrive` to persist NetBird configuration, bearer tokens, and model directories.
@@ -351,9 +352,10 @@ by default in most agents of this shape, and `/delete-model`, `/delete-file` and
    ```
 2. **Windows Defender Firewall** — allow `tnhfantasy-agent.exe` (or port 8001) on
    *Private* networks so the backend machine can reach it.
-3. On the **backend orchestrator** machine, point
-   `.env.remote-comfy` (used by the `provider-remote-comfy` worker) at your
-   Windows host:
+3. On the **backend** machine, create/update the `remote_comfy` provider row
+   (Providers UI, or `POST /api/v2/providers`) so its agent URL and token point
+   at your Windows host. The equivalent credential variables are documented in
+   `.env.example.provider.engines`; a per-provider `.env.<provider_id>` also works:
    ```ini
    REMOTE_AGENT_URL=http://<WINDOWS_HOST_LAN_IP>:8001
    REMOTE_AGENT_TOKEN=your-secret-token-here

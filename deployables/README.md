@@ -1,14 +1,15 @@
 # `deployables/` — cloud worker source for the Modal and Beam providers
 
-These are the **deploy sources** for the two Modal apps and the four Beam
-deployments that the backend's in-process engines talk to. They are not
-imported by the backend, not tested by the backend suite, and not built by the
-repo's compose stack: each one is uploaded to someone else's cloud, built
-there, and reached over the network through the Modal SDK or a URL. The backend
-side is `backend_v2/services/engines/`; this directory is what is on the other
-end of those calls.
+These are the **deploy sources** for the three Modal apps and the six Beam
+deployments that the backend's in-process engines talk to. They are not imported
+by the backend, not run by the backend suite (two contract tests do read both
+trees statically), and not built by the repo's compose stack: each one is
+uploaded to someone else's cloud, built there, and reached over the network
+through the Modal SDK or a URL. The backend side is
+`backend_v2/services/engines/`; this directory is what is on the other end of
+those calls.
 
-The tree was deleted in `acc86aa3` ("Remove containerized provider workers;
+The tree was deleted in `3a1a1203` ("Remove containerized provider workers;
 provider_core moves to remote_agent") along with the container workers whose
 only reason to exist was a `worker.py` HTTP app between the backend and these
 deployments. Nothing in `backend_v2/` imports these files, but the engines
@@ -20,10 +21,10 @@ there was nothing to write it in.
 
 | Path | Cloud artifact | Engine that talks to it |
 | --- | --- | --- |
-| `modal/image/modal_app.py` | Modal app **`comfy-modal-stack`** | `backend_v2/services/engines/modal_engine.py:89` (`ModalEngine`) |
-| `modal/tts/modal_app.py` | Modal app **`comfy-modal-tts`** | `backend_v2/services/engines/modal_tts_engine.py:136` (`ModalTTSEngine`) |
+| `modal/image/modal_app.py` | Modal app **`comfy-modal-stack`** | `backend_v2/services/engines/modal_engine.py` (`ModalEngine`) |
+| `modal/tts/modal_app.py` | Modal app **`comfy-modal-tts`** | `backend_v2/services/engines/modal_tts_engine.py` (`ModalTTSEngine`) |
 | `modal/llm/app.py` | Modal app **`tnh-llm`** (llama.cpp) | `backend_v2/services/engines/llm_engine.py` (`ModalLlamaCPPEngine`) |
-| `beam/beam_app.py` | Beam deployments `comfy-gpu`, `comfy-storage`, `comfy-download`, `comfyui-extractor` | `backend_v2/services/engines/beam_engine.py:69` (`BeamEngine`) |
+| `beam/beam_app.py` | Beam deployments `comfy-gpu`, `comfy-storage`, `comfy-download`, `comfyui-extractor` | `backend_v2/services/engines/beam_engine.py` (`BeamEngine`) |
 | `beam/llm_tts_app.py` | Beam deployments `comfy-llm`, `comfy-tts` | `backend_v2/services/engines/worker_transport_engines.py` (`BeamLLMEngine`, `BeamTTSEngine`) |
 | `provider_worker_core/` | `provider_core` modules the 2026-10-08 slimming deleted | imported by all three of the above |
 
@@ -42,8 +43,7 @@ at the top of `modal/image/modal_app.py`); `beam/models_utils.py` is the
 listing implementation behind `POST /list-models`.
 
 Engines are selected by provider type in
-`backend_v2/services/engines/engine_factory.py:641` (`"comfy-modal-stack"`) and
-`:367` (`"comfy-modal-tts"`); both names are overridable per provider row.
+`backend_v2/services/engines/engine_factory.py` (`"comfy-modal-stack"`, `"comfy-modal-tts"`); both names are overridable per provider row.
 
 ## The name contract — enforced, not asserted
 
@@ -105,13 +105,15 @@ bash scripts/deploy.sh check           # preconditions only, deploy nothing
 bash scripts/deploy.sh image --dry-run
 ```
 
-There is deliberately no `POST /providers/{id}/deploy`. `InProcessEngine.deploy()`
-returns `{"status": "not_applicable", "mode": "in_process"}` with no production
-caller, and a request handler that shells out to a vendor CLI would put a
-network round-trip, a credential lookup and a multi-minute build inside an HTTP
-timeout. For a single-operator deployment the CLI is the whole surface; the
-`deploy_config` / `deploy_state` JSON columns on a provider row are a record of
-what is running, not a trigger for it.
+There is also `POST /api/v2/providers/deploy`, which runs the same script from
+the backend process when the backend serves on a host that has the vendor CLI.
+`InProcessEngine.deploy()` itself is still a `{"status": "not_applicable",
+"mode": "in_process"}` stub with no caller: the route shells out, it does not call
+an engine. The route waits for the build (NDJSON progress with `stream: true`),
+caps the output, allows one deploy at a time, and takes credentials from the
+provider row named in the request — see `docs/scripts.md`. The `deploy_config` /
+`deploy_state` JSON columns on a provider row remain a record of what is running,
+not a trigger for it.
 
 ### Modal — image (`comfy-modal-stack`)
 
@@ -131,7 +133,7 @@ The build reads `MODAL_GPU_TYPE` (default `L4`) for **both** the runtime classes
 and the image's CUDA build steps; `MODAL_BUILD_GPU_TYPE` overrides only the
 build. Timeouts, concurrency, scaledown and the volume name
 (`MODAL_VOLUME_NAME`, default `comfy-storage`) are all read at deploy time —
-see the configuration block at `modal/image/modal_app.py:431`.
+see the `MODAL_*` configuration block near the end of `modal/image/modal_app.py`.
 
 ### Modal — TTS (`comfy-modal-tts`)
 
@@ -159,8 +161,7 @@ beam deploy deployables/beam/beam_app.py:comfy_extractor
 
 `scripts/deploy.sh beam` runs exactly these. Run them **from the repository
 root**, and read this before you do: unlike the
-Modal apps, `beam_app.py` adds no source to its images (`gpu_image`/
-`cpu_image` at `beam_app.py:128,163` are built from commands and pip packages
+Modal apps, `beam_app.py` adds no source to its images (`gpu_image`/`cpu_image` in `beam_app.py` are built from commands and pip packages
 only), and every one of the four decorators it uses (`@realtime`, `@asgi` ×2,
 `@rest_api`) syncs the local working directory into the container, with
 `deployables/beam/.beamignore` deciding what is excluded. So
@@ -174,7 +175,7 @@ deleted tree's own docs recorded this exact failure
 (`ModuleNotFoundError: No module named 'provider_core'`). Deploying from the
 repo root restores it, at the cost of syncing the entire checkout — extend
 `.beamignore` (`**/node_modules/**`, `.git`, `__pycache__` are already there) if
-the sync is a problem. The `sys.path` bootstrap at `beam_app.py:53` then finds
+the sync is a problem. The `sys.path` bootstrap in `beam_app.py` then finds
 both packages by their repo-relative location, and falls back to this file's own
 directory when there is no repo at all.
 
@@ -205,8 +206,8 @@ deployed build and this source disagree on the wire:
 Before redeploying, diff the surface you care about against what is live:
 
 ```bash
-git show 174ccf5d:provider_containers/image_worker/engines/modal/modal_app.py \
-  | grep -nE '^class |^async def |^def '   # 2026-08-13, the closest revision to the live build
+git show 3a1a1203^:provider_containers/image_worker/engines/modal/modal_app.py \
+  | grep -nE '^class |^async def |^def '   # the last revision before the tree was deleted
 ```
 
 Everything else the engine calls — `ComfyUIStable`, `ComfyUISnapshot`,
@@ -218,8 +219,8 @@ across it and the provider_core modules it imports: download validation, artifac
 sweeps, VRAM lifecycle unification, partial-download classification) and no
 contract change beyond those two methods.
 
-The TTS app's history has the opposite shape: `bd36e272` (2026-09-29, "fix(tts):
-the TTS Modal app could not be imported, so it could not be deployed") means a
+The TTS app's history has the opposite shape: the 2026-09-29 "fix(tts): the TTS Modal app could not be imported, so it could
+not be deployed" change means a
 deployment from before that date could not have succeeded at all. Its source
 here is the fixed revision.
 
@@ -229,10 +230,11 @@ The apps import `provider_core`, which now lives at
 `remote_agent/provider_core/` — its only consumer is `remote_agent/server.py`,
 and the 2026-10-08 slimming removed everything the deployables need:
 `comfy_lifecycle` and `model_scan` were deleted outright, and the shared
-`http_client` was cut down to a 30-line stub holding `get_file_size_cap` while
+`http_client` was cut down to a ~55-line stub holding `get_file_size_cap` while
 `responses.outcome` was dropped.
 
-`deployables/provider_worker_core/` restores exactly those, at `acc86aa3^`, and
+`deployables/provider_worker_core/` restores exactly those, as of the revision
+before `3a1a1203` (`3a1a1203^`), and
 nothing else. Three of the four are whole modules the apps had no reason to
 touch (`comfy_lifecycle`, `model_scan`, `http_client`); `responses.py` is a
 fork of the live one that still exists upstream. **A bug fixed in
@@ -242,19 +244,20 @@ package: anything the live `provider_core` still exports should be imported from
 there instead.
 
 Each app resolves both packages explicitly at import time rather than assuming
-they are siblings — see the bootstrap at `modal/image/modal_app.py:27`,
-`modal/tts/modal_app.py:65` and `beam/beam_app.py:53`. The deleted layout
+they are siblings — see the bootstrap at the top of `modal/image/modal_app.py`,
+`modal/tts/modal_app.py` and `beam/beam_app.py`. The deleted layout
 required `provider_core` to sit next to the app file, and that assumption was
 what made the tree un-deployable once the container layout changed. On Modal the
 packages are copied into `/root` beside the uploaded module, which is why
 `sys.path[0]` resolves them in the container and no `PYTHONPATH` is needed;
-`image_download` (`modal/image/modal_app.py:590`) is the exception and keeps
+`image_download` (`modal/image/modal_app.py`) is the exception and keeps
 `PYTHONPATH=/`.
 
 ## Lint
 
-`deployables/ruff.toml` mirrors `backend_v2/ruff.toml`: pyflakes (`F`) only, no
-per-file `F401` exemptions. `ruff check deployables/` is clean.
+`deployables/ruff.toml` mirrors `backend_v2/ruff.toml`: pyflakes (`F`) only. The
+single per-file exemption is `__init__.py` = `F401` (the package re-export
+surface). `cd deployables && ruff check .` is clean.
 
 ## What is NOT here, and why
 
@@ -268,17 +271,17 @@ per-file `F401` exemptions. `ruff check deployables/` is clean.
   the Beam **container** worker; `backend_v2/services/engines/beam_engine.py` is
   its in-process replacement (it even documents itself as the "parity twin" of
   `client.py`). It also imports `provider_core.background` and
-  `provider_core.base_client`, both deleted in `acc86aa3`.
+  `provider_core.base_client`, both deleted in `3a1a1203`.
 - **`beam/worker.py` and `beam/Dockerfile` are not revived.** Both were the
-  container deployment path and were already deleted upstream in `c319b96b`
-  (2026-08-01, "Remove unused Beam and Modal provider worker files"); the same
+  container deployment path and were already deleted upstream in
+the 2026-08-01 "Remove unused Beam and Modal provider worker files" change; the same
   commit removed `image_worker/engines/modal/Dockerfile` and `modal/worker.py`.
   The cloud deployables are built by the SDK, not by a Dockerfile.
 - **The image worker container's `worker.py`, its `Dockerfile`, and the
   `modal/`, `direct_url/`, `remote_comfy/` container clients are not revived.**
   All of it was the HTTP app between the backend and these deployments, replaced
   by `backend_v2/services/engines/` on 2026-10-08.
-- **Everything deleted in `acc86aa3` for the same reason** — the provider
+- **Everything deleted in `3a1a1203` for the same reason** — the provider
   router, background-task, deploy, SSE, ranged-read and model-scan modules that
   the container workers used. `model_scan` is the exception, and it is back
   above, because the deployables still call it.

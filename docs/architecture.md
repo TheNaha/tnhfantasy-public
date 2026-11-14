@@ -21,7 +21,11 @@ All three share the **World Vault** data layer (Characters, Chats, Lorebooks, St
 | Remote agent sidecar | `remote_agent/` | Python + ComfyUI host | Optional self-hosted GPU rig; backend reaches it through `external_worker` |
 | Database | `data/pgdata` (compose `db` service) | PostgreSQL 16 + pgvector | The World Vault — jobs, providers, characters, chats, stories, assets |
 
-The backend is the only service with an HTTP surface. Everything else (frontend, engines, remote agent) talks to it, or to the database directly.
+The backend is the only **user-facing** HTTP surface. The remote agent is also a
+FastAPI app (its own host, its own token) and the Modal/Beam deployables expose
+HTTP endpoints, but nothing in this stack's UI talks to them: engines call them
+from inside the backend. The frontend is a static bundle plus a dev server that
+proxies `/api`.
 
 ---
 
@@ -61,7 +65,7 @@ Key conventions:
 4. Start provider telemetry polling.
 5. Recover PENDING/RUNNING jobs (handles restarts — ordering is load-bearing; post-processing jobs are finalised before the sweep re-enqueues active ones).
 6. Start the scheduler: provider-host refresh, vacuum, preview prefetch, data cleanup, job reaper, idle simulation (opt-in), CivitAI full resync (172800s) + randomized incremental resync (300s, batch 5), in-process reconciliation.
-7. Start the Socket.IO broadcast task and the cross-process dispatch listener (Postgres LISTEN).
+7. Start the Socket.IO broadcast task and the cross-process dispatch listener (one Postgres LISTEN thread that hands each claimed `worker_dispatch` row to a bounded pool of `COMFY_DISPATCH_POOL_SIZE` threads, default 8).
 8. Start world integration.
 
 The full phase list (with `startup_init` phase markers) is the source of truth in `api/lifecycle.py`; `backend.md` keeps the expanded version.
@@ -72,13 +76,21 @@ The full phase list (with `startup_init` phase markers) is the source of truth i
 
 ### 1. Image generation
 
-`POST /api/jobs` → `JobService.create_job` → `job_queue.enqueue` → a worker coroutine picks the job → `execute_job()` → `_call_provider()` → an `InProcessEngine` (Modal, Beam, Direct ComfyUI) runs the ComfyUI workflow over HTTP/WebSocket → results saved → `asset_reconciler` writes thumbnails, blurhash, and the `assets` row → `job.status = COMPLETED` → WebSocket event → frontend gallery refresh.
+`POST /api/jobs` → `JobSubmissionService.create_and_enqueue_job`
+(`services/job_submission_service.py`) → `JobService.create_job` →
+`queue_manager.enqueue` → a worker coroutine claims the row → `execute_job()`
+(`services/job_runner.py`) → `engine.inference` (an `InProcessEngine`) runs the
+ComfyUI workflow over HTTP/WebSocket → results saved → `asset_reconciler` writes
+thumbnails, blurhash, and the `assets` row → `job.status = COMPLETED` → WebSocket
+event → frontend gallery refresh.
 
-Retries use tenacity with exponential backoff. 4xx is permanent (no retry); 5xx/429/408 are transient.
+Retries are a hand-rolled equal-jitter exponential backoff in
+`job_runner` (`maybe_retry_current_provider`), not tenacity. 4xx is permanent (no
+retry); 5xx/429/408 are transient.
 
-Provider engines are selected by provider type in `engine_factory.py`. Provider *selection* (which healthy provider gets a job) is the load balancer's job, filtered by capability (`provider.serves(task_type)`), not by category. Provider categories are `image`, `llm`, `tts`, and `hybrid` (a `hybrid` provider can serve several); execution shape is a separate axis (`transport`: in-process vs. direct HTTP).
+Provider engines are selected by provider type in `engine_factory.py`. Provider *selection* (which healthy provider gets a job) is the load balancer's job, filtered by capability (`provider.serves(task_type)`), not by category. Provider categories are `image`, `llm`, `tts`, and `hybrid` (a `hybrid` provider can serve several); execution shape is a separate axis — a provider's `transport` is one of `modal`, `beam`, `remote` or `direct`.
 
-The backend never runs ComfyUI itself. Inference always goes to a worker. Cloud workers are deployed only from the host CLI (`bash scripts/deploy.sh {image,tts,llm,beam,all}`) — there is deliberately no deploy HTTP route.
+The backend never runs ComfyUI itself. Inference always goes to a worker. Cloud workers are usually deployed from the host CLI (`bash scripts/deploy.sh {image,tts,llm,beam,all}`); the same script is also reachable through `POST /api/v2/providers/deploy` (`stream: true` for NDJSON progress), which runs it synchronously on the host that serves the backend, taking credentials from a chosen provider row. Both paths require the vendor CLI and `scripts/deploy.sh` to exist on that machine.
 
 ### 2. Roleplay chat (the 6-stage pipeline)
 
@@ -100,7 +112,11 @@ Flow for one user message:
 5. **Illustrate** (illustrator, optional job): the Illustrator agent authors a bounded scene spec (sampler, resolution, steps, LoRA, hires — not a raw ComfyUI graph) when a visual beat warrants it. Opt-in per chat.
 6. **Chain** (Laya, deferred to the updater's completion hook): decides up to 4 autonomous turns or yields back to the user. Deferred so it reads the post-update snapshot.
 
-The chat pipeline does **not** go through the job queue's load balancer for its Director decisions — Laya calls its engines directly, out of band, with 15-second timeouts.
+The chat pipeline does **not** dispatch through the job queue for its Director
+decisions — Laya calls its engines directly, out of band, with 15-second
+timeouts. Its Tier-3 fallback does ask the load balancer which LLM provider to
+use (`get_next_provider(task_type="llm", track=False)`), but only as a routing
+answer: it never dispatches a job and never occupies an in-flight slot.
 
 ### 3. Story sandbox
 
@@ -110,42 +126,55 @@ Chapters, branches, scenes, and illustrations built on the same World Vault enti
 
 ## Realtime
 
-The backend mounts a Socket.IO ASGI app on `/socket.io`. Events from the `EventBus` (`core/events.py`) are broadcast into topic rooms (jobs, downloads, reconciliation, provider). The frontend joins rooms and updates Zustand / job state in realtime.
+The backend mounts a Socket.IO ASGI app on `/socket.io`. Events from the `EventBus` (`core/events.py`) are broadcast into topic rooms derived from the event type's prefix — the closed set is `job`, `provider`, `model` and `reconciliation` (so `model.sync_*` shares the `model` room). The frontend joins rooms and writes into its React Query caches in realtime. See `docs/events.md` for the full taxonomy and the client/server protocol.
 
 ---
 
 ## Providers and engines
 
-`backend_v2/services/engines/` is the **entire** provider layer now. The containerized provider workers were removed in the 2026-10-08 consolidation; `provider_core` relocated to `remote_agent/provider_core`.
+`backend_v2/services/engines/` is the **entire** provider layer now. The containerized provider workers were removed in the 2026-10-08 consolidation; `provider_core` relocated to `remote_agent/provider_core`, and `deployables/provider_worker_core` remains the copy the cloud apps import.
 
 | Tree | Runs where | Imported by backend? | Deployed how |
 |---|---|---|---|
 | `backend_v2/services/engines/` | In-process, in the backend container | Yes — this *is* the provider layer | Nothing to deploy |
-| `deployables/` | Modal and Beam cloud | Never | `bash scripts/deploy.sh <target>` |
-| `remote_agent/` | Your own Docker host | Never | `docker compose` in that directory |
+| `deployables/` | Modal and Beam cloud | Never | `bash scripts/deploy.sh <target>`, or `POST /api/v2/providers/deploy` |
+| `remote_agent/` | Your own Docker host or Colab | Never | `docker compose` in that directory, or `agentctl.sh` |
 
-The rule: **the backend never imports a deployable, and a deployable never imports the backend.** Everything crossing that line crosses it over the network.
+The rule: **the backend never imports a deployable, and a deployable never imports the backend.** Everything crossing that line crosses it over the network. (The contract tests do read both trees — see `docs/provider-architecture.md`.)
 
 Engine examples:
 - `direct_url` + `remote_comfy` → `DirectComfyEngine`
 - `openai_compat` + `ollama` → `OpenAICompatLLMEngine`
+- `anthropic` / `google` → `AnthropicLLMEngine` / `GoogleLLMEngine`
 - `modal_llm` (legacy alias `modal_vllm`) → `ModalLlamaCPPEngine` (runs **llama.cpp**, not vLLM)
+- `beam_llm` / `beam_tts` / `remote_llm` / `remote_tts` →
+  `worker_transport_engines.py` (Beam and remote-agent transports)
+- `remote_hybrid` → `HybridRemoteEngine` (resolves a workload to a local or
+  remote child engine per request)
 
-A contract test (`tests/test_deployable_contract.py`) AST-parses engines against deployables in both directions, so names can't drift. Another (`tests/test_provider_core_parity.py`) pins the deliberate fork between `deployables/provider_worker_core` and `remote_agent/provider_core` — do not unify them.
+A contract test (`tests/test_deployable_contract.py`) AST-parses engines against deployables in both directions, so names can't drift. Another (`tests/test_provider_core_parity.py`) pins the deliberate fork between `deployables/provider_worker_core` and `remote_agent/provider_core` — do not unify them. `infrastructure/worker_registry.py` owns the other half of the provider picture: the worker WebSocket protocol, the in-memory/`provider_ws_connections` registry, and the cross-process dispatch listener.
 
 ---
 
 ## Data layer — the World Vault
 
-One PostgreSQL database, no second store. Core entities (each with a route, a repo, and a frontend consumer):
+One PostgreSQL database, no second store. Core entities, each with its own table, route and (where it has one) repository:
 
-- `characters`, `chats`, `lorebooks`, `stories`, `personas`, `worlds`, `locations`, `scenarios`, `voice_models`, `memories`, `branches`, `story_chapters`, `story_revisions`
+- `characters`, `chats`, `messages`, `lorebooks` + `lorebook_entries`,
+  `stories` + `story_chapters` + `story_chapter_revisions` + `story_beats`,
+  `personas`, `worlds` + `world_edges`, `locations`, `scenarios`,
+  `voice_models`, `character_memories`, `agent_profiles`,
+  `agent_prompt_variants`, `graph_layouts`
+
+Branches are not a table: a branch is a `Message.branch_id` value, with routes in
+`api/routes/world_vault/branches.py`. `agent_profiles` likewise has routes but no
+repository of its own.
 
 World membership is one indexed `world_id` on each member table (migration `090_world_membership_fks`), not arrays on the `worlds` row — one owner module, `services/world_ownership.py`.
 
 `pgvector` powers semantic search over `LorebookEntry.embedding` (`Vector(384)`) and character memories. The database is not interchangeable with plain Postgres because of the extension.
 
-Assets (output images) live on the filesystem under `data/output/{user_id}/{workspace}/YYYY/MM/DD/`; the `assets` table is the single source of truth for gallery listing, thumbnails, and statistics — no filesystem scans at startup.
+Assets (output images) live on the filesystem under `data/output/{user_id}/{workspace}/YYYY/MM/DD/`; the `assets` table is the single source of truth for gallery listing, thumbnails, and statistics — the gallery is never built by scanning the tree. The one sweep that does `os.walk` (the asset relocation migration) runs off the startup path and no-ops once the output tree is partitioned.
 
 ---
 
@@ -155,7 +184,7 @@ Assets (output images) live on the filesystem under `data/output/{user_id}/{work
 - **MutableList in-place dict mutation doesn't persist** — reassign the column instead.
 - **ValidationError → 400**; `RequestValidationError` → 422 with `{error, code, detail}`.
 - **A new World Vault route must be registered** in `api/routes/world_vault/__init__.py`.
-- **Frontend state:** Zustand holds UI state, drafts, and realtime job updates; React Query holds server data. Don't store server data in Zustand. Persist World Vault relationships through mutations, not transient UI state. Read `frontend_v2/STATE_MANAGEMENT.md` before changing state logic.
+- **Frontend state:** Zustand holds UI state and drafts; React Query holds server data *and* the realtime job/cache updates (`useJobsRealtime` writes the `['jobs', …]` caches). Don't store server data in Zustand. Persist World Vault relationships through mutations, not transient UI state. Read `frontend_v2/STATE_MANAGEMENT.md` before changing state logic.
 - **Frontend is bun only** — the preinstall guard rejects npm, pnpm, and yarn. Dev port is **5174**, not 5173.
 - **Backend binds loopback only** — never `0.0.0.0`. The API has no authentication.
 - **`docs/api.md` is generated** — after changing any router, run `scripts/generate_api_docs.py` or `test_api_docs_contract.py` fails.
@@ -167,10 +196,11 @@ Assets (output images) live on the filesystem under `data/output/{user_id}/{work
 
 ## Where to start
 
-- **End-to-end flow:** `api/main.py` (lifespan + request flow) → `api/app_setup.py` (router mounting) → `api/routes/jobs.py` → `services/job_service.py` / `services/job_processing.py` → `services/engines/base.py` (engine contract).
-- **Chat pipeline:** `services/chat_pipeline.py` (manifest), `services/pipeline_runner.py`, `services/pipeline_stages.py`, `core/pipeline_limits.py`.
+- **End-to-end flow:** `api/main.py` (lifespan + request flow) → `api/app_setup.py` (router mounting) → `api/routes/jobs.py` → `services/job_submission_service.py` / `services/job_service.py` / `services/job_processing.py` / `services/job_runner.py` → `services/engines/base.py` (engine contract).
+- **Chat pipeline:** `services/chat_pipeline.py` (manifest), `services/pipeline_runner.py`, `services/pipeline_stages.py`, `core/pipeline_limits.py`; the Director is `services/decision_service.py` + `services/laya_runner.py`.
+- **Worker connection:** `infrastructure/worker_registry.py` (WS protocol, registry, dispatch pool).
 - **World Vault route:** `api/routes/world_vault/__init__.py` (where to register), matching repo in `infrastructure/repositories/`, service in `services/`.
-- **Provider engine:** `services/engines/engine_factory.py` + an engine file (`modal_engine.py`, `beam_engine.py`, etc.) + the deployable it talks to in `deployables/`.
+- **Provider engine:** `services/engines/engine_factory.py` + an engine file (`modal_engine.py`, `beam_engine.py`, `worker_transport_engines.py`, …) + the deployable it talks to in `deployables/`.
 - **Frontend:** `src/api/client.js` (how it reaches the backend), `src/store/useStore.js` / `worldVaultStore.js` (Zustand), `src/pages/` (React Query pages).
 
 **Commands:**
