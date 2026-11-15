@@ -4,6 +4,54 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-11-15
+
+Full-repo maintenance and documentation pass. Detail lives in
+`docs/maintenance/audit-2026-11-15.md` and
+`docs/.audit/docs-audit-2026-11-15.md`; this is the summary.
+
+### Fixed
+- **RAM cache (`remote_agent/ram_manager.py`)**: the rescan registered the alias
+  symlink instead of the cached file, so eviction unlinked the link, reported the
+  bytes as freed, and left the real copy on disk. Rescan now resolves aliases and
+  eviction removes the copy and its aliases.
+- **Model reconciliation (`api/routes/models/maintenance.py`,
+  `services/in_process_reconciliation.py`, `services/engines/hybrid_engine.py`,
+  `services/engines/remote_agent_files.py`)**: one semaphore per request instead
+  of one per provider; a failed validation or listing now propagates instead of
+  reading as "every model is valid"; a 200 with a non-JSON body is a failure, not
+  an installed model.
+- **Provider errors (`api/routes/providers/{reconciliation,lifecycle}.py`)**:
+  `ProviderError` keeps its 502/`PROVIDER_ERROR` instead of being re-wrapped into
+  a 500.
+- **Worker lifecycle (`remote_agent/server.py`, `deployables/beam/llm_tts_app.py`,
+  `deployables/modal/llm/app.py`, `remote_agent/vram_manager.py`,
+  `remote_agent/llama_server.py`)**: TTS timeouts kill the whole process group;
+  eviction reports `llama_server_stop_failed` instead of claiming reclaimed VRAM;
+  a role whose models are all `enabled: false` reports `disabled` rather than
+  500-ing the status poll; the Modal llama launcher escalates terminate → kill.
+- **Backend (`api/routes/prompts.py`, `api/routes/models/autopopulate.py`,
+  `api/routes/jobs.py`, `services/checkpoint_recommendations.py`,
+  `services/provider_deploy.py`)**: `/magic` no longer pins a pooled DB session
+  across its 60 s wait; batch autopopulate is size-guarded; a negative job
+  `offset` is clamped; checkpoint metadata resolves in one batched query; the
+  deploy task is strongly referenced and its vendor CLI child is killed on
+  cancel.
+- **Frontend (`InstalledTab.jsx`, `RuntimeTab.jsx`, `ProviderCostDashboard.jsx`,
+  `SyncTab.jsx`, `FeedCard.jsx`, `store/generatorStore.js`)**: cache
+  invalidations point at keys that are read; the cost dashboard keys its jobs
+  query; download spinners clear on success; the LoRA update no longer mutates
+  the previous Zustand snapshot.
+- **Tests**: contract tests that read the checkout now go through
+  `tests/repo_paths.py`, so they run inside the container; three router tests
+  restore `infrastructure.database.engine`; new
+  `tests/test_prompt_magic_session.py`.
+
+### Docs
+- 2026-11-14 documentation audit corrections applied across `docs/`, the
+  READMEs and `AGENTS.md`; 2026-11-15 pass adds the worker WebSocket protocol,
+  a backend service-layer map, and current numbers/pointers.
+
 ## [Unreleased] — 2026-11-13
 
 ### Fixed

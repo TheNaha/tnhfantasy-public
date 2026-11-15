@@ -101,7 +101,7 @@ backend_v2/          FastAPI server + job queue + provider engines
 frontend_v2/         React + Vite web client
 ├── src/
 │   ├── api/         HTTP client and WebSocket handlers
-│   ├── store/       Zustand state (client/realtime)
+│   ├── store/       Zustand state (UI state and drafts only)
 │   ├── components/  React components
 │   └── hooks/       Custom React hooks
 ├── src/test/        Vitest suite (run via `bun run test`)
@@ -140,7 +140,7 @@ bun run test -- --run
 - Follow existing patterns in route → service → repository architecture
 - Emit domain events via `core/events.py` helpers (not direct WebSocket sends)
 - Use `core/exceptions.py` for domain errors (not ad-hoc HTTPException)
-- Keep state ownership strict: Zustand for client/realtime, React Query for server-fetched data
+- Keep state ownership strict: Zustand for UI state and drafts, React Query for server data and realtime job updates (`useJobsRealtime`)
 - See `AGENTS.md` for detailed conventions (`.github/copilot-instructions.md` is a legacy mirror)
 
 ## Deployment

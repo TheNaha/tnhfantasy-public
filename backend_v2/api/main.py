@@ -1,21 +1,32 @@
 # FastAPI Main Application
 #
-# STARTUP SEQUENCE (lifespan function):
-#   1. Initialize SQLite database and run schema migrations
-#   2. Load load-balancer state from DB
-#   3. Start the async job queue (worker pool)
-#   4. Recover PENDING/RUNNING jobs from DB (handles server restarts)
-#   5. Start background scheduler (periodic vacuum, reconciliation, etc.)
-#   6. Mount Socket.IO ASGI sub-app on /socket.io for WebSocket upgrades
+# STARTUP SEQUENCE (lifespan function, `api/lifecycle.py` `startup_application`;
+# each step announces itself with a `startup_init` phase marker):
+#   1. Initialize the database (SQLite or PostgreSQL, whichever the configuration
+#      resolves to) and run schema migrations; clean provider-state artifacts
+#   2. Set the job-processor resolver, start the asset-migration relocation thread
+#      (off the startup path), configure the worker pool
+#   3. Prime the known-provider-host set and start its 60 s refresh timer
+#   4. Start the job queue and the provider monitor
+#   5. Start provider telemetry polling
+#   6. Recover PENDING/RUNNING jobs (post-processing jobs are finalised first)
+#   7. Start the scheduler (vacuum, preview prefetch, data cleanup, job reaper,
+#      idle simulation when opt-in, CivitAI resync, in-process reconciliation)
+#   8. Mount the Socket.IO ASGI sub-app on /socket.io, start the broadcast task and
+#      the cross-process worker-dispatch listener
+#   9. Start world integration
 #
 # REQUEST FLOW (simplified):
-#   Client → POST /api/jobs → jobs.py → JobService.create_job → job_queue.enqueue
-#     → Worker coroutine picks job → _process_job() → _call_provider()
-#       → Modal/Beam worker HTTP/WS → images returned → job_processing save
-#       → job.status = COMPLETED → WebSocket event → frontend gallery refresh
+#   Client → POST /api/jobs → jobs.py → JobSubmissionService → JobService.create_job
+#     → job_queue.enqueue → a worker coroutine claims the row → execute_job()
+#       → provider_client.call_in_process_* (or worker_registry for the
+#         external_worker runtime) → engine → worker HTTP/WS → results saved
+#       → job_processing finalises → job.status = COMPLETED
+#       → WebSocket event → frontend gallery refresh
 #
 # RETRY STRATEGY (for provider calls):
-#   Uses tenacity with exponential back-off (base 1 s, max 60 s).
+#   Hand-rolled equal-jitter exponential back-off in `services/job_runner.py`
+#   (`maybe_retry_current_provider`; base 1 s, cap 60 s).
 #   Non-retryable errors (e.g. 400 Bad Request from provider) bypass retries.
 import os
 from contextlib import asynccontextmanager

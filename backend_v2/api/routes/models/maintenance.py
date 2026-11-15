@@ -769,6 +769,16 @@ async def backfill_provider_statuses(
     
     tasks = []
 
+    # ONE semaphore per request, created before the provider loop.
+    #
+    # It used to be created inside the loop and closed over by
+    # `check_directory_bounded`, but the coroutines are only awaited after the
+    # loop ends, so late binding made every task use the LAST provider's
+    # semaphore — with the default limit of 1, all providers serialised behind
+    # one slot instead of one each.
+    list_concurrency = max(1, int(os.getenv("COMFY_RECONCILIATION_LIST_CONCURRENCY", "1")))
+    listing_semaphore = asyncio.Semaphore(list_concurrency)
+
     def _collect_ready_updates(provider_id, directory, provider_files):
         updates = []
         for provider_file in provider_files or []:
@@ -823,11 +833,8 @@ async def backfill_provider_statuses(
 
             results["providers_checked"] += 1
 
-            list_concurrency = max(1, int(os.getenv("COMFY_RECONCILIATION_LIST_CONCURRENCY", "1")))
-            prov_sem = asyncio.Semaphore(list_concurrency)
-
             async def check_directory_bounded(pid, d, eng):
-                async with prov_sem:
+                async with listing_semaphore:
                     return await check_directory_engine(pid, d, eng)
 
             for directory in MODEL_DIRECTORIES:

@@ -3466,25 +3466,6 @@ ram_badge_html = f'''
 '''
 
 card_header_html = f'''
-<style>
-.tnh-log-box {{
-    background-color: #020617 !important;
-    color: #cbd5e1 !important;
-    font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace !important;
-    font-size: 12px !important;
-    line-height: 1.5 !important;
-    scrollbar-width: thin !important;
-    scrollbar-color: #475569 #020617 !important;
-}}
-.tnh-log-box pre {{
-    color: inherit !important;
-    background: transparent !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    white-space: pre-wrap !important;
-    word-break: break-all !important;
-}}
-</style>
 <div style="color: #f8fafc; font-family: system-ui, -apple-system, sans-serif;">
     <h2 style="margin: 0 0 12px 0; color: #60a5fa; font-size: 20px; display: flex; align-items: center; gap: 8px;">
         ✨ TNHFantasy Colab Worker is Ready! ({provider_category} Mode)
@@ -3513,18 +3494,22 @@ card_header_html = f'''
         <div style="display: flex; align-items: center; gap: 8px;">
             <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 8px #22c55e;"></span>
             <span style="font-size: 13px; font-weight: 700; color: #e2e8f0; letter-spacing: 0.02em;">
-                Live Worker Activity & Traffic Log
+                Live Worker Logs — Streamed Below
             </span>
         </div>
         <div style="font-size: 11px; color: #64748b;">
-            Scroll wheel inside log window to inspect history • Colab ⏹️ to stop
+            Every service line appends to this cell's output • Colab ⏹️ to stop
         </div>
     </div>
 </div>
 '''
 
-import collections
-import html
+_nvml = None
+try:
+    import pynvml as _nvml
+    _nvml.nvmlInit()
+except Exception:
+    _nvml = None
 
 def _sample_telemetry():
     try:
@@ -3535,45 +3520,71 @@ def _sample_telemetry():
     except Exception:
         cpu_pct, ram_str = "N/A", "N/A"
 
-    gpu_str = "N/A"
-    vram_str = "N/A"
-    temp_str = ""
-    try:
-        raw = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"],
-            timeout=1.0,
-            text=True,
-            stderr=subprocess.DEVNULL
-        ).strip().split("\\n")[0].split(",")
-        if len(raw) >= 4:
-            gpu_str = f"{raw[0].strip()}%"
-            used_mb = float(raw[1].strip())
-            total_mb = float(raw[2].strip())
-            vram_str = f"{used_mb / 1024:.1f}/{total_mb / 1024:.1f} GB ({round(used_mb / total_mb * 100)}%)"
-            temp_str = f" ({raw[3].strip()}°C)"
-    except Exception:
+    # In-process NVML: no subprocess, no driver fork, no stalling the caller.
+    if _nvml is not None:
         try:
-            import torch
-            if torch.cuda.is_available():
-                alloc = torch.cuda.memory_allocated() / (1024**3)
-                tot = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-                vram_str = f"{alloc:.1f}/{tot:.1f} GB"
-                gpu_str = "Active"
+            count = _nvml.nvmlDeviceGetCount()
+            util = 0
+            used_bytes = 0
+            total_bytes = 0
+            temp = None
+            for index in range(count):
+                handle = _nvml.nvmlDeviceGetHandleByIndex(index)
+                util += _nvml.nvmlDeviceGetUtilizationRates(handle).gpu
+                mem = _nvml.nvmlDeviceGetMemoryInfo(handle)
+                used_bytes += mem.used
+                total_bytes += mem.total
+                gpu_temp = _nvml.nvmlDeviceGetTemperature(handle, _nvml.NVML_TEMPERATURE_GPU)
+                temp = gpu_temp if temp is None else max(temp, gpu_temp)
+            if count and total_bytes:
+                gpu_str = f"{'GPU\u00d7' + str(count) if count > 1 else 'GPU'} {util / count:.0f}%"
+                if temp is not None:
+                    gpu_str += f" ({temp}\u00b0C)"
+                vram_str = f"{used_bytes / (1024**3):.1f}/{total_bytes / (1024**3):.1f} GB ({round(used_bytes / total_bytes * 100)}%)"
+                return cpu_pct, ram_str, gpu_str, vram_str
         except Exception:
             pass
-    return cpu_pct, ram_str, gpu_str + temp_str, vram_str
+
+    gpu_str = "N/A"
+    vram_str = "N/A"
+    try:
+        import torch
+        if torch.cuda.is_available():
+            alloc = torch.cuda.memory_allocated() / (1024**3)
+            tot = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+            vram_str = f"{alloc:.1f}/{tot:.1f} GB"
+            gpu_str = "Active (torch)"
+    except Exception:
+        pass
+
+    if gpu_str == "N/A":
+        try:
+            raw = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"],
+                timeout=1.0,
+                text=True,
+                stderr=subprocess.DEVNULL
+            ).strip().split("\\n")[-1].split(",")
+            if len(raw) >= 4:
+                gpu_str = f"{raw[0].strip()}% ({raw[3].strip()}\u00b0C)"
+                used_mb = float(raw[1].strip())
+                total_mb = float(raw[2].strip())
+                vram_str = f"{used_mb / 1024:.1f}/{total_mb / 1024:.1f} GB ({round(used_mb / total_mb * 100)}%)"
+        except Exception:
+            pass
+    return cpu_pct, ram_str, gpu_str, vram_str
 
 def _render_metrics_bar(cpu_pct, ram_str, gpu_str, vram_str):
     return f'''<div style="background: rgba(15, 23, 42, 0.85); border: 1px solid #334155; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 12px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;">
     <div style="display: flex; align-items: center; gap: 6px;">
-        <span style="color: #38bdf8; font-weight: 700;">🎮 GPU:</span>
+        <span style="color: #38bdf8; font-weight: 700;">\U0001f3ae GPU:</span>
         <span style="color: #f8fafc; font-weight: 600;">{gpu_str}</span>
         <span style="color: #64748b;">|</span>
         <span style="color: #38bdf8; font-weight: 700;">VRAM:</span>
         <span style="color: #a78bfa; font-weight: 600;">{vram_str}</span>
     </div>
     <div style="display: flex; align-items: center; gap: 6px;">
-        <span style="color: #34d399; font-weight: 700;">⚡ CPU:</span>
+        <span style="color: #34d399; font-weight: 700;">\u26a1 CPU:</span>
         <span style="color: #f8fafc; font-weight: 600;">{cpu_pct}</span>
         <span style="color: #64748b;">|</span>
         <span style="color: #34d399; font-weight: 700;">RAM:</span>
@@ -3584,27 +3595,11 @@ def _render_metrics_bar(cpu_pct, ram_str, gpu_str, vram_str):
 _init_cpu, _init_ram, _init_gpu, _init_vram = _sample_telemetry()
 _metrics_html = _render_metrics_bar(_init_cpu, _init_ram, _init_gpu, _init_vram)
 
-log_buffer = collections.deque(maxlen=250)
-log_buffer.append('<span style="color: #60a5fa; font-weight: bold;">[Status]</span> 📡 Connected to worker service log streams. Waiting for incoming events...')
-
-def _render_log_box():
-    content = "\\n".join(log_buffer)
-    return f'''<div id="tnh-log-box" style="height: 320px; max-height: 400px; overflow-y: auto; background-color: #020617; border: 1px solid #334155; border-radius: 10px; padding: 12px 16px; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 12px; line-height: 1.5; color: #cbd5e1; scrollbar-width: thin; scrollbar-color: #475569 #020617;">
-<pre style="margin: 0; padding: 0; background: transparent; color: inherit; white-space: pre-wrap; word-break: break-all; font-family: inherit;">{content}</pre>
-</div>
-<script>
-(function() {{
-    var el = document.getElementById("tnh-log-box");
-    if (el) {{ el.scrollTop = el.scrollHeight; }}
-}})();
-</script>'''
-
 try:
     import ipywidgets as widgets
     card_widget = widgets.HTML(card_header_html)
     metrics_widget = widgets.HTML(_metrics_html)
-    log_widget = widgets.HTML(_render_log_box())
-    panel = widgets.VBox([card_widget, metrics_widget, log_widget], layout=widgets.Layout(
+    panel = widgets.VBox([card_widget, metrics_widget], layout=widgets.Layout(
         background="linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%)",
         border="1px solid #3b82f6",
         border_radius="16px",
@@ -3615,91 +3610,132 @@ try:
     display(panel)
 except Exception:
     display(HTML(f'<div style="background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%); border: 1px solid #3b82f6; border-radius: 16px; padding: 24px; color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5); margin: 20px 0 10px 0;">{card_header_html}{_metrics_html}</div>'))
-    log_widget = None
     metrics_widget = None
 
+# Live telemetry is sampled in a BACKGROUND daemon thread. It used to run
+# inline every 2s in the log tailer, which blocked the tailer on nvidia-smi
+# for as long as the driver took to answer.
+stop_event = threading.Event()
+_metrics_lock = threading.Lock()
+_metrics_latest = {"html": _metrics_html}
+
+def _telemetry_loop():
+    while not stop_event.wait(5.0):
+        try:
+            snapshot = _render_metrics_bar(*_sample_telemetry())
+        except Exception:
+            continue
+        with _metrics_lock:
+            _metrics_latest["html"] = snapshot
+
+threading.Thread(target=_telemetry_loop, name="TNHTelemetry", daemon=True).start()
+
+# Live logs are APPENDED to this cell's stdout. The old code rebuilt a
+# 250-line HTML widget every 0.3s, which made Colab tear down and re-parse
+# the DOM continuously (and ipywidgets.HTML strips <script> anyway).
+# `llama-server` inherits server.py's stdout into agent.log, so there is no
+# separate LLM stream to tail.
 log_files = {"Agent": log_agent}
 if mode_key in ("hybrid", "model", "tts"):
     log_files["ComfyUI"] = log_comfy
-if mode_key in ("hybrid", "llm"):
-    log_files["LLM"] = log_llm
+
+_PREFIX = {
+    "Agent": "\\x1b[1;32m[Agent]\\x1b[0m",
+    "ComfyUI": "\\x1b[1;34m[ComfyUI]\\x1b[0m",
+}
+# CSI sequences (colours, cursor moves) and OSC titles.
+_ANSI_RE = re.compile("\\x1b\\\\[[0-9;?]*[ -/]*[@-~]|\\x1b\\\\][^\\x07]*\\x07")
+_LINE_SPLIT = re.compile("([\\n\\r])")
+_PROGRESS_FLUSH_S = 0.75
+_TELEMETRY_PUSH_S = 5.0
+_LOOP_SLEEP_S = 0.15
+
+def _label_prefix(label):
+    return _PREFIX.get(label, "[" + label + "]")
+
+def _open_log(path):
+    handle = open(path, "r", errors="replace", newline="")
+    size = os.path.getsize(path)
+    if size > 16384:
+        handle.seek(max(0, size - 8192), os.SEEK_SET)
+    return handle
 
 handles = {}
-for label, p in log_files.items():
-    if os.path.exists(p):
-        f = open(p, "r", errors="replace")
-        sz = os.path.getsize(p)
-        if sz > 16384:
-            f.seek(max(0, sz - 8192), os.SEEK_SET)
-        handles[label] = f
-
-TAG_HTML = {
-    "Agent": '<span style="color: #4ade80; font-weight: bold;">[Agent]</span>',
-    "ComfyUI": '<span style="color: #60a5fa; font-weight: bold;">[ComfyUI]</span>',
-    "LLM": '<span style="color: #facc15; font-weight: bold;">[LLM]</span>',
-    "Status": '<span style="color: #c084fc; font-weight: bold;">[Status]</span>',
-}
-
-last_telemetry = 0.0
-last_render = 0.0
-dirty = False
+pending = {}
+progress = {}
+progress_shown = {}
+last_progress_flush = 0.0
+last_metrics_push = 0.0
 
 try:
     while True:
-        activity = False
-        batch = []
-        for label, f in list(handles.items()):
-            for _ in range(50):
-                line = f.readline()
-                if not line:
-                    break
-                activity = True
-                line_clean = line.strip()
-                if line_clean:
-                    batch.append((label, line_clean))
+        out = []
+        for label, path in log_files.items():
+            if label in handles or not os.path.exists(path):
+                continue
+            try:
+                handles[label] = _open_log(path)
+            except Exception:
+                pass
 
-        for label, p in log_files.items():
-            if label not in handles and os.path.exists(p):
-                f = open(p, "r", errors="replace")
-                handles[label] = f
-
-        if batch:
-            for l, t in batch:
-                tag = TAG_HTML.get(l, f"[{l}]")
-                escaped = html.escape(t)
-                log_buffer.append(f"{tag} {escaped}")
-            dirty = True
+        for label, handle in list(handles.items()):
+            try:
+                chunk = handle.read(65536)
+            except Exception:
+                continue
+            if not chunk:
+                continue
+            # \\r-only progress bars (ComfyUI tqdm, downloads) are handled
+            # below; ANSI escapes are dropped so Colab shows clean text.
+            chunk = _ANSI_RE.sub("", chunk.replace("\\r\\n", "\\n"))
+            segments = _LINE_SPLIT.split(pending.get(label, "") + chunk)
+            pending[label] = segments[-1]
+            prefix = _label_prefix(label)
+            for index in range(0, len(segments) - 1, 2):
+                text = segments[index].strip()
+                terminator = segments[index + 1]
+                if terminator == "\\n":
+                    finished_progress = progress.pop(label, None)
+                    progress_shown.pop(label, None)
+                    if finished_progress:
+                        out.append(prefix + " " + finished_progress + "\\n")
+                    if text:
+                        out.append(prefix + " " + text + "\\n")
+                elif text:
+                    # Only the latest \\r segment of a progress bar matters.
+                    progress[label] = text
 
         now = time.time()
-        # Telemetry update every 2.0s
-        if now - last_telemetry >= 2.0:
-            last_telemetry = now
-            if metrics_widget:
-                c_cpu, c_ram, c_gpu, c_vram = _sample_telemetry()
-                metrics_widget.value = _render_metrics_bar(c_cpu, c_ram, c_gpu, c_vram)
+        if progress and (now - last_progress_flush >= _PROGRESS_FLUSH_S):
+            last_progress_flush = now
+            for label, text in progress.items():
+                if text == progress_shown.get(label):
+                    continue
+                progress_shown[label] = text
+                out.append(_label_prefix(label) + " " + text + "\\r")
 
-        # Log render throttled to at most once every 0.3s
-        if dirty and (now - last_render >= 0.3):
-            last_render = now
-            dirty = False
-            if log_widget:
-                log_widget.value = _render_log_box()
-            else:
-                for l, t in batch:
-                    print(f"[{l}] {t}", flush=True)
+        if metrics_widget is not None and (now - last_metrics_push >= _TELEMETRY_PUSH_S):
+            last_metrics_push = now
+            with _metrics_lock:
+                latest_metrics = _metrics_latest["html"]
+            if latest_metrics != metrics_widget.value:
+                metrics_widget.value = latest_metrics
 
-        if not activity:
-            time.sleep(0.08)
+        if out:
+            sys.stdout.write("".join(out))
+            sys.stdout.flush()
+
+        # Always sleep: the old loop skipped it whenever logs were flowing,
+        # hot-spinning a core at 100%.
+        time.sleep(_LOOP_SLEEP_S)
 except KeyboardInterrupt:
-    if log_widget:
-        log_buffer.append('<span style="color: #f87171; font-weight: bold;">🛑 Stopped live log monitor. Your background services are still running happily!</span>')
-        log_widget.value = _render_log_box()
-    else:
-        print("\\n🛑 Stopped live log monitor. Your background services are still running happily!")
+    stop_event.set()
+    print("\\n\U0001f6d1 Stopped live log monitor. Your background services are still running happily!")
 finally:
-    for f in handles.values():
+    stop_event.set()
+    for handle in handles.values():
         try:
-            f.close()
+            handle.close()
         except Exception:
             pass
 """

@@ -458,7 +458,14 @@ class RemoteAgentFileMixin:
         try:
             body = resp.json()
         except Exception:
-            return {"status": "completed"}
+            # A 200 whose body is not JSON (an HTML error page from a proxy, an
+            # empty body) is not a completed download: the caller only treats
+            # `failed`/`error` as a failure, so answering "completed" here marked
+            # a model ready that may not exist on the worker at all.
+            return {
+                "status": "failed",
+                "error": f"Agent returned a non-JSON body: {resp.text[:200]!r}",
+            }
         # The agent reports a failed transfer INSIDE a 200 — its
         # `from_upstream` envelope carries `{"status": "error", "message": ...}`
         # for a 404/403/timeout on the upstream URL. Handing that back

@@ -16,7 +16,7 @@
 12. [Status and open work](STATUS.md) — a running log; current numbers live in the newest audit
 13. [Host scripts](scripts.md) — preflight.sh, deploy.sh, generate_api_docs.py, and the backend maintenance scripts
 14. [Audits](.audit/) — documentation audits; [maintenance/](maintenance/) — codebase maintenance audits
-15. [Agent project map](.agent/project-map.md) — an internal, commit-pinned map for coding agents (not re-verified since that commit)
+15. [Agent project map](.agent/project-map.md) — an internal, commit-pinned map for coding agents (re-verified 2026-11-15; still a map, not a maintained description)
 16. [Feature drafts](features/) — earlier planning documents, kept for provenance
 17. [Remote Agent](../remote_agent/README.md) — standalone worker runtime for Colab, remote ComfyUI, or a hosted agent
 18. [Deployables](../deployables/README.md) — cloud worker source for Modal and Beam providers
@@ -43,3 +43,29 @@ The backend is FastAPI + SQLModel with no Alembic (migrations are ordered steps 
   image-generation, story-sandbox, provider-system, agent-variants). They are
   design records, not a status register — `docs/STATUS.md` and the newest audit
   say what is live.
+
+## Keeping these docs true
+
+Some facts are checked by tests; the rest are checked by whoever changes the
+code. Know which is which:
+
+| Fact | Enforced by |
+|---|---|
+| Every route in `docs/api.md` | `tests/test_api_docs_contract.py` (generated block only; run `scripts/generate_api_docs.py` after a router change) |
+| Every env var the code reads | `tests/test_env_contracts.py` against `.env.example*` |
+| Engine ↔ deployable names | `tests/test_deployable_contract.py` |
+| `provider_core` fork semantics | `tests/test_provider_core_parity.py` |
+| Event vocabulary (frontend mirror) | `frontend_v2/src/test/eventContractInvariants.test.js` |
+
+Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**
+enforced. So:
+
+- Cite paths and symbols, not line numbers; line numbers drift on every
+  refactor and a wrong one reads like a verified claim.
+- Change a route, config leaf, script flag, provider type or service name? Grep
+  the docs for the old name before you finish.
+- `docs/.audit/` and `docs/maintenance/` are dated records of what was verified
+  in a given pass. Read the newest one for current findings; never treat an
+  older one as a description of today's code.
+- `docs/STATUS.md` is a running log. Its header says which parts are current and
+  which are historical.

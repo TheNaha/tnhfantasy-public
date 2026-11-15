@@ -166,7 +166,10 @@ not started twice to double the VRAM for nothing.
 With no weights present the worker starts healthy and `/info` reports each role
 `not_downloaded` with its reason — the shape Modal's `health` answers, so polling
 either side shows an actionable state instead of a crash-loop to infer from
-retries.
+retries. A role whose every model is `enabled: false` answers
+`{"status": "disabled", "reason": …}` rather than 500: `enabled: false` is a
+deliberate pause, not a broken worker. `/info` is authenticated, unlike
+`/health`.
 
 ## `WORKER_MODE=hybrid` runs Image + LLM + TTS concurrently
 
@@ -311,14 +314,16 @@ worker takes port **8003** so a runtime can host more than one mode side by side
 | Key | Default | Meaning |
 |---|---|---|
 | `DATA_DIR` | `./data` | **Storage root** that contains `models/`, `output/`, `input/`. Point this at your **ComfyUI repo root** (e.g. `C:\ComfyUI` or `/opt/ComfyUI`), **not** its `models/` subfolder. |
-| `HOST` | `0.0.0.0` | Listen address. |
+| `HOST` | `0.0.0.0` | Listen address. With `REMOTE_AGENT_ALLOW_INSECURE` unset the bind is **clamped to `127.0.0.1`** regardless of this value; only an insecure run honours a wider address. |
 | `PORT` | `8001` | Listen port. |
 | `REMOTE_AGENT_TOKEN` | *(no default — the agent refuses to start without it)* | Shared secret the worker must send as `Authorization: Bearer <token>`. |
-| `REMOTE_AGENT_ALLOW_INSECURE` | `0` | Set to `1`/`true`/`yes` to start with **no authentication at all**. |
+| `REMOTE_AGENT_ALLOW_INSECURE` | `0` | Set to `1`/`true`/`yes` to start with **no authentication at all** (and to let `HOST` bind beyond loopback). |
 | `HF_TOKEN` | *(from env)* | HuggingFace token for model downloads. |
 | `CIVITAI_TOKEN` | *(from env)* | CivitAI token (`?token=`) for model downloads. |
 | `DOWNLOAD_TIMEOUT` | `1800` | Per-download seconds. |
 | `REMOTE_AGENT_SEED_MAX_CONCURRENT` | `3` | Concurrent `/setup` seed downloads. |
+| `REMOTE_AGENT_DOWNLOAD_MAX_CONCURRENT` | `1` | Concurrent `/download-model` requests (1 protects FUSE/network mounts). |
+| `REMOTE_AGENT_THREAD_MAX_CONCURRENT` | `32` | Ceiling on off-loop `asyncio.to_thread` work across the process. |
 
 ### `REMOTE_AGENT_TOKEN` is REQUIRED — there is no "empty means open" mode
 

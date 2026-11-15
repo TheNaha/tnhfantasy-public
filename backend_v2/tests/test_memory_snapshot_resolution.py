@@ -16,14 +16,15 @@ So there are two properties worth asserting, and both were false:
 
 from __future__ import annotations
 
-from pathlib import Path
 
 import pytest
 
 import services.engines.engine_factory as engine_factory_module
 import services.engines.modal_engine as modal_engine_module
 
-REPO = Path(__file__).resolve().parents[2] / "backend_v2"
+from tests.repo_paths import require_repo_root
+
+REPO = require_repo_root("docs/api.md") / "backend_v2"
 
 
 class TestSnapshotPrecedence:

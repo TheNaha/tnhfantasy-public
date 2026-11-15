@@ -4,8 +4,8 @@ The backend pushes real-time updates to the frontend over **Socket.IO** mounted
 on `/socket.io` (one ASGI sub-app shared by all routes). Events originate on
 the in-process `EventBus` (`backend_v2/core/events.py`), a singleton pub/sub
 bus, and are broadcast into **topic rooms** derived from each event's type
-prefix. The room set is closed: `job`, `provider`, `model`, `reconciliation`
-(`BROADCAST_TOPICS` is computed from `EventType`). `model.sync_*` therefore
+prefix. The room set is closed: `job`, `provider`, `model`, `reconciliation` (`BROADCAST_TOPICS` in
+`api/routes/websocket.py` is computed from `EventType`). `model.sync_*` therefore
 lands in the `model` room next to `model.status_update`; there is no
 `model.sync` room.
 

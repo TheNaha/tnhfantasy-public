@@ -1,16 +1,17 @@
 # TNHFantasy — Project Map
 
-**Recorded commit:** `69e7148e`
-**Commit date:** 2026-11-08 12:09:18 +0700
-**Branch:** `master`. (Worktree carries the scheduler-observability feature set — `/tasks` page, `POST/PATCH /api/settings/scheduler/{job_id}`, CivitAI resync batching, model-preview DB fallback, `/api/files` `images` field.)
+**Recorded commit:** `9d112711`
+**Commit date:** 2026-11-15 (branch `maint-pass-2026-11-15`)
 **Env vars:** this map abbreviates the env list; `.env.example`, `.env.example.provider.engines` and `remote_agent/.env.example` are canonical. **Route groups:** see `docs/api.md`, which is generated from the live schema.
 
-> **Not re-verified since 2026-11-08.** HEAD is many commits ahead and the code
-> has moved (the deploy route below, the dispatch pool, branch-scoped post-turn
-> reads, `/api/jobs/queue` totals). Treat every path here as a pointer to check,
-> not as a fact; `AGENTS.md`, `docs/architecture.md` and the newest maintenance
-> audit are the maintained descriptions. Commit hashes in this tree (including
-> the one above) may not resolve — the history was rewritten for the public
+> **Re-verified 2026-11-15** against the tree above, and corrected where it had
+> drifted: the Zustand/React Query split, the `_call_provider` function (does not
+> exist), the "host CLI deploy only" line (an HTTP deploy route exists), the
+> migration count (114 steps, last `114_job_cost_tracking`), the Socket.IO path
+> (`/socket.io`), and the test count. Treat every other path here as a pointer to
+> check, not as a fact; `AGENTS.md`, `docs/architecture.md` and
+> `docs/maintenance/audit-2026-11-15.md` are the maintained descriptions. Commit
+> hashes in this tree may not resolve — the history was rewritten for the public
 > remote.
 
 This map is dense and scannable, not a code dump. File/module paths are absolute under the repo root `/home/thenaha/containers/stacks/comfyui`. Claims marked `unverified` were not directly confirmed by reading code.
@@ -37,13 +38,13 @@ Any change must keep working across all three pillars (a stated design rule).
 | Frontend | `frontend_v2/` | React 19 + Vite + Zustand + React Query | UI, gallery, chat workspace, story sandbox, provider management. Port 5174. Bun only. |
 | Backend | `backend_v2/` | FastAPI + SQLModel + Python 3.13 | Orchestrator: routes → services → repositories. Port 8002 (loopback only, no auth). |
 | In-process engines | `backend_v2/services/engines/` | Python (modal/beam SDKs, httpx) | Execute inference against provider workers; never run ComfyUI locally. |
-| Cloud worker source | `deployables/` | Modal apps + Beam deployments | Runs in Modal/Beam on the other end of engine calls. HOST CLI deploy only (`scripts/deploy.sh`); not imported by backend. |
+| Cloud worker source | `deployables/` | Modal apps + Beam deployments | Runs in Modal/Beam on the other end of engine calls. Deployed from the host (`scripts/deploy.sh`) or through `POST /api/v2/providers/deploy` when the backend serves on that host; not imported by the backend. |
 | Remote agent sidecar | `remote_agent/` | Python + ComfyUI host | Optional self-hosted GPU rig; backend reaches it through `external_worker`. |
 | Database | compose `db` service | PostgreSQL 16 + pgvector | The World Vault — jobs, providers, characters, chats, stories, assets. |
 
-**Communication:** The backend is the only service with an HTTP surface. Frontend talks to backend via REST (`/api`, `/api/v2`) and Socket.IO WebSocket (`/socket.io`, `/ws`). Engines call provider workers over the network. No provider sidecar containers in this stack; no standalone provider websocket hook — provider data flows through `useProvidersPageData`.
+**Communication:** The backend is the only service with an HTTP surface. Frontend talks to backend via REST (`/api`, `/api/v2`) and Socket.IO (`/socket.io`). External workers attach on `/ws/worker/{provider_id}` (the `external_worker` runtime; see `docs/architecture.md`). Engines call provider workers over the network. No provider sidecar containers in this stack; no standalone provider websocket hook — provider data flows through `useProvidersPageData`.
 
-**Backend entry:** `backend_v2/api/main.py` — lifespan: (1) SQLite init + schema migrations, (2) load balancer state from DB, (3) async job queue + worker pool, (4) recover PENDING/RUNNING jobs, (5) background scheduler, (6) mount Socket.IO ASGI on `/socket.io`. `configure_app()` in `api/app_setup.py` mounts routers, CORS, gzip, security headers, exception handlers.
+**Backend entry:** `backend_v2/api/main.py` — lifespan → `api/lifecycle.py` `startup_application`, whose `startup_init` phase markers are the source of truth: database + migrations → provider-state cleanup → job processor → asset-migration thread → worker pool → provider hosts → job queue → provider monitor → telemetry → job recovery → scheduler → data cleanup → CivitAI resync → in-process reconcile → Socket.IO + broadcast → cross-process dispatch listener → world integration. `configure_app()` in `api/app_setup.py` mounts routers, CORS, gzip, security headers, exception handlers.
 
 **Route groups** (`api/routes/`): `gallery`, `jobs`, `generation`, `health`, `interrogate`, `models`, `models_external`, `nodes`, `prompts`, `providers`, `statistics`, `websocket`, `worker_ws`, `files`, `collections`, `settings`, `world_vault` (prefix `/api/v2`).
 
@@ -51,7 +52,7 @@ Any change must keep working across all three pillars (a stated design rule).
 
 **Frontend entry:** `frontend_v2/src/main.jsx` → `App.jsx` (React Router v6, lazy pages, `QueryClientProvider`, `ErrorBoundary`, `ConfirmationHost`, `toast`). Sidebar nav from `constants/navigation.js` (`EXPERT_TOOLS`) rendered in `components/Layout.jsx` and `RoleplayWorkspace.jsx`. Auth: none.
 
-**State split (frontend):** Zustand holds UI state, drafts, realtime job updates only. React Query holds all server data. Rule: do not store server data in Zustand. Stores: `useStore.js` (activeCollection only), `generatorStore.js` (generation drafts, persisted localStorage), `settingsStore.js`, `worldVaultStore.js`, `confirmationStore.js`.
+**State split (frontend):** Zustand holds UI state and form drafts only. React Query holds all server data **and** the realtime job updates (`useJobsRealtime` writes `['jobs', …]`). Rule: do not store server data in Zustand. Stores: `useStore.js` (activeCollection only), `generatorStore.js` (generation drafts, persisted localStorage), `settingsStore.js`, `worldVaultStore.js`, `confirmationStore.js`.
 
 **DB sessions:** request-scoped `Session` via `api/deps.py get_session`; services create their own repositories internally. Tests must override BOTH `api.deps.get_session` and `infrastructure.database.get_session`.
 
@@ -59,7 +60,7 @@ Any change must keep working across all three pillars (a stated design rule).
 
 **Entity aliasing:** Python models use `metadata_`, aliased to `metadata` in API payloads.
 
-**Migrations:** No Alembic. `infrastructure/migrations/steps.py` — `MigrationStep(version, description, apply_fn)`; 111 steps versions `001_jobs_started_completed` … `111_...`. `schema_migrations` table records applied versions; each step idempotent (checks columns/tables before `ALTER TABLE ... ADD COLUMN`). `run_migrations(engine)` acquires a Postgres advisory lock at startup. Steps run once at startup and are recorded. `test_database` asserts subsets only.
+**Migrations:** No Alembic. `infrastructure/migrations/steps.py` — `MigrationStep(version, description, apply_fn)`; 114 steps, versions `001_jobs_started_completed` … `114_job_cost_tracking` (the count moves — `grep -c "MigrationStep("` is the check, not this line). `schema_migrations` records applied versions; each step is idempotent (checks columns/tables before `ALTER TABLE ... ADD COLUMN`). `run_migrations(engine)` acquires a Postgres advisory lock at startup. Steps run once at startup and are recorded. `test_database` asserts subsets only.
 
 ---
 
@@ -95,9 +96,9 @@ Any change must keep working across all three pillars (a stated design rule).
 
 ### A. Image generation (UI click → gallery refresh)
 1. Frontend generator page (`SimpleGenerator`/`AdvancedGenerator`) builds ComfyUI workflow + metadata from `generatorStore` draft. `useGeneratorJob` wires `handleGenerate`.
-2. `api/jobs.js` `POST /api/jobs` `{workflow, metadata, task_type:"image"}` + idempotency key. `frontend_v2/src/api/websocket.js` `cancelJob`, Socket.IO to `/ws`, subscribes to `job.*` events.
-3. Backend `api/routes/jobs.py` `create_job` → `JobService.create_job` → validation → DB insert (initial status) → `job_queue.enqueue`.
-4. Worker pool claims job → `_process_job` → `_call_provider`: `load_balancer` picks provider (gates on `status=="healthy"`), `engine_factory` builds engine (reads config before fallback; registry `default` seeds `ProviderModal`), engine calls provider worker over network (Modal/Beam HTTP/WebSocket, direct URL, or remote agent). Retries via a hand-rolled equal-jitter backoff in `job_runner` (base 1s, max 60s); 4xx bypasses retries; `COMFY_JOB_TIMEOUT` (default 3600s) client stream timeout.
+2. `api/jobs.js` `POST /api/jobs` `{workflow, metadata, task_type:"image"}` + idempotency key. `frontend_v2/src/api/websocket.js` `cancelJob`, Socket.IO on `/socket.io`, subscribes to `job.*` events.
+3. Backend `api/routes/jobs.py` `create_job` → `JobSubmissionService` → `JobService.create_job` → validation → DB insert (initial status) → `job_queue.enqueue`.
+4. Worker pool claims the row → `execute_job()`: `load_balancer` picks provider (gates on `status=="healthy"`), `engine_factory` builds engine, `provider_client.call_in_process_*` runs it (or `worker_registry.dispatch_job_to_worker` for the `external_worker` runtime), and the engine calls the provider worker over network (Modal/Beam HTTP/WebSocket, direct URL, or remote agent). Retries via a hand-rolled equal-jitter backoff in `job_runner` (base 1s, max 60s); 4xx bypasses retries; `COMFY_JOB_TIMEOUT` (default 3600s) client stream timeout.
 5. Images returned → `asset_reconciler` → `/api/files` (thumbnails + blurhash) → `job.status = COMPLETED` → WebSocket event (`emit_job_event`, `CROSS_PROCESS_EVENT_CHANNEL = tnhfantasy_job_events`) → frontend gallery refresh.
 6. Error paths: retryable vs non-retryable; job failure states. `enabled:false` on a provider means paused on purpose — never treated as broken.
 
@@ -178,7 +179,7 @@ Register/update via `services/provider_service.py` `ProviderService` (`create_pr
 - `comfy.db` SQLite + `config.json` present at repo root of backend_v2 (dev/local).
 - `remote_agent/` and `deployables/` are separate trees not imported by backend; engines name every class/function in them.
 - `LoadBalancer` keeps class-level state — do not add more shared mutable globals; don't fire async tasks without tracking.
-- Known env failure: `test_pre_generation_triage_with_custom_agents` (real Laya picks user); baseline 125 failures `/tmp/opencode/baseline_failures.txt` (2026-10-15).
+- Container test failures are environmental, not product: tests reading the container's `COMFY_CORS_ORIGINS`/`POSTGRES_HOST`/pool size or `/data/config.json`. The list is in `docs/maintenance/audit-2026-11-15.md` (Verification).
 - ST JSONL: `export?format=jsonl` + import multipart.
 - `ValidationError` → 400; `RequestValidationError.errors()` no `include_url`.
 - `UpdateStory`/`ChatRequest` explicit allowed-field whitelists — add new fields; `null` clears.
@@ -199,7 +200,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py
 docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py::test_create_job
 ```
-Full suite ~370s / 3900 tests; host OOMs at 18GB — run targeted files, never vitest concurrent with docker pytest. `test_vram*` needs `/comfyui` on PYTHONPATH. `pytest.ini` `addopts = -n auto` (xdist). Postgres/pgvector tests only when `PGVECTOR_TEST_URL` set.
+Full suite collects ~4,290 tests (~6 min with `-n 2`); host OOMs at 18GB — run targeted files, never vitest concurrent with docker pytest. Tests that read the checkout locate it through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → `/comfyui`). `pytest.ini` `addopts = -n auto` (xdist). Postgres/pgvector tests only when `PGVECTOR_TEST_URL` set.
 
 **Backend lint (host):** `cd backend_v2 && ruff check .` (F only; F401 on; `deployables/` has own ruff.toml; repo root ruff reports ~450 unrelated style errors).
 
@@ -212,19 +213,16 @@ bun run test:e2e                             # Playwright, dev server 5174
 
 **Backend outside Docker:** `cd backend_v2 && .venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8002 --reload`
 
-**Deploy (host CLI only):** `bash scripts/deploy.sh {image,tts,llm,beam,all} [--dry-run]`; Beam from repo root.
+**Deploy:** `bash scripts/deploy.sh {image,tts,llm,beam,all} [--dry-run]` from the host (the script `cd`s to the repo root); the same script runs synchronously from `POST /api/v2/providers/deploy` when the backend serves on a host with the vendor CLI.
 
 ---
 
 ## 10. Unverified or unclear
 
 - Exact caller in `ChatWorkspaceContext.jsx` that invokes `sendMessage` on Enter vs send button (referenced but not re-read in this session).
-- Whether `Backend outside Docker` `.venv` exists in this checkout (`.venv/` directory present but unverified functional).
+- Whether `Backend outside Docker` `.venv` exists in this checkout — verified 2026-11-15: it does not, so the host path starts with `python3 -m venv .venv`.
 - Exact line counts / line numbers for most stage executors (map intentionally avoids line numbers).
-- Whether `test_pre_generation_triage_with_custom_agents` failure is still current (baseline dated 2026-10-15; may have been addressed in later commits).
 - `frontend_v2/src/pages/` role of `WorldVaultHub.jsx` vs `World Architect` page relationship — not traced.
 - The `schedule`/`openspec` directory (`openspec/config.yaml`, `changes/`, `specs/`) purpose not investigated beyond a config read.
 - `.agents/`, `.claude/`, `.gemini/`, `.kilo/`, `.kilocode/`, `.poolside/` root directories — purpose unknown, not investigated.
-- Exact WebSocket path frontend uses (`/ws` vs `/socket.io` vs proxy) not line-verified.
-- Whether all 111 migration steps actually exist (last seen `111_...`; count asserted but full list not enumerated).
 - `LLMStudio` test file exists (`LLMStudio.test.jsx`) but pipeline-manifest→UI wiring details not re-verified.

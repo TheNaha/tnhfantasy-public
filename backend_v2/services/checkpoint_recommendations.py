@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Iterable
 
 from sqlalchemy import func, or_
 from sqlmodel import Session, select
@@ -31,47 +31,37 @@ from infrastructure.logging import get_logger
 logger = get_logger("checkpoint_recommendations")
 
 
-def _resolve_checkpoint_metadata(session: Session, filename: str) -> dict[str, Any]:
-    """Look up CivitAI and model metadata for a given checkpoint filename."""
-    basename = os.path.basename(filename.strip())
-
-    # 1. Try relational database match in ModelFile / ModelVersion / ModelV2
-    stmt = (
-        select(ModelFile, ModelVersion, ModelV2)
-        .join(ModelVersion, ModelFile.version_id == ModelVersion.id)
-        .join(ModelV2, ModelVersion.model_id == ModelV2.id)
-        .where(
-            or_(
-                ModelFile.storage_filename == basename,
-                ModelFile.original_filename == basename,
-            )
-        )
+def _metadata_from_match(
+    basename: str, file_ent: Any, ver_ent: Any, model_ent: Any
+) -> dict[str, Any]:
+    """The metadata dict for one already-loaded (file, version, model) row."""
+    base_model_str = ver_ent.base_model or ""
+    is_flux = (
+        is_unet_only_model(base_model_str)
+        or ("flux" in base_model_str.lower())
+        or ("flux" in (file_ent.storage_filename or "").lower())
     )
-    row = session.exec(stmt).first()
-    if row:
-        file_ent, ver_ent, model_ent = row
-        base_model_str = ver_ent.base_model or ""
-        is_flux = (
-            is_unet_only_model(base_model_str)
-            or ("flux" in base_model_str.lower())
-            or ("flux" in (file_ent.storage_filename or "").lower())
-        )
-        dl_url = file_ent.download_url
-        if not dl_url and ver_ent.civitai_version_id:
-            dl_url = f"https://civitai.com/api/download/models/{ver_ent.civitai_version_id}"
+    dl_url = file_ent.download_url
+    if not dl_url and ver_ent.civitai_version_id:
+        dl_url = f"https://civitai.com/api/download/models/{ver_ent.civitai_version_id}"
 
-        return {
-            "filename": basename,
-            "civitai_version_id": ver_ent.civitai_version_id,
-            "civitai_model_id": model_ent.civitai_model_id,
-            "download_url": dl_url,
-            "base_model": base_model_str,
-            "is_flux": is_flux,
-            "size_kb": file_ent.size_kb,
-        }
+    return {
+        "filename": basename,
+        "civitai_version_id": ver_ent.civitai_version_id,
+        "civitai_model_id": model_ent.civitai_model_id,
+        "download_url": dl_url,
+        "base_model": base_model_str,
+        "is_flux": is_flux,
+        "size_kb": file_ent.size_kb,
+    }
 
-    # 2. Fallback: Extract version ID from standardized storage filename pattern
-    # Format: {model}_{version}_{version_id}.{ext} -> e.g. _janku_trained_chenkin_noobai__v777_2786084.safetensors
+
+def _metadata_from_filename(basename: str) -> dict[str, Any]:
+    """Fallback when no ModelFile row matches the name.
+
+    Format: {model}_{version}_{version_id}.{ext} -> e.g.
+    _janku_trained_chenkin_noobai__v777_2786084.safetensors
+    """
     civitai_ver = None
     m = re.search(r"_(\d+)\.(?:safetensors|ckpt)$", basename)
     if m:
@@ -92,6 +82,49 @@ def _resolve_checkpoint_metadata(session: Session, filename: str) -> dict[str, A
         "is_flux": is_flux,
         "size_kb": 0,
     }
+
+
+def _resolve_checkpoint_metadata_batch(
+    session: Session, filenames: Iterable[str]
+) -> dict[str, dict[str, Any]]:
+    """Resolve many checkpoint filenames with ONE query.
+
+    The page asked this per row (up to 25 checkpoints on every `GET /api/models`
+    and `llm-config` load), which is ~25 three-table joins to answer a question
+    whose rows all come from the same tables.
+    """
+    wanted = {os.path.basename(str(name).strip()) for name in filenames if name}
+    wanted.discard("")
+    resolved: dict[str, dict[str, Any]] = {}
+    if not wanted:
+        return resolved
+
+    stmt = (
+        select(ModelFile, ModelVersion, ModelV2)
+        .join(ModelVersion, ModelFile.version_id == ModelVersion.id)
+        .join(ModelV2, ModelVersion.model_id == ModelV2.id)
+        .where(
+            or_(
+                ModelFile.storage_filename.in_(wanted),
+                ModelFile.original_filename.in_(wanted),
+            )
+        )
+    )
+    for file_ent, ver_ent, model_ent in session.exec(stmt).all():
+        for candidate in (
+            os.path.basename((file_ent.storage_filename or "").strip()),
+            os.path.basename((file_ent.original_filename or "").strip()),
+        ):
+            if candidate and candidate in wanted:
+                # First match wins, matching the previous `.first()`.
+                resolved.setdefault(
+                    candidate, _metadata_from_match(candidate, file_ent, ver_ent, model_ent)
+                )
+
+    for name in wanted:
+        if name not in resolved:
+            resolved[name] = _metadata_from_filename(name)
+    return resolved
 
 
 def get_checkpoint_recommendations(session: Session) -> dict[str, Any]:
@@ -131,12 +164,9 @@ def get_checkpoint_recommendations(session: Session) -> dict[str, Any]:
         )
         rows_7d = session.exec(stmt_fallback).all()
 
+    # Resolve every name this page needs in ONE query instead of one per row.
+    # (Placed after `rows_30d` is known, below.)
     top_ckpt_meta: dict[str, Any] | None = None
-    if rows_7d and rows_7d[0][0]:
-        top_name = str(rows_7d[0][0])
-        top_cnt = int(rows_7d[0][1])
-        top_ckpt_meta = _resolve_checkpoint_metadata(session, top_name)
-        top_ckpt_meta["count"] = top_cnt
 
     # 2. Recent checkpoints in 30 days
     stmt_30d = (
@@ -155,6 +185,18 @@ def get_checkpoint_recommendations(session: Session) -> dict[str, Any]:
     if not rows_30d and rows_7d:
         rows_30d = rows_7d[:25]
 
+    # Resolve every name this page needs in ONE query instead of one per row.
+    pending_names: list[str] = []
+    if rows_7d and rows_7d[0][0]:
+        pending_names.append(str(rows_7d[0][0]))
+    pending_names.extend(str(row[0]) for row in rows_30d if row[0])
+    resolved = _resolve_checkpoint_metadata_batch(session, pending_names)
+
+    if rows_7d and rows_7d[0][0]:
+        top_name = str(rows_7d[0][0])
+        top_ckpt_meta = dict(resolved[os.path.basename(top_name.strip())])
+        top_ckpt_meta["count"] = int(rows_7d[0][1])
+
     recent_ckpts: list[dict[str, Any]] = []
     seen_recent: set[str] = set()
     for row in rows_30d:
@@ -162,11 +204,14 @@ def get_checkpoint_recommendations(session: Session) -> dict[str, Any]:
             continue
         c_name = str(row[0])
         c_cnt = int(row[1])
-        base = os.path.basename(c_name)
+        # Strip like the batch resolver does: a value with stray whitespace would
+        # otherwise miss its key and raise KeyError, and both callers swallow
+        # exceptions — so every recommendation would silently disappear.
+        base = os.path.basename(c_name.strip())
         if base in seen_recent:
             continue
         seen_recent.add(base)
-        meta = _resolve_checkpoint_metadata(session, c_name)
+        meta = dict(resolved[base])
         meta["count"] = c_cnt
         recent_ckpts.append(meta)
 

@@ -14,7 +14,6 @@ import pytest
 
 from repo_paths import repo_root
 
-LOCAL_TMP = __import__("pathlib").Path("/tmp/kilo")
 
 from services.llm_router import (
     DEFAULT_ROLE,
@@ -214,14 +213,17 @@ class TestTheRegistryIsFindableFromBothSides:
 
         assert set(modal_load().models) == set(router_mod.load().models)
 
-    def test_the_env_override_wins(self, monkeypatch):
+    def test_the_env_override_wins(self, monkeypatch, tmp_path):
         import json
 
         from registry import _resolve_registry_path
 
         override = {"roles": {"rp": {"fallback": ["x"]}, "util": {"fallback": ["x"]}},
                     "models": {"x": {"role": "rp", "repo": "r", "gguf": "g.gguf"}}}
-        tmp = LOCAL_TMP / "override.json"
+        # A tmp_path, not a hardcoded `/tmp/kilo`: that directory does not exist
+        # in a fresh container or CI runner, so this test failed with
+        # FileNotFoundError instead of checking the override.
+        tmp = tmp_path / "override.json"
         tmp.write_text(json.dumps(override))
         monkeypatch.setenv("LLM_REGISTRY_PATH", str(tmp))
         assert _resolve_registry_path() == tmp
@@ -238,6 +240,10 @@ class TestKindResolutionKeepsOneModelWorking:
         connection, and `sqlite:///:memory:` gives each connection a fresh empty
         database — so a provider added inside the block is simply gone by the
         time the caller resolves. This is the test's bug, not the resolver's.
+
+        `db.engine` is restored on the way out. It used to be overwritten and
+        left pointing at this test's throwaway engine, so every later test in
+        the worker resolved providers against it.
         """
         import infrastructure.database as db
         from core.entities import Provider
@@ -247,15 +253,19 @@ class TestKindResolutionKeepsOneModelWorking:
 
         engine = create_engine("sqlite:///:memory:")
         SQLModel.metadata.create_all(engine)
+        original_engine = db.engine
         db.engine = engine
-        with Session(engine) as s:
-            s.add(Provider(
-                id="llm-test", type="remote_llm", worker_type="llm", enabled=True,
-                credentials={"agent_token": "t"},
-                config={"agent_url": "http://x:8001", "default_model": model_id},
-            ))
-            s.commit()
-            return resolve_model_for_kind(kind, session=s, **kwargs)
+        try:
+            with Session(engine) as s:
+                s.add(Provider(
+                    id="llm-test", type="remote_llm", worker_type="llm", enabled=True,
+                    credentials={"agent_token": "t"},
+                    config={"agent_url": "http://x:8001", "default_model": model_id},
+                ))
+                s.commit()
+                return resolve_model_for_kind(kind, session=s, **kwargs)
+        finally:
+            db.engine = original_engine
 
     def test_a_role_nothing_serves_falls_back_to_the_single_model_answer(self):
         """The router only takes over when a real provider serves the model.
@@ -308,17 +318,21 @@ class TestKindResolutionKeepsOneModelWorking:
 
         engine = create_engine("sqlite:///:memory:")
         SQLModel.metadata.create_all(engine)
+        original_engine = db.engine
         db.engine = engine
-        with Session(engine) as s:
-            s.add(Provider(id="rp", type="remote_llm", worker_type="llm", enabled=True,
-                           credentials={"agent_token": "t"},
-                           config={"default_model": rp_model}))
-            s.add(Provider(id="util", type="remote_llm", worker_type="llm", enabled=True,
-                           credentials={"agent_token": "t"},
-                           config={"default_model": util_model}))
-            s.commit()
-            assert resolve_model_for_kind("chat_reply", session=s) == rp_model
-            assert resolve_model_for_kind("memory_extraction", session=s) == util_model
+        try:
+            with Session(engine) as s:
+                s.add(Provider(id="rp", type="remote_llm", worker_type="llm", enabled=True,
+                               credentials={"agent_token": "t"},
+                               config={"default_model": rp_model}))
+                s.add(Provider(id="util", type="remote_llm", worker_type="llm", enabled=True,
+                               credentials={"agent_token": "t"},
+                               config={"default_model": util_model}))
+                s.commit()
+                assert resolve_model_for_kind("chat_reply", session=s) == rp_model
+                assert resolve_model_for_kind("memory_extraction", session=s) == util_model
+        finally:
+            db.engine = original_engine
 
     def test_a_pin_wins_over_every_automatic_decision(self):
         assert self._resolve_with_provider(

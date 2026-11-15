@@ -821,8 +821,13 @@ class VRAMManager:
 
                 # EVICTION STEP 1: Stop llama-server to reclaim 10-18GB VRAM
                 if free_mb < target_free and self.is_llama_running():
-                    self.stop_llama()
-                    actions_taken.append("stopped_llama_server")
+                    if self.stop_llama():
+                        actions_taken.append("stopped_llama_server")
+                    else:
+                        # It survived its own timeout (deferred SIGTERM mid-prefill
+                        # is the documented case). Reporting "stopped" here made
+                        # the caller believe VRAM had been reclaimed.
+                        actions_taken.append("llama_server_stop_failed")
                     free_mb = self._wait_for_vram_release(target_free, timeout=8.0)
                     info = self.get_vram_info()
                     free_mb = info["vram_free_mb"]

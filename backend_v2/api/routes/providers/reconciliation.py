@@ -61,15 +61,15 @@ async def reconcile_provider(
     """Trigger model reconciliation for a provider."""
     try:
         result = await lifecycle.trigger_reconciliation(provider_id, force=force, quick_sync=quick_sync)
-    except ProviderError as exc:
-        detail = str(exc)
-        raise ComfyError(detail) from exc
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 409:
             raise ValidationError("Reconciliation already running in worker") from exc
         raise ProviderError(provider_id, f"Worker error: {exc!s}") from exc
     except httpx.HTTPError as exc:
-        raise ComfyError(f"Failed to reach worker: {exc!s}") from exc
+        # A worker that is down or unreachable is a 502, not a 500: re-wrapping
+        # ProviderError as ComfyError used to downgrade it to "server bug" and
+        # drop the code the client retries on.
+        raise ProviderError(provider_id, f"Failed to reach worker: {exc!s}") from exc
 
     if result.get("status") == "already_running":
         raise ValidationError(result.get("message", "Reconciliation already in progress"))

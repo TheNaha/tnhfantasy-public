@@ -193,13 +193,13 @@ deployed build and this source disagree on the wire:
 > `FileStorage.file_exists()` and `FileStorage.get_file_size()` existed in the
 > 2026-08-12 build and **do not exist here**. `FileStorage.file_size()` and
 > `FileStorage.read_file_range()` did not exist then and **are what
-> `modal_engine.py:392` and `modal_engine.py:409` call today**. The swap
+> `ModalEngine.get_file` calls today**. The swap
 > happened in `0ece3eb6` (2026-09-26, "perf(providers): stream model files
 > instead of materialising them").
 >
 > So `get_file` against the old deployment raises a Modal "method not found",
-> and the provider still reports **healthy**, because `check_health`
-> (`modal_engine.py:158`) probes only `list_models_with_metadata`, which has the
+> and the provider still reports **healthy**, because `ModalEngine.check_health`
+> probes only `list_models_with_metadata`, which has the
 > same signature in both revisions. The health check cannot see this; the first
 > symptom is a `get_file` failure on the backend side.
 

@@ -38,7 +38,12 @@ from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parents[2]
+from tests.repo_paths import require_repo_root
+
+# Resolved through the shared helper, not `parents[2]`: compose mounts
+# `backend_v2` at `/app`, so `parents[2]` is `/` there and this guard reported
+# every code root as "deleted" instead of checking the real tree.
+REPO = require_repo_root("docs/api.md")
 
 # Roots whose Python is application code. `tests` is excluded because a test may
 # legitimately set a variable to exercise a path.

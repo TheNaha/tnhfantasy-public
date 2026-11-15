@@ -5,7 +5,6 @@ import {
     RefreshCw, Search, Filter,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import EmptyState from '../components/EmptyState';
 import { QueryErrorState } from '../components/common/QueryState';
 
@@ -25,7 +24,11 @@ const COST_FORMATTER = new Intl.NumberFormat('en-US', {
  */
 export default function ProviderCostDashboard() {
     const { data: jobsData, isLoading, isError, error, refetch } = useQuery({
-        queryKey: buildQueryKey(QUERY_KEYS.JOBS, 'all'),
+        // Jobs live under `['jobs', …]`; `QUERY_KEYS.JOBS` does not exist, so
+        // this used to build `['world_vault', undefined, 'all']` — a key inside
+        // the World Vault namespace that no jobs writer or invalidator ever
+        // touches. The 60 s refetchInterval was the only thing refreshing it.
+        queryKey: ['jobs', 'cost-dashboard'],
         queryFn: ({ signal }) => api.get('/api/jobs', { params: { limit: 1000 }, signal }),
         refetchInterval: 60000,
     });
@@ -173,7 +176,7 @@ export default function ProviderCostDashboard() {
                         <span className="text-xs text-gray-500">Estimated USD</span>
                     </div>
                     <div className="space-y-3">
-                        {byProvider
+                        {[...byProvider]
                             .sort((a, b) => b.costCents - a.costCents)
                             .map((p) => {
                                 const pct = totalCost > 0 ? (p.costCents / totalCost * 100).toFixed(1) : 0;

@@ -594,7 +594,14 @@ class LlamaStack:
                 "alive": server.alive,
             }
         for role in registry.roles:
-            model = registry.primary(role)
+            try:
+                model = registry.primary(role)
+            except LookupError as exc:
+                # A role whose every model is `enabled: false` is a deliberate
+                # operator pause, not a broken worker: report it instead of
+                # letting `/info` answer 500 to the backend's status poll.
+                out["roles"][role] = {"status": "disabled", "reason": str(exc)}
+                continue
             if model.engine_type != "gguf":
                 continue
             if model.id in self.unavailable:

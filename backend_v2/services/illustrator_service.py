@@ -153,7 +153,10 @@ def _available_scene_models(session: Session) -> dict[str, list[str]]:
         try:
             out[label] = list(service.get_available_models(directory))
         except Exception as exc:
-            logger.debug("illustrator_model_list_failed", directory=directory, error=str(exc))
+            # Warning, not debug: the prompt then lists no models for this kind
+            # and the model picks a checkpoint unconstrained, which looks like a
+            # creative choice rather than a failed query.
+            logger.warning("illustrator_model_list_failed", directory=directory, error=str(exc))
             out[label] = []
     return out
 

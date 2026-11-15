@@ -6,7 +6,7 @@ React + Vite frontend for the TNHFantasy serverless ComfyUI stack.
 
 - **React 19** with Vite 7
 - **Tailwind CSS 4** (`@tailwindcss/postcss` plugin)
-- **Zustand 5** for client/UI state and WebSocket-driven realtime updates
+- **Zustand 5** for client/UI state and form drafts (realtime updates land in React Query, not Zustand)
 - **React Query 5** (`@tanstack/react-query`) for HTTP data fetching and caching
 - **Vitest 4** for testing (jsdom environment)
 
@@ -34,8 +34,8 @@ bun run dev
 
 Read `STATE_MANAGEMENT.md` before changing state logic.
 
-- **Zustand** (`src/store/`): UI state, form drafts, realtime WebSocket job updates
-- **React Query** (`src/hooks/`): HTTP fetching, caching, mutations
+- **Zustand** (`src/store/`): UI state, form drafts
+- **React Query** (`src/hooks/`): HTTP fetching, caching, mutations, and realtime job updates bridged into its cache (`useJobsRealtime`)
 
 ## Important
 

@@ -230,6 +230,9 @@ async def list_jobs(
     # 100, chats at 1000); list_jobs is the one users hit most.
     if limit > MAX_JOBS_PAGE_SIZE:
         limit = MAX_JOBS_PAGE_SIZE
+    # Postgres rejects a negative OFFSET with a 500. `search_jobs` and
+    # `list_failed_jobs` already clamp; this one passed it straight through.
+    offset = max(0, offset)
     """List jobs with pagination. Uses deduplication to prevent duplicate work."""
     
     # Keyset pagination: cursor is "ISO8601_created_at|job_id" of the last row

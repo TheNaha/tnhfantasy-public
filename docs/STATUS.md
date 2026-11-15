@@ -7,7 +7,7 @@ commit hashes here often do not resolve — treat them as labels).
 
 For the **current** state, in order:
 
-1. the newest maintenance audit — `docs/maintenance/audit-2026-11-14.md`;
+1. the newest maintenance audit — `docs/maintenance/audit-2026-11-15.md`;
 2. the "Verified state" section below (2026-11-01 numbers, kept for provenance);
 3. `docs/api.md`'s generated block for the live route surface.
 
@@ -58,9 +58,13 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 ## Verified state
 
 This table records the 2026-11-01 measurement, kept for provenance. The current
-measurement is in `docs/maintenance/audit-2026-11-14.md`: backend **4,279 passed,
-5 skipped** (`pytest -n 2 -q`), frontend **2,111 passed across 243 files**, both
-linters and the build clean.
+measurement is in `docs/maintenance/audit-2026-11-15.md`: in the container,
+backend **4,271 passed, 6 skipped, 14 failed** (`pytest -n 2 -q`), where every
+remaining failure was re-checked as environmental (the container's own
+`POSTGRES_HOST`/`COMFY_CORS_ORIGINS`/pool size and the live `config.json`); CI,
+which runs from a checkout, is the canonical baseline at **4,279 passed / 5
+skipped**. Frontend **2,111 passed across 243 files**; both linters and the
+build clean.
 
 | Suite | Count (2026-11-01) | Command |
 |---|---|---|
@@ -69,7 +73,7 @@ linters and the build clean.
 | remote_agent / deployables | no suite of their own | covered by `tests/test_deployable_contract.py` and `tests/test_provider_core_parity.py` |
 
 `bun run lint` is **0 errors / 0 warnings** and `ruff check .` is clean from
-`backend_v2/` (2026-11-14).
+`backend_v2/` (2026-11-15).
 
 Stack verified live after the changes: `localhost:5174` → 200,
 `/api/live` and `/api/ready` → 200, and the negative-`limit` probes that used to
@@ -1420,11 +1424,11 @@ The frontend serves on **:5174** (not 5173) and proxies `/api` and
 
 | I want to… | Look in |
 |---|---|
-| Know what's left to do | the newest audit's open-findings table (`docs/maintenance/audit-2026-11-14.md` §6), then this file |
+| Know what's left to do | the newest audit's deferred/open sections (`docs/maintenance/audit-2026-11-15.md` §4–§7), then this file |
 | Understand the code | `AGENTS.md`, then `docs/architecture.md`, then the module itself |
 | Understand the product intent | `VISION.md` (each frontier marked with what has shipped) |
 | Understand a past decision | `docs/features/` and the dated audits (`docs/audit-2026-11-*.md`, `docs/maintenance/audit-2026-11-*.md`) |
-| See what the last audit found | `docs/maintenance/audit-2026-11-14.md` |
+| See what the last audit found | `docs/maintenance/audit-2026-11-15.md` |
 | Rebuild the frontend | `cd frontend_v2 && bun run build` |
 | Re-measure mobile after a layout change | `cd frontend_v2 && bun run test:e2e` |
 | See earlier audits | they are in git history only; this checkout starts at `docs/audit-2026-11-01.md`. Commit hashes cited in the older sections here may not resolve (history was rewritten) |

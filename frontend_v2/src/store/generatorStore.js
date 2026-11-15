@@ -309,7 +309,11 @@ export const useGeneratorStore = create(
                         strength: currentStrength
                     };
                 } else {
-                    newLoras[index][field] = value;
+                    // Replace, never mutate: `newLoras[index][field] = value` wrote
+                    // through to the object the PREVIOUS state snapshot still held,
+                    // so anything comparing against it (and Zustand's own diffing)
+                    // saw the change with no notification.
+                    newLoras[index] = { ...newLoras[index], [field]: value };
                 }
                 return { selectedLoras: newLoras, preflightTick: state.preflightTick + 1 };
             }),

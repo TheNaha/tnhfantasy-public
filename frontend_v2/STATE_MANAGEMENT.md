@@ -2,7 +2,7 @@
 
 ## Overview
 
-This project uses **Zustand** for client-side UI/realtime state and **React Query** for canonical HTTP-backed server state.
+This project uses **Zustand** for client-side UI state and form drafts, and **React Query** for canonical HTTP-backed server state — including realtime job updates, which are bridged into the query cache rather than held in a store.
 
 ## Architecture
 
@@ -157,7 +157,7 @@ const mutation = useMutation({
 
 ✅ **DO:**
 
-- Use Zustand for UI state and WebSocket data
+- Use Zustand for UI state and drafts; use React Query for HTTP data and for realtime data bridged from WebSocket events
 - Use React Query for HTTP requests
 - Implement optimistic updates for better UX
 - Subscribe to state changes with `useStore` hook
