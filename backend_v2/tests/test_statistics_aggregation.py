@@ -712,3 +712,28 @@ class TestUnfilteredHistogramCache:
         monkeypatch.setattr(statistics_service, "_HISTOGRAM_CACHE_TTL_SECONDS", -1.0)
         histogram_sql(engine, statistics_service.get_asset_date_histogram)
         assert histogram_sql(engine, statistics_service.get_asset_date_histogram), "expired"
+
+
+def test_count_map_accumulates_groups_that_clean_to_the_same_label():
+    """Distinct raw checkpoints without a name all clean to "Unknown".
+
+    `_count_map` used to be a dict comprehension keyed by the cleaned label, so
+    the last group silently replaced the others and the charts no longer summed
+    to `totals`.
+    """
+    rows = [
+        ('{"a": 1}', 4),
+        ('{"b": 2}', 6),
+        ("real-model.safetensors", 3),
+    ]
+    assert statistics_service._count_map(rows) == {"Unknown": 10, "real-model.safetensors": 3}
+
+
+def test_performance_map_merges_groups_that_clean_to_the_same_label():
+    rows = [
+        ('{"a": 1}', 4, 8.0, 4),
+        ('{"b": 2}', 6, 12.0, 6),
+    ]
+    merged = statistics_service._performance_map(rows)
+    assert merged["Unknown"]["count"] == 10
+    assert merged["Unknown"]["total_time"] == 20.0

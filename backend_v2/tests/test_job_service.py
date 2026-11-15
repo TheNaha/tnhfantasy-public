@@ -1,5 +1,5 @@
 # Job Service Unit Tests
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -102,10 +102,29 @@ class TestJobServiceList:
     async def test_pending_jobs_have_queue_position(self, session: Session, sample_workflow):
         """Pending jobs include queue_position field."""
         service = JobService(session)
-        await service.create_job(workflow=sample_workflow, metadata={})
+        job = await service.create_job(workflow=sample_workflow, metadata={})
+        # A position is only truthful for a row the queue was actually handed;
+        # that is `enqueued_at`, which the queue writes on enqueue.
+        job.enqueued_at = datetime.now(timezone.utc)
+        session.add(job)
+        session.commit()
         result = await service.list_jobs()
         pending = [j for j in result["jobs"] if j["status"] == "pending"]
         assert all("queue_position" in j for j in pending)
+
+    @pytest.mark.asyncio
+    async def test_pending_rows_never_enqueued_get_no_queue_position(self, session: Session, sample_workflow):
+        """A PENDING row with no `enqueued_at` is an inline event carrier.
+
+        The queue's claim query requires `enqueued_at`, so such a row will never
+        move; counting it inflated every position the UI showed.
+        """
+        service = JobService(session)
+        job = await service.create_job(workflow=sample_workflow, metadata={})
+        assert job.enqueued_at is None
+        result = await service.list_jobs()
+        row = next(j for j in result["jobs"] if j["id"] == job.id)
+        assert "queue_position" not in row
 
 
 class TestJobServiceKeysetPagination:

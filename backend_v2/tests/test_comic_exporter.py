@@ -66,3 +66,82 @@ def test_assemble_and_write_outputs(tmp_path):
         namelist = zf.namelist()
         assert "comic.yaml" in namelist
         assert len(namelist) >= 2  # At least comic.yaml and one page
+
+
+def test_wait_for_image_job_treats_a_missing_job_as_a_failed_panel():
+    """`JobService.get_job` raises; the panel wait must catch it.
+
+    It used to guard with `if not job` against a function that never returns
+    None, so a deleted or expired panel job propagated out of the gather and
+    failed the entire chapter export instead of one placeholder page.
+    """
+    import asyncio
+
+    from core.exceptions import NotFoundError
+    from services.comic_exporter import _wait_for_image_job
+
+    class _MissingJobs:
+        async def get_job(self, job_id):
+            raise NotFoundError("Job", job_id)
+
+    assert asyncio.run(
+        _wait_for_image_job(_MissingJobs(), "gone", timeout_seconds=1)
+    ) is None
+
+
+def test_one_failing_panel_does_not_fail_the_export(monkeypatch):
+    """A panel whose wait raises is skipped; the others still get their art."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from services import comic_exporter
+
+    spec = SimpleNamespace(
+        prompt="p",
+        negative_prompt="n",
+        composition=SimpleNamespace(width=832, height=1216),
+        sampler=SimpleNamespace(steps=20, seed=0),
+    )
+    monkeypatch.setattr(comic_exporter, "_panel_spec", lambda *a, **k: spec)
+    monkeypatch.setattr(comic_exporter, "validate_scene_spec", lambda s: [])
+    monkeypatch.setattr(comic_exporter, "apply_scene_spec_limits", lambda s: s)
+
+    class _Queue:
+        async def enqueue(self, job_id, task_type=None):
+            return None
+
+    created = []
+
+    async def _submit(session, **kwargs):
+        job_id = f"job-{len(created)}"
+        created.append(job_id)
+        return SimpleNamespace(id=job_id)
+
+    async def _wait(job_service, job_id, timeout_seconds=0):
+        if job_id == "job-0":
+            raise RuntimeError("provider exploded")
+        return [{"filename": f"{job_id}.png"}]
+
+    monkeypatch.setattr(comic_exporter, "queue_manager", _Queue())
+    monkeypatch.setattr(comic_exporter, "submit_image_job", _submit)
+    monkeypatch.setattr(comic_exporter, "_wait_for_image_job", _wait)
+
+    panels = [
+        {"index": 1, "panel_type": "wide", "characters": [], "prompt": "a"},
+        {"index": 2, "panel_type": "wide", "characters": [], "prompt": "b"},
+    ]
+    result = asyncio.run(
+        comic_exporter._generate_panel_images(
+            session=None,
+            job_service=None,
+            panels=panels,
+            characters_by_id={},
+            checkpoint="c",
+            story_id="s",
+            chapter_id="ch",
+            user_id="u",
+        )
+    )
+
+    assert result[0].get("image_path") is None
+    assert result[1]["image_path"] == "job-1.png"

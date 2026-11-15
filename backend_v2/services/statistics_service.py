@@ -69,6 +69,7 @@ from core.entities import (
 )
 from core.asset_sql import CHECKPOINT_KEY, META, RESOLVED_TS
 from core.entities import TERMINAL_JOB_STATUSES
+from core.exceptions import ValidationError
 from core.sql_search import LIKE_ESCAPE_CHAR, like_contains
 from infrastructure.logging import get_logger
 from services.asset_reconciler import METADATA_VERSION
@@ -255,20 +256,33 @@ def _count_map(rows: Sequence[Sequence[Any]], transform=None) -> dict[str, int]:
 
     `_grouped` omits absent values, so the count is always a real row count —
     there is no zero-filled placeholder to confuse the sum with.
+
+    Several distinct raw groups can clean to one label (`_clean` folds every
+    JSON-object checkpoint without a `name` into `"Unknown"`), so the counts
+    **accumulate**. A plain dict comprehension kept only the last group, and the
+    charts then no longer summed to `totals`.
     """
     clean = transform or _clean
-    return {clean(row[0]): int(row[1]) for row in rows}
+    out: dict[str, int] = {}
+    for row in rows:
+        key = clean(row[0])
+        out[key] = out.get(key, 0) + int(row[1])
+    return out
 
 
 def _performance_map(rows: Sequence[Sequence[Any]]) -> dict[str, dict[str, Any]]:
     """`performance.by_*` entries from a single-dimension `_grouped` result.
 
     The trailing columns of a `with_duration` grouping are the summed and
-    counted positive durations for that group.
+    counted positive durations for that group. Groups that clean to the same
+    label are merged (summed), for the same reason `_count_map` accumulates.
     """
     out: dict[str, dict[str, Any]] = {}
     for key, _count, dur_sum, dur_count in rows:
-        out[_clean(key)] = {"total_time": float(dur_sum or 0), "count": int(dur_count or 0), "avg": 0}
+        label = _clean(key)
+        entry = out.setdefault(label, {"total_time": 0.0, "count": 0, "avg": 0})
+        entry["total_time"] += float(dur_sum or 0)
+        entry["count"] += int(dur_count or 0)
     return out
 
 
@@ -541,6 +555,23 @@ def _pillar_counts(session: Session) -> dict[str, int]:
     except Exception as exc:  # pragma: no cover - analytics must not 500
         logger.warning("pillar_counts_failed", error=str(exc))
     return counts
+
+
+def validate_time_range(time_range: str | None) -> str:
+    """Reject an unknown `timeRange` instead of silently meaning "all time".
+
+    `resolve_time_range` maps a miss to `None`, so `?timeRange=7days` returned
+    lifetime totals behind a chart labelled "last 7 days". Sibling facets
+    (`gallery/tags.py`) reject an unknown `sort` the same way.
+    """
+    key = (time_range or "all").strip().lower()
+    if key != "all" and key not in _TIME_RANGES:
+        raise ValidationError(
+            f"Unknown timeRange {time_range!r}; expected one of: all, "
+            + ", ".join(sorted(_TIME_RANGES)),
+            field="timeRange",
+        )
+    return key
 
 
 def resolve_time_range(time_range: str | None) -> datetime | None:
