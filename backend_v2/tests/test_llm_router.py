@@ -25,6 +25,21 @@ from services.llm_router import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_operator_llm_config(tmp_path, monkeypatch):
+    """Resolve active models from the registry, not the operator's `llm_config.json`.
+
+    On a checkout that file does not exist. In the project's own container it
+    does, pinning `active_rp`/`active_util` to this host's choices, so
+    registry-order assertions and "a provider-served model takes over" resolved
+    against the operator's config and failed there while passing in CI.
+    """
+    from services import llm_config
+
+    monkeypatch.setattr(llm_config, "_CONFIG_PATH", str(tmp_path / "llm_config.json"))
+    monkeypatch.setattr(llm_config, "_read_cache", {"mtime": None, "data": None})
+
+
 @pytest.fixture
 def router():
     return get_router()

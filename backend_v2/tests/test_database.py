@@ -12,6 +12,24 @@ import infrastructure.database as db_module
 
 
 class TestGetDatabaseUrl:
+    @pytest.fixture(autouse=True)
+    def _no_postgres_env(self, monkeypatch):
+        """Assert on `settings.database_url`, not on the host's POSTGRES_* env.
+
+        `get_database_url` prefers a DSN assembled from `POSTGRES_*` when
+        `POSTGRES_HOST` is set (the compose deployment), so these cases failed in
+        the project's own container while passing on a bare checkout. Clearing the
+        variables makes the suite assert the branch it is named for, on any host.
+        """
+        for name in (
+            "POSTGRES_HOST",
+            "POSTGRES_PORT",
+            "POSTGRES_USER",
+            "POSTGRES_PASSWORD",
+            "POSTGRES_DB",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
     def test_returns_configured_url(self):
         """Test that get_database_url returns the configured URL."""
         result = db_module.get_database_url()

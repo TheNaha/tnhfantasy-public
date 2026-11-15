@@ -55,6 +55,12 @@ class TestResolveContextTokens:
         # Falls through to config/default rather than returning 0.
         assert resolve_context_tokens(chat) >= 4096
 
-    def test_no_chat_override_uses_default(self):
+    def test_no_chat_override_uses_default(self, monkeypatch):
+        # Pin the global config: the assertion is "a chat with no override uses
+        # the configured default", and reading the operator's `config.json` made
+        # it fail on any host whose `ai.maxContextTokens` differs.
+        import config
+
+        monkeypatch.setattr(config, "get_config", lambda: {"ai": {"maxContextTokens": 4096}})
         chat = SimpleNamespace(max_context_tokens=None)
         assert resolve_context_tokens(chat) == 4096

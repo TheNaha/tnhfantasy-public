@@ -201,13 +201,19 @@ class TestEnvVarOverrides:
         spec = schema["schema"]["jobs"]["fields"]["timeout"]
         assert spec["env_var"] == "COMFY_JOB_TIMEOUT"
 
-    def test_env_overrides_empty_without_env_vars(self, schema, monkeypatch):
+    def test_env_overrides_empty_without_env_vars(self, client, monkeypatch):
+        # The request must be made AFTER the variables are cleared. Using the
+        # `schema` fixture fetched it during setup, so a host that sets
+        # COMFY_CORS_ORIGINS (the project's own container does) failed this.
         for name in cfg.ENV_VAR_OVERRIDES.values():
             monkeypatch.delenv(name, raising=False)
-        assert schema["env_overrides"] == {}
+        assert client.get("/api/settings/schema").json()["env_overrides"] == {}
 
     def test_env_overrides_report_only_set_variables(self, client, monkeypatch):
-        monkeypatch.delenv("COMFY_JOB_TIMEOUT", raising=False)
+        # Clear every override first, so this asserts "only the one set" rather
+        # than "only the one set, on a host with no others".
+        for name in cfg.ENV_VAR_OVERRIDES.values():
+            monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("COMFY_JOB_TIMEOUT", "900")
         data = client.get("/api/settings/schema").json()
         assert data["env_overrides"] == {"jobs.timeout": "COMFY_JOB_TIMEOUT"}
