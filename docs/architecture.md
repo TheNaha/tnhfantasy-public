@@ -154,6 +154,40 @@ Engine examples:
 
 A contract test (`tests/test_deployable_contract.py`) AST-parses engines against deployables in both directions, so names can't drift. Another (`tests/test_provider_core_parity.py`) pins the deliberate fork between `deployables/provider_worker_core` and `remote_agent/provider_core` — do not unify them. `infrastructure/worker_registry.py` owns the other half of the provider picture: the worker WebSocket protocol, the in-memory/`provider_ws_connections` registry, and the cross-process dispatch listener.
 
+### Backend ↔ external worker WebSocket (`external_worker` runtime)
+
+A provider whose runtime resolves to `external_worker` (`services/provider_runtime.py`)
+is served by a worker that connects **to** the backend — Colab, Kaggle or a
+hosted agent — instead of being called over HTTP. The transport is
+`GET /ws/worker/{provider_id}?token=…` in `api/routes/worker_ws.py`. The token is
+the provider's `config["worker_token"]`, minted/rotated by
+`POST /api/v2/providers/{provider_id}/worker-token` (returned once; minting again
+invalidates the old one) and revoked by `DELETE` on the same path. It is compared
+with `hmac.compare_digest`. A bad token closes the socket with code 4002, an
+unknown provider with 4001.
+
+Every frame is declared once in `infrastructure/worker_registry.py`, and both
+halves of the socket build from those models:
+
+| Direction | Frames |
+|---|---|
+| worker → backend | `heartbeat`, `job_started`, `job_progress`, `job_completed`, `job_failed`, `get_pending_models` |
+| backend → worker | `connected`, `job`, `cancel_job`, `heartbeat_ack`, `pending_models`, `error` |
+
+A frame the protocol does not declare is ignored rather than fatal. A worker
+whose last heartbeat is older than `WORKER_HEARTBEAT_TIMEOUT_SECONDS` (90 s) is
+treated as not connected; `is_worker_connected` also consults the shared
+`provider_ws_connections` table so any process can answer for a socket held by a
+sibling. On connect the backend pushes `pending_models` when the provider has
+pending downloads, so a fresh worker does not wait for its first poll.
+
+Dispatch crosses processes: the dispatcher writes a `worker_dispatch_outbox` row
+and `NOTIFY`s the `worker_dispatch` channel; the process holding the socket
+LISTENs, forwards the job, and writes the outcome to `worker_dispatch_result`.
+The listener hands each claimed row to a bounded pool, `COMFY_DISPATCH_POOL_SIZE`
+(default 8). WebSocket routes are not in the OpenAPI schema, so the generated
+index in `docs/api.md` cannot list this one.
+
 ---
 
 ## Data layer — the World Vault

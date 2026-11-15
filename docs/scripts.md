@@ -67,8 +67,10 @@ Targets:
 - `image` → `deployables/modal/image/modal_app.py` → Modal app `comfy-modal-stack`
 - `tts` → `deployables/modal/tts/modal_app.py` → Modal app `comfy-modal-tts`
   (override with `MODAL_TTS_APP_NAME`)
-- `llm` → `deployables/modal/llm/app.py` → Modal app `tnh-llm`
-  (override with `MODAL_LLM_APP_NAME`)
+- `llm` → `deployables/modal/llm/app.py` → Modal app `tnh-llm`. The name is
+  hardcoded in that file (`APP_NAME = "tnh-llm"`); `MODAL_LLM_APP_NAME` only
+  changes the name `deploy.sh` prints, so renaming a deployment also means
+  editing the app and the provider row.
 - `beam` → `deployables/beam/beam_app.py` + `deployables/beam/llm_tts_app.py` → 6 Beam deployments
 
 The Modal apps find `remote_agent/provider_core` and
@@ -204,8 +206,13 @@ of the request path or the deploy path.
 
 ### Remote-agent helper
 
-- `external_worker_client.py` — Client helper for remote agents (`remote_agent/`).
+- `external_worker_client.py` — Reference client for the `external_worker`
+  provider mode: connects to `/ws/worker/{provider_id}`, heartbeats, reports
+  progress and answers dispatched `job` frames, doing no inference by default
+  (`--handler` points at your own callable). Needs a token from
+  `POST /api/v2/providers/{provider_id}/worker-token`; see
+  `docs/architecture.md` for the protocol.
 
-Only the two migrations parse arguments (`--help` works); the rest run on
-invocation and read the same `COMFY_*` environment surface as the backend (see
-`.env.example`).
+`migrate_unet_models.py`, `clean_preview_cache.py` and `benchmark_statistics.py`
+ignore arguments and run immediately on invocation (no `--help`); the others
+parse arguments through `argparse` and print `--help`.

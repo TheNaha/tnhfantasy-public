@@ -127,12 +127,14 @@ table in `deployables/README.md` is the verified two-way map, and it is worth
 reading before changing either side — an engine naming a method that no longer
 exists fails at first dispatch, in the cloud, not in CI.
 
-The health check cannot always see that class of break. `modal_engine.py:158`
+The health check cannot always see that class of break. `ModalEngine.check_health`
 probes only `list_models_with_metadata`, whose signature has been stable since
 August — so a provider whose deployed build has drifted from the source in this
 repo reports **healthy** while `get_file` fails. That is not hypothetical: the
 live `modal-zetsuke` provider is in exactly that state, documented in
-`deployables/README.md` under "This is a CLOUD artifact".
+`deployables/README.md` under "This is a CLOUD artifact". (`check_health` is a
+config-validity probe, not a reachability probe — `modal.Function.from_name` is a
+lazy stub that performs no RPC.)
 
 ## Deploying
 

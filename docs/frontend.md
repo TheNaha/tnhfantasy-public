@@ -19,7 +19,7 @@ bun run test:e2e                                 # Playwright; starts its own de
 
 - **React 19:** component-based UI rendering.
 - **Vite:** fast local dev server and bundler. Dev port 5174; HMR uses polling in Docker (`usePolling: true` in `vite.config.js`).
-- **Zustand:** client-side state (UI state, drafts, realtime job updates).
+- **Zustand:** client state only — UI state and form drafts (realtime job updates belong to React Query; see below).
 - **React Query:** server data fetching and caching (jobs, models, configuration).
 - **Lucide React:** icon library.
 

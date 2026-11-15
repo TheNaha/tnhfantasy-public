@@ -25,6 +25,23 @@ The backend consists of several key modules, in a strict **routes → services �
 5. **Infrastructure (`backend_v2/infrastructure/`):** database setup, migrations (`migrations/steps.py`, no Alembic), HTTP client, image processor, logging, metrics, request dedup, scheduler, background tasks, the worker registry + WS protocol + cross-process dispatch listener (`worker_registry.py`), and repositories.
 6. **In-process engines (`backend_v2/services/engines/`):** Modal (image, LLM, TTS), Beam (image, LLM, TTS), Direct ComfyUI/remote-agent transports, the hybrid engine, Anthropic/Google direct LLM engines, and TTS engines, all implementing the `InProcessEngine` contract in `base.py`. The backend never runs ComfyUI itself — inference always goes to a worker.
 
+### Service layer map
+
+`backend_v2/services/` holds the business logic; the module docstring of each
+file is its authoritative description. This table is a map for orientation — it
+names the modules a newcomer cannot infer from the filename, grouped by the
+workflow they serve. It is not exhaustive and not a substitute for the code.
+
+| Workflow | Services |
+|---|---|
+| Job lifecycle | `job_submission_service` (resolve models → build workflow → validate → create → enqueue, one entry point), `job_service` (job rows and status), `job_queue` (polling worker pool and claim loop), `job_runner` (`execute_job`: provider selection, retry/failover, cancellation), `job_processing` (per-task completion, including persisting a chat reply and running post-turn stages), `job_metadata` (slims client-supplied model records), `job_boot_metrics` (`boot_seconds` on the first provider event) |
+| Providers | `provider_service` (CRUD, credential encryption, worker-token minting), `provider_lifecycle_service` (setup/shutdown, reconcile triggers), `provider_status_service` (per-provider sync counters), `provider_reconciliation_service`, `provider_telemetry_service` (polling + per-provider status engine), `provider_runtime` (`in_process` vs `external_worker` target), `provider_client` (calls an engine, maps failures to `ProviderCallError`), `provider_deploy` (runs `scripts/deploy.sh` with DB credentials), `provider_probe`, `provider_utils` |
+| Models | `model_service`, `model_downloader` (component downloads through engines), `model_reconciliation` (provider listing vs model table), `model_civitai_sync` (CivitAI metadata), `model_preview_service` (preview cache/prefetch), `model_availability_service` (pre-flight model check + LB filter), `in_process_reconciliation` (scheduled sweep), `checkpoint_recommendations` (checkpoint metadata/recommendations for `GET /api/models` and `llm-config`), `external_model_service` (CivitAI/HF lookups and tag rules) |
+| Chat & story pipeline | `chat_pipeline` (the stage manifest), `pipeline_runner` (walks it), `pipeline_stages` (stage executors), `context_builder` (lorebook injection, prompts, pruning), `llm_router` (rp/util role → model), `llm_config`, `decision_service` (the Director's 4-tier cascade), `decision_schema`, `laya_runner` + `laya_questions` (in-process Laya model), `agent_variants` (`variant:<slug>` overrides), `updater_service` (gated state deltas), `illustrator_service` (scene spec → image job), `image_submission`, `orchestrator_service`, `comic_exporter` |
+| World Vault & memory | `world_ownership` (membership in both directions), `world_integration_service`, `world_onboarding_service`, `world_discovery`, `memory_extraction`, `rag_pipeline`, `embedding_service` (lazy sentence-transformers), `reference_cleanup` (scrub on delete), `character_portability` (card import/export boundaries) |
+| Assets, metadata, gallery | `asset_reconciler` (filesystem → `assets` rows, thumbnails, blurhash), `asset_metadata_index`, `image_processing`, `statistics_service`, `tag_service`, `session_detector` (groups near-simultaneous generations), `wildcard_service` (prompt wildcards) |
+| Selection & shared builders | `load_balancer` + `load_balancer_factory` (capability-filtered provider choice, per-modality runtime state), `llm_workflow`, `tts_workflow_builder`, `chat_utils` |
+
 ## Data storage strategy
 
 - **Relational data:** jobs, providers, World Vault entities, and application settings live in PostgreSQL. The dev/local default in `config.py` is SQLite (`sqlite:///./data/db/comfy.db`) for host-only runs, but the Compose stack always uses Postgres — they are different databases, so data created in one is invisible in the other.
@@ -95,11 +112,11 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 
 ## Testing
 
-- `pytest.ini` sets `addopts = -n auto` (xdist). The full suite (~4,200 tests) has OOM'd this host — run targeted files, and never run vitest at the same time as backend pytest.
+- `pytest.ini` sets `addopts = -n auto` (xdist). The full suite (~4,300 tests) has OOM'd this host — run targeted files, and never run vitest at the same time as backend pytest.
 - Postgres/pgvector tests run only when `PGVECTOR_TEST_URL` is set (as it is in CI).
 - Tests that create DB sessions must override both `api.deps.get_session` and `infrastructure.database.get_session` — use the `session` fixture and never open your own session.
 - `docs/api.md` is generated; after changing any router, run `scripts/generate_api_docs.py` or `test_api_docs_contract.py` fails.
-- `tests/test_env_contracts.py` expects a checkout layout (`REPO = parents[2]`). From the container's `/app` bind-mount that resolves to `/` and the env-contract tests fail spuriously; `test_api_docs_contract.py` goes through `repo_paths.require_repo_root()` and skips cleanly instead. Run these two from the checkout root, or treat container failures as layout artefacts.
+- The two contract tests that read files outside `backend_v2` locate the checkout through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → the `/comfyui` compose mount), so they work both from a checkout and inside the backend container. Verified 2026-11-15: `test_env_contracts.py` 13 passed, `test_api_docs_contract.py` 3 passed / 1 skipped under `TNH_REPO_ROOT=/comfyui`.
 - `ruff.toml` selects F only and F401 is on. Every `# noqa: F401` needs a stated reason. Run `ruff check .` from `backend_v2/` (the repo root reports ~450 unrelated errors).
 
 ## Hidden surface area (scripts, CLIs, background jobs)
@@ -107,7 +124,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 ### Host scripts (`scripts/`)
 
 - `scripts/preflight.sh` — create external `metrics`/`proxy` networks; report config that silently disables features.
-- `scripts/deploy.sh {list,check,image,tts,llm,beam,all} [--dry-run]` — the only supported way to deploy cloud workers (run on the host, never from the API).
+- `scripts/deploy.sh {list,check,image,tts,llm,beam,all} [--dry-run]` — ship cloud worker code. It is the interactive path, and the same script is what `POST /api/v2/providers/deploy` runs when the backend serves on a host that has the vendor CLI (`docs/scripts.md`).
 - `scripts/generate_api_docs.py` — regenerate `docs/api.md` from `app.openapi()`.
 - `scripts/launch_modal_worker.py`, `scripts/migrate_sqlite_to_pg.py`, `scripts/update_colab_notebooks.py` — maintenance helpers.
 
@@ -115,7 +132,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 
 - `migrate_sqlite_to_postgres.py`, `migrate_output.py`, `migrate_unet_models.py` — data migrations.
 - `reindex_asset_loras.py`, `backfill_download_urls.py`, `clean_preview_cache.py`, `benchmark_statistics.py` — one-off maintenance.
-- `external_worker_client.py` — client helper for remote agents.
+- `external_worker_client.py` — reference client for the `external_worker` transport (see `docs/scripts.md`).
 
 ### Flagged configuration (present but not fully wired)
 
@@ -125,7 +142,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
   `provider_service` strips both liveness keys from client payloads. The pruning
   policy is therefore a no-op today; whether unused providers should be
   hard-deleted at all is an open product decision
-  (`docs/maintenance/audit-2026-11-14.md` §6).
+  (`docs/maintenance/audit-2026-11-15.md` §4).
 - `charGen*` prompts (8 of them) live in `DEFAULT_CONFIG` and are whitelisted in
   Settings, and the **frontend** reads them (`frontend_v2/src/pages/Characters.jsx`
   via `constants/charGenPrompts.js`); no *backend* code reads them, so a server
@@ -172,7 +189,7 @@ backend test command:
 cd backend_v2 && .venv/bin/python -m pytest -q
 ```
 
-The full suite (~4,200 tests) has OOM'd this host — run targeted files
+The full suite (~4,300 tests) has OOM'd this host — run targeted files
 (`docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py`)
 and never run vitest at the same time as backend pytest.
 
@@ -190,12 +207,12 @@ when `PGVECTOR_TEST_URL` is set, as it is in CI.
 
 `tests/test_env_contracts.py` fails if code reads a variable that appears in no
 `.env.example*` file, so the env reference cannot silently fall behind the code.
-It expects a checkout layout (`REPO = parents[2]`); from the container's `/app`
-bind-mount that resolves to `/` and the env-contract tests fail spuriously —
-run these two from the checkout root, or treat container failures as layout
-artefacts. `tests/test_api_docs_contract.py` checks `docs/api.md` against
-`app.openapi()["paths"]` and goes through `repo_paths.require_repo_root()`, so
-it skips cleanly in a container.
+`tests/test_api_docs_contract.py` checks `docs/api.md` against
+`app.openapi()["paths"]`. Both need the checkout (they read files outside
+`backend_v2`), and both find it through `tests/repo_paths.py`: ancestor
+directories first, then `TNH_REPO_ROOT`, then `/comfyui` — which is where
+compose mounts the repo when `backend_v2` itself is bind-mounted at `/app`.
+When no checkout is reachable they skip with a reason instead of failing.
 
 Tests that read files outside `backend_v2` (`docs/`, `frontend_v2/e2e/`,
 `remote_agent/`) locate the repo root through `tests/repo_paths.py`:

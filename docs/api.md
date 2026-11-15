@@ -364,6 +364,12 @@ for these streams). The full taxonomy, rooms and client protocol are in
 - `reconciliation.started` / `.progress` / `.completed` / `.failed` — model
   reconciliation. There is no `reconciliation.update`.
 
+Separate from this client socket, external workers attach on
+`/ws/worker/{provider_id}` (the `external_worker` runtime mode) to receive jobs
+and stream results back. It is not part of the OpenAPI schema, so the generated
+route index cannot list it; the protocol, token and cross-process dispatch are
+documented in `docs/architecture.md`.
+
 ### Providers (`/api/v2/providers`)
 
 The list below is a summary of the main operations; the generated index at the
