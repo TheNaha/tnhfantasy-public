@@ -5,12 +5,9 @@ Uses httpx with optional tenacity for retries.
 
 import asyncio
 import os
-from typing import AsyncIterator, Optional
+from typing import Optional
 from dataclasses import dataclass
 import httpx
-
-# Bytes per chunk when relaying a streamed response body.
-FILE_TRANSFER_CHUNK_BYTES = 1 << 20
 
 # Default ceiling on a single /get-file transfer. Files served by the storage
 # apps are model sidecars, previews and output images; a checkpoint weights file
@@ -70,36 +67,6 @@ def get_file_size_cap() -> int:
         return DEFAULT_GET_FILE_SIZE_CAP
     return cap if cap > 0 else 0
 
-
-async def relay_bytes(
-    response: httpx.Response,
-    max_bytes: Optional[int] = None,
-    *,
-    chunk_bytes: int = FILE_TRANSFER_CHUNK_BYTES,
-) -> AsyncIterator[bytes]:
-    """Stream a response body through in chunks, enforcing a byte ceiling.
-
-    Replaces `return Response(content=response.content, ...)` on a large fetch,
-    which held the whole body in memory and, on the base64 variant, then made a
-    second copy while decoding. Raises ``httpx.RequestError`` if the body turns
-    out to exceed ``max_bytes`` — a declared Content-Length is checked by the
-    caller first, but it can lie or be absent.
-    """
-    sent = 0
-    try:
-        async for chunk in response.aiter_bytes(chunk_bytes):
-            sent += len(chunk)
-            # `> 0`, not `>= 0`, for the same reason `beam_app.py`'s guard and
-            # `remote_agent/server.py`'s both say it: 0 is the documented
-            # "no limit" value, and `>= 0` turned it into "a zero-byte limit"
-            # that rejects the first chunk of every stream.
-            if max_bytes is not None and max_bytes > 0 and sent > max_bytes:
-                raise httpx.RequestError(
-                    f"response body exceeded the {max_bytes} byte limit"
-                )
-            yield chunk
-    finally:
-        await response.aclose()
 
 try:
     from tenacity import (

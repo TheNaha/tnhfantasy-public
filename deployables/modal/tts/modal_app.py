@@ -381,9 +381,14 @@ class TTSWorker:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        try:
+        def _post_prompt():
             with urllib.request.urlopen(req, timeout=60) as resp:
-                queued = json.loads(resp.read())
+                return json.loads(resp.read())
+
+        try:
+            # urlopen blocks for up to 60 s; off the loop, like every other
+            # blocking call in this worker.
+            queued = await asyncio.to_thread(_post_prompt)
         except Exception as exc:  # noqa: BLE001
             yield {
                 "status": "error",
@@ -406,11 +411,14 @@ class TTSWorker:
         # app whose whole point is a small image.
         deadline = time.time() + TIMEOUT
         while time.time() < deadline:
-            try:
+            def _fetch_history():
                 with urllib.request.urlopen(
                     f"http://127.0.0.1:{self.port}/history/{prompt_id}", timeout=10
                 ) as resp:
-                    history = json.loads(resp.read())
+                    return json.loads(resp.read())
+
+            try:
+                history = await asyncio.to_thread(_fetch_history)
             except Exception:
                 history = {}
             entry = history.get(prompt_id)

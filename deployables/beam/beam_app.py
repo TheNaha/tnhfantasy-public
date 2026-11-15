@@ -79,7 +79,7 @@ from provider_core.downloads import pending_download_paths, pipeline_artifacts
 from provider_core.http_client import get_file_size_cap, get_upload_size_cap
 from provider_core.utils import get_safe_path, is_model_candidate, is_transient_artifact
 from provider_core.logging import get_logger
-from provider_worker_core.responses import failed, ok, outcome
+from provider_worker_core.responses import failed, from_upstream, ok, outcome
 
 logger = get_logger("deployables.beam.beam_app")
 from provider_core.downloads import download_model_to_path
@@ -682,9 +682,15 @@ async def validate_models(request: Request):
                 if is_transient_artifact(name):
                     if not os.path.isfile(full_path):
                         continue
+                    try:
+                        transient_size = os.path.getsize(full_path)
+                    except OSError:
+                        # A failed stat is not a verdict on the file; the sweep
+                        # continues (see `server.py`'s validation note).
+                        continue
                     partial_downloads.append({
                         "name": rel_name,
-                        "size": os.path.getsize(full_path),
+                        "size": transient_size,
                         "format": "partial",
                         "issues": ["Incomplete download (temp file)"],
                     })
@@ -693,7 +699,20 @@ async def validate_models(request: Request):
                     continue
                 if not os.path.isfile(full_path):
                     continue
-                file_size = os.path.getsize(full_path)
+                try:
+                    file_size = os.path.getsize(full_path)
+                except OSError as exc:
+                    # Same rule as `remote_agent/server.py`: one transient
+                    # stat fault must not 500 the whole `/validate-models`
+                    # request or abort a `delete_invalid` sweep midway.
+                    indeterminate_models.append({
+                        "name": rel_name,
+                        "size": 0,
+                        "size_mb": 0.0,
+                        "format": "unknown",
+                        "issues": [f"stat failed: {exc}"],
+                    })
+                    continue
                 validation = validate_downloaded_file(full_path)
                 model_info = {
                     "name": rel_name,
@@ -708,11 +727,17 @@ async def validate_models(request: Request):
                     else:
                         invalid_models.append(model_info)
                         if delete_invalid:
-                            os.remove(full_path)
+                            try:
+                                os.remove(full_path)
+                            except OSError as exc:
+                                logger.warning(f"[Validate] could not delete invalid {rel_name}: {exc}")
                             for ext in [".json", ".preview.png", ".sha256"]:
                                 side_file = os.path.splitext(full_path)[0] + ext
                                 if os.path.exists(side_file):
-                                    os.remove(side_file)
+                                    try:
+                                        os.remove(side_file)
+                                    except OSError:
+                                        pass
                 else:
                     valid_models.append(model_info)
         return valid_models, invalid_models, partial_downloads, indeterminate_models
@@ -937,7 +962,10 @@ async def download_model_endpoint(request: Request):
     res = await shared_download_model(data)
     if res.get("status") == "success":
         return ok("Download complete", path=data.get("path"), size=res.get("size", 0))
-    return failed(res.get("message", "Download failed"), code=502, retryable=True)
+    # Preserve the downloader's own `code`/`retryable`. The flat 502/retryable=True
+    # turned a permanent failure (a path-traversal rejection is 400 / not
+    # retryable) into a paid failover onto another provider.
+    return from_upstream(res)
 
 
 @asgi(

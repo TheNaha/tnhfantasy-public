@@ -28,7 +28,6 @@ import sys
 import threading
 import time
 import urllib.request
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("vram_manager")
@@ -172,30 +171,6 @@ class VRAMManager:
         # Unknown. Assume the SMALLER common case so the policy errs towards
         # not filling a machine's RAM.
         return 8.0
-
-    @staticmethod
-    def _detect_shm_capacity_bytes() -> int:
-        """The real capacity of the RAM cache's backing store.
-
-        `/dev/shm` is tmpfs: RAM-BACKED, and in a container its size is set by
-        `shm_size` in the compose file — Docker's default is 64 MB, and
-        `remount` needs CAP_SYS_ADMIN, which the agent does not have. So the
-        agent's "RAM cache" is very often a 64 MB filesystem, and every
-        multi-GB model silently fails to stage.
-
-        The capacity has to be MEASURED, not assumed, and it has to be
-        REPORTED: a cache that cannot hold the model is a configuration
-        problem the operator can fix, and it is invisible without this.
-        """
-        try:
-            path = os.getenv("RAM_CACHE_DIR", "/dev/shm/tnh_ram_cache")
-            probe = Path(path)
-            while not probe.exists() and probe.parent != probe:
-                probe = probe.parent
-            usage = shutil.disk_usage(probe)
-            return int(usage.total)
-        except Exception:
-            return 0
 
     # ----------------------------------------------------------------------
     # GPU VRAM Telemetry & Inspection

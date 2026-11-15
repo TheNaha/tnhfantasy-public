@@ -46,8 +46,8 @@ from pydantic import BaseModel, Field
 import httpx
 import json
 import os
-
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -372,6 +372,11 @@ _LAYA_REPO_MAP = {
     "laya_english": "convaiinnovations/laya",
 }
 _LAYA_LOADED_MODELS: Dict[str, Any] = {}
+# Guards the check-then-act below. The remote agent's twin
+# (`server.py::_LAYA_LOAD_LOCK`) documented the same bug: two concurrent
+# `/v1/decisions` calls both see a miss, both `laya.load`, and one copy's
+# tensors are orphaned for the container's life.
+_LAYA_LOAD_LOCK = threading.Lock()
 
 
 def _evaluate_laya_cpu_sync(model_id: str, context_text: str, questions: Any) -> Dict[str, Any]:
@@ -385,8 +390,13 @@ def _evaluate_laya_cpu_sync(model_id: str, context_text: str, questions: Any) ->
 
     laya_model = _LAYA_LOADED_MODELS.get(repo_or_path)
     if laya_model is None:
-        laya_model = laya.load(repo_or_path, device="cpu")
-        _LAYA_LOADED_MODELS[repo_or_path] = laya_model
+        with _LAYA_LOAD_LOCK:
+            # Re-check under the lock: another request may have loaded it while
+            # this one waited.
+            laya_model = _LAYA_LOADED_MODELS.get(repo_or_path)
+            if laya_model is None:
+                laya_model = laya.load(repo_or_path, device="cpu")
+                _LAYA_LOADED_MODELS[repo_or_path] = laya_model
 
     if isinstance(questions, dict):
         q_list = [{"key": k, **v} for k, v in questions.items() if isinstance(v, dict)]
@@ -589,6 +599,8 @@ async def download_model(req: DownloadRequest):
 
 @llm_app.post("/list-models", dependencies=[Depends(verify_beam_token)])
 async def list_models(req: ListModelsRequest):
+    import asyncio
+
     from provider_core.utils import get_safe_path, is_model_candidate
     from pathlib import Path
     try:
@@ -597,18 +609,24 @@ async def list_models(req: ListModelsRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not target_dir.is_dir():
         return []
-    items = []
-    for root, _, files in os.walk(target_dir):
-        for f in files:
-            if is_model_candidate(f):
-                p = Path(root) / f
-                items.append({
-                    "name": f,
-                    "path": str(p.relative_to(MODELS_ROOT)),
-                    "size": p.stat().st_size,
-                    "type": "model",
-                })
-    return items
+
+    def _scan() -> list:
+        items = []
+        for root, _, files in os.walk(target_dir):
+            for f in files:
+                if is_model_candidate(f):
+                    p = Path(root) / f
+                    items.append({
+                        "name": f,
+                        "path": str(p.relative_to(MODELS_ROOT)),
+                        "size": p.stat().st_size,
+                        "type": "model",
+                    })
+        return items
+
+    # os.walk plus a stat per candidate is blocking; every sibling route puts it
+    # on a thread (`validate_models` below already does).
+    return await asyncio.to_thread(_scan)
 
 
 @llm_app.post("/validate-models", dependencies=[Depends(verify_beam_token)])
@@ -691,15 +709,53 @@ async def validate_models(req: ValidateModelsRequest):
 
 @llm_app.post("/delete-model", dependencies=[Depends(verify_beam_token)])
 async def delete_model(req: DeleteModelRequest):
+    import asyncio
+    import shutil
+
+    from fastapi.responses import JSONResponse
+    from provider_core.downloads import pipeline_artifacts
     from provider_core.utils import get_safe_path
+
     try:
         full_path = get_safe_path(MODELS_ROOT, req.path)
-        if os.path.exists(full_path):
-            os.remove(full_path)
-            return {"status": "success", "deleted": True}
     except Exception as exc:
-        return {"status": "error", "message": str(exc)}
-    return {"status": "success", "deleted": False}
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+
+    def _delete() -> bool:
+        """Remove the model, its pipeline artifacts and its sidecars.
+
+        The old body called `os.remove` only, so a directory raised
+        `IsADirectoryError` (and the handler answered 200 with an error body),
+        and an abandoned `.downloading` temp or `.json`/`.preview.png` sidecar
+        survived every delete — the same sweep `beam_app.py` and
+        `remote_agent/server.py` already perform.
+        """
+        removed_any = False
+        if os.path.exists(full_path):
+            if os.path.isdir(full_path):
+                shutil.rmtree(full_path)
+            else:
+                os.remove(full_path)
+            removed_any = True
+        for stale in pipeline_artifacts(full_path):
+            if os.path.exists(stale):
+                os.remove(stale)
+                removed_any = True
+        if not req.path.endswith((".json", ".preview.png", ".sha256")):
+            base_path, _ = os.path.splitext(full_path)
+            for side in (base_path + ".json", base_path + ".preview.png", full_path + ".sha256"):
+                if os.path.exists(side):
+                    os.remove(side)
+                    removed_any = True
+        return removed_any
+
+    try:
+        deleted = await asyncio.to_thread(_delete)
+    except OSError as exc:
+        # A non-200 is what the backend's `worker_transport_engines` reads as a
+        # failure; the previous 200 made a failed delete look successful.
+        return JSONResponse(status_code=500, content={"status": "error", "message": str(exc)})
+    return {"status": "success", "deleted": bool(deleted)}
 
 
 # =============================================================================
