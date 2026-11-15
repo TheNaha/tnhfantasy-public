@@ -94,6 +94,20 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
         chats = session.exec(select(Chat).where(Chat.idle_sim_enabled.is_(True))).all()
         eligible = len(chats)
 
+        # One character query for the whole tick instead of one `session.get`
+        # per chat (plus one per additional character). The loop only reads.
+        character_ids: set[str] = set()
+        for chat in chats:
+            if chat.character_id:
+                character_ids.add(chat.character_id)
+            character_ids.update(chat.additional_character_ids or [])
+        characters_by_id = {
+            character.id: character
+            for character in session.exec(
+                select(Character).where(Character.id.in_(list(character_ids)))
+            ).all()
+        } if character_ids else {}
+
         for chat in chats:
             # Before any per-chat work, so the cap is a real ceiling on spend
             # rather than a post-hoc report of how much was already spent.
@@ -157,13 +171,13 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
 
             characters: list[Character] = []
             if chat.character_id:
-                primary = session.get(Character, chat.character_id)
+                primary = characters_by_id.get(chat.character_id)
                 if primary:
                     characters.append(primary)
             for cid in chat.additional_character_ids or []:
                 if cid == chat.character_id:
                     continue
-                extra = session.get(Character, cid)
+                extra = characters_by_id.get(cid)
                 if extra and extra not in characters:
                     characters.append(extra)
 
