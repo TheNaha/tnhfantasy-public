@@ -9,6 +9,7 @@ import {
     assertCharacterCardFile,
     buildCharacterCardExportFilename,
     buildCharacterCardExportUrl,
+    buildCharacterExportPreviewUrl,
     normalizeCardImportResult,
 } from '../api/characterCards';
 
@@ -182,7 +183,7 @@ export const useCharacterExportPreview = (characterId, options = {}) => {
     return useQuery({
         queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS, characterId, 'export-preview'),
         queryFn: ({ signal }) =>
-            api.get(`/api/v2/characters/${characterId}/export/preview`, { signal }),
+            api.get(buildCharacterExportPreviewUrl(characterId), { signal }),
         enabled: Boolean(characterId),
         staleTime: 30_000,
         ...options,
