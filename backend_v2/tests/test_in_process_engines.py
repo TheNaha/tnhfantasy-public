@@ -2254,12 +2254,18 @@ class TestResolveProviderType:
 
 
 class TestEngineCacheTTL:
-    def test_cache_is_ttl_bounded(self):
-        from cachetools import TTLCache
+    def test_cache_is_bounded_and_the_ttl_is_enforced_by_get_engine(self):
+        """The drop on expiry must close the engine, so it is not a `TTLCache`.
 
-        assert isinstance(_ENGINE_CACHE, TTLCache)
-        assert _ENGINE_CACHE.ttl == ENGINE_CACHE_TTL_SECONDS
+        A `TTLCache(ttl=…)` evicted silently and nothing closed the engine's
+        httpx/Modal client. `get_engine` now enforces the age and closes through
+        `close_engine_when_idle`; `tests/test_engine_cache_ttl.py` pins that.
+        """
+        from services.engines import engine_factory
+
+        assert _ENGINE_CACHE.maxsize > 0
         assert ENGINE_CACHE_TTL_SECONDS > 0
+        assert isinstance(engine_factory._ENGINE_STORED_AT, dict)
 
     def test_failed_lookup_is_not_cached(self):
         assert get_engine("no-such-provider-ever") is None

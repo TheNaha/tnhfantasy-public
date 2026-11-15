@@ -144,6 +144,11 @@ def move_images_between_collections(
     """
     from datetime import datetime as _dt, timezone as _tz
 
+    # Same guard as the sibling add/remove routes: the ids go straight into an
+    # `IN (...)`, and an unbounded list hits the bind-parameter ceiling as an
+    # unmapped 500.
+    require_batch_size(data.images, field="images")
+
     source = repo.get_collection(data.from_collection_id)
     if not source:
         raise NotFoundError("Collection", data.from_collection_id)

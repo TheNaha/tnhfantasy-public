@@ -300,6 +300,10 @@ class ModelAvailabilityService:
         ).join(
             ModelV2, ModelVersion.model_id == ModelV2.id
         ).where(
+            # Same predicate as the readiness query above. Without it a model
+            # whose only version is disabled was reported unavailable yet
+            # flagged as downloadable.
+            ModelVersion.is_enabled == True,
             or_(*file_filters)
         ).limit(1)
         

@@ -67,20 +67,39 @@ class EmbeddingService:
             logger.error("embedding_generation_failed", error=str(e))
             raise RuntimeError(f"Failed to generate embedding: {e}")
 
+    @staticmethod
+    def _is_blank(text: str) -> bool:
+        return not text or not str(text).strip()
+
     def generate_embeddings(self, texts: list[str]) -> list[list[float]]:
-        """
-        Generate embeddings for a list of texts in batch.
+        """Generate embeddings for a list of texts in batch.
+
+        Blank entries must produce the same zero vector `generate_embedding`
+        returns for one blank string. Encoding them as real text produced a
+        non-zero "no-op" vector, so a caller that mixed the single and batch
+        paths stored a bogus vector for the blank entry.
         """
         if not texts:
             return []
-            
+
+        keep = [i for i, text in enumerate(texts) if not self._is_blank(text)]
+        if not keep:
+            dim = self._dimension or self._get_model().get_sentence_embedding_dimension()
+            self._dimension = dim
+            return [[0.0] * dim for _ in texts]
+
         model = self._get_model()
         try:
-            embeddings = model.encode(texts, convert_to_numpy=True)
-            return embeddings.tolist()
+            encoded = model.encode([texts[i] for i in keep], convert_to_numpy=True)
         except Exception as e:
             logger.error("batch_embedding_generation_failed", error=str(e))
             raise RuntimeError(f"Failed to generate batch embeddings: {e}")
+
+        vectors = [[float(v) for v in row] for row in encoded]
+        out = [[0.0] * len(vectors[0]) for _ in texts]
+        for slot, vector in zip(keep, vectors, strict=True):
+            out[slot] = vector
+        return out
 
 def get_embedding_service() -> EmbeddingService:
     """Dependency injection helper."""

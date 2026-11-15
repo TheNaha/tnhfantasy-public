@@ -8,6 +8,7 @@ from api.deps import (
     get_model_service_v2,
 )
 from core.exceptions import NotFoundError, ValidationError
+from core.upload_validation import require_batch_size
 from infrastructure.logging import model_logger
 from infrastructure.repositories.model_repo_v2 import ModelRepositoryV2
 from services.model_service import ModelServiceV2
@@ -177,6 +178,8 @@ def check_installed_versions_batch(
     requested_ids = [mid for mid in request.civitai_model_ids if isinstance(mid, int)]
     if not requested_ids:
         return {"models": {}}
+
+    require_batch_size(requested_ids, field="civitai_model_ids")
 
     unique_ids = sorted(set(requested_ids))
     models = repo.get_models_by_civitai_ids(unique_ids)

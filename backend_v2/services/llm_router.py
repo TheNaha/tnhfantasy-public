@@ -166,18 +166,6 @@ class LLMRouter:
             )
         return ordered[0]
 
-    def fallback_chain(
-        self, kind: Optional[str], *, override: Optional[str] = None
-    ) -> list[str]:
-        """Model ids in the order the caller should try them.
-
-        Only the first entry is used today — the engines have no cross-model
-        retry. The chain is exposed because the natural next step is a retry on
-        the next model when the primary is unreachable, and building it now
-        costs nothing.
-        """
-        return [m.id for m in self.models_for_kind(kind, override=override)]
-
     # ------------------------------------------------------------------
     # What the job needs from the model beyond its id.
     # ------------------------------------------------------------------

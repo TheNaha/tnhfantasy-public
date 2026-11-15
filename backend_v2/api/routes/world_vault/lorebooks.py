@@ -15,6 +15,7 @@ from services.reference_cleanup import scrub_entity_references
 from services.world_ownership import apply_world_id, require_world
 from core.entities import Lorebook, LorebookEntry
 from core.exceptions import NotFoundError, ValidationError
+from core.upload_validation import require_batch_size
 from services.embedding_service import EmbeddingService
 
 logger = get_logger("lorebooks_route")
@@ -218,6 +219,10 @@ def list_entries(
     over-limit request is rejected rather than silently clamped, so a client
     that thinks it has the whole book finds out.
     """
+    # Unknown book is a 404, like every sibling entry route; an empty list would
+    # make "deleted" look like "empty".
+    if not lorebook_repo.get(lorebook_id):
+        raise NotFoundError("Lorebook", lorebook_id)
     return lorebook_entry_repo.list_by_lorebook(lorebook_id, limit=limit)
 
 @router.post("/{lorebook_id}/entries", response_model=LorebookEntry)
@@ -325,6 +330,10 @@ def bulk_delete_entries(
     """Delete multiple entries from a lorebook in one call."""
     if not lorebook_repo.get(lorebook_id):
         raise NotFoundError("Lorebook", lorebook_id)
+
+    # One query per id; the sibling batch routes cap the list for exactly this
+    # reason.
+    require_batch_size(payload.entry_ids, field="entry_ids")
 
     deleted = 0
     for entry_id in payload.entry_ids:
