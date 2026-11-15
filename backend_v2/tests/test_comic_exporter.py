@@ -145,3 +145,55 @@ def test_one_failing_panel_does_not_fail_the_export(monkeypatch):
 
     assert result[0].get("image_path") is None
     assert result[1]["image_path"] == "job-1.png"
+
+
+def test_cancellation_propagates_out_of_the_panel_gather(monkeypatch):
+    """A client disconnect must stop the export, not run page assembly.
+
+    `return_exceptions=True` collected the child `CancelledError` as a result and
+    the export carried on for a request nobody was waiting for.
+    """
+    import asyncio
+    from types import SimpleNamespace
+
+    from services import comic_exporter
+
+    spec = SimpleNamespace(
+        prompt="p",
+        negative_prompt="n",
+        composition=SimpleNamespace(width=832, height=1216),
+        sampler=SimpleNamespace(steps=20, seed=0),
+    )
+    monkeypatch.setattr(comic_exporter, "_panel_spec", lambda *a, **k: spec)
+    monkeypatch.setattr(comic_exporter, "validate_scene_spec", lambda s: [])
+    monkeypatch.setattr(comic_exporter, "apply_scene_spec_limits", lambda s: s)
+
+    class _Queue:
+        async def enqueue(self, job_id, task_type=None):
+            return None
+
+    async def _submit(session, **kwargs):
+        return SimpleNamespace(id="job-0")
+
+    async def _cancelled(job_service, job_id, timeout_seconds=0):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(comic_exporter, "queue_manager", _Queue())
+    monkeypatch.setattr(comic_exporter, "submit_image_job", _submit)
+    monkeypatch.setattr(comic_exporter, "_wait_for_image_job", _cancelled)
+
+    import pytest
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            comic_exporter._generate_panel_images(
+                session=None,
+                job_service=None,
+                panels=[{"index": 1, "panel_type": "wide", "characters": [], "prompt": "a"}],
+                characters_by_id={},
+                checkpoint="c",
+                story_id="s",
+                chapter_id="ch",
+                user_id="u",
+            )
+        )

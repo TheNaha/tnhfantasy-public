@@ -364,13 +364,12 @@ async def _generate_panel_images(
                     job_id=job_id,
                 )
 
-    # Panels are isolated: a failure is already logged per panel above, and
-    # `return_exceptions=True` keeps the gather from turning any residual
-    # exception into a chapter-wide failure.
-    await asyncio.gather(
-        *[_wait_one(panel, job_id) for panel, job_id in panel_jobs],
-        return_exceptions=True,
-    )
+    # Panels are isolated by `_wait_one`, which catches every Exception. The
+    # gather deliberately does NOT use `return_exceptions=True`: a
+    # `CancelledError` from a client disconnect must unwind the export, and
+    # `return_exceptions` would collect it as a result and let page assembly run
+    # on for a request nobody is waiting for.
+    await asyncio.gather(*[_wait_one(panel, job_id) for panel, job_id in panel_jobs])
 
     return panels
 

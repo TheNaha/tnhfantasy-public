@@ -338,20 +338,31 @@ class RamModelManager:
                     role = "decisions"
                 elif "llm" in parent_names or name_lower.endswith(".gguf"):
                     name_norm = _norm_name(name_lower)
+                    # Registry matches are exact and win over every heuristic: a
+                    # same-family pair (`qwen3_14b_util` / `qwen3_14b_rp`) cannot
+                    # be told apart by substring, and the stem rule used to label
+                    # the rp file as util.
+                    in_rp_files = name_norm in active_rp_files
+                    in_util_files = name_norm in active_util_files
                     util_match = bool(
-                        "util" in name_lower
+                        in_util_files
+                        or "util" in name_lower
                         or any("util" in p for p in parent_names)
-                        or name_norm in active_util_files
                         or (active_util_norm and active_util_norm in name_norm)
-                        or (active_util_stem and len(active_util_stem) >= 8 and active_util_stem in name_norm)
+                        # The stem is a fallback for when the registry had no
+                        # filename for the util id; with an exact map it only
+                        # adds false positives.
+                        or (not active_util_files and active_util_stem and len(active_util_stem) >= 8 and active_util_stem in name_norm)
                     )
-                    if util_match:
+                    if in_rp_files and not in_util_files:
+                        role = "rp"
+                    elif util_match:
                         role = "util"
                     elif (
-                        "artemis" in name_lower
+                        in_rp_files
+                        or "artemis" in name_lower
                         or "rp" in name_lower
                         or any("rp" in p for p in parent_names)
-                        or name_norm in active_rp_files
                         or (active_rp and _norm_name(active_rp) in name_norm)
                     ):
                         role = "rp"
@@ -389,18 +400,30 @@ class RamModelManager:
 
                 # Explicitly wire active role aliases if matching
                 mid_norm = _norm_name(mid)
+                is_rp_file = mid_norm in active_rp_files
+                is_util_file = mid_norm in active_util_files
                 if active_rp and (
-                    mid_norm in active_rp_files
-                    or _norm_name(active_rp) in mid_norm
+                    is_rp_file
+                    or (not is_util_file and _norm_name(active_rp) in mid_norm)
                     or (item.parent and _norm_name(active_rp) in _norm_name(item.parent.name))
                 ):
                     self.aliases["rp"] = mid
                     self.aliases["default"] = mid
                     entry.role = "rp"
                 if active_util_norm and (
-                    mid_norm in active_util_files
-                    or active_util_norm in mid_norm
-                    or (active_util_stem and len(active_util_stem) >= 8 and active_util_stem in mid_norm)
+                    is_util_file
+                    or (
+                        not is_rp_file
+                        and (
+                            active_util_norm in mid_norm
+                            or (
+                                not active_util_files
+                                and active_util_stem
+                                and len(active_util_stem) >= 8
+                                and active_util_stem in mid_norm
+                            )
+                        )
+                    )
                     or (item.parent and active_util_norm in _norm_name(item.parent.name))
                 ):
                     self.aliases["util"] = mid

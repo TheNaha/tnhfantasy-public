@@ -64,3 +64,18 @@ def test_fresh_engine_is_returned_from_the_cache(monkeypatch):
 
     assert engine_factory.get_engine("p1", provider=_provider()) is fake
     assert fake.closed is False
+
+
+def test_lru_eviction_closes_the_evicted_engine():
+    """Size eviction goes through the same close path as every other removal."""
+    first = _FakeEngine("p0")
+    engine_factory._store_engine("p0", first)
+    for i in range(1, engine_factory._ENGINE_CACHE.maxsize):
+        engine_factory._store_engine(f"p{i}", _FakeEngine(f"p{i}"))
+
+    assert first.closed is False
+    engine_factory._store_engine("overflow", _FakeEngine("overflow"))
+
+    assert first.closed is True
+    assert "p0" not in engine_factory._ENGINE_CACHE
+    assert "p0" not in engine_factory._ENGINE_STORED_AT

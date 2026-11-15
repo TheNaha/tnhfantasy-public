@@ -335,14 +335,23 @@ def engine_supports_setup(provider: Any) -> bool:
 
 def _store_engine(provider_id: str, engine: InProcessEngine) -> InProcessEngine:
     """Cache `engine` under lock, returning any concurrently created entry."""
+    evicted: InProcessEngine | None = None
     with _ENGINE_CACHE_LOCK:
         existing = _ENGINE_CACHE.get(provider_id)
         if existing is not None:
             close_engine_when_idle(engine)
             return existing
+        # Evict the LRU entry ourselves so it is closed. Letting `LRUCache`
+        # evict on assignment drops the engine silently, which is the leak this
+        # cache's explicit removal paths exist to avoid.
+        if len(_ENGINE_CACHE) >= _ENGINE_CACHE.maxsize:
+            old_id, evicted = _ENGINE_CACHE.popitem()
+            _ENGINE_STORED_AT.pop(old_id, None)
         _ENGINE_CACHE[provider_id] = engine
         _ENGINE_STORED_AT[provider_id] = time.monotonic()
-        return engine
+    if evicted is not None:
+        close_engine_when_idle(evicted)
+    return engine
 
 
 
@@ -370,13 +379,15 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
             _ENGINE_CACHE.pop(provider_id, None)
             _ENGINE_STORED_AT.pop(provider_id, None)
             expired = cached
+        elif cached is not None:
+            # Returned while still holding the lock, so a concurrent
+            # `invalidate_engine` cannot close it between here and the caller.
+            return cached
     if expired is not None:
         # Credentials may have rotated out of band; drop (and close) the stale
         # engine before rebuilding. The cache itself never expires entries now,
         # precisely so this close is not skipped.
         close_engine_when_idle(expired)
-    elif cached is not None:
-        return cached
 
     if provider is None:
         try:

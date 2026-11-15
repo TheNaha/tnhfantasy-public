@@ -729,25 +729,25 @@ async def delete_model(req: DeleteModelRequest):
         and an abandoned `.downloading` temp or `.json`/`.preview.png` sidecar
         survived every delete — the same sweep `beam_app.py` and
         `remote_agent/server.py` already perform.
+
+        Returns whether the model itself existed, so a request that only swept
+        a leftover sidecar still reports `deleted: false` as before.
         """
-        removed_any = False
-        if os.path.exists(full_path):
+        model_existed = os.path.exists(full_path)
+        if model_existed:
             if os.path.isdir(full_path):
                 shutil.rmtree(full_path)
             else:
                 os.remove(full_path)
-            removed_any = True
         for stale in pipeline_artifacts(full_path):
             if os.path.exists(stale):
                 os.remove(stale)
-                removed_any = True
         if not req.path.endswith((".json", ".preview.png", ".sha256")):
             base_path, _ = os.path.splitext(full_path)
             for side in (base_path + ".json", base_path + ".preview.png", full_path + ".sha256"):
                 if os.path.exists(side):
                     os.remove(side)
-                    removed_any = True
-        return removed_any
+        return model_existed
 
     try:
         deleted = await asyncio.to_thread(_delete)
