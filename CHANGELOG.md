@@ -4,6 +4,58 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-11-16
+
+Full-repo maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-16.md`;
+this is the summary.
+
+### Fixed
+- **Comic export (`services/comic_exporter.py`)**: `get_job` raises, so the
+  "missing job" guard was dead; a deleted panel job aborted the whole chapter.
+  The panel wait catches it and the gather is exception-isolated.
+- **Job diagnostics (`services/job_service.py`, `api/routes/jobs.py`)**: the
+  reserved `diagnostics` block is client-writable, and `int()` on a malformed
+  `attempt_count` made every job list a permanent 500. Values are coerced.
+- **Statistics (`services/statistics_service.py`)**: groups that clean to one
+  label were overwritten instead of summed, so charts stopped totalling; an
+  unknown `timeRange` now returns a 400 instead of silently meaning "all time".
+- **Queue position (`infrastructure/repositories/job_repo.py`)**: counts only
+  rows with `enqueued_at`, matching the claim query; event carriers no longer
+  inflate positions.
+- **Input bounds (`world_vault/{memories,lorebooks,stories}.py`,
+  `collections.py`, `models/crud.py`)**: `ge=1` on the memory limits,
+  `require_batch_size` on three unbounded id lists, 404 for an unknown parent.
+- **Engines (`services/engines/engine_factory.py`)**: a `TTLCache` expiry dropped
+  an engine without closing its client; the TTL is enforced in `get_engine`
+  through the idle-aware close path.
+- **Embeddings (`services/embedding_service.py`)**: the batch path encoded blank
+  text as real text; both paths now return a zero vector.
+- **Availability (`services/model_availability_service.py`)**:
+  `can_trigger_download` honours `ModelVersion.is_enabled`.
+- **Workers**: `/ram-cache/{evict,prewarm}` no longer block the agent's loop;
+  `get_file`'s WebP branch enforces the size cap; `/v1/chat/completions` handles
+  `llm_launch_failed`; TTS guards its timeout env and removes partial output;
+  `ram_manager` resolves a role from the registry's filename; Beam
+  `/delete-model` returns a failure status and sweeps artifacts; Beam
+  `/download-model` preserves the downloader's retryable/code; Beam validation
+  buckets stat errors; the Laya load is locked; list/validate scans and TTS polls
+  moved off the loop.
+- **Frontend (`pages/Characters.jsx`, `hooks/useJobsRealtime.jsx`,
+  `pages/Dashboard.jsx`)**: the avatar blob URL is actually revoked; the session
+  view refreshes when an image completes; Clear History reports failure.
+
+### Changed
+- The backend suite is host-independent: the 14 failures in the project's own
+  container were tests reading the host env / operator config, and are now
+  pinned (`4,298 passed, 6 skipped, 0 failed` there).
+- Removed provably unused helpers: `_agent_unavailable`,
+  `LLMRouter.fallback_chain`, `_registry_download_path`, `relay_bytes`,
+  `RamModelManager.touch`, `TaskEvent.to_ndjson`, `_detect_shm_capacity_bytes`.
+
+### Internal
+- Batched the per-row queries in the portability panel, lost-artifact sweep,
+  idle simulation and model-path iterator.
+
 ## [Unreleased] — 2026-11-15
 
 Full-repo maintenance and documentation pass. Detail lives in
