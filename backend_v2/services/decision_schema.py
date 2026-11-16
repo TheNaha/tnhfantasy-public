@@ -949,6 +949,11 @@ def parse_director_result(
                 val = float(raw_val)
             except (TypeError, ValueError):
                 val = default
+        elif isinstance(entry, bool):
+            # `bool` is an `int` subclass, so this must be tested BEFORE the
+            # numeric branch: `float(True)` would read a bare `true` as the top
+            # of the scale (5.0 for scene_tension) instead of "no reading".
+            val = default
         elif isinstance(entry, (int, float)):
             val = float(entry)
         return round(max(low, min(high, val)), 2)
@@ -962,10 +967,13 @@ def parse_director_result(
                 val = float(raw_val)
             except (TypeError, ValueError):
                 val = default
+        elif isinstance(entry, bool):
+            # Before the numeric branch: `bool` is an `int`, so this branch was
+            # unreachable and a bare `"gate_scene_tone": true` resolved to 1.0
+            # rather than the intended "yes, but not certainly" 0.85.
+            val = 0.85 if entry else 0.15
         elif isinstance(entry, (int, float)):
             val = float(entry)
-        elif isinstance(entry, bool):
-            val = 0.85 if entry else 0.15
         return round(max(0.0, min(1.0, val)), 4)
 
     next_speaker, next_speaker_probs = _choice("next_speaker", "character")

@@ -1,13 +1,14 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from sqlmodel import Session, select
 
 from api.deps import (
     get_session,
     get_voice_model_repo,
 )
+from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.voice_model_repo import VoiceModelRepository
 from core.entities import VoiceModel
 from core.exceptions import NotFoundError, ValidationError
@@ -38,6 +39,12 @@ class VoiceModelUpdate(BaseModel):
     # member, not in an array on the `worlds` row — see `services/
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
+
+    @model_validator(mode="after")
+    def _reject_null_required(self):
+        # `name`, `type` and `source` are NOT NULL; `type` is settable here.
+        reject_explicit_null(self, ("name", "type"))
+        return self
 
 
 @router.get("")

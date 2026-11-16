@@ -1,11 +1,12 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from sqlmodel import Session
 from typing import Literal
 
 from api.deps import get_session, get_scenario_repo
+from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.scenario_repo import ScenarioRepository
 from services.reference_cleanup import scrub_entity_references
 from services.world_ownership import apply_world_id, require_world
@@ -54,6 +55,13 @@ class ScenarioUpdate(BaseModel):
     # member, not in an array on the `worlds` row — see `services/
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
+
+    @model_validator(mode="after")
+    def _reject_null_required(self):
+        # `name` and `prompt_template` are NOT NULL; an explicit null would
+        # reach `commit()` as an IntegrityError (500) and poison the session.
+        reject_explicit_null(self, ("name", "prompt_template"))
+        return self
 
 @router.get("", response_model=list[Scenario])
 def list_scenarios(session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):

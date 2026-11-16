@@ -10,10 +10,11 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from io import BytesIO
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlmodel import Session, select
 
 from api.deps import get_session, get_character_repo, get_session_sync
+from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.logging import get_logger
 from infrastructure.repositories.character_repo import CharacterRepository
 from services.character_portability import not_portable_features, portable_summary
@@ -170,6 +171,14 @@ class CharacterUpdateRequest(BaseModel):
     # member, not in an array on the `worlds` row — see `services/
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
+
+    @model_validator(mode="after")
+    def _reject_null_required(self):
+        # `name`, `visual_tags` and `sort_order` are NOT NULL columns; an
+        # explicit null reaches `setattr` and then `commit()` as an
+        # IntegrityError (500) on an unauthenticated route.
+        reject_explicit_null(self, ("name", "visual_tags", "sort_order"))
+        return self
 
 
 def _character_to_dict(character: Character) -> dict:

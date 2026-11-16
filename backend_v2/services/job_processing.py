@@ -673,8 +673,14 @@ async def _finalize_llm_job(
         meta = job.metadata_ or {}
         chat_id = meta.get("chat_id")
         character_id = meta.get("character_id")
-        triggered_gates = meta.get("triggered_gates") or meta.get("extra_metadata", {}).get("triggered_gates") or []
-        pending_chain = meta.get("pending_chain") or meta.get("extra_metadata", {}).get("pending_chain")
+        # `.get(key, {})` does not help when the key is PRESENT as null, and
+        # `metadata` is client-supplied: `{"extra_metadata": null}` raised
+        # AttributeError here at job completion. Legacy rows can also carry null.
+        extra_meta = meta.get("extra_metadata")
+        if not isinstance(extra_meta, dict):
+            extra_meta = {}
+        triggered_gates = meta.get("triggered_gates") or extra_meta.get("triggered_gates") or []
+        pending_chain = meta.get("pending_chain") or extra_meta.get("pending_chain")
         text = extract_first_text(final_result) or ""
         applied_summary = {}
         if chat_id and hasattr(job_service, "session") and job_service.session:

@@ -47,6 +47,72 @@ from services.memory_extraction import create_memories_from_extraction
 logger = get_logger("updater_service")
 
 
+def coerce_int(value: Any, default: int) -> int:
+    """`int(value)` for values that came out of stored JSON, never raising.
+
+    `Chat.state_snapshot` is a free-form JSON column that three writers fill:
+    the Statekeeper LLM, `PATCH /chats/{id}/state-snapshot` (which merges an
+    arbitrary nested dict), and older versions of this module. A value that is
+    not numeric — `{"world_clock": {"day": "two"}}` — used to make `int()`
+    raise inside every later turn of that chat, so the chat was permanently
+    broken by one bad write. Bools are not integers here: `True + 1` would
+    silently become a day count.
+    """
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value == value and value not in (float("inf"), float("-inf")) else default
+    if isinstance(value, str):
+        try:
+            return int(float(value.strip()))
+        except (TypeError, ValueError):
+            return default
+    return default
+
+
+def coerce_dict(value: Any) -> Dict[str, Any]:
+    """The value as a dict, or `{}`.
+
+    `dict(x)` raises on a string, a list of non-pairs or an int — and
+    `state_snapshot`'s nested values are client-writable, so
+    `{"world_clock": "noon"}` used to 500 the state-snapshot PATCH and
+    fast-travel, and permanently break every Statekeeper turn for the chat.
+    """
+    return value if isinstance(value, dict) else {}
+
+
+def coerce_dict_list(value: Any) -> List[Dict[str, Any]]:
+    """The list entries that are dicts, for a stored JSON list of records.
+
+    Same hazard as `coerce_int`: a string would iterate as characters, and the
+    next append then mixed a dict into a list of characters, which is what got
+    persisted and rendered.
+    """
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def coerce_string_list(value: Any) -> List[str]:
+    """A list of trimmed non-empty strings from stored or LLM-written JSON.
+
+    Accepts a list (each item stringified) or a single string, which is split
+    on commas and newlines: an LLM asked for a JSON array sometimes answers
+    `"Swordsmanship, Stealth"`, and the old comprehensions iterated that
+    string one CHARACTER at a time, storing `["S", "w", "o", ...]` as the
+    character's skills.
+    """
+    if isinstance(value, str):
+        parts = re.split(r"[,\n;]+", value)
+        return [part.strip() for part in parts if part.strip()]
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
+
+
+
 def _extract_skills_from_text(text: Optional[str]) -> List[str]:
     """Extract RPG/roleplay skill tags from character or persona text."""
     if not text:
@@ -941,8 +1007,8 @@ def _apply_updater_result(
             applied_fields.append("story_time")
 
     # 1b. Cohesive World Clock & Canon Chronology Log
-    clock = dict(snapshot.get("world_clock") or {})
-    cur_day = int(clock.get("day") or 1)
+    clock = coerce_dict(snapshot.get("world_clock"))
+    cur_day = coerce_int(clock.get("day"), 1)
     try:
         day_delta = int(deltas.get("clock_day_delta") or 0)
     except (TypeError, ValueError):
@@ -953,7 +1019,7 @@ def _apply_updater_result(
     clock["time_of_day"] = chat.story_time or clock.get("time_of_day") or "Day 1"
     clock["location"] = chat.story_location or clock.get("location") or "Scene"
 
-    chronology_log: List[Dict[str, Any]] = list(clock.get("chronology_log") or [])
+    chronology_log: List[Dict[str, Any]] = coerce_dict_list(clock.get("chronology_log"))
     chrono_event = deltas.get("chronology_event")
     if isinstance(chrono_event, str) and chrono_event.strip() and chrono_event.strip().lower() != "null":
         chronology_log.append(
@@ -1045,16 +1111,23 @@ def _apply_updater_result(
     # Auto-save newly detected outfit into character's wardrobe presets
     new_outfit = snapshot.get("character_outfit")
     if isinstance(new_outfit, str) and new_outfit.strip():
-        wardrobe: List[Dict[str, str]] = list(snapshot.get("wardrobe") or [])
-        existing_descs = {str(w.get("description", "")).strip().lower() for w in wardrobe if isinstance(w, dict)}
+        wardrobe: List[Dict[str, str]] = coerce_dict_list(snapshot.get("wardrobe"))
+        # Two shapes exist in stored data: `outfit` (what the onboarding vision
+        # sync and the UI write) and `description` (what this path used to
+        # write). Read both, so a look saved by either writer is recognised
+        # instead of being appended a second time. New entries use `outfit`.
+        existing_descs = {
+            str(w.get("outfit") or w.get("description") or "").strip().lower()
+            for w in wardrobe
+        }
         if new_outfit.strip().lower() not in existing_descs:
             label = f"Outfit #{len(wardrobe) + 1}" if wardrobe else "Default"
-            wardrobe.append({"name": label, "description": new_outfit.strip()})
+            wardrobe.append({"name": label, "outfit": new_outfit.strip()})
             snapshot["wardrobe"] = wardrobe[:20]
 
     # 2b. Multi-Target Relationships & WorldEdge Graph Sync
     user_label = (chat.persona_name or "User").strip() or "User"
-    current_rels: List[Dict[str, Any]] = list(snapshot.get("relationships") or [])
+    current_rels: List[Dict[str, Any]] = coerce_dict_list(snapshot.get("relationships"))
     rel_by_target: Dict[str, Dict[str, Any]] = {}
     for r in current_rels:
         if isinstance(r, dict) and r.get("target_name"):
@@ -1141,7 +1214,7 @@ def _apply_updater_result(
             aff_delta = 0
         aff_delta = max(-2, min(2, aff_delta))
         if aff_delta:
-            curr_aff = int(snapshot.get("character_affinity", 50))
+            curr_aff = coerce_int(snapshot.get("character_affinity"), 50)
             snapshot["character_affinity"] = max(0, min(100, curr_aff + aff_delta))
             snapshot["last_affinity_delta"] = aff_delta
             applied_fields.append("character_affinity")
@@ -1151,7 +1224,7 @@ def _apply_updater_result(
         ("character_skills_add", "character_skills"),
         ("user_skills_add", "user_skills"),
     ):
-        existing_skills: List[str] = [str(s).strip() for s in (snapshot.get(snap_key) or []) if str(s).strip()]
+        existing_skills: List[str] = coerce_string_list(snapshot.get(snap_key))
         seen_lower = {s.lower() for s in existing_skills}
         added = deltas.get(delta_key)
         if isinstance(added, list):
@@ -1162,7 +1235,7 @@ def _apply_updater_result(
         snapshot[snap_key] = existing_skills
 
     # 3. Inventory / Items
-    current_inv: List[str] = list(snapshot.get("inventory") or [])
+    current_inv: List[str] = coerce_string_list(snapshot.get("inventory"))
     inv_lower_map = {item.lower(): item for item in current_inv if isinstance(item, str)}
 
     inv_remove = deltas.get("inventory_remove")
