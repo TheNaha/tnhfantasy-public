@@ -86,6 +86,26 @@ def create_voice(payload: VoiceModelCreate, session: Session = Depends(get_sessi
     return voice
 
 
+# Registered BEFORE the `/{voice_id}` reads below on purpose: Starlette matches
+# routes in registration order, so a literal path declared after `/{voice_id}`
+# is never reached — it was, for a while, and `GET /api/v2/voices/presets`
+# answered 404 with "VoiceModel 'presets' not found" for the preset picker.
+@router.get("/presets")
+def list_voice_presets():
+    """Return Qwen3-TTS built-in preset timbres."""
+    return [
+        {"id": "friendly", "name": "Friendly", "description": "Warm, approachable tone", "language": "en"},
+        {"id": "professional", "name": "Professional", "description": "Clear, authoritative delivery", "language": "en"},
+        {"id": "cheerful", "name": "Cheerful", "description": "Bright, energetic tone", "language": "en"},
+        {"id": "calm", "name": "Calm", "description": "Relaxed, soothing presence", "language": "en"},
+        {"id": "deep", "name": "Deep", "description": "Rich, resonant bass", "language": "en"},
+        {"id": "bright", "name": "Bright", "description": "Crisp, clear high register", "language": "en"},
+        {"id": "storyteller", "name": "Storyteller", "description": "Expressive, narrative style", "language": "en"},
+        {"id": "whisper", "name": "Whisper", "description": "Intimate, hushed delivery", "language": "en"},
+        {"id": "dramatic", "name": "Dramatic", "description": "Theatrical, emotional range", "language": "en"},
+    ]
+
+
 @router.get("/{voice_id}")
 def get_voice(voice_id: str, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
     voice = voice_model_repo.get(voice_id)
@@ -295,17 +315,4 @@ async def design_voices(
 # frontend calls. `VoiceSpeakRequest` went with it: nothing else referenced it.
 
 
-@router.get("/presets")
-def list_voice_presets():
-    """Return Qwen3-TTS built-in preset timbres."""
-    return [
-        {"id": "friendly", "name": "Friendly", "description": "Warm, approachable tone", "language": "en"},
-        {"id": "professional", "name": "Professional", "description": "Clear, authoritative delivery", "language": "en"},
-        {"id": "cheerful", "name": "Cheerful", "description": "Bright, energetic tone", "language": "en"},
-        {"id": "calm", "name": "Calm", "description": "Relaxed, soothing presence", "language": "en"},
-        {"id": "deep", "name": "Deep", "description": "Rich, resonant bass", "language": "en"},
-        {"id": "bright", "name": "Bright", "description": "Crisp, clear high register", "language": "en"},
-        {"id": "storyteller", "name": "Storyteller", "description": "Expressive, narrative style", "language": "en"},
-        {"id": "whisper", "name": "Whisper", "description": "Intimate, hushed delivery", "language": "en"},
-        {"id": "dramatic", "name": "Dramatic", "description": "Theatrical, emotional range", "language": "en"},
-    ]
+

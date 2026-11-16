@@ -145,3 +145,18 @@ def test_voice_preview_no_preview_text(client, session):
     session.refresh(vm)
     response = client.post(f"/api/v2/voices/{vm.id}/preview")
     assert response.status_code == 400  # ComfyError raised for missing preview_text
+
+
+def test_voice_presets_are_reachable(client):
+    """`/presets` must be registered before `/{voice_id}`.
+
+    Starlette matches in registration order. `[{voice_id}](#get)` was declared
+    first, so `GET /api/v2/voices/presets` ran `get_voice("presets")` and
+    answered 404 — the preset picker in the voice modal always failed. This
+    pins the literal route ahead of the parameterized one.
+    """
+    response = client.get("/api/v2/voices/presets")
+    assert response.status_code == 200
+    presets = response.json()
+    assert isinstance(presets, list)
+    assert {p["id"] for p in presets} >= {"friendly", "calm", "storyteller"}
