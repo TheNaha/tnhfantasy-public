@@ -4,7 +4,7 @@ TNHFantasy exposes REST and WebSocket APIs for job lifecycle, model management, 
 
 > **The full route index below is generated from the live OpenAPI schema; it**
 > **is the source of truth.** The generated block states the live count (as of
-> 2026-11-14: 302 paths / 390 operations) and is rewritten on every
+> 2026-11-16: 302 paths / 390 operations) and is rewritten on every
 > regeneration — read it there rather than in this paragraph. Regenerate with
 > `scripts/generate_api_docs.py` after changing any router;
 > `tests/test_api_docs_contract.py` fails on drift. Read `/openapi.json` (or
@@ -72,6 +72,25 @@ Behavior:
 - When the header is provided, identical retries with the same key reuse the same response during a short server deduplication window.
 - Deduplication is endpoint-scoped (the same key on different endpoints is treated independently).
 - When the header is omitted, each request is treated as a new submission.
+
+## Input bounds and unknown parents
+
+These are shared by the routes that need them; the generated index cannot show
+query validation, so they are recorded once here.
+
+- **Batch arrays** — `POST /api/v2/collections/move` (`images`),
+  `POST /api/v2/lorebooks/{lorebook_id}/entries/bulk-delete` (`entry_ids`) and
+  `POST /api/v2/models/check-installed/batch` (`civitai_model_ids`) go through
+  `core/upload_validation.require_batch_size`, capped at
+  `COMFY_MAX_BATCH_ITEMS` (default 1000), and answer **400** with
+  `code: "BATCH_TOO_LARGE"` above it. The cap exists because the ids go straight
+  into an `IN (...)`; an unbounded list hits the database's bind-parameter limit
+  as an unmapped 500.
+- **Bounded query parameters** — `limit` on the two memory list routes declares
+  `ge=1` (and a `le` ceiling), so an out-of-range value is a FastAPI **422**.
+- **Unknown parent** — `GET /api/v2/stories/{story_id}/chapters` and
+  `GET /api/v2/lorebooks/{lorebook_id}/entries` answer **404** for a missing
+  story/book, not an empty list, so a client can tell "deleted" from "empty".
 
 ## Core Endpoints
 
@@ -455,7 +474,10 @@ The Characters, Chats, Lorebooks, Scenarios, Stories and LLM Config sections abo
 ### Statistics (`/api/statistics`)
 
 - `GET /api/statistics`: Retrieve usage and metadata statistics.
-- `GET /api/statistics/detailed`: Detailed statistics.
+- `GET /api/statistics/detailed`: Detailed statistics. Query: `timeRange` —
+  one of `24h`, `7d`, `30d`, or `all` (default), the same values the Statistics
+  page offers. Any other value is **400** (`field: "timeRange"`); it used to
+  fall through to lifetime totals behind a chart labelled "last 7 days".
 - `GET /api/statistics/summary`: Summary statistics.
 
 ### Files

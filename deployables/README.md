@@ -157,16 +157,24 @@ beam deploy deployables/beam/beam_app.py:comfy_gpu
 beam deploy deployables/beam/beam_app.py:comfy_storage
 beam deploy deployables/beam/beam_app.py:comfy_download
 beam deploy deployables/beam/beam_app.py:comfy_extractor
+beam deploy deployables/beam/llm_tts_app.py:comfy_llm
+beam deploy deployables/beam/llm_tts_app.py:comfy_tts
 ```
 
-`scripts/deploy.sh beam` runs exactly these. Run them **from the repository
-root**, and read this before you do: unlike the
+`scripts/deploy.sh beam` runs exactly these six. The LLM and TTS deployments live
+in `llm_tts_app.py` because their contract is a websocket, not a ComfyUI graph:
+`@realtime` binds one handler at a deployment root with no path routing, so
+`/llm` and `/tts` have to be `@asgi` FastAPI apps.
+
+Run them **from the repository root**, and read this before you do: unlike the
 Modal apps, `beam_app.py` adds no source to its images (`gpu_image`/`cpu_image` in `beam_app.py` are built from commands and pip packages
-only), and every one of the four decorators it uses (`@realtime`, `@asgi` ×2,
-`@rest_api`) syncs the local working directory into the container, with
-`deployables/beam/.beamignore` deciding what is excluded. So
+only), and every one of the four decorators `beam_app.py` uses (`@realtime`,
+`@asgi` ×2, `@rest_api`) syncs the local working directory into the container,
+with `deployables/beam/.beamignore` deciding what is excluded. So
 `workflow_executor.py`, `models_utils.py`, `provider_core` and
-`provider_worker_core` all have to be inside the directory you deploy from.
+`provider_worker_core` all have to be inside the directory you deploy from;
+`llm_tts_app.py` additionally imports `remote_agent/llama_server.py` by its
+repo-relative path.
 
 **This is a change from the 2026-08 procedure**, which was
 `cd provider_containers/image_worker/engines/beam && beam deploy beam_app.py`.
@@ -180,7 +188,10 @@ both packages by their repo-relative location, and falls back to this file's own
 directory when there is no repo at all.
 
 The backend side needs `BEAM_API_KEY`, `BEAM_WORKSPACE_ID` and the four
-deployment URLs the deploy publishes; see `.env.example.provider.engines`.
+image-engine deployment URLs the deploy publishes (`BEAM_GPU_URL`,
+`BEAM_STORAGE_URL`, `BEAM_DOWNLOAD_URL`, `BEAM_EXTRACTOR_URL`); a `beam_llm` or
+`beam_tts` provider row instead takes that deployment's own URL as its
+`gpu_url`. See `.env.example.provider.engines`.
 
 ## This is a CLOUD artifact: reviving the source does not redeploy it
 

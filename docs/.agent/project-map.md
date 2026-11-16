@@ -1,16 +1,16 @@
 # TNHFantasy — Project Map
 
-**Recorded commit:** `9d112711`
-**Commit date:** 2026-11-15 (branch `maint-pass-2026-11-15`)
+**Recorded commit:** `843f02e2`
+**Commit date:** 2026-11-16 (branch `maint-pass-2026-11-16`)
 **Env vars:** this map abbreviates the env list; `.env.example`, `.env.example.provider.engines` and `remote_agent/.env.example` are canonical. **Route groups:** see `docs/api.md`, which is generated from the live schema.
 
-> **Re-verified 2026-11-15** against the tree above, and corrected where it had
-> drifted: the Zustand/React Query split, the `_call_provider` function (does not
-> exist), the "host CLI deploy only" line (an HTTP deploy route exists), the
-> migration count (114 steps, last `114_job_cost_tracking`), the Socket.IO path
-> (`/socket.io`), and the test count. Treat every other path here as a pointer to
-> check, not as a fact; `AGENTS.md`, `docs/architecture.md` and
-> `docs/maintenance/audit-2026-11-15.md` are the maintained descriptions. Commit
+> **Re-verified 2026-11-16** against the tree above. Since the 2026-11-15
+> re-verification the code moved in the 2026-11-16 maintenance pass (input
+> bounds, statistics `timeRange`, engine-cache TTL, worker fixes) and that pass
+> made the backend suite host-independent (0 environmental failures in the
+> project's own container). Treat every path here as a pointer to check, not as
+> a fact; `AGENTS.md`, `docs/architecture.md` and
+> `docs/maintenance/audit-2026-11-16.md` are the maintained descriptions. Commit
 > hashes in this tree may not resolve — the history was rewritten for the public
 > remote.
 
@@ -42,7 +42,7 @@ Any change must keep working across all three pillars (a stated design rule).
 | Remote agent sidecar | `remote_agent/` | Python + ComfyUI host | Optional self-hosted GPU rig; backend reaches it through `external_worker`. |
 | Database | compose `db` service | PostgreSQL 16 + pgvector | The World Vault — jobs, providers, characters, chats, stories, assets. |
 
-**Communication:** The backend is the only service with an HTTP surface. Frontend talks to backend via REST (`/api`, `/api/v2`) and Socket.IO (`/socket.io`). External workers attach on `/ws/worker/{provider_id}` (the `external_worker` runtime; see `docs/architecture.md`). Engines call provider workers over the network. No provider sidecar containers in this stack; no standalone provider websocket hook — provider data flows through `useProvidersPageData`.
+**Communication:** The backend is the only **user-facing** HTTP surface (the remote agent and the Modal/Beam deployables are HTTP services too, but the UI never talks to them). Frontend talks to backend via REST (`/api`, `/api/v2`) and Socket.IO (`/socket.io`). External workers attach on `/ws/worker/{provider_id}` (the `external_worker` runtime; see `docs/architecture.md`). Engines call provider workers over the network. No provider sidecar containers in this stack; no standalone provider websocket hook — provider data flows through `useProvidersPageData`.
 
 **Backend entry:** `backend_v2/api/main.py` — lifespan → `api/lifecycle.py` `startup_application`, whose `startup_init` phase markers are the source of truth: database + migrations → provider-state cleanup → job processor → asset-migration thread → worker pool → provider hosts → job queue → provider monitor → telemetry → job recovery → scheduler → data cleanup → CivitAI resync → in-process reconcile → Socket.IO + broadcast → cross-process dispatch listener → world integration. `configure_app()` in `api/app_setup.py` mounts routers, CORS, gzip, security headers, exception handlers.
 
@@ -179,7 +179,7 @@ Register/update via `services/provider_service.py` `ProviderService` (`create_pr
 - `comfy.db` SQLite + `config.json` present at repo root of backend_v2 (dev/local).
 - `remote_agent/` and `deployables/` are separate trees not imported by backend; engines name every class/function in them.
 - `LoadBalancer` keeps class-level state — do not add more shared mutable globals; don't fire async tasks without tracking.
-- Container test failures are environmental, not product: tests reading the container's `COMFY_CORS_ORIGINS`/`POSTGRES_HOST`/pool size or `/data/config.json`. The list is in `docs/maintenance/audit-2026-11-15.md` (Verification).
+- Container tests are host-independent as of 2026-11-16: the 14 failures that used to be environmental were tests reading the container's `COMFY_CORS_ORIGINS`/`POSTGRES_HOST`/pool size or `/data/config.json`, and they now pin their own inputs (0 failed in that container; see `docs/maintenance/audit-2026-11-16.md` → Verification).
 - ST JSONL: `export?format=jsonl` + import multipart.
 - `ValidationError` → 400; `RequestValidationError.errors()` no `include_url`.
 - `UpdateStory`/`ChatRequest` explicit allowed-field whitelists — add new fields; `null` clears.
@@ -200,7 +200,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py
 docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py::test_create_job
 ```
-Full suite collects ~4,290 tests (~6 min with `-n 2`); host OOMs at 18GB — run targeted files, never vitest concurrent with docker pytest. Tests that read the checkout locate it through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → `/comfyui`). `pytest.ini` `addopts = -n auto` (xdist). Postgres/pgvector tests only when `PGVECTOR_TEST_URL` set.
+Full suite collects ~4,304 tests (~6 min with `-n 2`); host OOMs at 18GB — run targeted files, never vitest concurrent with docker pytest. Tests that read the checkout locate it through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → `/comfyui`). `pytest.ini` `addopts = -n auto` (xdist). Postgres/pgvector tests only when `PGVECTOR_TEST_URL` set.
 
 **Backend lint (host):** `cd backend_v2 && ruff check .` (F only; F401 on; `deployables/` has own ruff.toml; repo root ruff reports ~450 unrelated style errors).
 
@@ -220,7 +220,7 @@ bun run test:e2e                             # Playwright, dev server 5174
 ## 10. Unverified or unclear
 
 - Exact caller in `ChatWorkspaceContext.jsx` that invokes `sendMessage` on Enter vs send button (referenced but not re-read in this session).
-- Whether `Backend outside Docker` `.venv` exists in this checkout — verified 2026-11-15: it does not, so the host path starts with `python3 -m venv .venv`.
+- Whether `Backend outside Docker` `.venv` exists in this checkout — re-checked 2026-11-16: it does not, so the host path starts with `python3 -m venv .venv`.
 - Exact line counts / line numbers for most stage executors (map intentionally avoids line numbers).
 - `frontend_v2/src/pages/` role of `WorldVaultHub.jsx` vs `World Architect` page relationship — not traced.
 - The `schedule`/`openspec` directory (`openspec/config.yaml`, `changes/`, `specs/`) purpose not investigated beyond a config read.

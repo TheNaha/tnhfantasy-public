@@ -17,8 +17,9 @@ services:
         CUDA_RUNTIME: ${CUDA_RUNTIME:-runtime-slim}
     container_name: tnhfantasy-remote-agent
     env_file:
-      # Only .env.example is tracked. Copy it first:
-      #   cp .env.example .env.agent
+      # Both `.env.example` (local runs) and `.env.agent.example` (this compose
+      # file) are tracked. Copy the compose one first:
+      #   cp .env.agent.example .env.agent
       #
       # This populates the CONTAINER environment, and only the container
       # environment. It cannot satisfy the `${DATA_DIR:?...}` interpolation in

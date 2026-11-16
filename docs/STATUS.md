@@ -70,12 +70,14 @@ Frontend **2,111 passed across 243 files**; both linters and the build clean.
 | remote_agent / deployables | no suite of their own | covered by `tests/test_deployable_contract.py` and `tests/test_provider_core_parity.py` |
 
 `bun run lint` is **0 errors / 0 warnings** and `ruff check .` is clean from
-`backend_v2/` (2026-11-15).
+`backend_v2/` (re-verified 2026-11-16).
 
 Stack verified live after the changes: `localhost:5174` → 200,
 `/api/live` and `/api/ready` → 200, and the negative-`limit` probes that used to
-answer a 500 (or an unbounded SQLite dump) now answer 200. The backend container
-mounts `backend_v2` at `/app`, so a plain restart picks the changes up.
+answer a 500 (or an unbounded SQLite dump) answered 200. (Since the 2026-11-16
+`ge=1` bounds, a negative `limit` on the two memory routes is a 422 instead.)
+The backend container mounts `backend_v2` at `/app`, so a plain restart picks the
+changes up.
 
 Both suites were **red** at the start of that pass — 4 failed + 5 errored on the
 backend, 2 failed on the frontend, 2 lint errors — all caused by `9a91e6f2`
