@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -106,6 +107,56 @@ def _get_system_ram_info() -> tuple[int, int]:
         except Exception:
             pass
         return total or (50 * 1024 * 1024 * 1024), available or (40 * 1024 * 1024 * 1024)
+
+
+def _norm_name(value: str) -> str:
+    """Lowercase alphanumerics only, so an id and a filename can be compared.
+
+    `ACTIVE_UTIL_MODEL` is a model id (`gemma3_12b_heretic_util`) while the file
+    it refers to is a published GGUF name (`gemma-3-12b-it-heretic-Q5_K_M.gguf`).
+    A plain substring test could never match those, so role inference fell
+    through and `/resolve` returned the rp weights for `util`.
+    """
+    return re.sub(r"[^a-z0-9]", "", (value or "").lower())
+
+
+def _active_model_basenames(model_id: str) -> set[str]:
+    """Normalised GGUF basenames the registry maps to `model_id`.
+
+    The exact id→file mapping lives in `models.json`; name heuristics cannot
+    recover it (`gemma3_12b_heretic_util` vs `gemma-3-12b-it-heretic-…`). The
+    registry is the same one `llama_server` serves from, and it is optional here:
+    an agent fronting an external upstream has none, and then only the
+    filename/parent heuristics apply.
+
+    Cached per id: a rescan runs on every resolution miss, and re-parsing the
+    registry each time is wasted work for an answer that does not change.
+    """
+    if not model_id:
+        return set()
+    cached = _ACTIVE_MODEL_FILES_CACHE.get(model_id)
+    if cached is not None:
+        return set(cached)
+    try:
+        from llama_server import load as load_registry, resolve_registry_path
+
+        path = resolve_registry_path()
+        if path is None:
+            return set()
+        registry = load_registry(path)
+        if registry is None:
+            return set()
+        model = registry.get(model_id)
+    except Exception:
+        return set()
+    gguf = getattr(model, "gguf", None)
+    names = frozenset({_norm_name(Path(gguf).name)}) if gguf else frozenset()
+    _ACTIVE_MODEL_FILES_CACHE[model_id] = names
+    return set(names)
+
+
+#: `model_id -> `{normalised gguf basename}``; see `_active_model_basenames`.
+_ACTIVE_MODEL_FILES_CACHE: Dict[str, frozenset[str]] = {}
 
 
 @dataclass
@@ -230,6 +281,16 @@ class RamModelManager:
         seen_inodes = set()
         active_rp = os.getenv("ACTIVE_RP_MODEL") or os.getenv("DEFAULT_RP_MODEL", "")
         active_util = os.getenv("ACTIVE_UTIL_MODEL") or os.getenv("DEFAULT_UTIL_MODEL", "")
+        # Normalised ids and the registry's own filenames for them, so role
+        # inference works whether the env carries an id or a file name.
+        active_util_norm = _norm_name(active_util)
+        active_util_files = _active_model_basenames(active_util)
+        active_rp_files = _active_model_basenames(active_rp)
+        active_util_stem = (
+            active_util_norm[:-4]
+            if active_util_norm.endswith("util") and len(active_util_norm) > 8
+            else active_util_norm
+        )
 
         ram_root = self.ram_dir.resolve()
         for item in self.ram_dir.rglob("*"):
@@ -276,9 +337,34 @@ class RamModelManager:
                 elif "decisions" in parent_names or "laya" in name_lower:
                     role = "decisions"
                 elif "llm" in parent_names or name_lower.endswith(".gguf"):
-                    if "util" in name_lower or any("util" in p for p in parent_names) or (active_util and (active_util in name_lower or any(active_util in p for p in parent_names))):
+                    name_norm = _norm_name(name_lower)
+                    # Registry matches are exact and win over every heuristic: a
+                    # same-family pair (`qwen3_14b_util` / `qwen3_14b_rp`) cannot
+                    # be told apart by substring, and the stem rule used to label
+                    # the rp file as util.
+                    in_rp_files = name_norm in active_rp_files
+                    in_util_files = name_norm in active_util_files
+                    util_match = bool(
+                        in_util_files
+                        or "util" in name_lower
+                        or any("util" in p for p in parent_names)
+                        or (active_util_norm and active_util_norm in name_norm)
+                        # The stem is a fallback for when the registry had no
+                        # filename for the util id; with an exact map it only
+                        # adds false positives.
+                        or (not active_util_files and active_util_stem and len(active_util_stem) >= 8 and active_util_stem in name_norm)
+                    )
+                    if in_rp_files and not in_util_files:
+                        role = "rp"
+                    elif util_match:
                         role = "util"
-                    elif "artemis" in name_lower or "rp" in name_lower or any("rp" in p for p in parent_names) or (active_rp and (active_rp in name_lower or any(active_rp in p for p in parent_names))):
+                    elif (
+                        in_rp_files
+                        or "artemis" in name_lower
+                        or "rp" in name_lower
+                        or any("rp" in p for p in parent_names)
+                        or (active_rp and _norm_name(active_rp) in name_norm)
+                    ):
                         role = "rp"
                     else:
                         role = "llm"
@@ -313,11 +399,33 @@ class RamModelManager:
                     self.aliases[orig] = mid
 
                 # Explicitly wire active role aliases if matching
-                if active_rp and (active_rp in mid or (item.parent and active_rp in item.parent.name)):
+                mid_norm = _norm_name(mid)
+                is_rp_file = mid_norm in active_rp_files
+                is_util_file = mid_norm in active_util_files
+                if active_rp and (
+                    is_rp_file
+                    or (not is_util_file and _norm_name(active_rp) in mid_norm)
+                    or (item.parent and _norm_name(active_rp) in _norm_name(item.parent.name))
+                ):
                     self.aliases["rp"] = mid
                     self.aliases["default"] = mid
                     entry.role = "rp"
-                if active_util and (active_util in mid or (item.parent and active_util in item.parent.name)):
+                if active_util_norm and (
+                    is_util_file
+                    or (
+                        not is_rp_file
+                        and (
+                            active_util_norm in mid_norm
+                            or (
+                                not active_util_files
+                                and active_util_stem
+                                and len(active_util_stem) >= 8
+                                and active_util_stem in mid_norm
+                            )
+                        )
+                    )
+                    or (item.parent and active_util_norm in _norm_name(item.parent.name))
+                ):
                     self.aliases["util"] = mid
                     entry.role = "util"
 
@@ -382,13 +490,6 @@ class RamModelManager:
             return False
         p = Path(entry.ram_path)
         return p.exists() and p.is_file() and (entry.size_bytes <= 0 or p.stat().st_size == entry.size_bytes)
-
-    def touch(self, model_id: str) -> None:
-        """Mark model as recently used."""
-        with self._lock:
-            target_id = self.aliases.get(model_id, model_id)
-            if target_id in self.entries:
-                self.entries[target_id].last_used = time.time()
 
     def _remove_cache_file(self, entry: "CacheEntry") -> Optional[int]:
         """Delete an entry's copy and every alias symlink pointing at it.

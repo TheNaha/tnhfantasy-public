@@ -179,18 +179,6 @@ class RemoteAgentFileMixin:
     def _has_agent(self) -> bool:
         return bool(getattr(self, "agent_url", "").strip())
 
-    def _agent_unavailable(self) -> Dict[str, Any]:
-        """The `get_info` shape when no agent URL is configured.
-
-        A remote engine with no `agent_url` cannot do storage work at all, and
-        saying so is better than an httpx exception at the first list.
-        """
-        return {
-            "provider_id": self.provider_id,
-            "agent_configured": False,
-            "error": "No remote agent URL configured",
-        }
-
     # ------------------------------------------------------------------
     # The engine contract.
     # ------------------------------------------------------------------

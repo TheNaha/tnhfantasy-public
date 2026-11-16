@@ -31,12 +31,21 @@ class TestOffloadPool:
         assert "db-offload" in db_executor.executor._thread_name_prefix
 
     def test_it_is_sized_to_the_database_pool(self):
-        """Matched so offloading cannot queue inside SQLAlchemy."""
-        from infrastructure.database import get_db_pool_size
+        """Matched so offloading cannot queue inside SQLAlchemy.
 
-        assert db_executor._POOL_SIZE == get_db_pool_size() or db_executor._POOL_SIZE == 1
-        # 1 is the SQLite case (NullPool, one connection); never larger.
-        assert db_executor._POOL_SIZE <= get_db_pool_size()
+        The executor is process-wide and sized when `db_executor` is imported;
+        the test harness then replaces the engine with an in-memory SQLite one,
+        so `get_db_pool_size()` now reads the *test* engine rather than the one
+        the pool matched. Assert the two values the import-time engine could
+        legitimately have produced.
+        """
+        from infrastructure import database
+        from infrastructure.db_executor import default_pool_size
+
+        expected_postgres = database.DB_POOL_SIZE + database.DB_MAX_OVERFLOW
+        assert db_executor._POOL_SIZE in (default_pool_size(), expected_postgres)
+        # 1 is the SQLite case (NullPool); never zero.
+        assert db_executor._POOL_SIZE >= 1
 
     @pytest.mark.asyncio
     async def test_update_job_runs_on_a_db_offload_thread(self, session, monkeypatch):

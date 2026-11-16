@@ -82,10 +82,17 @@ def not_portable_features(session: Session, character: Character) -> list[dict[s
         world = session.get(World, character.world_id)
         location_count = 0
         try:
-            location_count = len(
+            # COUNT, not materialise-then-len: this runs on the character
+            # card's portability panel and only needs a number.
+            from sqlalchemy import func
+
+            location_count = int(
                 session.exec(
-                    select(Location).where(Location.world_id == character.world_id)
-                ).all()
+                    select(func.count()).select_from(Location).where(
+                        Location.world_id == character.world_id
+                    )
+                ).first()
+                or 0
             )
         except Exception as exc:
             logger.warning("character_portability_query_failed", field="locations", error=str(exc))
@@ -99,10 +106,19 @@ def not_portable_features(session: Session, character: Character) -> list[dict[s
 
     if character.lorebook_ids:
         names = []
-        for lorebook_id in character.lorebook_ids:
-            lorebook = session.get(Lorebook, lorebook_id)
-            if lorebook is not None:
-                names.append(lorebook.name)
+        try:
+            rows = session.exec(
+                select(Lorebook.id, Lorebook.name).where(
+                    Lorebook.id.in_(list(character.lorebook_ids))
+                )
+            ).all()
+        except Exception as exc:
+            logger.warning("character_portability_query_failed", field="lorebooks", error=str(exc))
+            rows = []
+        # Preserve the character's own ordering; one query instead of one
+        # `session.get` per book.
+        names_by_id = {row[0]: row[1] for row in rows}
+        names = [names_by_id[bid] for bid in character.lorebook_ids if bid in names_by_id]
         out.append(
             {
                 "name": "Vault lorebooks",
@@ -113,10 +129,15 @@ def not_portable_features(session: Session, character: Character) -> list[dict[s
         )
 
     try:
-        gallery_count = len(
+        from sqlalchemy import func
+
+        gallery_count = int(
             session.exec(
-                select(Collection).where(Collection.character_id == character.id)
-            ).all()
+                select(func.count()).select_from(Collection).where(
+                    Collection.character_id == character.id
+                )
+            ).first()
+            or 0
         )
     except Exception as exc:
         logger.warning("character_portability_query_failed", field="gallery", error=str(exc))

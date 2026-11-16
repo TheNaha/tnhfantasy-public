@@ -32,6 +32,7 @@ from typing import Any
 
 from config import env_positive_int
 from core.entities import JobStatus, StoryChapter
+from core.exceptions import NotFoundError
 from core.scene_graph import (
     SceneCompositionSpec,
     SceneGraphSpec,
@@ -228,8 +229,12 @@ async def _wait_for_image_job(
     """
     deadline = datetime.now(timezone.utc).timestamp() + timeout_seconds
     while True:
-        job = await job_service.get_job(job_id)
-        if not job:
+        # `get_job` RAISES `NotFoundError` rather than returning None, so the old
+        # `if not job` guard was dead and a deleted/expired job propagated out of
+        # the gather below, failing the whole chapter instead of one panel.
+        try:
+            job = await job_service.get_job(job_id)
+        except NotFoundError:
             logger.warning("comic_panel_job_missing", job_id=job_id)
             return None
         if job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
@@ -333,7 +338,16 @@ async def _generate_panel_images(
 
     async def _wait_one(panel: dict[str, Any], job_id: str) -> None:
         async with semaphore:
-            outputs = await _wait_for_image_job(job_service, job_id)
+            try:
+                outputs = await _wait_for_image_job(job_service, job_id)
+            except Exception as exc:  # one panel must never fail the chapter
+                logger.warning(
+                    "comic_panel_wait_failed",
+                    panel_index=panel.get("index"),
+                    job_id=job_id,
+                    error=str(exc),
+                )
+                outputs = None
             if outputs:
                 panel["image_path"] = outputs[0].get("filename") or outputs[0].get("data")
                 panel["image_outputs"] = outputs
@@ -350,6 +364,11 @@ async def _generate_panel_images(
                     job_id=job_id,
                 )
 
+    # Panels are isolated by `_wait_one`, which catches every Exception. The
+    # gather deliberately does NOT use `return_exceptions=True`: a
+    # `CancelledError` from a client disconnect must unwind the export, and
+    # `return_exceptions` would collect it as a result and let page assembly run
+    # on for a request nobody is waiting for.
     await asyncio.gather(*[_wait_one(panel, job_id) for panel, job_id in panel_jobs])
 
     return panels

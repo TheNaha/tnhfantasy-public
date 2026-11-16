@@ -62,6 +62,19 @@ class TestDiagnostics:
         assert diagnostics["model"] is None
         assert diagnostics["attempts"] == []
 
+    def test_diagnostics_tolerates_a_client_written_attempt_count(self):
+        """`POST /api/jobs` stores `metadata` verbatim, `diagnostics` included.
+
+        `int("x")` here raised for every job payload in the list, so one bad
+        row made `GET /api/jobs` a permanent 500 for every client.
+        """
+        job = Job(
+            task_type="image",
+            metadata_={JOB_DIAGNOSTICS_KEY: {"attempt_count": "not-a-number", "retry_count": "x"}},
+        )
+        diagnostics = build_job_diagnostics(job)
+        assert diagnostics["attempt_count"] == 0
+
     def test_duration_uses_started_and_completed_timestamps(self):
         start = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
         job = Job(

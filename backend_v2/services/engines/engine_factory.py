@@ -8,10 +8,11 @@ Resolves credentials from provider DB models, .env.<provider_id> files, and syst
 
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from cachetools import TTLCache
+from cachetools import LRUCache
 
 from infrastructure.logging import get_logger
 from core.config_utils import parse_positive_float
@@ -50,17 +51,26 @@ DEFAULT_MODAL_LLM_CLS_NAME = "ChatLLM"
 
 
 
-# Engine instances cache credentials and resolved config, so entries expire:
+# Engine instances cache credentials and resolved config, so entries age out:
 # an out-of-band credential rotation (env-file edit without a process
 # restart) self-heals at worst one TTL late. API-driven PATCH/DELETE calls
-# invalidate_engine() for the immediate path. Frozen at import by design
-# (TTLCache takes ttl once): changing COMFY_ENGINE_CACHE_TTL_SECONDS
-# requires a process restart. Env-only like the other COMFY_* operational
-# knobs.
+# invalidate_engine() for the immediate path. Frozen at import by design:
+# changing COMFY_ENGINE_CACHE_TTL_SECONDS requires a process restart. Env-only
+# like the other COMFY_* operational knobs.
 ENGINE_CACHE_TTL_SECONDS = parse_positive_float(
     os.getenv("COMFY_ENGINE_CACHE_TTL_SECONDS"), 1800.0
 )
-_ENGINE_CACHE: TTLCache = TTLCache(maxsize=128, ttl=ENGINE_CACHE_TTL_SECONDS)
+# The TTL is enforced by `get_engine`, not by the cache itself. A
+# `TTLCache(ttl=…)` evicts silently — the entry disappears and nothing closes
+# the engine's httpx/Modal client, so every provider leaked one client per TTL
+# window. Removal now always goes through `invalidate_engine`,
+# `clear_engine_cache`, or the age check below, all of which call
+# `close_engine_when_idle` (idle-aware, so a streaming job is not aborted).
+# `LRUCache` bounds the size; an eviction there is only reachable at 128
+# simultaneous providers.
+_ENGINE_CACHE: LRUCache = LRUCache(maxsize=128)
+# Monotonic store time per provider, so the age check above is exact.
+_ENGINE_STORED_AT: dict[str, float] = {}
 # Guards the check-then-act on `_ENGINE_CACHE` in `get_engine()`. Without it
 # two concurrent coroutines can both miss the cache and both construct (and
 # load GPU models for) the same InProcessEngine — a resource leak and a
@@ -325,13 +335,23 @@ def engine_supports_setup(provider: Any) -> bool:
 
 def _store_engine(provider_id: str, engine: InProcessEngine) -> InProcessEngine:
     """Cache `engine` under lock, returning any concurrently created entry."""
+    evicted: InProcessEngine | None = None
     with _ENGINE_CACHE_LOCK:
         existing = _ENGINE_CACHE.get(provider_id)
         if existing is not None:
             close_engine_when_idle(engine)
             return existing
+        # Evict the LRU entry ourselves so it is closed. Letting `LRUCache`
+        # evict on assignment drops the engine silently, which is the leak this
+        # cache's explicit removal paths exist to avoid.
+        if len(_ENGINE_CACHE) >= _ENGINE_CACHE.maxsize:
+            old_id, evicted = _ENGINE_CACHE.popitem()
+            _ENGINE_STORED_AT.pop(old_id, None)
         _ENGINE_CACHE[provider_id] = engine
-        return engine
+        _ENGINE_STORED_AT[provider_id] = time.monotonic()
+    if evicted is not None:
+        close_engine_when_idle(evicted)
+    return engine
 
 
 
@@ -346,9 +366,28 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
 
     # Check cache under lock to prevent a race where two threads both see a
     # cache miss and both construct an engine for the same provider.
+    expired: InProcessEngine | None = None
     with _ENGINE_CACHE_LOCK:
-        if provider_id in _ENGINE_CACHE:
-            return _ENGINE_CACHE[provider_id]
+        cached = _ENGINE_CACHE.get(provider_id)
+        stored_at = _ENGINE_STORED_AT.get(provider_id)
+        is_expired = (
+            cached is not None
+            and stored_at is not None
+            and (time.monotonic() - stored_at) > ENGINE_CACHE_TTL_SECONDS
+        )
+        if is_expired:
+            _ENGINE_CACHE.pop(provider_id, None)
+            _ENGINE_STORED_AT.pop(provider_id, None)
+            expired = cached
+        elif cached is not None:
+            # Returned while still holding the lock, so a concurrent
+            # `invalidate_engine` cannot close it between here and the caller.
+            return cached
+    if expired is not None:
+        # Credentials may have rotated out of band; drop (and close) the stale
+        # engine before rebuilding. The cache itself never expires entries now,
+        # precisely so this close is not skipped.
+        close_engine_when_idle(expired)
 
     if provider is None:
         try:
@@ -945,6 +984,8 @@ def register_engine(provider_id: str, engine: InProcessEngine) -> None:
     """Manually register an in-process engine (e.g. for testing)."""
     with _ENGINE_CACHE_LOCK:
         _ENGINE_CACHE[provider_id] = engine
+        # Match `_store_engine`, so a registered engine ages like a built one.
+        _ENGINE_STORED_AT[provider_id] = time.monotonic()
 
 
 #: Close tasks awaiting completion. `loop.create_task(close())` on its own holds
@@ -1041,6 +1082,7 @@ def clear_engine_cache() -> None:
         for engine in list(_ENGINE_CACHE.values()):
             close_engine_when_idle(engine)
         _ENGINE_CACHE.clear()
+        _ENGINE_STORED_AT.clear()
 
 
 def invalidate_engine(provider_id: str) -> None:
@@ -1055,6 +1097,7 @@ def invalidate_engine(provider_id: str) -> None:
     """
     with _ENGINE_CACHE_LOCK:
         _stale = _ENGINE_CACHE.pop(provider_id, None)
+        _ENGINE_STORED_AT.pop(provider_id, None)
     if _stale is not None:
         # Idle-aware: closes now when nothing is streaming, defers to job
         # completion otherwise. The plain close here used to abort an in-flight

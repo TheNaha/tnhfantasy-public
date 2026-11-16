@@ -286,7 +286,7 @@ def delete_memory(memory_id: str, session: Session = Depends(get_session), chara
 def search_memories(
     character_id: str = Query(...),
     query: str = Query(..., max_length=MAX_SEARCH_LENGTH),
-    limit: int = Query(default=10, le=50),
+    limit: int = Query(default=10, ge=1, le=50),
     session: Session = Depends(get_session),
 ):
     """Semantic search over a character's memories (pgvector + keyword fallback)."""
@@ -302,7 +302,7 @@ def search_memories(
 @router.get("/character/{character_id}")
 def get_character_memories(
     character_id: str,
-    limit: int = Query(default=50, le=200),
+    limit: int = Query(default=50, ge=1, le=200),
     session: Session = Depends(get_session),
 ):
     """Get recent memories for a character, sorted by last_accessed_at + importance."""

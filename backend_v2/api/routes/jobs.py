@@ -803,6 +803,7 @@ async def retry_job(
     from services.job_service import (
         JOB_DIAGNOSTICS_KEY,
         JOB_RETRY_ORIGIN_DIAGNOSTICS_KEY,
+        coerce_diagnostic_int,
     )
 
     diagnostics = dict(metadata.get(JOB_DIAGNOSTICS_KEY) or {})
@@ -814,7 +815,7 @@ async def retry_job(
     # `record_attempt` then appended the retry's own attempt to that
     # inherited list, so the timeline belonged to two different job ids.
     # The lineage is kept; the failure history is not inherited.
-    retry_count = int(diagnostics.get("retry_count") or 0) + 1
+    retry_count = coerce_diagnostic_int(diagnostics.get("retry_count")) + 1
     if diagnostics:
         # Keep the original's block, but under its own name, so the retry
         # can still be traced back to what the first attempt said.

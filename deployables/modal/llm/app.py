@@ -1105,28 +1105,34 @@ async def list_models_with_metadata(directory: str) -> list:
     flat list of `{name, path, type, size}`. `directory` is relative to
     `/mnt/data` and rejected if it escapes it.
     """
+    import asyncio
     import os
 
-    safe_vol_reload()
-    root = get_safe_path(STORAGE_ROOT, directory or "models")
-    if not os.path.isdir(root):
-        return []
+    def _scan() -> list:
+        # os.walk plus a stat per file, off the loop: this function is
+        # `@modal.concurrent(max_inputs=20)`, so twenty inline scans serialise
+        # on one event loop.
+        safe_vol_reload()
+        root = get_safe_path(STORAGE_ROOT, directory or "models")
+        if not os.path.isdir(root):
+            return []
+        out: list = []
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for name in filenames:
+                full = os.path.join(dirpath, name)
+                try:
+                    size = os.path.getsize(full)
+                except OSError:
+                    continue
+                out.append({
+                    "name": name,
+                    "path": os.path.relpath(full, STORAGE_ROOT),
+                    "type": name.rsplit(".", 1)[-1].lower() if "." in name else "",
+                    "size": size,
+                })
+        return sorted(out, key=lambda entry: entry["path"])
 
-    out: list = []
-    for dirpath, _dirnames, filenames in os.walk(root):
-        for name in filenames:
-            full = os.path.join(dirpath, name)
-            try:
-                size = os.path.getsize(full)
-            except OSError:
-                continue
-            out.append({
-                "name": name,
-                "path": os.path.relpath(full, STORAGE_ROOT),
-                "type": name.rsplit(".", 1)[-1].lower() if "." in name else "",
-                "size": size,
-            })
-    return sorted(out, key=lambda entry: entry["path"])
+    return await asyncio.to_thread(_scan)
 
 
 @app.function(
@@ -1172,71 +1178,77 @@ async def validate_models(directories: list[str], delete_invalid: bool = False):
     says it should be — the failure mode an interrupted download leaves behind,
     and the one that otherwise presents as a model that simply will not load.
     """
+    import asyncio
     import os
 
-    safe_vol_reload()
-    expected: dict[str, int] = {}
-    for model in _all_registry_models():
-        if model.gguf:
-            expected[model.gguf] = model.size or 0
+    def _classify() -> dict:
+        safe_vol_reload()
+        expected: dict[str, int] = {}
+        for model in _all_registry_models():
+            if model.gguf:
+                expected[model.gguf] = model.size or 0
 
-    valid: list = []
-    partial: list = []
-    invalid: list = []
-    by_directory: dict = {}
+        valid: list = []
+        partial: list = []
+        invalid: list = []
+        by_directory: dict = {}
 
-    for directory in directories or ["models"]:
-        roots = [get_safe_path(STORAGE_ROOT, directory)]
-        seen_valid: list = []
-        seen_partial: list = []
-        seen_invalid: list = []
-        for root in roots:
-            if not os.path.isdir(root):
-                continue
-            for dirpath, _dirnames, filenames in os.walk(root):
-                for name in filenames:
-                    if not is_model_candidate(name):
-                        continue
-                    full = os.path.join(dirpath, name)
-                    rel = os.path.relpath(full, STORAGE_ROOT)
-                    try:
-                        size = os.path.getsize(full)
-                    except OSError:
-                        continue
-                    if size == 0:
-                        seen_invalid.append(rel)
-                        if delete_invalid:
-                            try:
-                                os.remove(full)
-                            except OSError:
-                                pass
-                        continue
-                    floor = expected.get(name, 0)
-                    if floor and size < floor:
-                        seen_partial.append(rel)
-                    else:
-                        seen_valid.append(rel)
-        valid.extend(seen_valid)
-        partial.extend(seen_partial)
-        invalid.extend(seen_invalid)
-        by_directory[directory] = {
-            "valid": seen_valid,
-            "partial": seen_partial,
-            "invalid": seen_invalid,
+        for directory in directories or ["models"]:
+            roots = [get_safe_path(STORAGE_ROOT, directory)]
+            seen_valid: list = []
+            seen_partial: list = []
+            seen_invalid: list = []
+            for root in roots:
+                if not os.path.isdir(root):
+                    continue
+                for dirpath, _dirnames, filenames in os.walk(root):
+                    for name in filenames:
+                        if not is_model_candidate(name):
+                            continue
+                        full = os.path.join(dirpath, name)
+                        rel = os.path.relpath(full, STORAGE_ROOT)
+                        try:
+                            size = os.path.getsize(full)
+                        except OSError:
+                            continue
+                        if size == 0:
+                            seen_invalid.append(rel)
+                            if delete_invalid:
+                                try:
+                                    os.remove(full)
+                                except OSError:
+                                    pass
+                            continue
+                        floor = expected.get(name, 0)
+                        if floor and size < floor:
+                            seen_partial.append(rel)
+                        else:
+                            seen_valid.append(rel)
+            valid.extend(seen_valid)
+            partial.extend(seen_partial)
+            invalid.extend(seen_invalid)
+            by_directory[directory] = {
+                "valid": seen_valid,
+                "partial": seen_partial,
+                "invalid": seen_invalid,
+            }
+
+        vol.commit()
+        return {
+            "status": "ok",
+            "valid": valid,
+            "partial": partial,
+            "invalid": invalid,
+            "by_directory": by_directory,
+            "total_valid": len(valid),
+            "total_partial": len(partial),
+            "total_invalid": len(invalid),
+            "total_indeterminate": 0,
         }
 
-    vol.commit()
-    return {
-        "status": "ok",
-        "valid": valid,
-        "partial": partial,
-        "invalid": invalid,
-        "by_directory": by_directory,
-        "total_valid": len(valid),
-        "total_partial": len(partial),
-        "total_invalid": len(invalid),
-        "total_indeterminate": 0,
-    }
+    # os.walk + stat over the whole model tree, and a volume commit, off the
+    # loop (`@modal.concurrent(max_inputs=10)`).
+    return await asyncio.to_thread(_classify)
 
 
 @app.function(

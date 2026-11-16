@@ -969,6 +969,10 @@ def delete_story(story_id: str, session: Session = Depends(get_session), story_r
 
 @router.get("/{story_id}/chapters", response_model=list[StoryChapter])
 def list_chapters(story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo)):
+    # An unknown story is a 404, not an empty list: every sibling chapter route
+    # raises, and a client could not tell "no chapters" from "deleted story".
+    if not story_repo.get(story_id):
+        raise NotFoundError("Story", story_id)
     chapters = story_chapter_repo.list_by_story(story_id)
     return chapters
 

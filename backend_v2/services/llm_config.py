@@ -328,6 +328,34 @@ def model_scopes_for_kind(
     return scopes
 
 
+def _atomic_write_config(payload: dict[str, Any]) -> None:
+    """Atomically replace `llm_config.json` with `payload`.
+
+    Caller must hold `_write_lock`. Writes a temp file in the same directory and
+    renames it, so a concurrent reader can never observe a truncated/partial JSON
+    document — `get_default_llm_model()` runs on every chat message, and a
+    half-written file used to make it silently fall back to the default model.
+    """
+    import tempfile
+
+    directory = os.path.dirname(_CONFIG_PATH)
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".llm_config.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(payload, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, _CONFIG_PATH)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    _invalidate_cache()
+
+
 def set_default_provider(provider_id: str, model_id: str) -> None:
     """Persist the user-selected default LLM provider/model to llm_config.json.
 
@@ -336,30 +364,12 @@ def set_default_provider(provider_id: str, model_id: str) -> None:
     window where get_default_llm_model() — called on every chat message — could
     parse a half-written file and silently fall back to the default model.
     """
-    import tempfile
-
     with _write_lock:
         current = _read_config() or {}
         payload = dict(current)
         payload["provider_id"] = provider_id
         payload["model_id"] = model_id
-
-        directory = os.path.dirname(_CONFIG_PATH)
-        os.makedirs(directory, exist_ok=True)
-        fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".llm_config.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w") as f:
-                json.dump(payload, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, _CONFIG_PATH)
-        except Exception:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
-        _invalidate_cache()
+        _atomic_write_config(payload)
 
 
 def get_active_models(registry: Any = None) -> dict[str, str]:
@@ -408,8 +418,6 @@ def set_active_models(
     active_image: str | None = None,
 ) -> dict[str, str]:
     """Persist active model choices in llm_config.json."""
-    import tempfile
-
     with _write_lock:
         current = _read_config() or {}
         updated = dict(current)
@@ -421,21 +429,5 @@ def set_active_models(
             updated["active_decisions"] = active_decisions
         if active_image is not None:
             updated["active_image"] = active_image
-
-        directory = os.path.dirname(_CONFIG_PATH)
-        os.makedirs(directory, exist_ok=True)
-        fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".llm_config.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w") as f:
-                json.dump(updated, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, _CONFIG_PATH)
-        except Exception:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
-        _invalidate_cache()
+        _atomic_write_config(updated)
     return get_active_models()

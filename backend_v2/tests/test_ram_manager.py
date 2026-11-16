@@ -356,3 +356,28 @@ def test_rescan_registers_the_real_file_not_its_alias_symlink(temp_env):
     # from recreating it, leaving a cached model that ComfyUI cannot see.
     assert not flat_alias.is_symlink()
     assert not sub_alias.is_symlink()
+
+
+def test_rescan_maps_active_ids_to_the_registrys_filenames(tmp_path, monkeypatch):
+    """`ACTIVE_UTIL_MODEL` is a model id; the file is its registry GGUF name.
+
+    Role inference compared the raw id against the filename, which never matches
+    (`gemma3_12b_heretic_util` vs `gemma-3-12b-it-heretic-Q5_K_M.gguf`), so the
+    util entry stayed `llm` and `/resolve?role=util` fell through to the rp
+    weights. The registry is the id->filename map.
+    """
+    ram_dir = tmp_path / "shm_roles"
+    ram_dir.mkdir()
+    util_file = "gemma-3-12b-it-heretic-Q5_K_M.gguf"
+    rp_file = "TheDrummer_Artemis-31B-v1.2-Q4_K_M.gguf"
+    (ram_dir / util_file).write_bytes(b"u")
+    (ram_dir / rp_file).write_bytes(b"r")
+    monkeypatch.setenv("ACTIVE_RP_MODEL", "artemis_31b_q4")
+    monkeypatch.setenv("ACTIVE_UTIL_MODEL", "gemma3_12b_heretic_util")
+
+    mgr = RamModelManager(ram_dir=str(ram_dir), budget_gb=1.0, min_system_reserve_gb=0.0)
+
+    assert mgr.entries[util_file].role == "util"
+    assert mgr.entries[rp_file].role == "rp"
+    assert mgr.aliases.get("util") == util_file
+    assert mgr.aliases.get("rp") == rp_file

@@ -46,7 +46,7 @@ Use React Query for:
 
 - **HTTP Data Fetching**: GET requests to API endpoints
 - **Server State Caching**: Auto-cache with 5min stale time
-- **Background Refetching**: Keep data fresh on window focus
+- **Background Refetching**: `refetchOnWindowFocus` is deliberately off globally (`App.jsx`); a query refreshes on its own interval, on invalidation, or on a visibility change where the hook opts in (`useJobsRealtime`)
 - **Mutations**: POST/PUT/DELETE with automatic cache invalidation
 - **Shared Provider Cache**: Provider records from `/api/v2/providers` via `useProvidersPageData`
 
@@ -101,6 +101,10 @@ Real-time updates via WebSocket are handled by bridging events into the React Qu
 useJobsRealtime();
 ```
 
+When a job reaches a terminal state the handler invalidates only the caches it
+knows are mounted — gallery, collections, statistics and the sessions list — so a
+finished image appears without waiting out a stale time.
+
 ### 3. Server Data with React Query
 
 Fetch and cache server data:
@@ -119,8 +123,10 @@ const mutation = useMutation({
       body: JSON.stringify(newProvider),
     }),
   onSuccess: () => {
-    // Invalidate and refetch
-    queryClient.invalidateQueries(["providers"]);
+    // Invalidate and refetch. React Query v5 takes the **object** form: a
+    // positional array is spread into the filters object and invalidates the
+    // whole cache (see src/hooks/useAutopopulate.js).
+    queryClient.invalidateQueries({ queryKey: ["providers"] });
   },
 });
 ```
@@ -131,9 +137,11 @@ const mutation = useMutation({
 
 ### settingsStore.js
 
-- **Purpose**: User preferences and branding
-- **State**: `branding`, `theme`, `defaults`
-- **Methods**: `updateBranding()`, `resetToDefaults()`
+- **Purpose**: Persistent UI preferences, backed by localStorage
+- **State groups**: `ui`, `gallery`, `models`, `generator`, `ai` (the latter
+  also carries the `charGen*` prompt slots spread from `CHAR_GEN_PROMPTS`)
+- **Methods**: `updateSetting(category, key, value)`, `updateSettings(updates)`,
+  `updateCategory(category, patch)`, `resetSettings()`, `resetCategory(category)`
 
 ### useStore.js
 
@@ -144,8 +152,13 @@ const mutation = useMutation({
 ### generatorStore.js
 
 - **Purpose**: Image generation parameters and user presets (persisted)
-- **State**: `prompt`, `seed`, `steps`, `selectedCheckpoint`, `hiresFix`, etc.
-- **Methods**: `updateParams()`, `setCheckpoint()`, `savePreset()`
+- **State**: generation params (`prompt`, `negativePrompt`, `seed`, `steps`,
+  `cfg`, `sampler`, `width`, `height`, `batchSize`), model selections
+  (`selectedCheckpoint`, `selectedLoras`, `controlnets`, …), enhancement blocks
+  (`hiresFix`, `adetailer`), img2img/inpaint inputs, and `savedPresets[]`
+- **Methods**: one setter per field (`setPrompt`, `setSeed`, `setSteps`,
+  `setSelectedCheckpoint`, `setHiresFix`, `setAdetailer`, …), plus
+  `addPreset()` / `removePreset()`
 
 ### React Query Hooks
 

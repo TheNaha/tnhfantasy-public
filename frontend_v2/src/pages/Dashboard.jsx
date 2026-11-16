@@ -520,7 +520,16 @@ export default function Dashboard() {
             isDangerous: true,
         });
         if (!accepted) return;
-        await jobsApi.clear();
+        try {
+            await jobsApi.clear();
+        } catch (err) {
+            // This handler bypasses React Query, so the global
+            // MutationCache.onError floor does not cover it: without this the
+            // rejection was unhandled, no toast appeared, and the dialog said
+            // the history was cleared while it was still there.
+            toast.error(err?.message || 'Failed to clear job history');
+            return;
+        }
         // Invalidate the whole `jobs` subtree, not just `['jobs','active']`.
         // The failed-jobs banner reads `['jobs','failed']` and the queue panel
         // reads `['jobs','queue']`; neither was touched here, so both kept

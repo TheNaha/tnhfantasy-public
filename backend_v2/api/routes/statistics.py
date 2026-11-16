@@ -36,6 +36,7 @@ async def get_detailed_statistics(timeRange: str = "all"):
     Extended statistics with data optimized for charts and visualizations.
     Provides timeline data, distributions, and advanced analytics.
     """
+    statistics_service.validate_time_range(timeRange)
     return await asyncio.to_thread(statistics_service.get_detailed_statistics, timeRange)
 
 

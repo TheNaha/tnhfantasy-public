@@ -188,6 +188,24 @@ def get_stored_diagnostics(job: Job) -> dict[str, Any]:
     return stored if isinstance(stored, dict) else {}
 
 
+def coerce_diagnostic_int(value: Any, default: int = 0) -> int:
+    """Read an integer out of a diagnostics block that a client may have written.
+
+    `POST /api/jobs` stores `request.metadata` verbatim, so the reserved
+    `diagnostics` block is client-writable even though only this module is
+    supposed to author it. `int("x")` on such a value raised out of
+    `build_job_diagnostics`, and because that runs for every job payload, one
+    bad row made `GET /api/jobs` — and every other list that serialises a job —
+    a permanent 500. Coercing here degrades a malformed value to `default`
+    instead, which is what a diagnostics field is worth.
+    """
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+
 def job_duration_seconds(job: Job) -> float | None:
     """Wall-clock seconds a job spent between started_at and completed_at."""
     if not job.started_at or not job.completed_at:
@@ -217,7 +235,9 @@ def build_job_diagnostics(job: Job) -> dict[str, Any]:
         "provider_id": job.provider_id,
         "last_provider_id": stored.get("last_provider_id"),
         "model": extract_job_model(job.metadata_ if isinstance(job.metadata_, dict) else None),
-        "attempt_count": int(stored.get("attempt_count") or len(attempts)),
+        "attempt_count": coerce_diagnostic_int(
+            stored.get("attempt_count") or len(attempts), default=len(attempts)
+        ),
         "attempts": attempts,
         "last_outcome": stored.get("last_outcome"),
         "error_type": failure_kind or classify_job_error(error_message),
@@ -543,7 +563,9 @@ class JobService:
                         }
                     )
                     diagnostics["attempts"] = attempts[-MAX_TRACKED_ATTEMPTS:]
-                    diagnostics["attempt_count"] = int(diagnostics.get("attempt_count") or 0) + 1
+                    diagnostics["attempt_count"] = coerce_diagnostic_int(
+                        diagnostics.get("attempt_count")
+                    ) + 1
                     diagnostics["last_provider_id"] = provider_id
                     diagnostics["last_outcome"] = outcome
                     if error:

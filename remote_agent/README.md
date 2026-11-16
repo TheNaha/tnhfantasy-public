@@ -324,6 +324,8 @@ worker takes port **8003** so a runtime can host more than one mode side by side
 | `REMOTE_AGENT_SEED_MAX_CONCURRENT` | `3` | Concurrent `/setup` seed downloads. |
 | `REMOTE_AGENT_DOWNLOAD_MAX_CONCURRENT` | `1` | Concurrent `/download-model` requests (1 protects FUSE/network mounts). |
 | `REMOTE_AGENT_THREAD_MAX_CONCURRENT` | `32` | Ceiling on off-loop `asyncio.to_thread` work across the process. |
+| `PROVIDER_GET_FILE_MAX_BYTES` | `536870912` (512 MiB) | Largest body one `/get-file` call may relay, in any format (the WebP branch is capped too). `0` disables the cap. |
+| `PROVIDER_UPLOAD_MAX_BYTES` | `536870912` (512 MiB) | Largest decoded `/upload-file` body. The alias `REMOTE_AGENT_UPLOAD_MAX_BYTES` still works; `0` disables the cap. |
 
 ### `REMOTE_AGENT_TOKEN` is REQUIRED — there is no "empty means open" mode
 

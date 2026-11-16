@@ -148,10 +148,10 @@ bun run test -- --run
 See [docs/deployment.md](docs/deployment.md) for production setup, scaling, monitoring, and backup strategies.
 
 Key points:
-- Backend is stateless and horizontally scalable
+- The backend keeps no session state, but read the multi-worker note before scaling: single worker is the documented default, job dispatch is safe under `FOR UPDATE SKIP LOCKED`, and realtime events cross processes over a Postgres NOTIFY bus (`docs/events.md`)
 - Job queue persists pending/running jobs to DB; startup recovery is automatic
 - Configure provider credentials in `.env` (Modal token, Beam API key, etc. — see `.env.example.provider.engines`)
-- Use managed PostgreSQL (AWS RDS, Azure Database, etc.) for production
+- Production PostgreSQL needs the **pgvector** extension; the World Vault is not interchangeable with plain Postgres. A managed instance works only if it can enable pgvector
 
 ## Contributing
 

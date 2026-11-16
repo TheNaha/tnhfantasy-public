@@ -727,16 +727,6 @@ async def setup():
     return ok("Setup complete", directories=directories)
 
 
-def _registry_download_path(model) -> str:
-    """The provider path a registry model's GGUFs land on.
-
-    `<root>/<volume_dir>/<gguf>`, which is exactly what `Model.llama_args` points
-    `-m` at — so a download that succeeds is a model that launches, with no second
-    mapping to keep in step.
-    """
-    return f"{model.volume_dir}/{model.gguf}"
-
-
 async def _download_registry_model(model_id: str):
     """Fetch one registry model's weights, on demand.
 
@@ -1206,6 +1196,24 @@ async def get_file(
     if not os.path.isfile(full_path):
         raise HTTPException(status_code=404, detail=f"File not found: {path}")
 
+    # Cap check BEFORE any branch that reads the file. The WebP path decodes the
+    # whole image into memory, and it used to return before this check, so a
+    # wrong `path` plus `format=webp` bypassed the cap the plain path enforces.
+    max_bytes = get_file_size_cap()
+    try:
+        size = os.path.getsize(full_path)
+    except OSError:
+        raise HTTPException(status_code=404, detail=f"File not found: {path}")
+    # `0` (or negative) is the documented *disable* value, not a zero-byte
+    # limit: `max_bytes >= 0` made an operator who disabled the cap get a
+    # 413 for every file. The backend's twin normalises to 0 and lets
+    # callers treat it as falsy; the same rule here.
+    if max_bytes > 0 and size > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"{path} is {size} bytes, over the {max_bytes} byte get-file limit",
+        )
+
     # High-speed WAN path: Convert PNG/JPEG images to high-quality WebP on the fly
     # when requested, reducing payload size by ~80% for fast network transfer.
     if format == "webp" and full_path.lower().endswith((".png", ".jpg", ".jpeg")):
@@ -1227,20 +1235,6 @@ async def get_file(
             )
         except Exception as exc:
             logger.warning(f"get_file webp conversion failed for {path}: {exc}")
-    max_bytes = get_file_size_cap()
-    try:
-        size = os.path.getsize(full_path)
-    except OSError:
-        raise HTTPException(status_code=404, detail=f"File not found: {path}")
-    # `0` (or negative) is the documented *disable* value, not a zero-byte
-    # limit: `max_bytes >= 0` made an operator who disabled the cap get a
-    # 413 for every file. The backend's twin normalises to 0 and lets
-    # callers treat it as falsy; the same rule here.
-    if max_bytes > 0 and size > max_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail=f"{path} is {size} bytes, over the {max_bytes} byte get-file limit",
-        )
 
     return FileResponse(full_path, media_type="application/octet-stream", filename=os.path.basename(full_path))
 
@@ -1365,7 +1359,9 @@ async def ram_cache_prewarm(req: PrewarmRequest):
     return {
         "ok": True,
         "prewarmed": prewarmed,
-        "status": mgr.get_status(),
+        # get_status stats every entry and calls disk_usage/psutil: off-loop, as
+        # `/ram-cache/status` already does.
+        "status": await _bounded_to_thread(mgr.get_status),
     }
 
 
@@ -1373,11 +1369,16 @@ async def ram_cache_prewarm(req: PrewarmRequest):
 async def ram_cache_evict(req: EvictRequest):
     from ram_manager import get_ram_manager
     mgr = get_ram_manager()
-    evicted = mgr.evict_model(req.model_id, force=req.force)
+    # Unlinking multi-GB cache files under the manager's lock is blocking. Run
+    # inline and a concurrent `ensure_in_ram` thread holds the loop until it
+    # finishes; this route used to do exactly that.
+    evicted = await _bounded_to_thread(
+        lambda: mgr.evict_model(req.model_id, force=req.force)
+    )
     return {
         "ok": evicted,
         "model_id": req.model_id,
-        "status": mgr.get_status(),
+        "status": await _bounded_to_thread(mgr.get_status),
     }
 
 
@@ -1540,6 +1541,30 @@ if WORKER_MODE in ("llm", "hybrid"):
             target_model = payload.get("model")
             vmgr = get_vram_manager()
             prep = await _bounded_to_thread(vmgr.prepare_for_workload, "llm", target_model)
+            # A local launch that failed is not a network fault. Without this
+            # branch the caller proxies to a dead port and gets "Upstream LLM
+            # server unreachable … retryable: True", which invites a paid
+            # failover for a model that may load fine elsewhere.
+            if isinstance(prep, dict) and prep.get("status") == "llm_launch_failed":
+                if bool(prep.get("lease_acquired")):
+                    try:
+                        await _bounded_to_thread(get_vram_manager().release_lease, "llm")
+                    except Exception:
+                        pass
+                from fastapi.responses import JSONResponse
+
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "status": "error",
+                        "message": (
+                            f"Local LLM server failed to start for model "
+                            f"{target_model!r}; refusing to proxy to a dead port"
+                        ),
+                        "retryable": True,
+                        "model": target_model,
+                    },
+                )
             # `prepare_for_workload` took the lease only when `lease_acquired` is True.
             lease_acquired = bool(isinstance(prep, dict) and prep.get("lease_acquired"))
         except Exception:
@@ -2221,7 +2246,22 @@ if WORKER_MODE in ("tts", "hybrid"):
         if req.sample_rate is not None:
             env["TTS_SAMPLE_RATE"] = str(req.sample_rate)
 
-        timeout_seconds = float(os.getenv("TTS_COMMAND_TIMEOUT", "600"))
+        # Guarded: `float("abc")` used to raise out of the handler and 500 every
+        # synthesis request while the config stayed bad.
+        raw_timeout = os.getenv("TTS_COMMAND_TIMEOUT", "600")
+        try:
+            timeout_seconds = float(raw_timeout)
+        except (TypeError, ValueError):
+            logger.warning(f"TTS_COMMAND_TIMEOUT={raw_timeout!r} is not a number; using 600")
+            timeout_seconds = 600.0
+
+        def _discard_partial() -> None:
+            """Remove a half-written WAV the failed run may have left behind."""
+            try:
+                if os.path.exists(output_path):
+                    os.remove(output_path)
+            except OSError:
+                pass
 
         def _run() -> tuple[int, bytes, bytes]:
             proc = _run_shell_with_deadline(command, env, timeout_seconds)
@@ -2232,9 +2272,11 @@ if WORKER_MODE in ("tts", "hybrid"):
                 _run, timeout_seconds=timeout_seconds + 30
             )
         except Exception as exc:
+            await _bounded_to_thread(_discard_partial)
             return failed(f"TTS synthesis failed: {exc}", code=502)
 
         if returncode != 0:
+            await _bounded_to_thread(_discard_partial)
             detail = stderr.decode("utf-8", "ignore")[:300] or "no stderr"
             return failed(f"TTS command exited {returncode}: {detail}", code=502)
 

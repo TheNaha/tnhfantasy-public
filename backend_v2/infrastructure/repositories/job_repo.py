@@ -113,6 +113,12 @@ class JobRepository:
             .where(
                 Job.status == JobStatus.PENDING,
                 Job.task_type.in_(task_types),
+                # Only rows the queue can actually claim. A PENDING row with a
+                # NULL `enqueued_at` is an event carrier for work its creator
+                # runs inline (see `services/job_queue.py` claim query), so it
+                # will never move and must not inflate the positions the UI
+                # shows.
+                Job.enqueued_at.is_not(None),
             )
         ).all()
         return {job_id: int(pos) for job_id, pos in rows}

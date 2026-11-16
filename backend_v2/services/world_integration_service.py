@@ -1895,14 +1895,46 @@ def _stamped_source_job_ids(
     # in the handler), so the cost was silent — the reconciler just never
     # reported a clean state, and an operator reading `found` could not tell a
     # real loss from a permanent false positive.
+    # Prefetch what the two loops below need, once each. They used to call
+    # `session.get` per candidate, and the same sweep already batches the id
+    # lists a few lines later for the beats scan.
+    story_chapter_ids = {
+        (metadata.get("chapter_id") or (job.workflow or {}).get("chapter_id"))
+        for job, metadata in candidates
+        if metadata.get("type") == "story_image" or (job.workflow or {}).get("type") == "story_image"
+    }
+    story_chapter_ids.discard(None)
+    chapter_image_paths: dict[str, list] = {
+        row[0]: (row[1] or [])
+        for row in session.exec(
+            select(StoryChapter.id, StoryChapter.image_paths).where(
+                StoryChapter.id.in_(list(story_chapter_ids))
+            )
+        ).all()
+    } if story_chapter_ids else {}
+
+    tts_message_ids = {
+        metadata.get("message_id")
+        for job, metadata in candidates
+        if metadata.get("type") == "chat_tts" or (job.workflow or {}).get("type") == "chat_tts"
+    }
+    tts_message_ids.discard(None)
+    message_metadata_by_id: dict[str, dict] = {
+        row[0]: (row[1] or {})
+        for row in session.exec(
+            select(Message.id, Message.message_metadata).where(
+                Message.id.in_(list(tts_message_ids))
+            )
+        ).all()
+    } if tts_message_ids else {}
+
     for job, metadata in candidates:
         if metadata.get("type") != "story_image" and (job.workflow or {}).get("type") != "story_image":
             continue
         chapter_id = metadata.get("chapter_id") or (job.workflow or {}).get("chapter_id")
         if not chapter_id:
             continue
-        chapter = session.get(StoryChapter, chapter_id)
-        written = set(chapter.image_paths or []) if chapter is not None else set()
+        written = set(chapter_image_paths.get(chapter_id) or [])
         wanted_paths = {
             o.get("relative_path") or o.get("filename")
             for o in (job.outputs or [])
@@ -1921,8 +1953,7 @@ def _stamped_source_job_ids(
         message_id = metadata.get("message_id")
         if not message_id:
             continue
-        msg = session.get(Message, message_id)
-        if msg is not None and (msg.message_metadata or {}).get(TTS_SOURCE_JOB_ID_METADATA_KEY) == job.id:
+        if message_metadata_by_id.get(message_id, {}).get(TTS_SOURCE_JOB_ID_METADATA_KEY) == job.id:
             stamped.add(job.id)
 
     chapter_ids = {

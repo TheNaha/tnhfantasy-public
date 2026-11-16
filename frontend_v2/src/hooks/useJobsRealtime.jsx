@@ -239,6 +239,11 @@ export function useJobsRealtime() {
                     // Collection and world counts still change with a new asset.
                     invalidateIfMounted(['collections']);
                     invalidateIfMounted(['statistics']);
+                    // Session membership changes too, and `['sessions']` is only
+                    // invalidated by its own mutations (staleTime 5 min, focus
+                    // refetch off), so a finished image did not appear in the
+                    // session view until the window lapsed.
+                    invalidateIfMounted(['sessions']);
                     return;
                 }
 
@@ -261,6 +266,8 @@ export function useJobsRealtime() {
                 // Collection and world counts change with every new asset.
                 invalidateIfMounted(['collections']);
                 invalidateIfMounted(['statistics']);
+                // And the session view's membership — see the disabled branch above.
+                invalidateIfMounted(['sessions']);
 
                 // A page that submitted this job (useGeneratorJob) claims the toast while
                 // mounted — the invalidation above already happened, so skip only the

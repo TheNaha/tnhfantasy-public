@@ -1770,7 +1770,23 @@ class ModelRepositoryV2:
 
         norm_paths = {unicodedata.normalize("NFC", p): p for p in paths} if paths else None
 
-        for file, version, model in self.session.exec(stmt).all():
+        rows = self.session.exec(stmt).all()
+
+        # One status query for every file in this batch. It used to be one query
+        # per unmatched file, inside the generator that the reconciler drives
+        # per file, per chunk.
+        status_paths_by_file: dict[int, list[str]] = {}
+        if norm_paths is not None and rows:
+            file_ids = [file.id for file, _version, _model in rows]
+            for file_id, status_path in self.session.exec(
+                select(ProviderVersionStatus.file_id, ProviderVersionStatus.storage_path).where(
+                    ProviderVersionStatus.file_id.in_(file_ids)
+                )
+            ).all():
+                if status_path:
+                    status_paths_by_file.setdefault(file_id, []).append(status_path)
+
+        for file, version, model in rows:
             storage_path = f"models/{model.directory}/{file.storage_filename}"
             norm_storage_path = unicodedata.normalize("NFC", storage_path)
 
@@ -1804,10 +1820,7 @@ class ModelRepositoryV2:
 
             # 3. If ProviderVersionStatus has an exact storage_path recorded for this file
             if not matched:
-                status_stmt = select(ProviderVersionStatus.storage_path).where(
-                    ProviderVersionStatus.file_id == file.id
-                )
-                for status_path in self.session.exec(status_stmt).all():
+                for status_path in status_paths_by_file.get(file.id, ()):
                     if status_path:
                         norm_sp = unicodedata.normalize("NFC", status_path)
                         if norm_sp in norm_paths or status_path in norm_paths:

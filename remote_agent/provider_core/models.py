@@ -51,10 +51,6 @@ class TaskEvent(BaseModel):
     message: Optional[str] = None          # error / cancel / human message
     retryable: Optional[bool] = None       # failed: True if the job may be retried
 
-    def to_ndjson(self) -> str:
-        return self.model_dump_json() + "\n"
-
-
 class ErrorResponse(BaseModel):
     """Standard error payload for worker endpoints and streamed updates."""
     status: Literal["error"] = "error"

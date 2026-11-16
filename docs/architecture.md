@@ -215,6 +215,7 @@ Assets (output images) live on the filesystem under `data/output/{user_id}/{work
 ## Conventions worth knowing (newcomer tripwires)
 
 - **Whitelisted request models** (`UpdateStory`, `ChatRequest`) — add every new field to the whitelist; `null` clears a field. `extra="forbid"` is set on several, so a misspelled field is a 422, not a silent drop.
+- **Bounded input** — batch id lists go through `core.upload_validation.require_batch_size` (400 `BATCH_TOO_LARGE`), list `limit` parameters declare `ge=1` (422 outside the range), and a nested list route for an unknown parent is a 404, not `[]`. The contract is written down once in `docs/api.md` → "Input bounds and unknown parents".
 - **MutableList in-place dict mutation doesn't persist** — reassign the column instead.
 - **ValidationError → 400**; `RequestValidationError` → 422 with `{error, code, detail}`.
 - **A new World Vault route must be registered** in `api/routes/world_vault/__init__.py`.

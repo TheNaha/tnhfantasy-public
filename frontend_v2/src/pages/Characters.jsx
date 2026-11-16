@@ -195,10 +195,11 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
             const blob = await imgRes.blob();
             const file = new File([blob], img.name, { type: blob.type });
 
-            setPreview((prev) => {
-                if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
-                return URL.createObjectURL(file);
-            });
+            // Compute the URL first: `setPreview` takes a URL string and keeps it
+            // in `previewUrlRef` for the unmount revoke. Passing it an updater
+            // function made the ref hold the function, so the blob URL was never
+            // revoked and the ref stopped tracking the live URL.
+            setPreview(URL.createObjectURL(file));
             
             if (isEditing && character?.id) {
                 await uploadAvatarMutation.mutateAsync({ characterId: character.id, file });
