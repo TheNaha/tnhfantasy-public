@@ -4,7 +4,7 @@ TNHFantasy exposes REST and WebSocket APIs for job lifecycle, model management, 
 
 > **The full route index below is generated from the live OpenAPI schema; it**
 > **is the source of truth.** The generated block states the live count (as of
-> 2026-11-16: 302 paths / 390 operations) and is rewritten on every
+> 2026-11-17: 302 paths / 390 operations) and is rewritten on every
 > regeneration — read it there rather than in this paragraph. Regenerate with
 > `scripts/generate_api_docs.py` after changing any router;
 > `tests/test_api_docs_contract.py` fails on drift. Read `/openapi.json` (or
@@ -79,18 +79,39 @@ These are shared by the routes that need them; the generated index cannot show
 query validation, so they are recorded once here.
 
 - **Batch arrays** — `POST /api/v2/collections/move` (`images`),
-  `POST /api/v2/lorebooks/{lorebook_id}/entries/bulk-delete` (`entry_ids`) and
-  `POST /api/v2/models/check-installed/batch` (`civitai_model_ids`) go through
-  `core/upload_validation.require_batch_size`, capped at
+  `POST /api/v2/lorebooks/{lorebook_id}/entries/bulk-delete` (`entry_ids`),
+  `POST /api/v2/models/check-installed/batch` (`civitai_model_ids`) and
+  `GET /api/v2/collections/by-characters` (`ids`, comma-separated, ≤2000 chars)
+  go through `core/upload_validation.require_batch_size`, capped at
   `COMFY_MAX_BATCH_ITEMS` (default 1000), and answer **400** with
   `code: "BATCH_TOO_LARGE"` above it. The cap exists because the ids go straight
   into an `IN (...)`; an unbounded list hits the database's bind-parameter limit
   as an unmapped 500.
+- **Bounded bodies** — `POST /api/prompts/magic` caps `prompt` at 800 characters
+  (`MAX_SEARCH_LENGTH * 4`). Each call is one paid LLM completion on an
+  unauthenticated route, so a longer body is a **422** before any job is enqueued.
 - **Bounded query parameters** — `limit` on the two memory list routes declares
   `ge=1` (and a `le` ceiling), so an out-of-range value is a FastAPI **422**.
+  `PATCH /api/v2/sessions/{session_id}` likewise rejects a blank or explicit-null
+  `name` with **422**; omitting `name` leaves it alone.
+- **Upstream failure vs bad request** — `POST /api/prompts/magic` answers **502**
+  (`ProviderError`) when the LLM job fails upstream (timeout, provider gone) and
+  **422** on a malformed body. A bare `ComfyError` here used to answer 500, which
+  claims the request was wrong when the provider was.
 - **Unknown parent** — `GET /api/v2/stories/{story_id}/chapters` and
   `GET /api/v2/lorebooks/{lorebook_id}/entries` answer **404** for a missing
   story/book, not an empty list, so a client can tell "deleted" from "empty".
+- **Unknown enumeration** — `GET /api/files?directory=…` accepts `output`,
+  `output/<subpath>` or `models/<type>`; anything else is **400**
+  (`field: "directory"`), not `200 {"files": [], "total": 0}` — that shape cannot
+  be told apart from "there is nothing here", and a `?directory=outpt` typo used
+  to render an empty gallery with no error.
+- **Explicit null on update** — character, scenario, voice and persona updates
+  answer **422** for an explicit `null` on a NOT NULL column
+  (`api/routes/world_vault/update_guards.reject_explicit_null`); `PATCH
+  /api/v2/chats/{chat_id}` drops such a null and reads it as "leave alone".
+  `null` still clears a nullable column, and an omitted field is always "leave
+  alone".
 
 ## Core Endpoints
 
@@ -190,7 +211,7 @@ DB-backed gallery index (replaces the old in-memory `GalleryIndexer`). The asset
 - `POST /api/v2/chats/{chat_id}/regenerate` — Regenerate the last assistant turn.
 - `GET /api/v2/chats/{chat_id}/director-traces` — The Laya System 1 decision trace for every turn of this chat.
 - `POST /api/v2/chats/{chat_id}/director/evaluate` — Run one Director decision (triage, audit or chaining) against the chat's current state and return it.
-- `PATCH /api/v2/chats/{chat_id}/state-snapshot` — Replace the chat's `state_snapshot`.
+- `PATCH /api/v2/chats/{chat_id}/state-snapshot` — **Shallow-merge** into the chat's `state_snapshot`: a nested `state_snapshot` dict is merged key-by-key (not replaced), every other field of the body is set over the merged dict, `story_location` / `story_time` also write `world_clock.location` / `world_clock.time_of_day`, and `statekeeper_updated_at` is stamped. Values are free-form JSON and are coerced on read (`updater_service.coerce_*`), so a malformed value is accepted here and normalised on the next turn.
 - `POST /api/v2/chats/{chat_id}/export-story` — Create a story from this chat. The new story records `chat_id`, so the two stay linked.
 
 > Agentic mode: the orchestrator (`MAX_AGENTIC_DEPTH = 5`) exposes one tool, `generate_image`. A chat turn may issue tool calls that fan out to image jobs; remaining depth is surfaced in the transcript. The tool is offered only when the job's metadata says `agentic` — the swipe and scene routes stamp that, and the plain send path does not, because the Laya pipeline routes the turn instead of letting the model reach for a tool.
@@ -202,7 +223,7 @@ DB-backed gallery index (replaces the old in-memory `GalleryIndexer`). The asset
 - `GET /api/v2/stories` — List stories.
 - `POST /api/v2/stories` — Create a story. Body: `{title, description, genre?}`.
 - `GET /api/v2/stories/{story_id}` — Fetch a story.
-- `PUT /api/v2/stories/{story_id}` — Update title/description/genre.
+- `PUT /api/v2/stories/{story_id}` — Update a story: title, description, genre, world, `character_ids` / `lorebook_ids` / `location_ids`, scenario, `llm_model`, `memory`, persona triple (`persona_id` / `persona_name` / `persona_description`), sampling overrides (`temperature`, `top_p`, `max_output_tokens`, `frequency_penalty`, `presence_penalty`), per-story agentic budgets, `pov`, `word_count_goal`, `is_archived`. A field missing from `UpdateStoryRequest` or from the route's `allowed` set is silently dropped (200, no effect), so add new fields to both.
 - `DELETE /api/v2/stories/{story_id}` — Delete (cascades chapters + assets).
 - `GET /api/v2/stories/{story_id}/chapters` — List chapters (ordered).
 - `POST /api/v2/stories/{story_id}/chapters` — Create a chapter (server-side context assembled by `context_builder` → LLM task).
