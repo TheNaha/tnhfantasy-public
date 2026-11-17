@@ -1,19 +1,19 @@
 # TNHFantasy — Project Map
 
-**Recorded commit:** `1006bca0`
-**Commit date:** 2026-11-17 (branch `maint-pass-2026-11-17`; the audit below also covers that branch's uncommitted working tree)
+**Recorded commit:** `1005673b`
+**Commit date:** 2026-11-17 (branch `maint-pass-2026-11-17`)
 **Env vars:** this map abbreviates the env list; `.env.example`, `.env.example.provider.engines` and `remote_agent/.env.example` are canonical. **Route groups:** see `docs/api.md`, which is generated from the live schema.
 
 > **Re-verified 2026-11-17** against the tree above. Since the 2026-11-16
 > re-verification the code moved in `491fe0c2` (voices route order),
 > `1006bca0` (explicit-null guards on World Vault updates, stored-JSON coercion,
-> provider/worker fixes) and the uncommitted 2026-11-17 maintenance pass
-> (`/api/files` unknown-directory 400, `magic` prompt cap, session-name
-> validation, job reads off the loop). Treat every path here as a pointer to
-> check, not as a fact; `AGENTS.md`, `docs/architecture.md` and
-> `docs/.audit/docs-audit-2026-11-17.md` are the maintained descriptions. Commit
-> hashes in this tree may not resolve — the history was rewritten for the public
-> remote.
+> provider/worker fixes) and the 2026-11-17 maintenance pass (`e15ad5ef`
+> status codes / bounded ids / offloaded reads, `d88e7290` worker tests and the
+> Modal validate sweep, `1005673b` null-metadata tolerance). Treat every path
+> here as a pointer to check, not as a fact; `AGENTS.md`,
+> `docs/architecture.md` and `docs/.audit/docs-audit-2026-11-17.md` are the
+> maintained descriptions. Commit hashes in this tree may not resolve — the
+> history was rewritten for the public remote.
 
 This map is dense and scannable, not a code dump. File/module paths are absolute under the repo root `/home/thenaha/containers/stacks/comfyui`. Claims marked `unverified` were not directly confirmed by reading code.
 
