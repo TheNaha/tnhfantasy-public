@@ -313,7 +313,10 @@ def auto_tag_assets(data: AutoTagRequest, session: Session = Depends(get_session
     a tag a human already owns is skipped rather than duplicated.
 
     `GET /api/v2/tags` is the cheap path. Nothing the UI needs to render tags
-    requires this call.
+    requires this call, and no frontend code calls it — like
+    `POST /api/v2/memories/reindex`, it exists for an operator invoking it by
+    hand (or a cron), not for the app. Keep it that way: it walks the table on
+    an API with no authentication.
     """
     summary = tag_service.reindex_asset_tags(
         session,
