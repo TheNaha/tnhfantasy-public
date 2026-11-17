@@ -100,7 +100,7 @@ export default function StoryReader() {
                 <h1 className="text-xl font-semibold text-white mb-2">This story link is invalid</h1>
                 <p className="text-gray-400 mb-6">
                     It never existed, or it was unpublished by its author.
-                    {error?.response?.status === 404 ? '' : ' Ask whoever shared it for a new link.'}
+                    {error?.status === 404 ? '' : ' Ask whoever shared it for a new link.'}
                 </p>
                 <button
                     onClick={() => navigate('/')}

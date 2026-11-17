@@ -418,7 +418,11 @@ function EntryManagerModal({ lorebook, onClose }) {
             {
                 loading: 'Importing entries...',
                 success: (data) => `Imported ${data?.imported ?? 0} entries`,
-                error: (err) => err?.response?.data?.error || 'Import failed',
+                // `ApiError.message` already holds the backend's reason; it used
+                // to read `err.response.data.error`, a shape nothing produces, so
+                // every refusal (e.g. "No importable entries found") said only
+                // "Import failed".
+                error: (err) => err?.message || 'Import failed',
             }
         );
     };

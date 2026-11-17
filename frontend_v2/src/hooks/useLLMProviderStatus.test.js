@@ -20,6 +20,7 @@ import {
     useLLMProviderStatus,
     useLLMDefaultProvider,
     useLLMAvailableModels,
+    useLLMRuntimeDefaults,
     useLLMProviderTest,
     useSetLLMDefault,
     LLM_PROVIDERS_KEY,
@@ -151,5 +152,40 @@ describe('useLLMProviderStatus mutations', () => {
         // The providers list carries `is_default` per row: without this the
         // old winner keeps its badge while the new winner gets none.
         expect(invalidate).toHaveBeenCalledWith({ queryKey: LLM_PROVIDERS_KEY });
+    });
+});
+
+describe('useLLMRuntimeDefaults', () => {
+    beforeEach(() => {
+        cleanup();
+        vi.clearAllMocks();
+    });
+
+    afterEach(() => cleanup());
+
+    it('flags the fallback so a caller cannot present a guess as policy', async () => {
+        apiMock.get.mockRejectedValue(Object.assign(new Error('502'), { status: 502 }));
+        const { wrapper } = createWrapper();
+        const { result } = renderHook(() => useLLMRuntimeDefaults(), { wrapper });
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        expect(result.current.data.degraded).toBe(true);
+        expect(result.current.data.context_tokens).toBe(4096);
+    });
+
+    it('passes the backend answer through unmodified when it succeeds', async () => {
+        apiMock.get.mockResolvedValue({ context_tokens: 9000, degraded: false });
+        const { wrapper } = createWrapper();
+        const { result } = renderHook(() => useLLMRuntimeDefaults(), { wrapper });
+        await waitFor(() => expect(result.current.data).toEqual({ context_tokens: 9000, degraded: false }));
+    });
+
+    it('does not turn a cancellation into fabricated defaults', async () => {
+        // A cancelled query is not a failure; resolving it made `isError` and
+        // the abort both disappear.
+        apiMock.get.mockRejectedValue(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        const { wrapper } = createWrapper();
+        const { result } = renderHook(() => useLLMRuntimeDefaults(), { wrapper });
+        await waitFor(() => expect(result.current.isError || result.current.isLoading).toBe(true));
+        expect(result.current.data).toBeUndefined();
     });
 });

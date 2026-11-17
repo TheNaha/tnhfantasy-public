@@ -262,6 +262,27 @@ export function useLLMDirectorGates(options = {}) {
     });
 }
 
+/**
+ * The numbers used when `/llm/runtime-defaults` cannot be read.
+ *
+ * Deliberately conservative and deliberately flagged: the pages that consume
+ * this hook present the result as the backend's RESOLVED defaults, and a user
+ * can save these values back. `degraded: true` is what lets a caller say so
+ * instead of presenting a guess as policy.
+ */
+const LLM_RUNTIME_DEFAULTS_FALLBACK = {
+    context_tokens: 4096,
+    max_output_tokens: 2048,
+    temperature: 1.0,
+    top_p: 1.0,
+    frequency_penalty: 0.0,
+    presence_penalty: 0.0,
+    director_mode: 'steered',
+    gate_threshold: 0.6,
+    image_threshold: 0.65,
+    degraded: true,
+};
+
 /** Fetch resolved runtime defaults (context budget, max output tokens, temp, top_p, director_mode, gate/image thresholds). */
 export function useLLMRuntimeDefaults(options = {}) {
     return useQuery({
@@ -269,18 +290,12 @@ export function useLLMRuntimeDefaults(options = {}) {
         queryFn: async ({ signal } = {}) => {
             try {
                 return await api.get(`${API_V2_BASE}/llm/runtime-defaults`, { signal });
-            } catch {
-                return {
-                    context_tokens: 4096,
-                    max_output_tokens: 2048,
-                    temperature: 1.0,
-                    top_p: 1.0,
-                    frequency_penalty: 0.0,
-                    presence_penalty: 0.0,
-                    director_mode: 'steered',
-                    gate_threshold: 0.6,
-                    image_threshold: 0.65,
-                };
+            } catch (err) {
+                // A query cancelled by React Query is not a failure, and
+                // resolving it with fabricated data made the query look
+                // successful. Re-throw it so cancellation stays cancellation.
+                if (err?.name === 'AbortError') throw err;
+                return LLM_RUNTIME_DEFAULTS_FALLBACK;
             }
         },
         staleTime: 60_000,

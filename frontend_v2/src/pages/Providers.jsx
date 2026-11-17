@@ -139,7 +139,7 @@ export default function Providers() {
                 title: `Setup: ${providerId}`,
                 status: 'failed',
                 message: error.message,
-                details: error?.response?.data ? JSON.stringify(error.response.data, null, 2) : error.stack || error.message,
+                details: error?.data ? JSON.stringify(error.data, null, 2) : error.stack || error.message,
             });
         }
     };

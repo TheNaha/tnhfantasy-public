@@ -410,6 +410,11 @@ const FeedCard = memo(function FeedCard({
         });
         toast.success("Asset moved", { icon: "📁" });
         await refetchNewestGalleryPage(queryClient);
+        // The date rail counts assets per day per workspace, so a MOVE changes
+        // its input (a copy does not change counts, only membership). It is a
+        // separate query with a one-hour staleTime and window-focus refetch is
+        // off globally, so nothing else would refresh it.
+        queryClient.invalidateQueries({ queryKey: ["gallery", "dates"] });
       } catch {
         toast.error("Failed to move asset");
       }
