@@ -89,7 +89,7 @@ it never stalls the event loop on a sync `Session.exec`. It backs `list_jobs`
 list/aggregate read reached from an awaited route rather than running the
 repository call inline.
 
-Image completion is tolerant of one bad panel: `services/image_processing.build_job_outputs` skips a base64 payload that does not decode (logging `image_data_undecodable`) instead of aborting the batch, so the other images in the same job still reach `assets`.
+Image completion is tolerant of one bad panel: `services/image_processing.build_job_outputs` skips a base64 payload that does not decode (logging `image_data_undecodable`) instead of aborting the batch, so the other images in the same job still reach `assets`. When *no* payload decodes it raises instead, so the job fails honestly rather than completing with nothing in it.
 
 ## Security posture
 
