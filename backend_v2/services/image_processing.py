@@ -207,6 +207,16 @@ def build_job_outputs(
 
         outputs.append(output)
 
+    if images and not outputs:
+        # Every payload was undecodable. Skipping a bad one keeps the rest of a
+        # batch; skipping ALL of them and returning an empty list would mark the
+        # job COMPLETED with no image and no error, which is a lie about what
+        # the provider sent.
+        raise ValueError(
+            f"None of the {len(images)} returned image payloads could be decoded; "
+            "the job produced no usable output"
+        )
+
     return outputs
 
 

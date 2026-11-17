@@ -466,8 +466,13 @@ class DecisionService:
                         except (TypeError, ValueError):
                             prob = 0.0
                     elif isinstance(ans, bool):
-                        # `bool` is an `int`: test it before the numeric branch.
-                        prob = 1.0 if ans else 0.0
+                        # `bool` is an `int`: test it before the numeric branch,
+                        # and answer the same 0.85/0.15 that
+                        # `decision_schema._noul` uses — "yes, but not
+                        # certainly". Two normalisers for one answer that
+                        # disagreed is how a gate and a custom directive could
+                        # read the same `true` differently.
+                        prob = 0.85 if ans else 0.15
                     elif isinstance(ans, (int, float)):
                         prob = float(ans)
                     try:

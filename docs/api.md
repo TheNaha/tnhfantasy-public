@@ -79,14 +79,18 @@ These are shared by the routes that need them; the generated index cannot show
 query validation, so they are recorded once here.
 
 - **Batch arrays** — `POST /api/v2/collections/move` (`images`),
-  `POST /api/v2/lorebooks/{lorebook_id}/entries/bulk-delete` (`entry_ids`),
-  `POST /api/v2/models/check-installed/batch` (`civitai_model_ids`) and
-  `GET /api/v2/collections/by-characters` (`ids`, comma-separated, ≤2000 chars)
-  go through `core/upload_validation.require_batch_size`, capped at
+  `POST /api/v2/lorebooks/{lorebook_id}/entries/bulk-delete` (`entry_ids`) and
+  `POST /api/v2/models/check-installed/batch` (`civitai_model_ids`) go through
+  `core/upload_validation.require_batch_size`, capped at
   `COMFY_MAX_BATCH_ITEMS` (default 1000), and answer **400** with
   `code: "BATCH_TOO_LARGE"` above it. The cap exists because the ids go straight
   into an `IN (...)`; an unbounded list hits the database's bind-parameter limit
   as an unmapped 500.
+- **Bounded id lists** — `GET /api/v2/collections/by-characters` takes a
+  comma-separated `ids` query parameter with `max_length=2000` (a UUID is 36
+  characters, so about 55 ids) and answers **422** above it. It is a GET, so it
+  does not go through `require_batch_size`; the character ceiling is what bounds
+  its `IN (...)` clause.
 - **Bounded bodies** — `POST /api/prompts/magic` caps `prompt` at 800 characters
   (`MAX_SEARCH_LENGTH * 4`). Each call is one paid LLM completion on an
   unauthenticated route, so a longer body is a **422** before any job is enqueued.

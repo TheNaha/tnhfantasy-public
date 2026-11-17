@@ -488,16 +488,20 @@ async def list_models(request: Request):
 
 def _safe_storage_path(rel_path: str | None) -> str:
     # A missing `path` is a client bug, and it must not become the storage
-    # ROOT: `/delete-model` rmtrees this result, so coercing a blank path to
-    # `""` would delete every model on the volume. Reject it instead. Before
-    # this guard, `None` reached `get_safe_path` and raised AttributeError
-    # (`'NoneType' object has no attribute 'lstrip'`), i.e. an unmapped 500.
+    # ROOT: `/delete-model` rmtrees this result. `""` would normalise to
+    # `/mnt/data`, so it is rejected, and so is any path that normalises to the
+    # root anyway (`.` or `models/..`). Before this guard, `None` reached
+    # `get_safe_path` and raised AttributeError (`'NoneType' object has no
+    # attribute 'lstrip'`), i.e. an unmapped 500.
     if not isinstance(rel_path, str) or not rel_path.strip():
         raise HTTPException(status_code=400, detail="A non-empty 'path' is required")
     try:
-        return get_safe_path("/mnt/data", rel_path)
+        resolved = get_safe_path("/mnt/data", rel_path)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if os.path.realpath(resolved) == os.path.realpath("/mnt/data"):
+        raise HTTPException(status_code=400, detail="Refusing to operate on the storage root")
+    return resolved
 
 
 

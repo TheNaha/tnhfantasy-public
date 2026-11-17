@@ -55,3 +55,25 @@ def test_a_corrupt_payload_is_skipped_and_the_others_are_saved(tmp_path, monkeyp
     for output in outputs:
         assert (tmp_path / output["relative_path"]).exists()
     assert not any(path.name == "broken.png" for path in tmp_path.rglob("*"))
+
+
+def test_all_corrupt_payloads_raise_rather_than_reporting_an_empty_success(tmp_path, monkeypatch):
+    """Skipping a bad image keeps the rest of a batch; skipping ALL of them must
+    not mark the job COMPLETED with nothing in it and no error."""
+    import pytest
+
+    monkeypatch.setattr(
+        image_processing,
+        "settings",
+        SimpleNamespace(output_dir=str(tmp_path)),
+    )
+
+    with pytest.raises(ValueError, match="could be decoded"):
+        image_processing.build_job_outputs(
+            _job(),
+            [
+                {"filename": "a.png", "data": "not-base64!!!"},
+                {"filename": "b.png", "data": {"nested": "object"}},
+            ],
+            provider_id="provider-1",
+        )

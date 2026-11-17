@@ -129,6 +129,15 @@ describe('FeedCard asset move/copy payload', () => {
         expect(spy).toHaveBeenCalledWith({ queryKey: ['gallery', 'dates'] });
     });
 
+    it('refreshes the date rail after a copy too (it inserts a row in the destination)', async () => {
+        const actions = await renderCard();
+        const spy = vi.spyOn(lastQueryClient, 'invalidateQueries');
+
+        await actions.onCopyAsset();
+
+        expect(spy).toHaveBeenCalledWith({ queryKey: ['gallery', 'dates'] });
+    });
+
     it('does not toast success when the request fails', async () => {
         const toast = (await import('react-hot-toast')).default;
         apiPost.mockRejectedValue(new Error('boom'));

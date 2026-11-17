@@ -951,8 +951,8 @@ def parse_director_result(
                 val = default
         elif isinstance(entry, bool):
             # `bool` is an `int` subclass, so this must be tested BEFORE the
-            # numeric branch: `float(True)` would read a bare `true` as the top
-            # of the scale (5.0 for scene_tension) instead of "no reading".
+            # numeric branch: `float(True)` is 1.0, which for a 1-5 score means
+            # "as low as it gets" rather than "no reading".
             val = default
         elif isinstance(entry, (int, float)):
             val = float(entry)

@@ -5,49 +5,13 @@ name one field. That shape also accepts `{"name": null}`, which reached
 `setattr`/`commit()` and raised `IntegrityError` — a 500 on an unauthenticated
 API, after which the session needed a rollback. `locations.py` had the guard;
 the sibling resources did not.
+
+Uses the shared `client`/`session` fixtures from `tests/conftest.py`, so the
+session redirect for both `api.deps.get_session` and
+`infrastructure.database.get_session` is the one the suite already maintains.
 """
 
-import pytest
-from fastapi.testclient import TestClient
-from sqlmodel import Session, SQLModel, create_engine
-from sqlmodel.pool import StaticPool
-
-from api.deps import get_session
-from api.main import app
 from core.entities import Character, Chat, Persona, Scenario, VoiceModel
-
-
-@pytest.fixture(name="engine")
-def engine_fixture():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    SQLModel.metadata.create_all(engine)
-    return engine
-
-
-@pytest.fixture(name="session")
-def session_fixture(engine):
-    with Session(engine) as session:
-        yield session
-
-
-@pytest.fixture(name="client")
-def client_fixture(session: Session):
-    def get_session_override():
-        return session
-
-    app.dependency_overrides[get_session] = get_session_override
-    import infrastructure.database as _infra_db
-
-    original_get_session = _infra_db.get_session
-    _infra_db.get_session = get_session_override
-    client = TestClient(app)
-    yield client
-    app.dependency_overrides.clear()
-    _infra_db.get_session = original_get_session
 
 
 def _seed(session, model, **kwargs):
@@ -67,12 +31,25 @@ def test_character_update_rejects_null_name(client, session):
     assert char.name == "Nullable"
 
 
+def test_character_update_rejects_null_sort_order(client, session):
+    char = _seed(session, Character, name="Ordered")
+    response = client.put(f"/api/v2/characters/{char.id}", json={"sort_order": None})
+    assert response.status_code == 422, response.text
+
+
 def test_character_update_still_allows_clearing_a_nullable_field(client, session):
     char = _seed(session, Character, name="Clearable", description="written")
     response = client.put(f"/api/v2/characters/{char.id}", json={"description": None})
     assert response.status_code == 200, response.text
     session.refresh(char)
     assert char.description is None
+
+
+def test_character_visual_tags_are_nullable_so_null_is_accepted(client, session):
+    """`visual_tags` is a nullable JSON column; a null there was always accepted."""
+    char = _seed(session, Character, name="Tagged", visual_tags=["elf"])
+    response = client.put(f"/api/v2/characters/{char.id}", json={"visual_tags": None})
+    assert response.status_code == 200, response.text
 
 
 def test_scenario_update_rejects_null_prompt_template(client, session):

@@ -174,10 +174,12 @@ class CharacterUpdateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _reject_null_required(self):
-        # `name`, `visual_tags` and `sort_order` are NOT NULL columns; an
-        # explicit null reaches `setattr` and then `commit()` as an
-        # IntegrityError (500) on an unauthenticated route.
-        reject_explicit_null(self, ("name", "visual_tags", "sort_order"))
+        # `name` and `sort_order` are NOT NULL columns; an explicit null reached
+        # `setattr` and then `commit()` as an IntegrityError (500) on an
+        # unauthenticated route. `visual_tags` is deliberately NOT in this list:
+        # the column is nullable and a null there was already accepted (the
+        # readers all treat null as "no tags").
+        reject_explicit_null(self, ("name", "sort_order"))
         return self
 
 

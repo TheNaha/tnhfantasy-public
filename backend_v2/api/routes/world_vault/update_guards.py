@@ -6,9 +6,10 @@ table declares NOT NULL. `setattr(row, name, None)` then reaches `commit()` and
 raises `IntegrityError`, which surfaces as a 500 — and on Postgres leaves the
 session needing a rollback.
 
-`Locations` fixed this first with an `after` validator. The rule lives here so
-the other resources cannot drift from it: an explicit null for a required
-column is a client bug and must be a 422.
+`Locations` fixed this first with its own `after` validator; that copy now calls
+the helper below, so the rule has one home and the other resources cannot drift
+from it: an explicit null for a required column is a client bug and must be a
+422.
 """
 
 from __future__ import annotations

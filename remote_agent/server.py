@@ -2,6 +2,7 @@ import os
 import asyncio
 import atexit
 import base64
+import binascii
 import json
 import re
 import subprocess
@@ -1276,10 +1277,14 @@ async def upload_file(req: UploadFileRequest, http_request: Request):
         raise HTTPException(status_code=403, detail="Access denied: invalid filename path")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     def _decode_and_write():
-        # `validate=True` matches `/upload-file` on every cloud deployable: a
-        # corrupted body must fail here instead of being written and reported as
-        # "File uploaded".
-        content = base64.b64decode(req.content_base64, validate=True)
+        # `validate=True` matches `/upload-file` on every cloud deployable: the
+        # Beam handler decodes first and answers 400 on bad base64, so a
+        # corrupted body must fail here the same way instead of being written
+        # and reported as "File uploaded". `binascii.Error` is a `ValueError`.
+        try:
+            content = base64.b64decode(req.content_base64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid base64 payload: {exc}") from exc
         # Publish atomically. Writing at the destination path truncates it
         # first, so an upload that dies mid-write (413 on a later byte, a FUSE
         # write error, a container timeout) left a SHORT file where a model

@@ -947,8 +947,8 @@ def update_chat(chat_id: str, data: UpdateChatRequest, session: Session = Depend
     # alone", and writing None raises an IntegrityError that leaves the session
     # poisoned. This used to name two columns by hand; the rest (`name`,
     # `allow_narration`, `allow_image_generation`, `idle_sim_enabled`,
-    # `scene_graph_enabled`, the budget counters…) 500'd on the same input.
-    # Derive the set from the table so a new NOT NULL column is covered.
+    # `scene_graph_enabled`, `additional_character_ids`…) 500'd on the same
+    # input. Derive the set from the table so a new NOT NULL column is covered.
     non_null_columns = {column.name for column in Chat.__table__.columns if not column.nullable}
     for _field in [field for field, value in update_fields.items() if value is None and field in non_null_columns]:
         update_fields.pop(_field, None)
