@@ -49,14 +49,20 @@ import { AlertTriangle, RotateCw } from 'lucide-react';
 function errorMessage(error) {
     if (!error) return 'The request failed.';
     if (typeof error === 'string') return error;
-    // React Query nests the useful part: `error.response.data.detail` for a
-    // FastAPI 422 carries the per-field message, which is the one worth showing.
-    const detail = error?.response?.data?.detail;
+    // `ApiError` carries `status` and `data` (never `response` — there is one
+    // error class in the app and it is not axios). A validation failure's body
+    // is `{error, code, detail: [{field, message}]}`, and the per-field message
+    // is the one worth showing; reading `error.response.data.detail` made this
+    // branch unreachable and every 422 printed the generic envelope instead.
+    const detail = error?.data?.detail;
     if (typeof detail === 'string') return detail;
     if (Array.isArray(detail) && detail.length) {
         const first = detail[0];
-        const field = Array.isArray(first?.loc) ? first.loc.filter((p) => p !== 'body').join('.') : '';
-        return field ? `${field}: ${first.msg}` : String(first?.msg || first);
+        const field = typeof first?.field === 'string'
+            ? first.field
+            : (Array.isArray(first?.loc) ? first.loc.filter((p) => p !== 'body').join('.') : '');
+        const message = first?.message ?? first?.msg;
+        return field ? `${field}: ${message}` : String(message || first);
     }
     return error.message || 'The request failed.';
 }

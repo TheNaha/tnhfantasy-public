@@ -80,6 +80,17 @@ Image jobs complete in the background: thumbnail generation, blurhash, and `asse
 
 The backend relies heavily on `asyncio`. Synchronous DB work is offloaded where it would block the loop; a few remaining sync handlers are documented technical debt. Provider calls go through `httpx.AsyncClient`. Retries use a hand-rolled equal-jitter exponential backoff (`services/job_runner.py`); 4xx is permanent, 5xx/429/408 transient.
 
+`JobService._offload_read` (`services/job_service.py`) is the pattern for the
+read-heavy routes: the query runs on the `run_db` offload pool with its own
+isolated session when the pool can open one, so an `async def` route that awaits
+it never stalls the event loop on a sync `Session.exec`. It backs `list_jobs`
+(`GET /api/jobs`, the most-polled route in the app), `get_failed_jobs`,
+`count_acknowledged_failed` and `get_metadata_key_counts`. Use it for any new
+list/aggregate read reached from an awaited route rather than running the
+repository call inline.
+
+Image completion is tolerant of one bad panel: `services/image_processing.build_job_outputs` skips a base64 payload that does not decode (logging `image_data_undecodable`) instead of aborting the batch, so the other images in the same job still reach `assets`. When *no* payload decodes it raises instead, so the job fails honestly rather than completing with nothing in it.
+
 ## Security posture
 
 - **Bind the backend to loopback, never `0.0.0.0`.** The API has no authentication, so a wildcard bind exposes every route — including `DELETE /api/jobs` — to the LAN. Use `COMFY_BACKEND_BIND=<address>` to publish on one named address.

@@ -943,12 +943,15 @@ def update_chat(chat_id: str, data: UpdateChatRequest, session: Session = Depend
     if not chat:
         raise NotFoundError("Chat", chat_id)
     update_fields = data.model_dump(exclude_unset=True)
-    # Both Director columns are NOT NULL, so an explicit null means "leave
-    # alone" rather than "set to null" — writing None would raise an
-    # IntegrityError and leave the session poisoned.
-    for _director_field in ("director_autonomy_level", "max_autonomous_turns"):
-        if update_fields.get(_director_field) is None:
-            update_fields.pop(_director_field, None)
+    # NOT NULL columns accept an explicit null from a client that meant "leave
+    # alone", and writing None raises an IntegrityError that leaves the session
+    # poisoned. This used to name two columns by hand; the rest (`name`,
+    # `allow_narration`, `allow_image_generation`, `idle_sim_enabled`,
+    # `scene_graph_enabled`, `additional_character_ids`…) 500'd on the same
+    # input. Derive the set from the table so a new NOT NULL column is covered.
+    non_null_columns = {column.name for column in Chat.__table__.columns if not column.nullable}
+    for _field in [field for field, value in update_fields.items() if value is None and field in non_null_columns]:
+        update_fields.pop(_field, None)
     # Validate the group roster: every id must resolve, and the primary
     # character must not also sit in it. A dangling id here is not a rendering
     # problem, it silently drops that speaker from the prompt context, so the

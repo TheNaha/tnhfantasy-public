@@ -383,6 +383,7 @@ by default in most agents of this shape, and `/delete-model`, `/delete-file` and
 | Validate storage (magic bytes / min size; `.downloading`→partial) | `POST /validate-models`, `POST /validate-all-models` | Modal/Beam model validation |
 | Delete a model + sidecars | `POST /delete-model` / `POST /delete-file` | `delete_downloaded_file` |
 | Read any file the worker needs | `GET /get-file/{path}` | `get_file` (provider side proxies ComfyUI `/view` → now the agent) |
+| Upload a file (atomic: temp file + `os.replace`, base64 validated before publish) | `POST /upload-file` | Modal `FileStorage.put_file` / Beam `upload-file` |
 | Seed default models + create dirs | `POST /setup` | `setup_models` |
 
 All file paths are routed through `provider_core.utils.get_safe_path` and reject

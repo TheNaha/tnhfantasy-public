@@ -214,7 +214,7 @@ Assets (output images) live on the filesystem under `data/output/{user_id}/{work
 
 ## Conventions worth knowing (newcomer tripwires)
 
-- **Whitelisted request models** (`UpdateStory`, `ChatRequest`) — add every new field to the whitelist; `null` clears a field. `extra="forbid"` is set on several, so a misspelled field is a 422, not a silent drop.
+- **Whitelisted request models** (`UpdateStoryRequest`, `UpdateChatRequest`) — a field has to be declared on the model *and* added to the route's `allowed` set. Both misses are silent: `model_dump(exclude_unset=True)` cannot see an undeclared field, and an unlisted one is dropped after validation. `null` clears a nullable column; an explicit `null` for a NOT NULL column is a 422 on characters/scenarios/voices/personas (`api/routes/world_vault/update_guards.py`) and treated as "leave alone" on chats. `extra="forbid"` is set on several other models, so a misspelled field there is a 422, not a silent drop.
 - **Bounded input** — batch id lists go through `core.upload_validation.require_batch_size` (400 `BATCH_TOO_LARGE`), list `limit` parameters declare `ge=1` (422 outside the range), and a nested list route for an unknown parent is a 404, not `[]`. The contract is written down once in `docs/api.md` → "Input bounds and unknown parents".
 - **MutableList in-place dict mutation doesn't persist** — reassign the column instead.
 - **ValidationError → 400**; `RequestValidationError` → 422 with `{error, code, detail}`.

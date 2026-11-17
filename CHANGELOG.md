@@ -4,7 +4,58 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased] — 2026-11-16
+## [Unreleased] — 2026-11-17
+
+Full-repo maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-17.md`;
+this is the summary.
+
+### Fixed
+- **Voice presets (`api/routes/world_vault/voices.py`)**: `GET /voices/presets`
+  was declared after `GET /voices/{voice_id}` and Starlette matches in
+  registration order, so the preset picker's only request answered 404.
+- **Statekeeper state (`services/updater_service.py`,
+  `services/world_onboarding_service.py`)**: `state_snapshot` is client-writable
+  through `PATCH /chats/{id}/state-snapshot`, and `int(world_clock.day)` /
+  `dict(snapshot["world_clock"])` raised on a non-numeric or non-object value —
+  on every later turn of that chat. All reads go through coercers now.
+- **LLM JSON shape (`services/*onboarding*`, `updater_service.py`)**: a model
+  answering `"character_skills": "A, B"` where an array was asked for stored one
+  CHARACTER per item; greeted the same way for greetings, tags, inventory and
+  lorebook keys.
+- **Director (`services/decision_service.py`, `decision_schema.py`)**: a
+  `{"probability": null}` answer raised `TypeError` out of the cascade; and
+  `bool` being an `int` subclass made the deliberate 0.85/0.15 branch dead, so a
+  bare `true` gate answer read as certainty.
+- **Updates (`world_vault/{characters,scenarios,voices,personas,chats}.py`)**:
+  an explicit `null` for a NOT NULL column reached `commit()` and 500'd on four
+  resources; chats only stripped two hand-picked columns. One shared guard.
+- **`GET /api/jobs` and siblings (`services/job_service.py`)**: four list and
+  aggregate reads ran sync SQL on the event loop; they use the offload pool with
+  an isolated session, as `get_job` already did.
+- **Image persistence (`services/image_processing.py`)**: one undecodable
+  payload aborted `build_job_outputs`, losing every other image in the batch.
+- **Status codes (`api/routes/{files,prompts,sessions,collections}.py`)**: an
+  unknown `directory` no longer 200s as an empty library, a `magic` failure is a
+  502, a blank session name is a 422, and the character-collections batch is
+  bounded.
+- **World integration (`services/world_integration_service.py`)**: a job with
+  `metadata: null` raised before the handler's `try` and the consumer dropped the
+  event — a paid chained reply lost.
+- **Provider delete (`services/provider_service.py`)**: `forget_provider` had no
+  caller, so VRAM history and liveness for a deleted provider were retained.
+- **Tags (`services/tag_service.py`)**: concurrent adds of one tag 500'd on
+  `uq_asset_tag`; the loser now returns the existing row.
+- **Workers**: Beam's TTS image was missing `aiofiles`/`requests` (every `/tts`
+  call died in `_token_ok` with no error frame), Beam's storage routes 500'd on a
+  missing `path`, `?token=` is no longer accepted in a URL, the agent's upload
+  publishes atomically with `validate=True`, and Modal's validation sweep is
+  bounded.
+- **Frontend**: every `error.response.*` read was dead (the app's one error
+  class carries `status`/`data`), so 422s could not name a field, the lorebook
+  importer always said "Import failed", and one 404 branch contradicted itself.
+  `useLLMRuntimeDefaults` no longer resolves fabrications on a cancellation, and
+  moving an asset refreshes the gallery date rail.
+
 
 Full-repo maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-16.md`;
 this is the summary.

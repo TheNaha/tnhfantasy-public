@@ -7,6 +7,7 @@ from pydantic import BaseModel, model_validator
 from sqlmodel import Session, select, func
 
 from api.deps import get_session, get_location_repo, get_session_sync
+from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.location_repo import LocationRepository
 from services.reference_cleanup import scrub_entity_references
 from services.world_ownership import apply_world_id, require_world
@@ -59,8 +60,7 @@ class LocationUpdate(BaseModel):
     def _reject_null_name(self):
         # name is a NOT NULL column: an explicit {"name": null} is a client bug
         # and must surface as a 422 instead of an IntegrityError (500).
-        if "name" in self.model_fields_set and self.name is None:
-            raise ValueError("name cannot be null")
+        reject_explicit_null(self, ("name",))
         return self
 
 

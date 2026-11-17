@@ -54,6 +54,7 @@ from datetime import datetime, timezone
 
 from sqlmodel import Session, delete, func, select
 from sqlalchemy import case, true
+from sqlalchemy.exc import IntegrityError
 
 from core.entities import Asset, AssetTag
 from core.exceptions import NotFoundError, ValidationError
@@ -188,7 +189,24 @@ def add_user_tag(session: Session, asset_id: str, raw_tag: str) -> dict:
             confidence=None,
         )
     )
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        # The read above is not a lock. Two concurrent adds of the same tag
+        # (a double-click, or a retried POST) both miss and the loser hits
+        # `uq_asset_tag`. The contract this function already documents is
+        # "re-adding returns the existing tag", so do that instead of 500ing.
+        session.rollback()
+        existing = session.exec(
+            select(AssetTag).where(AssetTag.asset_id == asset_id, AssetTag.tag == tag)
+        ).first()
+        if existing:
+            return {
+                "tag": existing.tag,
+                "source": existing.source,
+                "created": False,
+            }
+        raise
     return {"tag": tag, "source": ASSET_TAG_SOURCE_USER, "created": True}
 
 

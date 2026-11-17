@@ -109,7 +109,20 @@ def build_job_outputs(
             subfolder = _safe_component(subfolder, "")
 
         if img.get("data"):
-            image_data = base64.b64decode(img["data"])
+            try:
+                image_data = base64.b64decode(img["data"])
+            except (TypeError, ValueError) as exc:
+                # `binascii.Error` is a ValueError. One malformed payload used
+                # to abort `build_job_outputs` and lose every OTHER image in the
+                # batch with it; the remaining panels are independent and worth
+                # keeping, so skip the bad one and say so.
+                logger.warning(
+                    "image_data_undecodable",
+                    filename=filename,
+                    job_id=getattr(job, "id", None),
+                    error=str(exc),
+                )
+                continue
 
             if subfolder:
                 target_dir = get_output_path(base_output_dir, subdir=subfolder, workspace=workspace)
@@ -193,6 +206,16 @@ def build_job_outputs(
             })
 
         outputs.append(output)
+
+    if images and not outputs:
+        # Every payload was undecodable. Skipping a bad one keeps the rest of a
+        # batch; skipping ALL of them and returning an empty list would mark the
+        # job COMPLETED with no image and no error, which is a lie about what
+        # the provider sent.
+        raise ValueError(
+            f"None of the {len(images)} returned image payloads could be decoded; "
+            "the job produced no usable output"
+        )
 
     return outputs
 

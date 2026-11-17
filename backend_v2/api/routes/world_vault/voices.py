@@ -1,13 +1,14 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from sqlmodel import Session, select
 
 from api.deps import (
     get_session,
     get_voice_model_repo,
 )
+from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.voice_model_repo import VoiceModelRepository
 from core.entities import VoiceModel
 from core.exceptions import NotFoundError, ValidationError
@@ -38,6 +39,12 @@ class VoiceModelUpdate(BaseModel):
     # member, not in an array on the `worlds` row — see `services/
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
+
+    @model_validator(mode="after")
+    def _reject_null_required(self):
+        # `name`, `type` and `source` are NOT NULL; `type` is settable here.
+        reject_explicit_null(self, ("name", "type"))
+        return self
 
 
 @router.get("")
@@ -84,6 +91,26 @@ def create_voice(payload: VoiceModelCreate, session: Session = Depends(get_sessi
     session.commit()
     session.refresh(voice)
     return voice
+
+
+# Registered BEFORE the `/{voice_id}` reads below on purpose: Starlette matches
+# routes in registration order, so a literal path declared after `/{voice_id}`
+# is never reached — it was, for a while, and `GET /api/v2/voices/presets`
+# answered 404 with "VoiceModel 'presets' not found" for the preset picker.
+@router.get("/presets")
+def list_voice_presets():
+    """Return Qwen3-TTS built-in preset timbres."""
+    return [
+        {"id": "friendly", "name": "Friendly", "description": "Warm, approachable tone", "language": "en"},
+        {"id": "professional", "name": "Professional", "description": "Clear, authoritative delivery", "language": "en"},
+        {"id": "cheerful", "name": "Cheerful", "description": "Bright, energetic tone", "language": "en"},
+        {"id": "calm", "name": "Calm", "description": "Relaxed, soothing presence", "language": "en"},
+        {"id": "deep", "name": "Deep", "description": "Rich, resonant bass", "language": "en"},
+        {"id": "bright", "name": "Bright", "description": "Crisp, clear high register", "language": "en"},
+        {"id": "storyteller", "name": "Storyteller", "description": "Expressive, narrative style", "language": "en"},
+        {"id": "whisper", "name": "Whisper", "description": "Intimate, hushed delivery", "language": "en"},
+        {"id": "dramatic", "name": "Dramatic", "description": "Theatrical, emotional range", "language": "en"},
+    ]
 
 
 @router.get("/{voice_id}")
@@ -295,17 +322,4 @@ async def design_voices(
 # frontend calls. `VoiceSpeakRequest` went with it: nothing else referenced it.
 
 
-@router.get("/presets")
-def list_voice_presets():
-    """Return Qwen3-TTS built-in preset timbres."""
-    return [
-        {"id": "friendly", "name": "Friendly", "description": "Warm, approachable tone", "language": "en"},
-        {"id": "professional", "name": "Professional", "description": "Clear, authoritative delivery", "language": "en"},
-        {"id": "cheerful", "name": "Cheerful", "description": "Bright, energetic tone", "language": "en"},
-        {"id": "calm", "name": "Calm", "description": "Relaxed, soothing presence", "language": "en"},
-        {"id": "deep", "name": "Deep", "description": "Rich, resonant bass", "language": "en"},
-        {"id": "bright", "name": "Bright", "description": "Crisp, clear high register", "language": "en"},
-        {"id": "storyteller", "name": "Storyteller", "description": "Expressive, narrative style", "language": "en"},
-        {"id": "whisper", "name": "Whisper", "description": "Intimate, hushed delivery", "language": "en"},
-        {"id": "dramatic", "name": "Dramatic", "description": "Theatrical, emotional range", "language": "en"},
-    ]
+

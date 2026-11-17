@@ -15,13 +15,13 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlmodel import Session, or_, select
 
 from api.deps import get_session, get_prompt_repo
 from core.entities import Prompt
-from core.exceptions import ComfyError, NotFoundError
+from core.exceptions import ComfyError, NotFoundError, ProviderError
 from core.sql_search import LIKE_ESCAPE_CHAR, like_contains
 from core.upload_validation import MAX_BATCH_ITEMS, require_batch_size
 from infrastructure.logging import get_logger
@@ -66,7 +66,10 @@ class PromptBulkImport(BaseModel):
 
 
 class PromptMagicRequest(BaseModel):
-    prompt: str
+    # Every call is one paid LLM completion, and the reader is unauthenticated.
+    # Same ceiling as a search term: past it the request is a client bug, not a
+    # prompt.
+    prompt: str = Field(max_length=MAX_SEARCH_LENGTH * 4)
 
 
 # CRUD endpoints
@@ -357,4 +360,8 @@ async def magic_prompt(
     except Exception:
         logger.exception("magic_prompt_cancel_failed", job_id=job_id, reason=f"magic_prompt_failed:{status}")
         pass
-    raise ComfyError(f"Magic prompt failed: {status}")
+    # The job failed upstream (worker timeout, provider gone), which is a 502
+    # everywhere else in the app — `ProviderError` is what `error_handlers.py`
+    # maps to 502. A bare `ComfyError` is the catch-all and answers 500, telling
+    # the client the request was malformed when the provider was.
+    raise ProviderError("llm", f"Magic prompt failed: {status}")

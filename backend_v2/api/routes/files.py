@@ -1540,7 +1540,14 @@ async def list_files_endpoint(
             scanned["degraded"] = True
             return scanned
     
-    return {"files": [], "total": 0}
+    # An unrecognised `directory` is a client bug. Returning `{"files": [],
+    # "total": 0}` with 200 is the one shape that cannot be told apart from
+    # "there is nothing here" — the same reasoning both branches above use when
+    # they refuse to fall back. `?directory=outpt` silently emptied the gallery.
+    raise ValidationError(
+        "directory must be 'output', 'output/<subpath>' or 'models/<type>'",
+        field="directory",
+    )
 
 
 @router.get("/api/view/{path:path}")

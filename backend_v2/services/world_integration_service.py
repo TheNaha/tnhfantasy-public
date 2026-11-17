@@ -74,6 +74,21 @@ TTS_SOURCE_JOB_ID_METADATA_KEY = "tts_source_job_id"
 TTS_BEAT_ROLE = "tts"
 
 
+def _job_metadata(job_data: dict[str, Any]) -> dict[str, Any]:
+    """The job's `metadata` as a dict, tolerating an explicit null.
+
+    `.get("metadata", {})` substitutes the default only when the KEY is absent,
+    and a serialized job can carry `"metadata": null` (a legacy or NULL row —
+    `_job_to_dict` passes `job.metadata_` through unchanged). Every handler in
+    this module dereferences the result before its own `try`, so one such event
+    raised AttributeError, the consumer logged
+    `world_integration_event_processing_failed` and DROPPED the event — a paid
+    reply silently lost.
+    """
+    value = job_data.get("metadata")
+    return value if isinstance(value, dict) else {}
+
+
 async def _handle_impersonation(job_data: dict[str, Any], session: Any = None):
     """Write the model's impersonation of the user, then chain a reply.
 
@@ -91,7 +106,7 @@ async def _handle_impersonation(job_data: dict[str, Any], session: Any = None):
     a replay writes nothing and chains nothing, which makes impersonation the
     only recoverable chaining handler in the table.
     """
-    imp_chat_id = job_data.get("metadata", {}).get("chat_id")
+    imp_chat_id = _job_metadata(job_data).get("chat_id")
     imp_text = _first_text(job_data)
     if not imp_chat_id or not imp_text:
         return
@@ -175,12 +190,13 @@ async def _handle_impersonation(job_data: dict[str, Any], session: Any = None):
 
 async def _handle_story_illustrate(job_data: dict[str, Any]):
     prompt = _first_text(job_data)
-    story_id = job_data.get("metadata", {}).get("story_id")
-    chapter_id = job_data.get("metadata", {}).get("chapter_id")
-    preferred_checkpoint = (
-        job_data.get("metadata", {}).get("scene_checkpoint")
-        or job_data.get("workflow", {}).get("checkpoint")
-    )
+    metadata = _job_metadata(job_data)
+    story_id = metadata.get("story_id")
+    chapter_id = metadata.get("chapter_id")
+    workflow = job_data.get("workflow")
+    if not isinstance(workflow, dict):
+        workflow = {}
+    preferred_checkpoint = metadata.get("scene_checkpoint") or workflow.get("checkpoint")
 
     if not prompt or not story_id or not chapter_id:
         return
@@ -214,7 +230,7 @@ async def _handle_scene_prompt(job_data: dict[str, Any]):
     """Chain a chat scene prompt into an image job (non-agentic fallback path)."""
 
     prompt = _first_text(job_data)
-    metadata = job_data.get("metadata", {})
+    metadata = _job_metadata(job_data)
     chat_id = metadata.get("chat_id")
     character_id = metadata.get("character_id")
     branch_id = metadata.get("branch_id")
@@ -275,7 +291,7 @@ async def _handle_scene_graph(job_data: dict[str, Any]):
     and no amount of the model misbehaving should cost the user the picture.
     """
     raw = _first_text(job_data)
-    metadata = job_data.get("metadata", {})
+    metadata = _job_metadata(job_data)
     chat_id = metadata.get("chat_id")
     character_id = metadata.get("character_id")
     branch_id = metadata.get("branch_id")
@@ -492,7 +508,7 @@ async def _handle_chat_reply(job_data: dict[str, Any], session: Any = None):
     `_write_once` makes the double delivery a no-op rather than a duplicate
     reply.
     """
-    chat_id = job_data.get("metadata", {}).get("chat_id")
+    chat_id = _job_metadata(job_data).get("chat_id")
     content = _persistable_text(job_data)
 
     if not chat_id or not content:
@@ -771,8 +787,8 @@ async def _append_chat_continuation(
 
 async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> None:
     """The write itself. Split out so the guard and the write are distinct."""
-    chat_id = job_data.get("metadata", {}).get("chat_id")
-    metadata = job_data.get("metadata", {})
+    chat_id = _job_metadata(job_data).get("chat_id")
+    metadata = _job_metadata(job_data)
     job_id = job_data.get("id")
     tool_calls = _first_output_tool_calls(job_data)
     try:
@@ -846,7 +862,7 @@ async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> 
 
 async def _append_swipe_alternative(job_data, session, content, msg_metadata, metadata) -> None:
     """Append a swipe's alternate onto its anchor message, or refuse clearly."""
-    chat_id = job_data.get("metadata", {}).get("chat_id")
+    chat_id = _job_metadata(job_data).get("chat_id")
     target_msg = session.get(Message, metadata["target_message_id"])
     if target_msg and target_msg.chat_id != chat_id:
         # The id exists but belongs to a different chat. Swiping a message in
@@ -914,7 +930,7 @@ async def _handle_story_continue(job_data: dict[str, Any], session: Any = None):
     handler is NOT naturally idempotent — it appends — so the guard is what makes
     the double delivery free rather than a duplicate paragraph.
     """
-    chapter_id = job_data.get("metadata", {}).get("chapter_id")
+    chapter_id = _job_metadata(job_data).get("chapter_id")
     # `_persistable_text`: a whitespace-only continuation is not a paragraph, and
     # `if not content` does not catch it because `"   \n "` is truthy. Writing it
     # gives the chapter a beat whose only contribution to the prose is a bare
@@ -933,8 +949,8 @@ async def _handle_story_continue(job_data: dict[str, Any], session: Any = None):
             # import both ways is a cycle.
             from api.routes.world_vault.stories import append_beat, ensure_beat_ids
 
-            depth = job_data.get("metadata", {}).get("orchestrator_depth", 0)
-            retry_of = job_data.get("metadata", {}).get("retry_of")
+            depth = _job_metadata(job_data).get("orchestrator_depth", 0)
+            retry_of = _job_metadata(job_data).get("retry_of")
             ensure_beat_ids(chapter)
             hop_metadata = {
                 # The hop this beat came from, so a beats panel can label an
@@ -1038,8 +1054,8 @@ async def _handle_chat_tts(job_data: dict[str, Any], session: Any = None):
     the reasoning that there was no row to find; the reason there was no row to
     find is that nothing was stamped.
     """
-    chat_id = job_data.get("metadata", {}).get("chat_id")
-    message_id = job_data.get("metadata", {}).get("message_id")
+    chat_id = _job_metadata(job_data).get("chat_id")
+    message_id = _job_metadata(job_data).get("message_id")
     audio_path = _first_output_path(job_data)
 
     if not chat_id or not message_id or not audio_path:
@@ -1082,8 +1098,8 @@ async def _handle_story_tts(job_data: dict[str, Any], session: Any = None):
     """
     from core.entities import StoryChapter
 
-    story_id = job_data.get("metadata", {}).get("story_id")
-    chapter_id = job_data.get("metadata", {}).get("chapter_id")
+    story_id = _job_metadata(job_data).get("story_id")
+    chapter_id = _job_metadata(job_data).get("chapter_id")
     audio_path = _first_output_path(job_data)
 
     if not story_id or not chapter_id or not audio_path:
@@ -1125,8 +1141,8 @@ async def _handle_chat_image(job_data: dict[str, Any], session: Any = None):
     `_handle_chat_reply`.
     """
     image_paths = _output_paths(job_data)
-    chat_id = job_data.get("metadata", {}).get("chat_id")
-    metadata = job_data.get("metadata", {})
+    chat_id = _job_metadata(job_data).get("chat_id")
+    metadata = _job_metadata(job_data)
     if not chat_id or not image_paths:
         return
 
@@ -1246,7 +1262,7 @@ async def _handle_story_image(job_data: dict[str, Any], session: Any = None):
     its own.
     """
     image_paths = _output_paths(job_data)
-    chapter_id = job_data.get("metadata", {}).get("chapter_id")
+    chapter_id = _job_metadata(job_data).get("chapter_id")
     if not chapter_id or not image_paths:
         return
 
@@ -1270,7 +1286,7 @@ async def _handle_story_image(job_data: dict[str, Any], session: Any = None):
 
 async def _handle_story_parse(job_data: dict[str, Any]):
     text = _first_text(job_data)
-    story_id = job_data.get("metadata", {}).get("story_id")
+    story_id = _job_metadata(job_data).get("story_id")
     if not text or not story_id:
         return
 
@@ -1409,7 +1425,7 @@ async def _handle_voice_preview(job_data: dict[str, Any]):
     """Store the synthesized preview audio path on the voice model row."""
     from core.entities import VoiceModel
 
-    voice_id = job_data.get("metadata", {}).get("voice_id")
+    voice_id = _job_metadata(job_data).get("voice_id")
     audio_path = _first_output_path(job_data)
 
     if not voice_id or not audio_path:
@@ -1561,7 +1577,7 @@ async def _handle_avatar_animate(job_data: dict[str, Any]):
 
     from infrastructure.deps import get_session_context
 
-    metadata = job_data.get("metadata", {})
+    metadata = _job_metadata(job_data)
     character_id = metadata.get("character_id")
     if not character_id:
         return

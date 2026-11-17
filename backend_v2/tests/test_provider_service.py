@@ -170,6 +170,25 @@ class TestProviderServiceDelete:
         assert "test-provider" not in (state_row.provider_failures or {})
         assert "test-provider" not in (state_row.provider_job_counts or {})
 
+    async def test_delete_provider_forgets_its_telemetry(self, service, sample_provider_data):
+        """`forget_provider` existed for exactly this and had no production caller.
+
+        Without it the provider's VRAM history ring (240 samples) and warm-window
+        cache survived the delete for the process lifetime, and
+        `get_provider_status` kept answering for an id that no longer exists —
+        which a provider re-created under the same id would inherit.
+        """
+        from services.provider_telemetry_service import telemetry_service
+
+        await service.create_provider(sample_provider_data)
+        telemetry_service._status["test-provider"] = {"status": "online", "last_seen_at": 1, "missed_probes": 0}
+        telemetry_service._vram_history["test-provider"] = [{"used_gb": 1.0}]
+
+        await service.delete_provider("test-provider")
+
+        assert telemetry_service.get_provider_status("test-provider")["status"] is None
+        assert telemetry_service.get_vram_history("test-provider") == []
+
     async def test_delete_provider_keeps_job_history(self, service, session, sample_provider_data):
         """A provider that has run a job must still be deletable.
 

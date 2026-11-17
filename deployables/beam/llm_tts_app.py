@@ -126,6 +126,16 @@ tts_image = (
         "fastapi",
         "uvicorn",
         "websockets",
+        # `aiofiles` writes the synthesised clip (`_synthesise`), and `requests`
+        # arrives through `provider_core` — `_token_ok` imports
+        # `provider_core.auth`, whose package `__init__` also imports
+        # `provider_core.downloads`. Without them the first `/tts` call raises
+        # ImportError inside `_token_ok`, which is outside the handler's try:
+        # the socket dies with no error frame and the backend retries a request
+        # that never read its token. The LLM image above gets `requests`
+        # transitively through `huggingface_hub`; this one has no such path.
+        "aiofiles",
+        "requests",
     ])
 )
 
@@ -322,15 +332,19 @@ async def _llama_sse(port: int, body: Dict[str, Any]) -> Iterator[Dict[str, Any]
 
 
 async def verify_beam_token(request: Request):
-    """Authenticate HTTP request via Authorization: Bearer <key> or X-Worker-Token."""
+    """Authenticate HTTP request via Authorization: Bearer <key> or X-Worker-Token.
+
+    No query-string fallback. It used to accept `?token=`, which put the shared
+    secret into Beam's request log and any proxy's URL history; the backend
+    sends both headers below (`decision_service._try_remote_agent`), so nothing
+    internal used it, and the remote agent's twin never accepted it either.
+    """
     auth_header = request.headers.get("Authorization", "")
     token = ""
     if auth_header.startswith("Bearer "):
         token = auth_header[7:].strip()
     elif request.headers.get("X-Worker-Token"):
         token = request.headers.get("X-Worker-Token", "").strip()
-    elif "token" in request.query_params:
-        token = request.query_params["token"].strip()
 
     if not _token_ok(token):
         raise HTTPException(status_code=401, detail="Unauthorized")

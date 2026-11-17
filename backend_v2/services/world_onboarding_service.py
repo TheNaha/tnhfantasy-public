@@ -67,6 +67,10 @@ from services.updater_service import (
     _infer_outfit_from_text,
     _infer_relationship_from_text,
     _infer_time_from_text,
+    coerce_dict,
+    coerce_dict_list,
+    coerce_int,
+    coerce_string_list,
     seed_initial_state_snapshot,
 )
 from services.world_ownership import link_to_world
@@ -784,7 +788,7 @@ async def _synthesize_card_blueprint(
     )
 
     char_skills = (
-        [str(s).strip() for s in (llm_bp.get("character_skills") or []) if str(s).strip()]
+        coerce_string_list(llm_bp.get("character_skills"))
         or _extract_skills_from_text(f"{description}\n{personality}\n{scenario_text}")
         or ["Observation", "Composure", "Tactical Intuition"]
     )
@@ -796,7 +800,7 @@ async def _synthesize_card_blueprint(
         char_data.get("suggested_persona"),
     )
     if isinstance(llm_bp.get("user_skills"), list) and llm_bp.get("user_skills"):
-        persona_bp["skills"] = [str(s).strip() for s in llm_bp["user_skills"] if str(s).strip()][:8]
+        persona_bp["skills"] = coerce_string_list(llm_bp["user_skills"])[:8]
 
     wardrobe = _build_wardrobe_presets(
         char_name,
@@ -862,11 +866,7 @@ async def _synthesize_card_blueprint(
                     }
                 )
 
-    inventory = [
-        str(i).strip()
-        for i in (llm_bp.get("inventory") or [])
-        if str(i).strip()
-    ]
+    inventory = coerce_string_list(llm_bp.get("inventory"))
 
     world_name = (
         str(llm_bp.get("world_name") or "").strip()
@@ -1534,17 +1534,17 @@ async def extract_statekeeper_turn0_section(
     tone = str(bp.get("emotional_tone") or "neutral").strip()
     rel_status = str(bp.get("relationship_status") or _infer_relationship_from_text(scenario_text, description, first_mes) or "Acquaintance").strip()
     c_skills = (
-        [str(s).strip() for s in (bp.get("character_skills") or []) if str(s).strip()]
+        coerce_string_list(bp.get("character_skills"))
         or _extract_skills_from_text(f"{description}\n{personality}")
         or ["Composure", "Intuition"]
     )
     persona = _infer_persona_from_card(char_name, description, scenario_text, first_mes)
     u_skills = (
-        [str(s).strip() for s in (bp.get("user_skills") or []) if str(s).strip()]
+        coerce_string_list(bp.get("user_skills"))
         or persona.get("skills")
         or ["Situational Awareness", "Resolve"]
     )
-    inv = [str(i).strip() for i in (bp.get("inventory") or []) if str(i).strip()]
+    inv = coerce_string_list(bp.get("inventory"))
 
     # Respect locked fields!
     if "character_mood" in locked_set and "character_mood" in curr:
@@ -1720,7 +1720,7 @@ async def extract_world_lore_section(
             lorebook_bp["create"] = True
             lorebook_bp["entries"] = [
                 {
-                    "keys": [str(k).strip() for k in (e.get("keys") or []) if str(k).strip()],
+                    "keys": coerce_string_list(e.get("keys")),
                     "content": str(e.get("content") or "").strip(),
                     "enabled": True,
                     "constant": False,
@@ -2300,7 +2300,7 @@ def commit_world_blueprint(
             name=lname[:100],
             description=str(loc_bp.get("description") or "").strip() or None,
             atmosphere=str(loc_bp.get("default_time") or loc_bp.get("atmosphere") or "").strip() or None,
-            tags=[str(t).strip() for t in (loc_bp.get("tags") or []) if str(t).strip()],
+            tags=coerce_string_list(loc_bp.get("tags")),
             world_id=world.id,
             created_at=now,
             updated_at=now,
@@ -2357,13 +2357,13 @@ def commit_world_blueprint(
                 personality=char_bp.get("personality") or None,
                 scenario=char_bp.get("scenario") or None,
                 first_mes=char_bp.get("first_mes") or None,
-                alternate_greetings=list(char_bp.get("alternate_greetings") or []) or None,
+                alternate_greetings=coerce_string_list(char_bp.get("alternate_greetings")) or None,
                 mes_example=char_bp.get("mes_example") or None,
                 system_prompt=char_bp.get("system_prompt") or None,
                 append_system_prompt=char_bp.get("append_system_prompt") or None,
                 creator_notes=char_bp.get("creator_notes") or None,
                 suggested_persona=char_bp.get("suggested_persona") or None,
-                visual_tags=[str(t).strip() for t in (char_bp.get("visual_tags") or []) if str(t).strip()],
+                visual_tags=coerce_string_list(char_bp.get("visual_tags")),
                 default_location=char_bp.get("default_location") or None,
                 default_time=char_bp.get("default_time") or None,
                 lorebook_ids=[created_lorebook_id] if created_lorebook_id else [],
@@ -3019,8 +3019,8 @@ async def run_world_tick(
         chat = session.get(Chat, active_chat_id)
         if chat:
             snap = dict(chat.state_snapshot or {})
-            wc = dict(snap.get("world_clock") or {})
-            day = int(wc.get("day") or 1)
+            wc = coerce_dict(snap.get("world_clock"))
+            day = coerce_int(wc.get("day"), 1)
             if "day" in time_advance_label.lower():
                 day += 1
             new_tod = (
@@ -3028,7 +3028,7 @@ async def run_world_tick(
                 if llm_parsed and llm_parsed.get("new_time_of_day")
                 else ("Morning" if wc.get("time_of_day") == "Night" else "Night")
             )
-            log = list(wc.get("chronology_log") or [])
+            log = coerce_dict_list(wc.get("chronology_log"))
             for ev in events[:2]:
                 log.append(
                     {
@@ -3129,7 +3129,7 @@ async def analyze_image_to_state(
 
     snap["character_outfit"] = outfit
     snap["character_mood"] = mood
-    wardrobe = list(snap.get("wardrobe") or [])
+    wardrobe = coerce_dict_list(snap.get("wardrobe"))
     if outfit and not any(isinstance(w, dict) and w.get("outfit", "").lower() == outfit.lower() for w in wardrobe):
         wardrobe.append(
             {
@@ -3141,7 +3141,7 @@ async def analyze_image_to_state(
     snap["wardrobe"] = wardrobe[:10]
     if inferred_loc:
         chat.story_location = inferred_loc
-        wc = dict(snap.get("world_clock") or {})
+        wc = coerce_dict(snap.get("world_clock"))
         wc["location"] = inferred_loc
         snap["world_clock"] = wc
 
@@ -3208,9 +3208,9 @@ def fast_travel_chat(
 
     snap = dict(chat.state_snapshot or {})
     snap["current_activity"] = f"Arriving at {new_loc_name}"
-    wc = dict(snap.get("world_clock") or {})
-    day = int(wc.get("day") or 1)
-    log = list(wc.get("chronology_log") or [])
+    wc = coerce_dict(snap.get("world_clock"))
+    day = coerce_int(wc.get("day"), 1)
+    log = coerce_dict_list(wc.get("chronology_log"))
     log.append(
         {
             "day": day,

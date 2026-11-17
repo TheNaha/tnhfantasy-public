@@ -2,11 +2,13 @@ import os
 import asyncio
 import atexit
 import base64
+import binascii
 import json
 import re
 import subprocess
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -1275,9 +1277,32 @@ async def upload_file(req: UploadFileRequest, http_request: Request):
         raise HTTPException(status_code=403, detail="Access denied: invalid filename path")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     def _decode_and_write():
-        content = base64.b64decode(req.content_base64)
-        with open(path, "wb") as handle:
-            handle.write(content)
+        # `validate=True` matches `/upload-file` on every cloud deployable: the
+        # Beam handler decodes first and answers 400 on bad base64, so a
+        # corrupted body must fail here the same way instead of being written
+        # and reported as "File uploaded". `binascii.Error` is a `ValueError`.
+        try:
+            content = base64.b64decode(req.content_base64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid base64 payload: {exc}") from exc
+        # Publish atomically. Writing at the destination path truncates it
+        # first, so an upload that dies mid-write (413 on a later byte, a FUSE
+        # write error, a container timeout) left a SHORT file where a model
+        # used to be — and `validate_downloaded_file` only checks magic bytes,
+        # so the truncation then passed validation.
+        tmp_path = f"{path}.{uuid.uuid4().hex[:8]}.uploading"
+        try:
+            with open(tmp_path, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
         return len(content)
 
     size = await _bounded_to_thread(_decode_and_write)
@@ -1353,6 +1378,14 @@ async def ram_cache_prewarm(req: PrewarmRequest):
 
     def _do_prewarm():
         specs = [s.model_dump() for s in req.models]
+        # NOTE: `source_path` is used verbatim and is NOT confined to DATA_ROOT.
+        # Every sibling route goes through `_data_path`, so this one is the odd
+        # one out: an authenticated caller can ask for any readable path to be
+        # copied into the RAM cache (`/proc/self/environ`, then the copy, which
+        # sits in the predictable `RAM_CACHE_DIR`). Confining it would break
+        # absolute-path callers — the notebook and the agent's own prewarm use
+        # them, and `test_ram_manager.py` asserts an absolute path succeeds — so
+        # the decision is deliberate and left to the operator. See the audit.
         return mgr.prewarm_models(specs, max_spare_gb=req.max_spare_gb)
 
     prewarmed = await _bounded_to_thread(_do_prewarm)

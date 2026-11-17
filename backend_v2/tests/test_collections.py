@@ -422,3 +422,13 @@ class TestCollectionsByCharacterBatch:
         data = client.get("/api/v2/collections/by-character/ch2").json()
         assert data["images"] == ["solo.png"]
         assert data["image_count"] == 1
+
+
+    def test_batch_rejects_an_oversized_id_list(self, client):
+        """The ids go straight into `IN (...)`; unbounded they hit the
+        bind-parameter ceiling as an unmapped 500. This route had no cap at all
+        while its siblings in this module did."""
+        too_many = ",".join(f"character-{i}" for i in range(300))
+        response = client.get("/api/v2/collections/by-characters", params={"ids": too_many})
+        assert response.status_code == 422, response.text
+        assert "character_ids" in response.text or "ids" in response.text

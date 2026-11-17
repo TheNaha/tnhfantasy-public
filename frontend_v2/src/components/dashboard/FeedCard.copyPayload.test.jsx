@@ -67,9 +67,12 @@ const ITEM = {
     relative_path: 'main/shot.png',
 };
 
+let lastQueryClient = null;
+
 async function renderCard() {
     const FeedCard = (await import('./FeedCard')).default;
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    lastQueryClient = client;
     render(
         <QueryClientProvider client={client}>
             <MemoryRouter>
@@ -111,6 +114,28 @@ describe('FeedCard asset move/copy payload', () => {
         const [, body] = apiPost.mock.calls[0];
         expect(body.copy_file).toBe(false);
         expect(body).not.toHaveProperty('copy');
+    });
+
+    it('refreshes the date rail after a move, which changes per-workspace counts', async () => {
+        // The histogram is a separate query (['gallery','dates',params]) with a
+        // one-hour staleTime, and window-focus refetch is off globally. Moving
+        // an asset changes its input; nothing else invalidated it, so the rail
+        // kept the old workspace's count until the staleness window lapsed.
+        const actions = await renderCard();
+        const spy = vi.spyOn(lastQueryClient, 'invalidateQueries');
+
+        await actions.onMoveAsset();
+
+        expect(spy).toHaveBeenCalledWith({ queryKey: ['gallery', 'dates'] });
+    });
+
+    it('refreshes the date rail after a copy too (it inserts a row in the destination)', async () => {
+        const actions = await renderCard();
+        const spy = vi.spyOn(lastQueryClient, 'invalidateQueries');
+
+        await actions.onCopyAsset();
+
+        expect(spy).toHaveBeenCalledWith({ queryKey: ['gallery', 'dates'] });
     });
 
     it('does not toast success when the request fails', async () => {

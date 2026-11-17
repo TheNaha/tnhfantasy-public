@@ -59,7 +59,7 @@ bun run test:e2e                                 # Playwright; starts its own de
 - Python models use `metadata_`, which is aliased to `metadata` in API payloads.
 - Migrations: there is no Alembic. Append a `MigrationStep(version=..., apply_fn=...)` in `infrastructure/migrations/steps.py`. Steps run once at startup and are recorded in `schema_migrations`.
 - A new World Vault route must be registered in `api/routes/world_vault/__init__.py`.
-- Request models like `UpdateStory` and `ChatRequest` whitelist their fields explicitly. Add every new field to the whitelist; sending `null` clears a field.
+- Request models like `UpdateStoryRequest` and `UpdateChatRequest` whitelist their fields explicitly. A field must be declared on the model **and** listed in the route's `allowed` set — an undeclared field is invisible to `model_dump(exclude_unset=True)` and an unlisted one is dropped, both silently. Sending `null` clears a nullable field; an explicit `null` for a NOT NULL column is a 422 (characters, scenarios, voices, personas) or ignored as "leave alone" (chats).
 - In-place changes to a dict inside a `MutableList` do not persist. Reassign the column instead.
 - Startup re-enqueues PENDING and RUNNING jobs. Keep this behavior when you change lifecycle code.
 - `LoadBalancer` keeps class-level state. Do not add more shared mutable globals, and do not fire off async tasks without tracking them.
@@ -94,7 +94,7 @@ Never commit checkpoints, outputs, or `.env` / `.env.*` files. Only `.env.exampl
 
 ## Docs
 
-- `docs/STATUS.md` is the running status log; its newest measurements are from 2026-11-01 and the sections below that describe dated passes are historical. The newest code audit is `docs/maintenance/audit-2026-11-16.md`; the prior consolidated reference is `docs/audit-2026-11-02.md` (root `docs/audit-2026-11-*.md` and `docs/.audit/docs-audit-*`). Each audit supersedes the earlier ones for every item it marks fixed.
+- `docs/STATUS.md` is the running status log; its newest measurements are from 2026-11-01 and the sections below that describe dated passes are historical. The newest code audit is `docs/maintenance/audit-2026-11-17.md`; the prior consolidated reference is `docs/audit-2026-11-02.md` (root `docs/audit-2026-11-*.md` and `docs/.audit/docs-audit-*`). Each audit supersedes the earlier ones for every item it marks fixed.
 - Commit hashes cited by old audits often do not resolve: history was rewritten for the public remote. Treat them as labels, not references.
 - `docs/audit-2026-11-*.md` (root) and `docs/maintenance/audit-2026-11-*.md` are historical audits; `docs/features/` holds planning drafts. There is no `docs/archive/` in this checkout.
 - `.github/instructions/backend.instructions.md` holds backend rules scoped to `backend_v2/**`.

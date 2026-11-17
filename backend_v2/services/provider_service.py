@@ -450,7 +450,20 @@ class ProviderService:
             raise NotFoundError("Provider", provider_id)
 
         await LoadBalancer.remove_provider_state(self.session, provider_id)
-        
+
+        # Drop the provider's in-memory telemetry: `_status`, the VRAM history
+        # ring (up to 240 samples) and the warm-window cache are keyed by id and
+        # were otherwise retained for the process lifetime. `get_provider_status`
+        # would also keep reporting the deleted provider's last liveness to a
+        # new provider re-created under the same id. `forget_provider` existed
+        # for exactly this and had no caller outside its own test.
+        try:
+            from services.provider_telemetry_service import telemetry_service
+
+            telemetry_service.forget_provider(provider_id)
+        except Exception as exc:  # pragma: no cover - cleanup must not fail the delete
+            logger.warning("provider_telemetry_forget_failed", provider_id=provider_id, error=str(exc))
+
         logger.info("provider_deleted", provider_id=provider_id, statuses_cleaned=deleted_count)
         
         await emit_provider_event(

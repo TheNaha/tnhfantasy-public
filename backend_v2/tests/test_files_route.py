@@ -431,3 +431,17 @@ def test_list_files_models_tag_filter_still_ands(mock_list, client):
         response = client.get("/api/files/proxy/123/path/to/image.png")
         assert response.status_code == 404
 
+
+
+def test_list_files_rejects_an_unknown_directory(client):
+    """A 200 with an empty list cannot be told apart from "nothing here".
+
+    `?directory=outpt` (a typo) used to answer `{"files": [], "total": 0}`,
+    which the gallery renders as an empty library instead of surfacing the bug.
+    Both branches above refuse to answer that shape when they fail for a real
+    reason, so the fallthrough does too.
+    """
+    response = client.get("/api/files?directory=outpt")
+    assert response.status_code == 400, response.text
+    body = response.json()
+    assert "output" in body.get("detail", body.get("error", "")) or "output" in response.text

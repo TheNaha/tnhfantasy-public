@@ -455,12 +455,30 @@ class DecisionService:
                     ans = res.raw_answers.get(k)
                     prob = 0.0
                     if isinstance(ans, dict):
-                        prob = float(ans.get("probability", ans.get("true_probability", ans.get("yes", 0.0))))
+                        raw_prob = ans.get("probability", ans.get("true_probability", ans.get("yes", 0.0)))
+                        # `.get(k, default)` does not cover a present `null`:
+                        # `{"probability": null}` from a worker or the Tier-3
+                        # LLM made `float(None)` raise out of the cascade, and
+                        # every `_finalize_result` call site is outside the try
+                        # below, so the whole turn 500'd.
+                        try:
+                            prob = float(raw_prob)
+                        except (TypeError, ValueError):
+                            prob = 0.0
+                    elif isinstance(ans, bool):
+                        # `bool` is an `int`: test it before the numeric branch,
+                        # and answer the same 0.85/0.15 that
+                        # `decision_schema._noul` uses — "yes, but not
+                        # certainly". Two normalisers for one answer that
+                        # disagreed is how a gate and a custom directive could
+                        # read the same `true` differently.
+                        prob = 0.85 if ans else 0.15
                     elif isinstance(ans, (int, float)):
                         prob = float(ans)
-                    elif isinstance(ans, bool):
-                        prob = 1.0 if ans else 0.0
-                    threshold = float(q.get("threshold", 0.60))
+                    try:
+                        threshold = float(q.get("threshold", 0.60))
+                    except (TypeError, ValueError):
+                        threshold = 0.60
                     if prob >= threshold:
                         res.custom_directives.append({
                             "key": k,

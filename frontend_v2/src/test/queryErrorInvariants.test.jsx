@@ -939,7 +939,23 @@ describe('QueryState', () => {
     });
 
     it('unwraps a FastAPI 422 detail, naming the field that was rejected', () => {
-        const error = { response: { data: { detail: [{ loc: ['body', 'name'], msg: 'field required' }] } } };
+        // The real shape: `ApiError` carries `status` + `data` (the parsed
+        // body), never `response`. The backend's validation envelope is
+        // `{error, code, detail: [{field, message}]}`.
+        const error = {
+            name: 'ApiError',
+            message: 'Request validation failed (REQUEST_VALIDATION_ERROR)',
+            status: 422,
+            data: { error: 'Request validation failed', code: 'REQUEST_VALIDATION_ERROR', detail: [{ field: 'body.name', message: 'field required' }] },
+        };
+        renderInRouter(<QueryErrorState noun="lorebooks" error={error} />);
+        expect(screen.getByRole('alert')).toHaveTextContent('body.name: field required');
+    });
+
+    it('still reads the raw pydantic loc/msg shape', () => {
+        // FastAPI's own `detail` (when the app's handler is bypassed, e.g. by a
+        // proxy or a different service) uses `loc`/`msg`.
+        const error = { status: 422, data: { detail: [{ loc: ['body', 'name'], msg: 'field required' }] } };
         renderInRouter(<QueryErrorState noun="lorebooks" error={error} />);
         expect(screen.getByRole('alert')).toHaveTextContent('name: field required');
     });

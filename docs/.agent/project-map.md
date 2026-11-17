@@ -1,18 +1,19 @@
 # TNHFantasy — Project Map
 
-**Recorded commit:** `843f02e2`
-**Commit date:** 2026-11-16 (branch `maint-pass-2026-11-16`)
+**Recorded commit:** `1005673b`
+**Commit date:** 2026-11-17 (branch `maint-pass-2026-11-17`)
 **Env vars:** this map abbreviates the env list; `.env.example`, `.env.example.provider.engines` and `remote_agent/.env.example` are canonical. **Route groups:** see `docs/api.md`, which is generated from the live schema.
 
-> **Re-verified 2026-11-16** against the tree above. Since the 2026-11-15
-> re-verification the code moved in the 2026-11-16 maintenance pass (input
-> bounds, statistics `timeRange`, engine-cache TTL, worker fixes) and that pass
-> made the backend suite host-independent (0 environmental failures in the
-> project's own container). Treat every path here as a pointer to check, not as
-> a fact; `AGENTS.md`, `docs/architecture.md` and
-> `docs/maintenance/audit-2026-11-16.md` are the maintained descriptions. Commit
-> hashes in this tree may not resolve — the history was rewritten for the public
-> remote.
+> **Re-verified 2026-11-17** against the tree above. Since the 2026-11-16
+> re-verification the code moved in `491fe0c2` (voices route order),
+> `1006bca0` (explicit-null guards on World Vault updates, stored-JSON coercion,
+> provider/worker fixes) and the 2026-11-17 maintenance pass (`e15ad5ef`
+> status codes / bounded ids / offloaded reads, `d88e7290` worker tests and the
+> Modal validate sweep, `1005673b` null-metadata tolerance). Treat every path
+> here as a pointer to check, not as a fact; `AGENTS.md`,
+> `docs/architecture.md` and `docs/.audit/docs-audit-2026-11-17.md` are the
+> maintained descriptions. Commit hashes in this tree may not resolve — the
+> history was rewritten for the public remote.
 
 This map is dense and scannable, not a code dump. File/module paths are absolute under the repo root `/home/thenaha/containers/stacks/comfyui`. Claims marked `unverified` were not directly confirmed by reading code.
 
@@ -119,7 +120,7 @@ Any change must keep working across all three pillars (a stated design rule).
 `StorySandbox` → story CRUD via `api/routes/world_vault/stories.py`; chapters nested `/stories/{id}/chapters`; revisions via story revision repo. `character_ids`/`lorebook_ids` persisted through `updateStory.mutate` (not transient UI state). Images finalize → `asset_reconciler` → `/api/files`. Comic/webtoon export via `comic_exporter.py`. `reference_cleanup.scrub_entity_references` scrubs Story+Chat references on delete.
 
 ### D. Provider lifecycle
-Register/update via `services/provider_service.py` `ProviderService` (`create_provider`, `update_provider`; whitelisted fields; `null` clears). `enabled` defaults True. `enabled:false` = paused on purpose. Setup via `provider_lifecycle_service.py` `setup_provider` (requires in-process engine; 30s `wait_for` `engine.setup_models()`). Health: `check_health` config-only; `load_balancer` gates `status=="healthy"`. Telemetry continuous polling; telemetry status engine; warm-window lifecycle; boot times; VRAM chart. Deploy via `scripts/deploy.sh` {image,tts,llm,beam,all} [--dry-run] from repo root, or `POST /api/v2/providers/deploy` (same script, synchronous, NDJSON with `stream:true`).
+Register/update via `services/provider_service.py` `ProviderService` (`create_provider`, `update_provider`; the payload's `config` is **merged over** the stored config, so a null does not remove a key — revoke/`_base_config` is the removal path). `enabled` defaults True. `enabled:false` = paused on purpose. Setup via `provider_lifecycle_service.py` `setup_provider` (requires in-process engine; 30s `wait_for` `engine.setup_models()`). Health: `check_health` config-only; `load_balancer` gates `status=="healthy"`. Telemetry continuous polling; telemetry status engine; warm-window lifecycle; boot times; VRAM chart. Deploy via `scripts/deploy.sh` {image,tts,llm,beam,all} [--dry-run] from repo root, or `POST /api/v2/providers/deploy` (same script, synchronous, NDJSON with `stream:true`).
 
 ### E. WebSocket / realtime
 `api/routes/websocket.py` `ws_manager`; Socket.IO app `socket_app` on `/socket.io`; cross-process NOTIFY channel `tnhfantasy_job_events`; each worker's `WebSocketManager` LISTENs and re-broadcasts to local Socket.IO clients. Frontend `api/websocket.js` `cancelJob` + `job.*` subscriptions.
@@ -182,7 +183,7 @@ Register/update via `services/provider_service.py` `ProviderService` (`create_pr
 - Container tests are host-independent as of 2026-11-16: the 14 failures that used to be environmental were tests reading the container's `COMFY_CORS_ORIGINS`/`POSTGRES_HOST`/pool size or `/data/config.json`, and they now pin their own inputs (0 failed in that container; see `docs/maintenance/audit-2026-11-16.md` → Verification).
 - ST JSONL: `export?format=jsonl` + import multipart.
 - `ValidationError` → 400; `RequestValidationError.errors()` no `include_url`.
-- `UpdateStory`/`ChatRequest` explicit allowed-field whitelists — add new fields; `null` clears.
+- `UpdateStoryRequest`/`UpdateChatRequest` explicit allowed-field whitelists — add new fields to the model *and* the route's `allowed` set; `null` clears only nullable columns (NOT NULL → 422 on characters/scenarios/voices/personas, ignored on chats).
 - `test_database` asserts subsets only; migrations recorded on minimal fixtures.
 
 ---
@@ -200,7 +201,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py
 docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py::test_create_job
 ```
-Full suite collects ~4,304 tests (~6 min with `-n 2`); host OOMs at 18GB — run targeted files, never vitest concurrent with docker pytest. Tests that read the checkout locate it through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → `/comfyui`). `pytest.ini` `addopts = -n auto` (xdist). Postgres/pgvector tests only when `PGVECTOR_TEST_URL` set.
+Full suite collects ~4,340 tests (~6 min with `-n 2`); host OOMs at 18GB — run targeted files, never vitest concurrent with docker pytest. Tests that read the checkout locate it through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → `/comfyui`). `pytest.ini` `addopts = -n auto` (xdist). Postgres/pgvector tests only when `PGVECTOR_TEST_URL` set.
 
 **Backend lint (host):** `cd backend_v2 && ruff check .` (F only; F401 on; `deployables/` has own ruff.toml; repo root ruff reports ~450 unrelated style errors).
 

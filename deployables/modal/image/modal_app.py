@@ -572,6 +572,10 @@ STORAGE_SCALEDOWN = int(os.getenv("MODAL_STORAGE_SCALEDOWN", "5"))
 # Validate function settings
 VALIDATE_TIMEOUT = int(os.getenv("MODAL_VALIDATE_TIMEOUT", "600"))
 VALIDATE_MAX_CONTAINERS = int(os.getenv("MODAL_VALIDATE_MAX_CONTAINERS", "1"))
+#: Per-sweep admission gate for the per-file validation threads. Leaves headroom
+#: in the loop's thread pool for health and downloads while a large directory is
+#: swept; without it a 500-file directory queued 500 tasks on ~32 threads.
+VALIDATE_MAX_CONCURRENT = int(os.getenv("MODAL_VALIDATE_MAX_CONCURRENT", "16"))
 
 # Volume name (allows different volumes per provider)
 VOLUME_NAME = os.getenv("MODAL_VOLUME_NAME", "comfy-storage")
@@ -1345,8 +1349,17 @@ async def validate_models(directories: list[str], delete_invalid: bool = False):
     # Execute all file validations concurrently
     # Flattened list allows optimal thread pool usage across ALL directories
     if all_file_tasks:
+        # Bounded fan-out. This used to be one `to_thread` per file with no
+        # admission gate: a 500-file sweep queued 500 tasks behind the loop's
+        # ~32-thread default executor and could blow VALIDATE_TIMEOUT, which
+        # reconciliation reads as a failed sweep — and while it queued, no other
+        # `to_thread` work (health, downloads) got a thread. `remote_agent` fixed
+        # exactly this with `_bounded_to_thread`; this copy did not get it.
+        validate_semaphore = asyncio.Semaphore(VALIDATE_MAX_CONCURRENT)
+
         async def _run_validation(d, n):
-            return await asyncio.to_thread(validate_single_file_in_dir, d, n)
+            async with validate_semaphore:
+                return await asyncio.to_thread(validate_single_file_in_dir, d, n)
 
         results = await asyncio.gather(*(_run_validation(d, n) for d, n in all_file_tasks), return_exceptions=True)
 

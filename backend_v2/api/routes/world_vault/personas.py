@@ -1,10 +1,11 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
 from sqlmodel import Session
 
 from api.deps import get_session, get_persona_repo
+from api.routes.world_vault.update_guards import reject_explicit_null
 from core.entities import Persona
 from core.exceptions import NotFoundError, ValidationError
 from infrastructure.repositories.persona_repo import PersonaRepository
@@ -23,6 +24,13 @@ class PersonaUpdate(BaseModel):
         if v is not None and not v.strip():
             raise ValueError("Persona name cannot be blank")
         return v
+
+    @model_validator(mode="after")
+    def _reject_null_name(self):
+        # The field validator above only sees strings; an explicit `null` used
+        # to pass and then `.strip()` in the route raised AttributeError (500).
+        reject_explicit_null(self, ("name",))
+        return self
 
 
 class PersonaCreate(BaseModel):

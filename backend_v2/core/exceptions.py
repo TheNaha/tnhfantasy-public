@@ -3,7 +3,7 @@
 # EXCEPTION HIERARCHY:
 #   ComfyError (base)
 #   ├── NotFoundError       - Resource not found (404)
-#   ├── ValidationError     - Invalid input or state (422)
+#   ├── ValidationError     - Invalid input or state (400 via api/error_handlers.py)
 #   ├── ProviderError       - Serverless provider failure (e.g., Modal timeout)
 #   ├── ContainerError      - Local Docker/Podman container issue
 #   ├── JobError            - Job processing failure
