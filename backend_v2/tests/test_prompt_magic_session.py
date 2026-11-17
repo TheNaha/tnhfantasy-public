@@ -108,3 +108,28 @@ def test_the_route_no_longer_takes_a_session_dependency():
 
     signature = inspect.signature(prompts_module.magic_prompt)
     assert "session" not in signature.parameters
+
+
+def test_an_over_long_prompt_is_rejected_before_a_paid_job_is_enqueued(client, submitted):
+    """Each call is one paid LLM completion on an unauthenticated route."""
+    response = client.post("/api/prompts/magic", json={"prompt": "x" * 5000})
+
+    assert response.status_code == 422, response.text
+    assert submitted["submitted"] == [], "no job may be enqueued for a rejected body"
+
+
+def test_an_upstream_failure_is_a_502_not_a_500(client, submitted, monkeypatch):
+    """A worker failure is `ProviderError` (502) like every other provider path,
+    not the catch-all `ComfyError` (500), which claims the request was bad."""
+    async def fake_wait(job_id, timeout=None):
+        return "job.failed", None
+
+    async def fake_cancel(job_service, job_id, reason=None):
+        return True
+
+    monkeypatch.setattr(events, "wait_for_job_completion", fake_wait)
+    monkeypatch.setattr(job_processing, "cancel_job", fake_cancel)
+
+    response = client.post("/api/prompts/magic", json={"prompt": "a knight"})
+
+    assert response.status_code == 502, response.text

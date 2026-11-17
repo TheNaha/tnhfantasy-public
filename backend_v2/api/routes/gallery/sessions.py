@@ -107,6 +107,15 @@ class SessionUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
 
+    @model_validator(mode="after")
+    def _reject_empty_name(self):
+        # `SessionCreate` refuses a blank name and so do add/split; PATCH was
+        # the one writer that stored whitespace, which then renders as an
+        # unnamed session everywhere.
+        if "name" in self.model_fields_set and (self.name is None or not self.name.strip()):
+            raise ValueError("name cannot be empty")
+        return self
+
 
 class SessionAssetAdd(BaseModel):
     asset_ids: list[str] = Field(default_factory=list)

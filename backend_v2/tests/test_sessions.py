@@ -721,6 +721,17 @@ class TestSessionRoutes:
         assert client.post("/api/v2/sessions", json={"description": "no name"}).status_code == 422
         assert client.post("/api/v2/sessions", json={"name": "  "}).status_code == 422
 
+    def test_patch_requires_a_non_blank_name(self, client):
+        """PATCH was the one writer that stored whitespace (or a null) as a name."""
+        created = client.post("/api/v2/sessions", json={"name": "Keep"}).json()
+
+        assert client.patch(f"/api/v2/sessions/{created['id']}", json={"name": "  "}).status_code == 422
+        assert client.patch(f"/api/v2/sessions/{created['id']}", json={"name": None}).status_code == 422
+        # An omitted name is "leave alone", and a description-only patch works.
+        resp = client.patch(f"/api/v2/sessions/{created['id']}", json={"description": "notes"})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["name"] == "Keep"
+
     def test_patch_sets_locked(self, client, session):
         created = client.post("/api/v2/sessions", json={"name": "Before"}).json()
 

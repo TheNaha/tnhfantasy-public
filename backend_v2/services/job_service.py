@@ -400,6 +400,26 @@ class JobService:
             return job
         return await run_db(_read)
     
+    async def _offload_read(self, fn):
+        """Run a repository read on the offload pool, with an isolated session.
+
+        These list/aggregate reads are reached from `async def` routes that are
+        awaited (`GET /api/jobs` is the most-polled route in the app), and a
+        sync `Session.exec` inside them stalls the whole API for the query's
+        duration. `get_job` above already does this; the list paths did not.
+        The callable receives the repository it must use — the caller's session
+        is never touched from the pool's thread when a second connection is
+        available.
+        """
+        def _run():
+            work_session = self._create_isolated_session()
+            if work_session is not None:
+                with work_session:
+                    return fn(JobRepository(work_session))
+            return fn(self.repo)
+
+        return await run_db(_run)
+
     async def list_jobs(
         self,
         limit: int = 20,
@@ -416,22 +436,28 @@ class JobService:
         Returns:
             Dict with 'jobs' list and 'total' count
         """
-        results, total = self.repo.get_all(limit=limit, offset=offset, cursor=cursor)
-        
-        jobs_data = []
-        for job, pos in results:
-            job_dict = self._job_to_dict(job, include_full_metadata=False)
-            if job.status == JobStatus.PENDING and pos is not None:
-                job_dict["queue_position"] = pos
-            jobs_data.append(job_dict)
-        
-        return {"jobs": jobs_data, "total": total}
+
+        def _read(repo: JobRepository) -> dict[str, Any]:
+            results, total = repo.get_all(limit=limit, offset=offset, cursor=cursor)
+
+            jobs_data = []
+            for job, pos in results:
+                job_dict = self._job_to_dict(job, include_full_metadata=False)
+                if job.status == JobStatus.PENDING and pos is not None:
+                    job_dict["queue_position"] = pos
+                jobs_data.append(job_dict)
+
+            return {"jobs": jobs_data, "total": total}
+
+        return await self._offload_read(_read)
 
     async def get_metadata_key_counts(
         self, key: str, *, statuses: list[JobStatus] | None = None, limit: int = 25
     ) -> list[dict[str, Any]]:
         """Aggregate jobs by a top-level metadata_ key (JSONB/JSON1)."""
-        rows = self.repo.get_metadata_key_counts(key, statuses=statuses, limit=limit)
+        rows = await self._offload_read(
+            lambda repo: repo.get_metadata_key_counts(key, statuses=statuses, limit=limit)
+        )
         return [{"value": value, "count": count} for value, count in rows]
 
     async def get_failed_jobs(
@@ -448,13 +474,17 @@ class JobService:
         matching the filter. Acknowledged jobs are excluded unless asked for, so
         a failure the user has dismissed stops counting towards the panel.
         """
-        jobs, total = self.repo.get_failed(
-            limit=limit,
-            offset=offset,
-            task_type=task_type,
-            include_acknowledged=include_acknowledged,
-        )
-        return [self._job_to_dict(job) for job in jobs], total
+
+        def _read(repo: JobRepository) -> tuple[list[dict[str, Any]], int]:
+            jobs, total = repo.get_failed(
+                limit=limit,
+                offset=offset,
+                task_type=task_type,
+                include_acknowledged=include_acknowledged,
+            )
+            return [self._job_to_dict(job) for job in jobs], total
+
+        return await self._offload_read(_read)
 
     async def acknowledge_jobs(
         self, job_ids: Sequence[str], *, acknowledged: bool = True
@@ -482,7 +512,9 @@ class JobService:
 
     async def count_acknowledged_failed(self, task_type: str | None = None) -> int:
         """How many failures are currently dismissed, for the 'show dismissed' toggle."""
-        return self.repo.count_acknowledged_failed(task_type=task_type)
+        return await self._offload_read(
+            lambda repo: repo.count_acknowledged_failed(task_type=task_type)
+        )
 
     def summarize_failed_jobs(self, jobs: list[dict[str, Any]]) -> dict[str, Any]:
         """Group a page of serialized failed jobs by cause/provider/task type.

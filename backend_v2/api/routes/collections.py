@@ -238,7 +238,7 @@ def get_character_collection(
 
 @router.get("/by-characters")
 def get_character_collections_batch(
-    ids: str = Query("", description="Comma-separated character ids"),
+    ids: str = Query("", max_length=2000, description="Comma-separated character ids"),
     include_images: bool = Query(True),
     repo: CollectionRepository = Depends(get_collection_repo),
 ):
@@ -248,6 +248,11 @@ def get_character_collections_batch(
     character_ids = [i.strip() for i in ids.split(",") if i.strip()]
     if not character_ids:
         return {}
+    # The ids go straight into an `IN (...)`; unbounded they hit the
+    # bind-parameter ceiling as an unmapped 500. The 2000-character ceiling on
+    # the parameter is the effective bound — a UUID is 36 characters, so it
+    # admits ~55 ids, while a list long enough to break the query needs far
+    # more. A separate item cap would be unreachable behind it.
 
     collections = repo.get_collections_by_character_ids(character_ids)
     col_by_char = {c.character_id: c for c in collections if c.character_id}
