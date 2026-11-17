@@ -270,7 +270,7 @@ export function useLLMDirectorGates(options = {}) {
  * can save these values back. `degraded: true` is what lets a caller say so
  * instead of presenting a guess as policy.
  */
-const LLM_RUNTIME_DEFAULTS_FALLBACK = {
+const LLM_RUNTIME_DEFAULTS_FALLBACK = Object.freeze({
     context_tokens: 4096,
     max_output_tokens: 2048,
     temperature: 1.0,
@@ -281,7 +281,7 @@ const LLM_RUNTIME_DEFAULTS_FALLBACK = {
     gate_threshold: 0.6,
     image_threshold: 0.65,
     degraded: true,
-};
+});
 
 /** Fetch resolved runtime defaults (context budget, max output tokens, temp, top_p, director_mode, gate/image thresholds). */
 export function useLLMRuntimeDefaults(options = {}) {
@@ -295,7 +295,9 @@ export function useLLMRuntimeDefaults(options = {}) {
                 // resolving it with fabricated data made the query look
                 // successful. Re-throw it so cancellation stays cancellation.
                 if (err?.name === 'AbortError') throw err;
-                return LLM_RUNTIME_DEFAULTS_FALLBACK;
+                // A copy, so a caller that mutates what it got cannot poison the
+                // cache entry every other consumer shares.
+                return { ...LLM_RUNTIME_DEFAULTS_FALLBACK };
             }
         },
         staleTime: 60_000,
