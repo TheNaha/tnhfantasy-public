@@ -3,6 +3,27 @@ from sqlmodel import Session, select
 from core.entities import Message
 
 
+def thread_scope(branch_id: str | None):
+    """The predicate that confines a `Message` query to ONE thread.
+
+    `None` is not "no filter": it is the ORIGINAL thread, `branch_id IS NULL`.
+    `create_branch` copies messages with their originals' `chat_id` AND
+    `created_at`, so a read without this predicate returns every branch's
+    copies interleaved among equal timestamps — the model receives the
+    conversation repeated, and a rollback deletes a branch the user built.
+
+    Five copies of this expression existed (here, `chats._branch_scope`, the
+    Illustrator, memory extraction and the Updater) and each carried a
+    docstring pointing at the others; the two paid-path reads had already
+    drifted once. This is the one definition.
+    """
+    return (
+        (Message.branch_id == branch_id)
+        if branch_id is not None
+        else Message.branch_id.is_(None)
+    )
+
+
 class MessageRepository:
     # A chat with no explicit limit must never return its entire history.
     #
@@ -49,10 +70,7 @@ class MessageRepository:
         receives the conversation duplicated, which the read route was already
         fixed for and the two paid-path reads were not.
         """
-        thread = (
-            (Message.branch_id == branch_id) if branch_id is not None
-            else Message.branch_id.is_(None)
-        )
+        thread = thread_scope(branch_id)
         if newest_first:
             stmt = (
                 select(Message)
