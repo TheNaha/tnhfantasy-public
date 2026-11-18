@@ -6,6 +6,7 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from api.deps import get_session, get_character_memory_repo, get_character_repo
+from api.routes.world_vault.pagination import set_pagination_headers
 from infrastructure.logging import get_logger
 from infrastructure.repositories.character_memory_repo import CharacterMemoryRepository
 from infrastructure.repositories.character_repo import CharacterRepository
@@ -13,6 +14,7 @@ from core.entities import Character, CharacterMemory
 from core.exceptions import NotFoundError
 
 logger = get_logger("memories_route")
+
 router = APIRouter()
 # Ceiling on any `search`/`q`/`query` term this module accepts, in characters.
 # The routes below ILIKE it against application-owned text, and the reader is
@@ -78,10 +80,7 @@ def list_memories(
     total = session.exec(count_query).one()
     rows = session.exec(query.offset(offset).limit(limit)).all()
 
-    response.headers["X-Total-Count"] = str(total)
-    response.headers["X-Limit"] = str(limit)
-    response.headers["X-Offset"] = str(offset)
-    response.headers["X-Has-More"] = "true" if offset + limit < total else "false"
+    set_pagination_headers(response, total=total, limit=limit, offset=offset)
     return rows
 
 

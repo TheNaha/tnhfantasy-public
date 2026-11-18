@@ -6,6 +6,7 @@ from sqlalchemy import Select, func
 from sqlmodel import Session, select
 
 from api.deps import get_session, get_chat_repo
+from api.routes.world_vault.pagination import set_pagination_headers
 from infrastructure.repositories.chat_repo import ChatRepository
 from core.entities import Message
 from core.exceptions import NotFoundError, ValidationError
@@ -26,22 +27,6 @@ BRANCH_PAGE_MAX_LIMIT = 2000
 # Same ceiling as the read: create_branch refuses rather than silently copying
 # a prefix, so its worst case is one 2000-row insert in a single transaction.
 BRANCH_COPY_MAX_MESSAGES = 2000
-
-
-def _set_pagination_headers(response: Response, *, total: int, limit: int, offset: int) -> None:
-    """Advertise truncation on a list response.
-
-    The body stays a bare JSON array because that is the shape
-    `frontend_v2/src/components/chat/ChatTimeline.jsx` iterates
-    (`branches.map(...)`) and `useBranches.js` reads
-    (`Array.isArray(query.data)`); wrapping it in an object crashes that
-    component. Headers carry the pagination contract instead, so a client can
-    always tell a truncated page from a complete one.
-    """
-    response.headers["X-Total-Count"] = str(total)
-    response.headers["X-Limit"] = str(limit)
-    response.headers["X-Offset"] = str(offset)
-    response.headers["X-Has-More"] = "true" if offset + limit < total else "false"
 
 
 @router.get("/{chat_id}/branches")
@@ -78,7 +63,7 @@ def list_branches(
         .limit(limit)
     ).all()
 
-    _set_pagination_headers(response, total=total, limit=limit, offset=offset)
+    set_pagination_headers(response, total=total, limit=limit, offset=offset)
 
     branches: dict[str, list] = {}
     branch_order = []
