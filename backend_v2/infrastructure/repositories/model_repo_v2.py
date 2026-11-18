@@ -1006,24 +1006,6 @@ class ModelRepositoryV2:
         )
         return self.session.exec(stmt).first()
 
-    def get_provider_statuses_for_files(
-        self,
-        file_ids: list[str],
-        provider_id: str,
-    ) -> dict[int, ProviderVersionStatus]:
-        """Get provider statuses for many files in one query."""
-        if not file_ids:
-            return {}
-
-        stmt = select(ProviderVersionStatus).where(
-            and_(
-                ProviderVersionStatus.file_id.in_(file_ids),
-                self._provider_match_clause(provider_id),
-            )
-        )
-        statuses = self.session.exec(stmt).all()
-        return {status.file_id: status for status in statuses}
-    
     def update_provider_status(
         self,
         file_id: str,
@@ -1645,32 +1627,6 @@ class ModelRepositoryV2:
         
         logger.info("migration_complete", migrated_count=len(migrated))
         return {"migrated": migrated, "count": len(migrated)}
-
-    def garbage_collect_auto_discovered(self) -> int:
-        stmt = select(ModelV2).where(ModelV2.description.like("%Auto-discovered%"))
-        models = self.session.exec(stmt).all()
-        if not models:
-            return 0
-            
-        model_ids = [m.id for m in models]
-        statuses_map = self._bulk_load_provider_statuses_by_model(model_ids)
-        
-        deleted = 0
-        for m in models:
-            has_active = False
-            provider_data = statuses_map.get(m.id, {})
-            for p_key, p_info in provider_data.items():
-                for f in p_info.get("files", []):
-                    if f.get("status") in ["ready", "downloading", "pending"]:
-                        has_active = True
-                        break
-                if has_active:
-                    break
-            
-            if not has_active:
-                self.delete_model(m.id)
-                deleted += 1
-        return deleted
 
     def cleanup_orphaned_models(self) -> int:
         """Remove models whose files have NO provider status records at all.

@@ -1009,37 +1009,3 @@ export function SessionViewPlaceholder({ isLoading, error, onOpenPanel }) {
     );
 }
 
-/**
- * Dashboard entry point for the feature.
- *
- * `DashboardHeader` owns the `['grid','list','feed','timeline']` toggle and is
- * outside this change set, so the fifth mode is entered from here instead of
- * being silently unreachable.
- */
-export function SessionsToolbar({ isSessionView, onOpenPanel, onToggleViewMode }) {
-    return (
-        <div className="flex items-center gap-2 flex-wrap">
-            <button
-                type="button"
-                onClick={onOpenPanel}
-                className="inline-flex items-center gap-2 px-3 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm rounded-lg font-medium transition-colors"
-            >
-                <Layers size={16} aria-hidden="true" />
-                Manage sessions
-            </button>
-            <button
-                type="button"
-                onClick={onToggleViewMode}
-                aria-pressed={isSessionView}
-                className={`inline-flex items-center gap-2 px-3 py-2 text-sm rounded-lg font-medium transition-colors ${
-                    isSessionView
-                        ? 'bg-purple-600 text-white hover:bg-purple-500'
-                        : 'bg-gray-800 text-gray-300 hover:bg-gray-700'
-                }`}
-            >
-                <Layers size={16} aria-hidden="true" />
-                {isSessionView ? 'Grouped by session' : 'Group by session'}
-            </button>
-        </div>
-    );
-}
