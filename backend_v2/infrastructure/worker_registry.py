@@ -583,10 +583,21 @@ async def _dispatch_to_local_worker(
 
     try:
         return await asyncio.wait_for(future, timeout=timeout)
-    except asyncio.TimeoutError as exc:
-        await forget_job_future(job_id)
-        await _release_worker_slot(worker, job_id)
-        raise exc
+    finally:
+        # Every exit path has to clear the tracked future and free the worker's
+        # single job slot. This used to happen only on `asyncio.TimeoutError`,
+        # so a *cancelled* dispatch (pool shutdown, a cancelled runner task)
+        # left `pending_job_futures[job_id]` behind — a plain unbounded dict —
+        # and left `worker.current_job` set, which then made every later
+        # dispatch to that provider fail as "Worker is busy" for the life of
+        # the connection. `_release_worker_slot` is identity-checked, so the
+        # normal success path (where the socket handler has already cleared the
+        # slot, possibly for a newer job) is a no-op. Nested so a second
+        # cancellation delivered to the first `await` cannot skip the release.
+        try:
+            await forget_job_future(job_id)
+        finally:
+            await _release_worker_slot(worker, job_id)
 
 
 def _provider_has_ws_connection(provider_id: str) -> bool:

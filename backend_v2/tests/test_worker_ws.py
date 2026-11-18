@@ -253,6 +253,39 @@ async def test_dispatch_job_to_worker_sends_job_and_waits_for_result():
 
 
 @pytest.mark.asyncio
+async def test_cancelled_dispatch_releases_the_future_and_the_worker_slot():
+    """Cancellation is the third exit path, and the one that used to leak.
+
+    `_dispatch_to_local_worker` cleaned up on send failure and on timeout only.
+    A cancelled dispatch left its entry in `pending_job_futures` (unbounded) and
+    left `worker.current_job` set, which made every later dispatch to that
+    provider fail with "Worker is busy" until the connection dropped.
+    """
+    websocket = DummyWebSocket()
+    worker = ConnectedWorker(websocket, "provider-a")
+    connected_workers["provider-a"] = worker
+
+    dispatch_task = asyncio.create_task(
+        dispatch_job_to_worker(
+            "provider-a",
+            {"id": "job-cancelled", "workflow": {"1": {}}, "metadata": {}},
+            timeout=30.0,
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert "job-cancelled" in pending_job_futures
+    assert worker.current_job == "job-cancelled"
+
+    dispatch_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await dispatch_task
+
+    assert "job-cancelled" not in pending_job_futures
+    assert worker.current_job is None
+
+
+@pytest.mark.asyncio
 async def test_request_worker_job_cancel_sends_cancel_message():
     websocket = DummyWebSocket()
     connected_workers["provider-a"] = ConnectedWorker(websocket, "provider-a")
@@ -267,7 +300,14 @@ async def test_request_worker_job_cancel_sends_cancel_message():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_rejects_stale_worker_connection():
+async def test_dispatch_rejects_stale_worker_connection(monkeypatch):
+    # `is_worker_connected` falls back to the shared `provider_ws_connections`
+    # table when the local registry has no live worker. Under xdist the sibling
+    # test workers share that Postgres database, so a concurrent test that
+    # registers "provider-a" made this assertion fail intermittently. The
+    # assertion is about the local registry rejecting a stale heartbeat, so pin
+    # the fallback off rather than read another worker's row.
+    monkeypatch.setattr("infrastructure.worker_registry.database_url", "")
     websocket = DummyWebSocket()
     worker = ConnectedWorker(websocket, "provider-a")
     worker.last_heartbeat = worker.last_heartbeat - timedelta(seconds=120)
