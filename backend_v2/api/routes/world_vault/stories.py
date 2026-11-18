@@ -37,6 +37,7 @@ from core.entities import (
     StoryChapterRevision,
 )
 from core.exceptions import ComfyError, NotFoundError, ValidationError
+from core.pipeline_limits import MAX_AGENTIC_OVERRIDE
 from services.comic_exporter import export_comic_chapter
 from services.reference_cleanup import scrub_entity_references
 from services.llm_workflow import build_llm_workflow, build_chat_llm_workflow, sampler_overrides
@@ -148,9 +149,9 @@ class CreateStoryRequest(BaseModel):
     scenario_id: str | None = None
     llm_model: str | None = None
     memory: str | None = None
-    max_agentic_depth: int | None = None
-    max_agentic_images: int | None = None
-    max_agentic_narrations: int | None = None
+    max_agentic_depth: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
+    max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
+    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     pov: str | None = None
     word_count_goal: int | None = None
 
@@ -167,14 +168,14 @@ class UpdateStoryRequest(BaseModel):
     llm_model: str | None = None
     memory: str | None = None
     is_archived: bool | None = None
-    max_agentic_depth: int | None = None
+    max_agentic_depth: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     # Declared here as well as in `update_story`'s allow-list. Both are needed:
     # this schema is the only reason `model_dump(exclude_unset=True)` can see
     # the key, and it has no `extra: "forbid"` — so an undeclared field is not
     # rejected, it is silently absent, which is how "Autonomous Illustration ->
     # 0" came back 200 and did nothing.
-    max_agentic_images: int | None = None
-    max_agentic_narrations: int | None = None
+    max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
+    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     # Who the reader character is. On the schema as well as the allow-list,
     # because `model_dump(exclude_unset=True)` can only forward a field the
     # request model declares — and an undeclared one is silently absent rather
@@ -1349,15 +1350,15 @@ def _resolve_context_tokens() -> int:
     path resolves. The important part is that it is resolved at all: unpassed,
     `build_chat_context` fell back to `DEFAULT_MAX_TOKENS` (4096) and then
     truncated the user's own prose to make room.
-    """
-    from config import get_config
-    from services.context_builder import DEFAULT_MAX_TOKENS
 
-    configured = (get_config() or {}).get("ai", {}).get("maxContextTokens")
-    try:
-        return int(configured) if configured else DEFAULT_MAX_TOKENS
-    except (TypeError, ValueError):
-        return DEFAULT_MAX_TOKENS
+    Delegates to `chat_utils.resolve_context_tokens` rather than reading the
+    config itself. This copy read only the camelCase key, so a config that set
+    `ai.max_context_tokens` (which the canonical helper and the config schema
+    also accept) left story continuations on the hardcoded fallback.
+    """
+    from services.chat_utils import resolve_context_tokens
+
+    return resolve_context_tokens(None)
 
 
 @router.post("/{story_id}/chapters/{chapter_id}/discover-worldbuilding")
