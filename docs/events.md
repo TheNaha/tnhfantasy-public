@@ -73,8 +73,8 @@ subscriber, or `eventContractInvariants` fails.
 
 ## EventBus mechanics
 
-`EventBus` (`backend_v2/core/events.py:212`) is a global singleton
-(`event_bus` at line 527).
+`EventBus` (`backend_v2/core/events.py`) is a global singleton
+(`event_bus`).
 
 - **Topics** are derived from the event type prefix: `job.created` → topic
   `job`. `subscribe(topic)` / `subscribe_multiple(topics)` return async

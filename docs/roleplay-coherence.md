@@ -1,5 +1,12 @@
 # Roleplay system — coherence pass
 
+> A record of the 2026-09 coherence pass, not a current map. Some names it
+> describes moved again afterwards (navigation and the Gallery's session/
+> collection split in particular); `docs/.agent/project-map.md` and the code are
+> the current picture. The ownership rules it documents — one `world_id` per
+> member table, `services/world_ownership.py` as the only writer,
+> `Character.lorebook_ids` merged on every build — still hold.
+
 An audit of the World Vault found the user's own read of it to be accurate:
 *"most of them either borderline useless, not connected to anything, or have
 confusing uses."*

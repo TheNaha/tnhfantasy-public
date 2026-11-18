@@ -38,8 +38,9 @@ workflow they serve. It is not exhaustive and not a substitute for the code.
 | Providers | `provider_service` (CRUD, credential encryption, worker-token minting), `provider_lifecycle_service` (setup/shutdown, reconcile triggers), `provider_status_service` (per-provider sync counters), `provider_reconciliation_service`, `provider_telemetry_service` (polling + per-provider status engine), `provider_runtime` (`in_process` vs `external_worker` target), `provider_client` (calls an engine, maps failures to `ProviderCallError`), `provider_deploy` (runs `scripts/deploy.sh` with DB credentials), `provider_probe`, `provider_utils` |
 | Models | `model_service`, `model_downloader` (component downloads through engines), `model_reconciliation` (provider listing vs model table), `model_civitai_sync` (CivitAI metadata), `model_preview_service` (preview cache/prefetch), `model_availability_service` (pre-flight model check + LB filter), `in_process_reconciliation` (scheduled sweep), `checkpoint_recommendations` (checkpoint metadata/recommendations for `GET /api/models` and `llm-config`), `external_model_service` (CivitAI/HF lookups and tag rules) |
 | Chat & story pipeline | `chat_pipeline` (the stage manifest), `pipeline_runner` (walks it), `pipeline_stages` (stage executors), `context_builder` (lorebook injection, prompts, pruning), `llm_router` (rp/util role → model), `llm_config`, `decision_service` (the Director's 4-tier cascade), `decision_schema`, `laya_runner` + `laya_questions` (in-process Laya model), `agent_variants` (`variant:<slug>` overrides), `updater_service` (gated state deltas), `illustrator_service` (scene spec → image job), `image_submission`, `orchestrator_service`, `comic_exporter` |
-| World Vault & memory | `world_ownership` (membership in both directions), `world_integration_service`, `world_onboarding_service`, `world_discovery`, `memory_extraction`, `rag_pipeline`, `embedding_service` (lazy sentence-transformers), `reference_cleanup` (scrub on delete), `character_portability` (card import/export boundaries) |
+| World Vault & memory | `world_ownership` (membership in both directions), `world_integration_service`, `world_onboarding_service`, `world_discovery`, `memory_extraction`, `rag_pipeline`, `embedding_service` (lazy sentence-transformers), `reference_cleanup` (scrub on delete), `character_portability` (card import/export boundaries), `agent_simulation` (opt-in idle simulation: autonomous character activity while the user is away) |
 | Assets, metadata, gallery | `asset_reconciler` (filesystem → `assets` rows, thumbnails, blurhash), `asset_metadata_index`, `image_processing`, `statistics_service`, `tag_service`, `session_detector` (groups near-simultaneous generations), `wildcard_service` (prompt wildcards) |
+| Cross-cutting | `credential_crypto` (provider credential encryption at rest; `COMFY_CREDENTIAL_SECRET`) |
 | Selection & shared builders | `load_balancer` + `load_balancer_factory` (capability-filtered provider choice, per-modality runtime state), `llm_workflow`, `tts_workflow_builder`, `chat_utils` |
 
 ## Data storage strategy
@@ -60,19 +61,28 @@ Migrations run **automatically at backend startup** via the ordered steps runner
 
 ## Background tasks and lifecycle
 
-The lifespan (`api/main.py` → `api/lifecycle.py` `startup_application`) runs:
+The lifespan (`api/main.py` → `api/lifecycle.py` `startup_application`) runs,
+in this order (each phase logs a `startup_init` marker):
 
 1. Database init + schema migrations; provider-state artifact cleanup; the
-   asset-migration relocation thread (off the startup path).
-2. Job-queue configuration (worker pool) and interrupted-reconciliation reset.
-3. Known-provider-host priming + 60s refresh timer.
-4. Job queue start; provider monitor + telemetry polling.
-5. PENDING/RUNNING job recovery (post-processing jobs are finalised before the sweep re-enqueues active ones — ordering is load-bearing).
-6. Scheduler: provider-host refresh, vacuum, preview prefetch, data cleanup, job reaper, idle simulation (opt-in), CivitAI resync, in-process reconciliation.
-7. Socket.IO broadcast + cross-process dispatch listener (one Postgres LISTEN
+   job-processor resolver; the asset-migration relocation thread (off the
+   startup path); worker-pool configuration; interrupted-reconciliation reset.
+2. Publish the known-provider-host set (loaded off the loop), so the request
+   path never does that I/O.
+3. Job queue start; provider-monitor and provider-telemetry background tasks.
+4. PENDING/RUNNING job recovery (post-processing jobs are finalised before the
+   sweep re-enqueues active ones — ordering is load-bearing).
+5. Scheduler registration — the nine interval jobs listed below. The provider-
+   host refresh timer is registered here, not with the priming in step 2.
+6. Socket.IO broadcast + cross-process dispatch listener (one Postgres LISTEN
    thread handing claimed `worker_dispatch` rows to a bounded pool,
    `COMFY_DISPATCH_POOL_SIZE`, default 8).
-8. World integration start.
+7. World integration start.
+
+Only step 5 is a scheduler job set: it appears in `GET /api/settings/scheduler`
+and can be paused or run on demand. The provider monitor, telemetry, asset
+migration, dispatch listener, WebSocket broadcast and world integration are
+`start_background_task` coroutines and have no scheduler entry.
 
 Image jobs complete in the background: thumbnail generation, blurhash, and `assets` row upsert via `asset_reconciler.reconcile_asset` happen before the job transitions to `COMPLETED`, so the gallery is always consistent.
 
@@ -127,7 +137,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 - Postgres/pgvector tests run only when `PGVECTOR_TEST_URL` is set (as it is in CI).
 - Tests that create DB sessions must override both `api.deps.get_session` and `infrastructure.database.get_session` — use the `session` fixture and never open your own session.
 - `docs/api.md` is generated; after changing any router, run `scripts/generate_api_docs.py` or `test_api_docs_contract.py` fails.
-- The two contract tests that read files outside `backend_v2` locate the checkout through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → the `/comfyui` compose mount), so they work both from a checkout and inside the backend container. Verified 2026-11-16 in the container: both modules together, 16 passed / 1 skipped under `TNH_REPO_ROOT=/comfyui`.
+- The two contract tests that read files outside `backend_v2` locate the checkout through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → the `/comfyui` compose mount), so they work both from a checkout and inside the backend container. Verified 2026-11-18 in the container: both modules together, 16 passed / 1 skipped under `TNH_REPO_ROOT=/comfyui`.
 - `ruff.toml` selects F only and F401 is on. Every `# noqa: F401` needs a stated reason. Run `ruff check .` from `backend_v2/` (the repo root reports ~450 unrelated errors).
 
 ## Hidden surface area (scripts, CLIs, background jobs)
@@ -186,7 +196,25 @@ Separate stack with its own compose file, `agentctl.sh`/`agentctl.bat`, and bina
 
 ### Background scheduler jobs (started in `api/lifecycle.py`)
 
-Registered at startup (see `startup_application`): provider-host refresh (60s), DB vacuum (24h), model-preview prefetch, data cleanup (1h), job reaper (5min), idle simulation (opt-in, default 10min), CivitAI full resync (172800s / 48h) + randomized incremental resync (300s, batch size 5), in-process reconciliation, provider telemetry polling, provider monitor, WebSocket broadcast, asset migration (one-shot background thread), cross-process dispatch listener, world integration. Intervals come from `COMFY_CIVITAI_FULL_RESYNC_INTERVAL_SECONDS`, `COMFY_CIVITAI_RANDOM_RESYNC_INTERVAL_SECONDS`, `COMFY_CIVITAI_RANDOM_RESYNC_BATCH_SIZE` (see `.env.example`).
+The scheduler registers nine interval jobs at startup (the one set
+`GET /api/settings/scheduler` shows and controls):
+
+| Job | Interval | Source |
+|---|---|---|
+| `provider_host_refresh` | 60 s | constant (`_refresh_provider_hosts`) |
+| `database_vacuum` | 24 h | literal in `api/lifecycle.py` |
+| `preview_prefetch` | 300 s | `COMFY_PREVIEW_PREFETCH_INTERVAL_SECONDS` |
+| `cleanup` (data cleanup) | 1 h | literal (prunes provider state, orphaned models — not jobs) |
+| `job_reaper` | 300 s | constant |
+| `idle_simulation` | `ai.idleSimIntervalSeconds` (600) | opt-in: `COMFY_IDLE_SIM_ENABLED` gate, `COMFY_IDLE_SIM_INTERVAL_SECONDS` |
+| `civitai_resync_job` | 172800 s / 48 h | `COMFY_CIVITAI_FULL_RESYNC_INTERVAL_SECONDS` |
+| `civitai_resync_random` | 300 s, batch 5 | `COMFY_CIVITAI_RANDOM_RESYNC_INTERVAL_SECONDS`, `COMFY_CIVITAI_RANDOM_RESYNC_BATCH_SIZE` |
+| `in_process_reconcile` | 7200 s / 2 h | constant |
+
+A separate set of background tasks is *not* on the scheduler and cannot be
+paused or retriggered through it: provider telemetry polling, the provider
+monitor, the WebSocket broadcast task, the asset-migration thread, the
+cross-process dispatch listener, and world integration.
 
 `GET /api/settings/scheduler` exposes status and run history, plus live worker pools, active background tasks, and the CivitAI resync snapshot. `POST /api/settings/scheduler/{job_id}/run` triggers an immediate run and `PATCH /api/settings/scheduler/{job_id}` adjusts the interval or pauses/resumes a job. The frontend owns the surface: the Settings Scheduled Tasks panel links to the **BackgroundTasks** control centre at `/tasks` (`frontend_v2/src/pages/BackgroundTasks.jsx`).
 

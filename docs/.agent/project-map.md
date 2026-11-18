@@ -1,17 +1,15 @@
 # TNHFantasy — Project Map
 
-**Recorded commit:** `1005673b`
-**Commit date:** 2026-11-17 (branch `maint-pass-2026-11-17`)
+**Recorded commit:** `61b6ce3f`
+**Commit date:** 2026-11-18 (branch `maint-pass-2026-11-18`)
 **Env vars:** this map abbreviates the env list; `.env.example`, `.env.example.provider.engines` and `remote_agent/.env.example` are canonical. **Route groups:** see `docs/api.md`, which is generated from the live schema.
 
-> **Re-verified 2026-11-17** against the tree above. Since the 2026-11-16
-> re-verification the code moved in `491fe0c2` (voices route order),
-> `1006bca0` (explicit-null guards on World Vault updates, stored-JSON coercion,
-> provider/worker fixes) and the 2026-11-17 maintenance pass (`e15ad5ef`
-> status codes / bounded ids / offloaded reads, `d88e7290` worker tests and the
-> Modal validate sweep, `1005673b` null-metadata tolerance). Treat every path
+> **Re-verified 2026-11-18** against the tree above. Since the 2026-11-17
+> re-verification the code changed only by removing ten proven-unused
+> definitions (`61b6ce3f`; recorded in `docs/maintenance/audit-2026-11-18.md`),
+> so no path or flow in this map moved. Treat every path
 > here as a pointer to check, not as a fact; `AGENTS.md`,
-> `docs/architecture.md` and `docs/.audit/docs-audit-2026-11-17.md` are the
+> `docs/architecture.md` and `docs/.audit/docs-audit-2026-11-18.md` are the
 > maintained descriptions. Commit hashes in this tree may not resolve — the
 > history was rewritten for the public remote.
 
@@ -225,5 +223,6 @@ bun run test:e2e                             # Playwright, dev server 5174
 - Exact line counts / line numbers for most stage executors (map intentionally avoids line numbers).
 - `frontend_v2/src/pages/` role of `WorldVaultHub.jsx` vs `World Architect` page relationship — not traced.
 - The `schedule`/`openspec` directory (`openspec/config.yaml`, `changes/`, `specs/`) purpose not investigated beyond a config read.
-- `.agents/`, `.claude/`, `.gemini/`, `.kilo/`, `.kilocode/`, `.poolside/` root directories — purpose unknown, not investigated.
+- `.poolside/`, `.opencode/` and `.openchamber/` root directories — tool-specific
+  state for coding agents; not read by the app and not investigated.
 - `LLMStudio` test file exists (`LLMStudio.test.jsx`) but pipeline-manifest→UI wiring details not re-verified.

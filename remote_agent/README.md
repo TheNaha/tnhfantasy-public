@@ -40,7 +40,9 @@ ComfyUI host.
    - Windows: `agentctl.bat` (double-click to run in a console, or
      `start "" agentctl.bat` to run backgrounded)
 
-   `start` is the default, so a bare `./agentctl.sh` does the same thing. There is
+   `start` is the default and `run` is an accepted alias, so a bare
+   `./agentctl.sh` does the same thing; `-h`, `--help` and `help` print the usage
+   block. There is
    **no `stop` subcommand**: the script neither daemonises nor writes a pidfile,
    so it cannot stop anything it did not start. Ctrl-C stops a foreground run;
    for a detached one, use your own supervisor (systemd, tmux, Task Scheduler).
@@ -62,7 +64,7 @@ cp .env.agent.example .env.agent
 # edit .env.agent and set a real REMOTE_AGENT_TOKEN
 
 # DATA_DIR goes to COMPOSE, not into .env.agent:
-DATA_DIR=/home/user/ComfyUI/models docker compose up -d
+DATA_DIR=/home/user/ComfyUI docker compose up -d
 ```
 
 `DATA_DIR` is read by compose at **parse** time to build the bind mount, so it
@@ -114,12 +116,18 @@ per mode, each falling back to `DATA_DIR`:
 # image worker on its ComfyUI rig — unchanged
 DATA_DIR=/opt/ComfyUI docker compose up -d
 
-# LLM worker on a different box, pointing at a plain weights tree
-WORKER_MODE=llm LLM_DATA_DIR=/opt/llm-weights docker compose up -d
+# LLM worker: under compose, DATA_DIR IS the mount, so point it at the weights tree
+WORKER_MODE=llm DATA_DIR=/opt/llm-weights docker compose up -d
 
 # TTS worker, deliberately back on a ComfyUI rig
-WORKER_MODE=tts TTS_DATA_DIR=/opt/ComfyUI docker compose up -d
+WORKER_MODE=tts DATA_DIR=/opt/ComfyUI docker compose up -d
 ```
+
+`LLM_DATA_DIR` / `TTS_DATA_DIR` are read by `server.py`, but the shipped compose
+file builds its single bind mount from `DATA_DIR` and forwards no per-mode root,
+so under compose the mount is `DATA_DIR`. Use the per-mode variables when you run
+the binary or the image directly (`LLM_DATA_DIR=… ./agentctl.sh start`), or add
+the variable to the compose service's `environment:` yourself.
 
 The root is the container's storage **root**, not a `models/` subdirectory, so
 setting `LLM_DATA_DIR=/opt/llm-weights` puts the LLM worker's models tree at
@@ -135,12 +143,14 @@ can, and what makes the remote transport 1-to-1 with `modal` per category.
 
 Setting `WORKER_MODE=storage` turns the agent into a **model manager with no
 inference**: it still serves the storage endpoints above, reports
-`inference_enabled: false` from `/info`, and returns **HTTP 503** from every
-inference endpoint (`/setup` for generation, `/download-model` for inference
-weights, and the LLM/TTS routes). Use it on a CPU box that only stages
-weights for a GPU worker elsewhere. The backend's `remote_*` engines treat a
-503 as "not available for this task type" rather than a transport failure, so a
-storage-only node is never silently picked for a job.
+`inference_enabled: false` from `/info`, and returns **HTTP 503** from the
+inference endpoints that belong to a mode (`/setup` for generation,
+`/download-model` for inference weights, and the LLM/TTS routes). `/v1/decisions`
+is the exception: it has no storage-mode guard and answers from Laya. Use storage
+mode on a CPU box that only stages weights for a GPU worker elsewhere. The
+backend's `remote_*` engines treat a 503 as "not available for this task type"
+rather than a transport failure, so a storage-only node is never silently picked
+for a job.
 
 ## `WORKER_MODE=llm` serves its own weights
 
@@ -154,7 +164,7 @@ nothing to reconcile.
 
 ```bash
 CUDA_RUNTIME=runtime-llama WORKER_MODE=llm \
-    LLM_DATA_DIR=/mnt/llm-weights docker compose up -d --build
+    DATA_DIR=/mnt/llm-weights docker compose up -d --build
 ```
 
 The registry is one file read by all three sides — the Modal app, this worker, and
@@ -195,8 +205,11 @@ then recreate the container so the new model loads.
 
 **Two builds, one Dockerfile.** `llm` needs a GPU and a llama-server binary, and
 it uses the *same* llama.cpp image the Modal app does, so the two transports run
-the same llama-server from the same GGUFs. `model` and `tts` do not, and carrying
-a CUDA runtime they never use would allocate a card on a rig that may have none.
+the same llama-server from the same GGUFs. `model` and `tts` use the default
+build and carry no CUDA runtime. Note that the shipped compose file still
+reserves one NVIDIA device for every mode (`deploy.resources.reservations`), so a
+`model`/`tts` `docker compose up` on a host without an NVIDIA runtime fails at
+container start; run those modes without that reservation, or use the binary.
 
 ```bash
 docker build -f remote_agent/Dockerfile -t tnhfantasy-agent ..            # model / tts
@@ -314,7 +327,7 @@ worker takes port **8003** so a runtime can host more than one mode side by side
 | Key | Default | Meaning |
 |---|---|---|
 | `DATA_DIR` | `./data` | **Storage root** that contains `models/`, `output/`, `input/`. Point this at your **ComfyUI repo root** (e.g. `C:\ComfyUI` or `/opt/ComfyUI`), **not** its `models/` subfolder. |
-| `HOST` | `0.0.0.0` | Listen address. With `REMOTE_AGENT_ALLOW_INSECURE` unset the bind is **clamped to `127.0.0.1`** regardless of this value; only an insecure run honours a wider address. |
+| `HOST` | `0.0.0.0` | Listen address. Honoured as given when a token is set. With `REMOTE_AGENT_ALLOW_INSECURE` set **and** a non-loopback address, the bind is **clamped to `127.0.0.1`**; the insecure flag is for loopback dev and never widens an unauthenticated writer. |
 | `PORT` | `8001` | Listen port. |
 | `REMOTE_AGENT_TOKEN` | *(no default — the agent refuses to start without it)* | Shared secret the worker must send as `Authorization: Bearer <token>`. |
 | `REMOTE_AGENT_ALLOW_INSECURE` | `0` | Set to `1`/`true`/`yes` to start with **no authentication at all** (and to let `HOST` bind beyond loopback). |
@@ -326,6 +339,11 @@ worker takes port **8003** so a runtime can host more than one mode side by side
 | `REMOTE_AGENT_THREAD_MAX_CONCURRENT` | `32` | Ceiling on off-loop `asyncio.to_thread` work across the process. |
 | `PROVIDER_GET_FILE_MAX_BYTES` | `536870912` (512 MiB) | Largest body one `/get-file` call may relay, in any format (the WebP branch is capped too). `0` disables the cap. |
 | `PROVIDER_UPLOAD_MAX_BYTES` | `536870912` (512 MiB) | Largest decoded `/upload-file` body. The alias `REMOTE_AGENT_UPLOAD_MAX_BYTES` still works; `0` disables the cap. |
+| `REMOTE_AGENT_THREAD_TIMEOUT_SECONDS` | `DOWNLOAD_TIMEOUT + 600` | Per-call ceiling on off-loop `asyncio.to_thread` work. `0` disables it. |
+| `REMOTE_AGENT_MAX_CTX` | `0` (no ceiling) | Upper bound on the llama-server context an LLM worker will request; raise it to permit large-window models. |
+| `BACKEND_URL` | *(empty)* | Backend base URL for `POST /reconcile-backend`; unset answers 400. |
+| `PROVIDER_DOWNLOAD_FREE_SPACE_MARGIN_BYTES` | `67108864` (64 MiB) | Free space the downloader insists remains on the target volume. |
+| `PROVIDER_DOWNLOAD_SCRATCH_DIR` | *(empty → target directory)* | Where a download stages its temp file before the atomic rename. |
 
 ### `REMOTE_AGENT_TOKEN` is REQUIRED — there is no "empty means open" mode
 
@@ -388,3 +406,26 @@ by default in most agents of this shape, and `/delete-model`, `/delete-file` and
 
 All file paths are routed through `provider_core.utils.get_safe_path` and reject
 path-traversal attempts with HTTP 403.
+
+### Other endpoints
+
+The table above covers the storage parity surface only. The agent also serves its
+runtime modes; routes belonging to a different `WORKER_MODE` answer 404 (or 503 in
+`storage` mode, where inference is disabled by design), and every route except
+`/health` requires the bearer token (or no auth at all under
+`REMOTE_AGENT_ALLOW_INSECURE`).
+
+| Endpoint | Mode | Purpose |
+|---|---|---|
+| `GET /health` | any (unauthenticated) | Liveness; no auth, no detail. |
+| `GET /info` | any (token) | Mode, `inference_enabled`, storage roots, model-role status. |
+| `POST /v1/chat/completions` | `llm`, `hybrid` | OpenAI-compatible completion: the worker's own llama-server, or `LLM_UPSTREAM_BASE` when set. |
+| `GET /v1/models`, `GET /models` | `llm`, `hybrid` | Model catalogue (same registry the Modal app reads). |
+| `POST /v1/decisions` | any (token) | Laya System 1 typed questions; 503 if the `laya` package is absent. This route has no storage-mode guard. |
+| `GET /v1/voices` | `tts`, `hybrid` | Voice catalogue. |
+| `POST /synthesize` | `tts`, `hybrid` | Speech synthesis. |
+| `GET /ram-cache/status` | any (token) | RAM cache capacity against its budget. |
+| `POST /ram-cache/prewarm` / `POST /ram-cache/evict` | any (token) | Stage a model into RAM / drop it. |
+| `POST /vram/prepare`, `/vram/release`, `/vram/stop-llm`; `GET /vram/status` | any (token) | VRAM lease arbitration used by the `hybrid` engine (see `vram_manager.py`). |
+| `POST /reconcile-backend` | any (token) | Ask the backend to reconcile this provider's models; needs `BACKEND_URL`. |
+| `POST /shutdown` | any (token) | Stop the child processes this agent started (llama stack/server); the backend still owns the provider row. |

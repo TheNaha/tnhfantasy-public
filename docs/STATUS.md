@@ -7,7 +7,7 @@ commit hashes here often do not resolve — treat them as labels).
 
 For the **current** state, in order:
 
-1. the newest maintenance audit — `docs/maintenance/audit-2026-11-17.md`;
+1. the newest maintenance audit — `docs/maintenance/audit-2026-11-18.md`;
 2. the "Verified state" section below (2026-11-01 numbers, kept for provenance);
 3. `docs/api.md`'s generated block for the live route surface.
 
@@ -58,10 +58,10 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 ## Verified state
 
 This table records the 2026-11-01 measurement, kept for provenance. The current
-measurement is in `docs/maintenance/audit-2026-11-17.md`: in the container,
-backend **4,298 passed, 6 skipped, 0 failed** (`pytest -n 2 -q`) — the suite is
-now host-independent, so the container no longer needs its own exception list.
-Frontend **2,111 passed across 243 files**; both linters and the build clean.
+measurement is in `docs/maintenance/audit-2026-11-18.md`: in the container,
+backend **4,340 passed, 6 skipped, 0 failed** (`pytest -n 2 -q`) — the suite is
+host-independent, so the container needs no exception list.
+Frontend **2,117 passed across 243 files**; both linters and the build clean.
 
 | Suite | Count (2026-11-01) | Command |
 |---|---|---|
@@ -1423,11 +1423,11 @@ The frontend serves on **:5174** (not 5173) and proxies `/api` and
 
 | I want to… | Look in |
 |---|---|
-| Know what's left to do | the newest audit's deferred/open sections (`docs/maintenance/audit-2026-11-17.md` §4–§5), then this file |
+| Know what's left to do | the newest audit's deferred/open sections (`docs/maintenance/audit-2026-11-18.md`), then this file |
 | Understand the code | `AGENTS.md`, then `docs/architecture.md`, then the module itself |
 | Understand the product intent | `VISION.md` (each frontier marked with what has shipped) |
 | Understand a past decision | `docs/features/` and the dated audits (`docs/audit-2026-11-*.md`, `docs/maintenance/audit-2026-11-*.md`) |
-| See what the last audit found | `docs/maintenance/audit-2026-11-17.md` |
+| See what the last audit found | `docs/maintenance/audit-2026-11-18.md` |
 | Rebuild the frontend | `cd frontend_v2 && bun run build` |
 | Re-measure mobile after a layout change | `cd frontend_v2 && bun run test:e2e` |
 | See earlier audits | they are in git history only; this checkout starts at `docs/audit-2026-11-01.md`. Commit hashes cited in the older sections here may not resolve (history was rewritten) |

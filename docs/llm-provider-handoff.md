@@ -2,6 +2,15 @@
 
 Context for any agent picking up this work. Written 2026-10-10 from a planning conversation with the project owner (TheNaha).
 
+> **Historical planning brief.** This records the direction agreed before the
+> work shipped; it is not a description of today's code. The shipped pieces are
+> `deployables/modal/llm/app.py` (the Modal app), `backend_v2/modal_llm/`
+> (`models.json` + registry, shared by the backend router and both workers), and
+> `backend_v2/services/llm_router.py` (the `rp`/`util` router). Deploy with
+> `bash scripts/deploy.sh llm`; `docs/provider-architecture.md` says which tree
+> runs where. Several "open items" and "unverified" notes below were resolved by
+> that implementation — read the code before relying on them.
+
 ## 1. Project in one paragraph
 
 TNHFantasy is a self-hosted, personal-use-only "Fantasy Engine" web app. It began as a containerized ComfyUI wrapper and now has three pillars sharing one data layer (the "World Vault": Characters, Chats, Lorebooks, Stories, Locations, Personas, Scenarios, Voices, Memories in PostgreSQL + pgvector; tags exist on assets and models, not as a standalone entity):
