@@ -464,6 +464,15 @@ class ProviderService:
         except Exception as exc:  # pragma: no cover - cleanup must not fail the delete
             logger.warning("provider_telemetry_forget_failed", provider_id=provider_id, error=str(exc))
 
+        # Same reasoning for the reconciliation's orphan memory: keyed by id, it
+        # held the provider's last-deleted path set for the process lifetime.
+        try:
+            from services.in_process_reconciliation import forget_orphan_tracking
+
+            forget_orphan_tracking(provider_id)
+        except Exception as exc:  # pragma: no cover - cleanup must not fail the delete
+            logger.warning("provider_orphan_forget_failed", provider_id=provider_id, error=str(exc))
+
         logger.info("provider_deleted", provider_id=provider_id, statuses_cleaned=deleted_count)
         
         await emit_provider_event(

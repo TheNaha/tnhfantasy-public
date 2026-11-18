@@ -189,6 +189,23 @@ class TestProviderServiceDelete:
         assert telemetry_service.get_provider_status("test-provider")["status"] is None
         assert telemetry_service.get_vram_history("test-provider") == []
 
+    async def test_delete_provider_forgets_its_orphan_memory(self, service, sample_provider_data):
+        """The reconciliation's two-consecutive-runs orphan set is keyed by id.
+
+        Nothing dropped an entry when the provider went away, so a deleted
+        provider's last-deleted path set (potentially thousands of strings)
+        stayed for the process lifetime, and a provider re-created under the
+        same id could inherit it.
+        """
+        from services.in_process_reconciliation import _PREVIOUS_ORPHANS
+
+        await service.create_provider(sample_provider_data)
+        _PREVIOUS_ORPHANS["test-provider"] = {"/models/a.safetensors"}
+
+        await service.delete_provider("test-provider")
+
+        assert "test-provider" not in _PREVIOUS_ORPHANS
+
     async def test_delete_provider_keeps_job_history(self, service, session, sample_provider_data):
         """A provider that has run a job must still be deletable.
 

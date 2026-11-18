@@ -682,6 +682,15 @@ async def execute_job(
                     current_provider = None
                 continue
 
+        except asyncio.CancelledError:
+            # Cancellation is a `BaseException`, so the handler below never sees
+            # it. `provider_job_counts` is class-level state that outlives the
+            # job, so without this release a cancelled job left its provider
+            # permanently one slot busier than it is, and `least-connections`
+            # increasingly avoided it. Re-raise: the queue owns the task.
+            if current_provider is not None and load_balancer is not None:
+                await load_balancer.release_job(current_provider.id)
+            raise
         except Exception as error:
             logger.error("job_processing_error", job_id=job_id, error=str(error), exc_info=True)
 
