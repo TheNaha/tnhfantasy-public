@@ -31,6 +31,12 @@ So this asserts the *effect* rather than the version list: parse every
 `CREATE INDEX` out of the migration source and require it in `pg_indexes`. A
 migration that records itself applied without doing its work is invisible to every
 other check in this repo.
+
+Because the check reads literals out of the source, a migration must spell its
+`CREATE INDEX` inline. Building the statement in a variable — the `_ensure_index`
+helper removed on 2026-11-18 existed so a name assembled from a loop variable
+could not "produce a name that only looks real" — puts a template where this
+parser expects a name.
 """
 
 import os

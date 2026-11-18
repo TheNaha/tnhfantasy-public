@@ -72,7 +72,8 @@ in this order (each phase logs a `startup_init` marker):
 3. Job queue start; provider-monitor and provider-telemetry background tasks.
 4. PENDING/RUNNING job recovery (post-processing jobs are finalised before the
    sweep re-enqueues active ones — ordering is load-bearing).
-5. Scheduler registration — the nine interval jobs listed below. The provider-
+5. Scheduler registration — the interval jobs listed below (up to nine; the
+   idle-simulation one is opt-in). The provider-
    host refresh timer is registered here, not with the priming in step 2.
 6. Socket.IO broadcast + cross-process dispatch listener (one Postgres LISTEN
    thread handing claimed `worker_dispatch` rows to a bounded pool,
@@ -196,7 +197,7 @@ Separate stack with its own compose file, `agentctl.sh`/`agentctl.bat`, and bina
 
 ### Background scheduler jobs (started in `api/lifecycle.py`)
 
-The scheduler registers nine interval jobs at startup (the one set
+The scheduler registers up to nine interval jobs at startup (the one set
 `GET /api/settings/scheduler` shows and controls):
 
 | Job | Interval | Source |
