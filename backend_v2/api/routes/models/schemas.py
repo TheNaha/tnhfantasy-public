@@ -12,14 +12,6 @@ class AddModelRequest(BaseModel):
     selected_versions: list[dict[str, Any]]  # [{version_id: str, is_default: bool}]
 
 
-class UpdateProviderStatusRequest(BaseModel):
-    """Request to update file status on a provider."""
-    status: str  # pending, downloading, ready, failed
-    storage_path: str | None = None
-    size_bytes: int | None = None
-    error_message: str | None = None
-
-
 class SetDefaultVersionRequest(BaseModel):
     """Request to set default version."""
     version_id: str

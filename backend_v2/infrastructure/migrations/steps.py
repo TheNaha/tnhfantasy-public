@@ -4382,31 +4382,6 @@ def _migration_079_character_lorebook_ids(conn) -> bool:
     return True
 
 
-
-
-def _ensure_index(conn, name: str, ddl: str, guard=None) -> bool:
-    """Create one index if absent. Returns True when it created something.
-
-    `ddl` is the clause after the index name — `ON assets (...)` — rather than a
-    whole statement, so that assembling the name from a loop variable cannot
-    produce a name that only looks real. `test_migration_indexes_exist.py` parses
-    every `CREATE INDEX` in this file by regex and holds each name against
-    `pg_indexes`; a template spelled like a declaration is a false positive in
-    that test, which is the kind that teaches people to delete the test.
-    """
-    exists = conn.execute(
-        text("SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname = :n"),
-        {"n": name},
-    ).first()
-    if exists:
-        return False
-    statement = "CREATE INDEX IF NOT EXISTS " + name + " " + ddl
-    if guard is not None:
-        return guard(statement)
-    conn.execute(text(statement))
-    return True
-
-
 def _index_signature(definition: str) -> str | None:
     """Reduce a `pg_get_indexdef` string to `table:col,col:unique|nonunique`.
 

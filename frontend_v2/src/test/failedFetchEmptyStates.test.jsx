@@ -51,22 +51,70 @@ function renderInRouter(ui) {
     );
 }
 
-describe('GalleryDateRail — a failed histogram fetch is not an empty gallery', () => {
-    const railState = vi.hoisted(() => ({ isError: false, error: null, refetch: vi.fn(), days: [] }));
+// Vitest hoists `vi.hoisted`/`vi.mock` to the top of the module regardless of
+// where they are written, so nesting them inside a `describe` only produced a
+// "not at the top level" warning (an error in a future Vitest). They are
+// declared here at module scope, which is where they actually run.
+const railState = vi.hoisted(() => ({ isError: false, error: null, refetch: vi.fn(), days: [] }));
 
-    vi.mock('../hooks/useGallery', async (importOriginal) => {
-        const actual = await importOriginal();
-        return {
-            ...actual,
-            useAssetDateHistogram: () => ({
-                data: { days: railState.days, total: 0, firstDay: null, lastDay: null },
-                isLoading: false,
-                isError: railState.isError,
-                error: railState.error,
-                refetch: railState.refetch,
-            }),
-        };
-    });
+vi.mock('../hooks/useGallery', async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+        ...actual,
+        useAssetDateHistogram: () => ({
+            data: { days: railState.days, total: 0, firstDay: null, lastDay: null },
+            isLoading: false,
+            isError: railState.isError,
+            error: railState.error,
+            refetch: railState.refetch,
+        }),
+    };
+});
+
+const promptsState = vi.hoisted(() => ({ isError: false, error: null, refetch: vi.fn(), prompts: [] }));
+
+vi.mock('../hooks/usePrompts', async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+        ...actual,
+        usePrompts: () => ({
+            data: promptsState.prompts,
+            isLoading: false,
+            isError: promptsState.isError,
+            error: promptsState.error,
+            refetch: promptsState.refetch,
+        }),
+    };
+});
+
+const assetTagsState = vi.hoisted(() => ({ isError: false, error: null, refetch: vi.fn(), tags: [] }));
+
+vi.mock('../hooks/useAssetTags', async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+        ...actual,
+        useAssetTags: () => ({
+            data: { tags: assetTagsState.tags },
+            isLoading: false,
+            isError: assetTagsState.isError,
+            error: assetTagsState.error,
+            refetch: assetTagsState.refetch,
+        }),
+        useAddAssetTag: () => ({ mutateAsync: vi.fn(), isPending: false }),
+        useRemoveAssetTag: () => ({ mutateAsync: vi.fn(), isPending: false }),
+        useTagVocabulary: () => ({ data: [] }),
+    };
+});
+
+const workspace = vi.hoisted(() => ({ value: {} }));
+
+vi.mock('../contexts/ChatWorkspaceContext', () => ({
+    useChatWorkspace: () => workspace.value,
+    ChatWorkspaceProvider: ({ children }) => children,
+}));
+vi.mock('../hooks/useStreamingJobs', () => ({ useActiveChatStreams: () => [] }));
+
+describe('GalleryDateRail — a failed histogram fetch is not an empty gallery', () => {
 
     it('states the failure instead of "No images in this view yet."', () => {
         railState.isError = true;
@@ -110,22 +158,6 @@ describe('GalleryDateRail — a failed histogram fetch is not an empty gallery',
 });
 
 describe('PromptLibrary — a failed prompt fetch is not an empty library', () => {
-    const promptsState = vi.hoisted(() => ({ isError: false, error: null, refetch: vi.fn(), prompts: [] }));
-
-    vi.mock('../hooks/usePrompts', async (importOriginal) => {
-        const actual = await importOriginal();
-        return {
-            ...actual,
-            usePrompts: () => ({
-                data: promptsState.prompts,
-                isLoading: false,
-                isError: promptsState.isError,
-                error: promptsState.error,
-                refetch: promptsState.refetch,
-            }),
-        };
-    });
-
     it('states the failure instead of "No prompts found"', () => {
         promptsState.isError = true;
         promptsState.error = new Error('500 from /api/v2/prompts');
@@ -337,25 +369,6 @@ describe('ModelTagFilter — a failed model fetch is not a library with no tags'
 });
 
 describe('AssetTagEditor — the failure it already handled now offers a retry', () => {
-    const assetTagsState = vi.hoisted(() => ({ isError: false, error: null, refetch: vi.fn(), tags: [] }));
-
-    vi.mock('../hooks/useAssetTags', async (importOriginal) => {
-        const actual = await importOriginal();
-        return {
-            ...actual,
-            useAssetTags: () => ({
-                data: { tags: assetTagsState.tags },
-                isLoading: false,
-                isError: assetTagsState.isError,
-                error: assetTagsState.error,
-                refetch: assetTagsState.refetch,
-            }),
-            useAddAssetTag: () => ({ mutateAsync: vi.fn(), isPending: false }),
-            useRemoveAssetTag: () => ({ mutateAsync: vi.fn(), isPending: false }),
-            useTagVocabulary: () => ({ data: [] }),
-        };
-    });
-
     it('offers a retry wired to the refetch, and still states the failure', () => {
         assetTagsState.isError = true;
         assetTagsState.error = new Error('503');
@@ -385,13 +398,6 @@ describe('ChatContextPanel — a failed job fetch is not a chat with no jobs', (
     // the workspace context. That is why this defect was invisible from the
     // panel's own signature — the only way to see a failure here is through the
     // context the provider publishes.
-    const workspace = vi.hoisted(() => ({ value: {} }));
-
-    vi.mock('../contexts/ChatWorkspaceContext', () => ({
-        useChatWorkspace: () => workspace.value,
-        ChatWorkspaceProvider: ({ children }) => children,
-    }));
-    vi.mock('../hooks/useStreamingJobs', () => ({ useActiveChatStreams: () => [] }));
 
     function renderPanel(overrides) {
         workspace.value = {

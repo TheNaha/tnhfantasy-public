@@ -5,8 +5,10 @@
 #   1. Initialize the database (SQLite or PostgreSQL, whichever the configuration
 #      resolves to) and run schema migrations; clean provider-state artifacts
 #   2. Set the job-processor resolver, start the asset-migration relocation thread
-#      (off the startup path), configure the worker pool
-#   3. Prime the known-provider-host set and start its 60 s refresh timer
+#      (off the startup path), configure the worker pool, reset interrupted
+#      reconciliations
+#   3. Publish the known-provider-host set (its 60 s refresh timer is registered
+#      with the scheduler in step 7)
 #   4. Start the job queue and the provider monitor
 #   5. Start provider telemetry polling
 #   6. Recover PENDING/RUNNING jobs (post-processing jobs are finalised first)

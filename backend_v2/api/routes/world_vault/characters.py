@@ -954,11 +954,6 @@ def get_character_expressions(character_id: str, session: Session = Depends(get_
         "expressions_lora": character.expressions_lora or [],
     }
 
-class ExpressionUpdateRequest(BaseModel):
-    name: str
-    image_path: str | None = None
-    lora: str | None = None
-
 # The POST/PUT/DELETE `/characters/{id}/expressions` sub-routes were removed.
 #
 # They were a SECOND write path to the same two columns that

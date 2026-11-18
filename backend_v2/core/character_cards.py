@@ -636,20 +636,6 @@ def take_expression_assets(char_data: dict) -> list[dict[str, str]]:
     return taken
 
 
-def expression_assets_to_card(expressions: dict[str, str] | None) -> list[dict[str, str]]:
-    """The `data.assets` entries for a character's expression images.
-
-    The inverse of `take_expression_assets`. `expressions` maps an emotion
-    name to the path of its image; the image is read and base64'd by
-    `_expression_asset_bytes`, which knows the file system.
-    """
-    return [
-        {"type": "expression", "name": emotion}
-        for emotion in sorted(expressions or {})
-        if (expressions or {}).get(emotion)
-    ]
-
-
 def _expression_asset_bytes(path: str) -> tuple[str, str] | None:
     """`(extension, base64)` for an expression image, or None.
 

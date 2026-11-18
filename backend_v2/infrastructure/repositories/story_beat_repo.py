@@ -21,7 +21,6 @@ Every read and write of a beat goes through here.
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import func
 from sqlmodel import Session, select
 
 from core.entities import StoryBeat
@@ -99,11 +98,6 @@ class StoryBeatRepository:
 
     def get(self, beat_id: str) -> StoryBeat | None:
         return self.session.get(StoryBeat, beat_id)
-
-    def count_by_chapter(self, chapter_id: str) -> int:
-        return self.session.exec(
-            select(func.count(StoryBeat.id)).where(StoryBeat.chapter_id == chapter_id)
-        ).one()
 
     # ── writes ───────────────────────────────────────────────────────────────
 

@@ -60,11 +60,12 @@ Key conventions:
 ### Startup sequence (`api/main.py` lifespan → `api/lifecycle.py` `startup_application`)
 
 1. Initialize the database and run schema migrations; clean up provider-state artifacts. Set the job-processor resolver, start the asset-migration relocation thread (`asset_migration` runs off the startup path), configure the worker pool, and reset interrupted reconciliations.
-2. Prime the known-provider-host set (used for outbound token attachment) and start a 60s refresh timer.
+2. Publish the known-provider-host set (used for outbound token attachment); its
+   60 s refresh timer is registered with the scheduler in step 6, not here.
 3. Start the job queue and the provider-monitor background task.
 4. Start provider telemetry polling.
 5. Recover PENDING/RUNNING jobs (handles restarts — ordering is load-bearing; post-processing jobs are finalised before the sweep re-enqueues active ones).
-6. Start the scheduler: provider-host refresh, vacuum, preview prefetch, data cleanup, job reaper, idle simulation (opt-in), CivitAI full resync (172800s) + randomized incremental resync (300s, batch 5), in-process reconciliation.
+6. Start the scheduler: provider-host refresh (60 s), vacuum, preview prefetch, data cleanup, job reaper, idle simulation (opt-in), CivitAI full resync (172800s) + randomized incremental resync (300s, batch 5), in-process reconciliation (7200 s).
 7. Start the Socket.IO broadcast task and the cross-process dispatch listener (one Postgres LISTEN thread that hands each claimed `worker_dispatch` row to a bounded pool of `COMFY_DISPATCH_POOL_SIZE` threads, default 8).
 8. Start world integration.
 

@@ -3,12 +3,12 @@ services:
     # Which runtime this build produces.
     #
     # The default is the slim base (`model` and `tts` modes need only FastAPI and
-    # a filesystem). `CUDA=1` swaps the base for the llama.cpp CUDA image, which
-    # is what `WORKER_MODE=llm` needs because an LLM worker SERVES its own
-    # weights the way the Modal app does — it launches llama-server from
-    # `models.json` on loopback ports and proxies to them.
+    # a filesystem). `CUDA_RUNTIME=runtime-llama` swaps the base for the
+    # llama.cpp CUDA image, which is what `WORKER_MODE=llm` needs because an LLM
+    # worker SERVES its own weights the way the Modal app does — it launches
+    # llama-server from `models.json` on loopback ports and proxies to them.
     #
-    #   WORKER_MODE=llm CUDA=1 LLM_DATA_DIR=/mnt/llm-weights \
+    #   WORKER_MODE=llm CUDA_RUNTIME=runtime-llama DATA_DIR=/mnt/llm-weights \
     #       docker compose up -d --build
     build:
       context: ..
@@ -31,7 +31,7 @@ services:
       # `:?` error on a rig that had followed the instruction exactly.
       #
       # Pass DATA_DIR to COMPOSE, not to the container:
-      #   DATA_DIR=/home/user/ComfyUI/models docker compose up -d
+      #   DATA_DIR=/home/user/ComfyUI docker compose up -d
       - .env.agent
     environment:
       - PORT=8001
@@ -42,10 +42,11 @@ services:
       # /synthesize. Same image, any GPU box with Docker — the provider matrix's
       # "remote" transport. See .env.agent.example.
       - WORKER_MODE=${WORKER_MODE:-model}
-    # GPU, for the llama.cpp runtime only. A `model` agent allocating a card it
-    # never uses is why this is conditional: the default build has no CUDA base
-    # to use one anyway, and an explicit `gpu: all` on a `model` agent would fail
-    # on a rig with no NVIDIA runtime at all.
+    # GPU, for the llama.cpp runtime only. This reservation is UNCONDITIONAL: it
+    # applies to every mode, so a `model`/`tts` run on a host without an NVIDIA
+    # runtime fails at container start. Remove it (or override this file) for
+    # those modes. An explicit `gpu: all` on a `model` agent would fail on a rig
+    # with no NVIDIA runtime at all; `count` is the narrower form.
     deploy:
       resources:
         reservations:
@@ -78,19 +79,21 @@ services:
     # reasonable default for a 32 GB box; raise it for a 19.5 GB GGUF.
     shm_size: ${AGENT_SHM_SIZE:-8gb}
     volumes:
-      # Set DATA_DIR to the absolute path of the ComfyUI models directory on the
-      # GPU rig. It is a REQUIRED variable (`:?`) on purpose: the file previously
-      # shipped the unedited placeholder `/path/to/your/ComfyUI/models`, and
-      # `docker compose up` would create that literal directory on the host and
+      # Set DATA_DIR to the absolute path of the ComfyUI repo root (the tree that
+      # holds models/, output/ and input/) on the GPU rig — not its models/
+      # subdirectory. It is a REQUIRED variable (`:?`) on purpose: the file
+      # previously shipped the unedited placeholder `/path/to/your/ComfyUI/models`,
+      # and `docker compose up` would create that literal directory on the host and
       # mount it as the agent's storage root.
       #
       # Note this is deliberately NOT read from .env.agent — see the env_file
       # comment above for why it cannot be.
       #
-      # For WORKER_MODE=llm, set LLM_DATA_DIR instead and mount THAT: the LLM
-      # worker's root holds GGUFs in `<root>/<model.volume_dir>/`, not a ComfyUI
-      # tree. Both fall back to DATA_DIR, so a single mount serves either.
-      - ${DATA_DIR:?set DATA_DIR in COMPOSE's own environment (not .env.agent), e.g. DATA_DIR=/home/user/ComfyUI/models docker compose up -d}:/app/remote_agent/data:rw
+      # This one mount serves every WORKER_MODE: the container's storage root is
+      # whatever DATA_DIR is. `LLM_DATA_DIR` / `TTS_DATA_DIR` are read by
+      # server.py, but compose forwards neither, so under compose you choose the
+      # root by setting DATA_DIR.
+      - ${DATA_DIR:?set DATA_DIR in COMPOSE's own environment (not .env.agent), e.g. DATA_DIR=/home/user/ComfyUI docker compose up -d}:/app/remote_agent/data:rw
       # The registry, read-only: it is the same models.json the Modal app and the
       # backend read, and the worker only ever reads it. Mounted rather than
       # baked in so an operator can edit it on the box and recreate, which is the

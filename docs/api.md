@@ -4,7 +4,7 @@ TNHFantasy exposes REST and WebSocket APIs for job lifecycle, model management, 
 
 > **The full route index below is generated from the live OpenAPI schema; it**
 > **is the source of truth.** The generated block states the live count (as of
-> 2026-11-17: 302 paths / 390 operations) and is rewritten on every
+> 2026-11-18: 302 paths / 390 operations) and is rewritten on every
 > regeneration — read it there rather than in this paragraph. Regenerate with
 > `scripts/generate_api_docs.py` after changing any router;
 > `tests/test_api_docs_contract.py` fails on drift. Read `/openapi.json` (or

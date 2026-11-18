@@ -31,7 +31,6 @@ from core.entities import (
     Lorebook,
     Message,
     MessageRole,
-    Scenario,
     Story,
     StoryBeatRole,
     StoryChapter,
@@ -1342,29 +1341,6 @@ def _prior_chapter_messages(
     return texts
 
 
-def _world_prompt_parts(session: Session, story) -> dict | None:
-    """The owning World's contribution to a story's prompt, read off the loop.
-
-    Its lorebooks and locations come from the members' own `world_id`, not from
-    id arrays on the `worlds` row — see `context_builder._world_contribution`.
-    """
-    from core.entities import World
-
-    world = session.get(World, story.world_id)
-    if world is None:
-        return None
-    from services.world_ownership import members_of, world_scenario
-
-    scenario = world_scenario(session, world.id)
-    return {
-        "name": world.name,
-        "description": world.description,
-        "lorebook_ids": [b.id for b in members_of(session, world.id, Lorebook)],
-        "location_ids": [l.id for l in members_of(session, world.id, Location)],
-        "scenario": (scenario.prompt_template if scenario is not None else None) or None,
-    }
-
-
 def _resolve_context_tokens() -> int:
     """A story continuation's context budget.
 
@@ -1382,14 +1358,6 @@ def _resolve_context_tokens() -> int:
         return int(configured) if configured else DEFAULT_MAX_TOKENS
     except (TypeError, ValueError):
         return DEFAULT_MAX_TOKENS
-
-
-def _scenario_prompt_template(session: Session, scenario_id: str) -> str | None:
-    """A scenario's prompt template, read off the event loop."""
-    scenario = session.get(Scenario, scenario_id)
-    if scenario and scenario.prompt_template:
-        return scenario.prompt_template
-    return None
 
 
 @router.post("/{story_id}/chapters/{chapter_id}/discover-worldbuilding")
