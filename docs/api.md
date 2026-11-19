@@ -4,7 +4,7 @@ TNHFantasy exposes REST and WebSocket APIs for job lifecycle, model management, 
 
 > **The full route index below is generated from the live OpenAPI schema; it**
 > **is the source of truth.** The generated block states the live count (as of
-> 2026-11-18: 302 paths / 390 operations) and is rewritten on every
+> 2026-11-19: 302 paths / 390 operations) and is rewritten on every
 > regeneration — read it there rather than in this paragraph. Regenerate with
 > `scripts/generate_api_docs.py` after changing any router;
 > `tests/test_api_docs_contract.py` fails on drift. Read `/openapi.json` (or
@@ -98,6 +98,14 @@ query validation, so they are recorded once here.
   `ge=1` (and a `le` ceiling), so an out-of-range value is a FastAPI **422**.
   `PATCH /api/v2/sessions/{session_id}` likewise rejects a blank or explicit-null
   `name` with **422**; omitting `name` leaves it alone.
+- **Agentic budgets** — `max_agentic_depth`, `max_agentic_images` and
+  `max_agentic_narrations` on the chat and story create/update models
+  (`POST`/`PATCH /api/v2/chats…` and `/api/v2/stories…`) accept `0`–`10`
+  (`MAX_AGENTIC_OVERRIDE`, the widest the UI sliders offer) and answer **422**
+  outside it. The columns are read verbatim by
+  the orchestrator (the agentic-loop bound) and the image-spend gate, so the
+  bound at the request edge is what stops one PATCH from raising a chat's paid
+  inference ceiling. `0` still means "off" for the image budget.
 - **Upstream failure vs bad request** — `POST /api/prompts/magic` answers **502**
   (`ProviderError`) when the LLM job fails upstream (timeout, provider gone) and
   **422** on a malformed body. A bare `ComfyError` here used to answer 500, which
@@ -116,6 +124,31 @@ query validation, so they are recorded once here.
   /api/v2/chats/{chat_id}` drops such a null and reads it as "leave alone".
   `null` still clears a nullable column, and an omitted field is always "leave
   alone".
+
+## List pagination
+
+List routes differ in shape: some page with `limit`/`offset` or a cursor and
+return an object, the World Vault collection lists (`/characters`, `/lorebooks`,
+`/personas`, …) return the whole table, and two lists return a **bare array**
+because that is the shape their frontend callers iterate —
+`GET /api/v2/chats/{chat_id}/branches` and `GET /api/v2/memories`. Those two
+advertise truncation in headers instead of wrapping the body:
+
+| Header | Meaning |
+|---|---|
+| `X-Total-Count` | rows matching the filter before `limit`/`offset` (messages, on the branches route) |
+| `X-Limit` | the applied page size |
+| `X-Offset` | the applied offset |
+| `X-Has-More` | `"true"` when `offset + limit < total`, else `"false"` |
+
+`X-Has-More` is derived from the total, so a client can tell a truncated page
+from a complete one without counting rows. The four headers are written by one
+function (`api/routes/world_vault/pagination.py::set_pagination_headers`) so the
+two routes cannot drift apart.
+
+Branch pagination is **message-level**, so one branch (its root plus its
+alternates) can straddle a page boundary and appear in more than one page;
+`limit`/`offset` page messages, not branches.
 
 ## Core Endpoints
 

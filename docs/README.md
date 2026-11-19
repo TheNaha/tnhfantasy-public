@@ -16,7 +16,7 @@
 12. [Status and open work](STATUS.md) — a running log; current numbers live in the newest audit
 13. [Host scripts](scripts.md) — preflight.sh, deploy.sh, generate_api_docs.py, and the backend maintenance scripts
 14. [Audits](.audit/) — documentation audits; [maintenance/](maintenance/) — codebase maintenance audits
-15. [Agent project map](.agent/project-map.md) — an internal, commit-pinned map for coding agents (re-verified 2026-11-18; still a map, not a maintained description)
+15. [Agent project map](.agent/project-map.md) — an internal, commit-pinned map for coding agents (re-verified 2026-11-19; still a map, not a maintained description)
 16. [Feature drafts](features/) — earlier planning documents, kept for provenance
 17. [Remote Agent](../remote_agent/README.md) — standalone worker runtime for Colab, remote ComfyUI, or a hosted agent
 18. [Deployables](../deployables/README.md) — cloud worker source for Modal and Beam providers

@@ -28,7 +28,8 @@ What it does:
   Both the backend and remote agents fail closed without it. The check reads the
   file only: a value exported solely in your shell is invisible to it, while
   compose does honour it. Also flags stale `PROVIDER_WORKER_TOKEN` /
-  `COMFY_DISCOVERY_TOKEN` lines from the two-token era.
+  `COMFY_DISCOVERY_TOKEN` lines from the two-token era. A missing `.env` itself
+  is a failure, so run the `.env` setup before this script, not after.
 - **Network exposure** — fails on `COMFY_FRONTEND_BIND=0.0.0.0` or
   `COMFY_BACKEND_BIND=0.0.0.0` (the unauthenticated API on every interface).
   Also verifies `COMFY_BACKEND_BIND` is an address this host actually owns, so
@@ -38,11 +39,16 @@ What it does:
   is non-functional without one). This check needs a **running** backend, so a
   first run before `docker compose up` reports it as a failure and the script
   exits non-zero — that is expected, run it again after the stack is up.
+- **Autostart path** — notes a leftover `HOST_BACKEND_PATH` (nothing reads it
+  since containerized providers were removed) and a `COMFY_DATABASE_URL` line in
+  `.env` (compose sets `POSTGRES_HOST=db`, which wins over it, so the file and
+  the running backend disagree).
 - **Feature gates** — reports `COMFY_IDLE_SIM_ENABLED`,
   `COMFY_LB_HEALTH_CHECKS_ENABLED`, `COMFY_ASSET_MIGRATION_FORCE`,
   `COMFY_DB_POOL_SIZE/MAX_OVERFLOW/POOL_TIMEOUT`, `COMFY_WORKER_HOSTS`,
   `COMFY_DISCOVERY_ALLOWED_HOSTS`, `COMFY_UVICORN_WORKERS` and what each
-  costs when unset.
+  costs when unset. `COMFY_DISCOVERY_ALLOWED_HOSTS` is reported there but **read
+  by nothing** in the backend (see `docs/.audit/docs-audit-2026-11-19.md` §4).
 
 Exit code is non-zero on any `FAIL`.
 
@@ -54,6 +60,7 @@ the host; it `cd`s to the repo root itself, so it works from anywhere.
 
 ```bash
 bash scripts/deploy.sh list                 # what can be deployed
+bash scripts/deploy.sh --help               # usage (same text as the file header)
 bash scripts/deploy.sh check [target]       # preconditions only
 bash scripts/deploy.sh image [--dry-run]    # Modal app comfy-modal-stack
 bash scripts/deploy.sh tts [--dry-run]      # Modal app comfy-modal-tts
@@ -77,6 +84,14 @@ The Modal apps find `remote_agent/provider_core` and
 `deployables/provider_worker_core` by walking up to the repo root, and Beam syncs
 the working directory into its containers — which is why the script normalizes
 the working directory rather than trusting the caller's.
+
+`check`/deploy resolves credentials in this order: already-exported
+`MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` (Modal) or `BEAM_API_KEY` (Beam), then a
+`.env.<provider_id>` file when `PROVIDER_ID` is set, then `.env.modal-*` /
+`.env.beam-*`, then `.env` — each candidate is sourced and the first file that
+fills the pair wins. `list` prints "beam -> 4 deployments" from
+`beam_app.py` only; the `beam` target actually ships six (four from
+`beam_app.py`, two from `llm_tts_app.py`).
 
 `POST /api/v2/providers/deploy` takes `{target, dry_run, provider_id, timeout,
 stream}`. It resolves credentials from the provider row you name (or the first
@@ -118,15 +133,17 @@ Not part of the deploy path. It is run **through the Modal CLI**, not with
 `python` (executing it directly only prints the module docstring):
 
 ```bash
-modal run scripts/launch_modal_worker.py::jupyter --gpu A10G
-modal run scripts/launch_modal_worker.py::worker  --gpu T4 \
+modal run scripts/launch_modal_worker.py::jupyter
+modal run scripts/launch_modal_worker.py::worker \
   --token "$COMFY_PROVIDER_TOKEN" --backend-url http://<host>:8002
 ```
 
 `::jupyter` opens a sandbox with a notebook server; `::worker` registers a
 provider worker against the backend and takes `--netbird-setup-key` for the mesh
-VPN. The app and volume names come from `MODAL_APP_NAME` / `MODAL_VOLUME_NAME`.
-Use `scripts/deploy.sh` for deployments.
+VPN. The GPU is pinned in each `@app.function` (`gpu="A10G"`) — there is no
+`--gpu` flag; change the decorator to change the card. The app and volume names
+come from `MODAL_APP_NAME` / `MODAL_VOLUME_NAME`. Use `scripts/deploy.sh` for
+deployments.
 
 ## `scripts/migrate_sqlite_to_pg.py` — data migration
 
@@ -141,9 +158,10 @@ python scripts/migrate_sqlite_to_pg.py \
 
 `--sqlite-url` falls back to `COMFY_SQLITE_DATABASE_URL` and `--pg-url` to
 `COMFY_DATABASE_URL` (as the *target*); with either unset the script exits with
-a usage error. Destination tables are truncated (`TRUNCATE … CASCADE`) before
-the copy, so `--yes` is the confirmation, not a formality. Not part of normal
-operation.
+a usage error. A table whose SQLite source is non-empty is truncated
+(`TRUNCATE … CASCADE`) and replaced; a table whose source is empty is skipped
+and the PostgreSQL rows are left alone. `--yes` is the confirmation for the
+replacement, not a formality. Not part of normal operation.
 
 ## `scripts/update_colab_notebooks.py` — notebook sync
 
@@ -152,12 +170,13 @@ Regenerates both Colab notebooks from the code in the script itself:
 - `TNHFantasy_Colab_Worker.ipynb` and `TNHComfy_Colab_Worker.ipynb`, each written
   twice — at the repo root and under `remote_agent/` (four files).
 
-`main()` seeds any missing copy from whichever exists, then rewrites cells 1–7
-wholesale (environment/storage/GPU detection, config, clone, dependencies,
-launch/sync, RAM dashboard, audio keep-alive). **Never edit the `.ipynb` files by
-hand** — regeneration overwrites those cells. `backend_v2/tests/test_notebook_paths.py`
-imports the generator's `build_cell_*` functions and fails if a notebook drifts
-from them.
+`main()` seeds any missing copy from whichever exists, then rewrites the seven
+content cells (notebook indices 1–7; the title cell 0 is untouched) wholesale
+(environment/storage/GPU detection, config, clone, dependencies, launch/sync,
+RAM dashboard, audio keep-alive). **Never edit the `.ipynb` files by hand** —
+regeneration overwrites those cells. `backend_v2/tests/test_notebook_paths.py`
+loads the generator by path (`importlib.util.spec_from_file_location`) and calls
+its `build_cell_*` functions, failing if a notebook drifts from them.
 
 ## `setup_jules.sh` — host-only dev run
 
@@ -184,16 +203,25 @@ of the request path or the deploy path.
 
 - `migrate_sqlite_to_postgres.py` — Migrates a SQLite World Vault into PostgreSQL.
   Takes `--sqlite-url` and `--pg-url` (or the `COMFY_SQLITE_DATABASE_URL` /
-  `COMFY_DATABASE_URL` env vars); both are required and the run truncates the
-  destination tables first. Use `--dry-run` to see the plan.
-- `migrate_output.py` — Data migration for generated outputs.
+  `COMFY_DATABASE_URL` env vars); both are required. Tables with a non-empty
+  source are truncated and replaced; empty source tables are skipped and their
+  PostgreSQL rows left intact. Use `--dry-run` to see the plan.
+- `migrate_output.py` — Data migration for generated outputs. Steps are flags
+  and combine: `--delete-thumbs`, `--delete-medium`,
+  `--regenerate-thumbnails`, `--reorganize-images`, `--restore-mtime`,
+  `--embed-metadata`, `--delete-sidecar`; `--all` runs every step and
+  `--dry-run` previews. The output root comes from `OUTPUT_DIR`.
 - `migrate_unet_models.py` — Data migration for UNET models. Runs immediately;
   it parses no arguments.
 
 ### One-off maintenance
 
-- `reindex_asset_loras.py` — Reindexes asset LoRA metadata.
-- `backfill_download_urls.py` — Backfills download URLs. Its SQLite source
+- `reindex_asset_loras.py` — Reindexes asset LoRA metadata. Flags:
+  `--batch-size`, `--limit`, `--after-id` (resume from an id), `--from-png`
+  (read LoRAs from PNG metadata instead of the DB row), `--output-dir`,
+  `--database-url`, `--dry-run`.
+- `backfill_download_urls.py` — Backfills download URLs. Takes
+  `--database-url` and reads `CIVITAI_TOKEN`. Its SQLite source
   defaults to `sqlite:///./data/comfy.db`, a latent inconsistency with
   `backend_v2/config.py`'s `sqlite:///./data/db/comfy.db` — pass the URL
   explicitly.
@@ -208,8 +236,11 @@ of the request path or the deploy path.
 
 - `external_worker_client.py` — Reference client for the `external_worker`
   provider mode: connects to `/ws/worker/{provider_id}`, heartbeats, reports
-  progress and answers dispatched `job` frames, doing no inference by default
-  (`--handler` points at your own callable). Needs a token from
+  progress and answers dispatched `job` frames, doing no inference by default —
+  the handler is the built-in `_default_handler` that echoes the job back, so
+  adapt this file (or import it) to run real work. Flags: `--backend`
+  (`ws://localhost:8002`), `--provider-id` (required), `--token` (required),
+  `--heartbeat` (30 s), `-v`. Needs a token from
   `POST /api/v2/providers/{provider_id}/worker-token`; see
   `docs/architecture.md` for the protocol.
 

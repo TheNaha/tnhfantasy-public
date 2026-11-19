@@ -134,11 +134,11 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 
 ## Testing
 
-- `pytest.ini` sets `addopts = -n auto` (xdist). The full suite (~4,300 tests) has OOM'd this host — run targeted files, and never run vitest at the same time as backend pytest.
+- `pytest.ini` sets `addopts = -n auto` (xdist). The full suite (~4,360 tests) has OOM'd this host — run targeted files, and never run vitest at the same time as backend pytest.
 - Postgres/pgvector tests run only when `PGVECTOR_TEST_URL` is set (as it is in CI).
 - Tests that create DB sessions must override both `api.deps.get_session` and `infrastructure.database.get_session` — use the `session` fixture and never open your own session.
 - `docs/api.md` is generated; after changing any router, run `scripts/generate_api_docs.py` or `test_api_docs_contract.py` fails.
-- The two contract tests that read files outside `backend_v2` locate the checkout through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → the `/comfyui` compose mount), so they work both from a checkout and inside the backend container. Verified 2026-11-18 in the container: both modules together, 16 passed / 1 skipped under `TNH_REPO_ROOT=/comfyui`.
+- The two contract tests that read files outside `backend_v2` locate the checkout through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → the `/comfyui` compose mount), so they work both from a checkout and inside the backend container. Verified 2026-11-19 in the container: both modules together, 16 passed / 1 skipped under `TNH_REPO_ROOT=/comfyui`.
 - `ruff.toml` selects F only and F401 is on. Every `# noqa: F401` needs a stated reason. Run `ruff check .` from `backend_v2/` (the repo root reports ~450 unrelated errors).
 
 ## Hidden surface area (scripts, CLIs, background jobs)
@@ -229,7 +229,7 @@ backend test command:
 cd backend_v2 && .venv/bin/python -m pytest -q
 ```
 
-The full suite (~4,300 tests) has OOM'd this host — run targeted files
+The full suite (~4,360 tests) has OOM'd this host — run targeted files
 (`docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py`)
 and never run vitest at the same time as backend pytest.
 

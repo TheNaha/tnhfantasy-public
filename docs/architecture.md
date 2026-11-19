@@ -102,7 +102,7 @@ The chat pipeline is **manifest-driven**, not hardcoded:
 - `services/pipeline_stages.py` — the actual stage executors.
 - `core/pipeline_limits.py` — every limit read by the code itself, so the LLM Studio manifest (`GET /api/v2/llm/pipeline`) cannot quote a number the pipeline doesn't enforce.
 
-Limits (from `core/pipeline_limits.py`): `MAX_AUTONOMOUS_TURNS=4`, `MAX_CONTINUATION_ATTEMPTS=4`, `MAX_AGENTIC_IMAGES=2`, `UPDATER_GATE_THRESHOLD=0.55`, `IMAGE_TRIGGER_THRESHOLD=0.65`, `DIRECTOR_TIMEOUT_SECONDS=15.0`, `DEFAULT_SCENE_GRAPH_BUDGET=4.0`.
+Limits (from `core/pipeline_limits.py`): `MAX_AUTONOMOUS_TURNS=4`, `MAX_CONTINUATION_ATTEMPTS=4`, `MAX_AGENTIC_IMAGES=2`, `MAX_AGENTIC_OVERRIDE=10` (the request-edge ceiling on the per-chat/per-story agentic budgets), `UPDATER_GATE_THRESHOLD=0.55`, `IMAGE_TRIGGER_THRESHOLD=0.65`, `DIRECTOR_TIMEOUT_SECONDS=15.0`, `DEFAULT_SCENE_GRAPH_BUDGET=4.0`.
 
 Flow for one user message:
 

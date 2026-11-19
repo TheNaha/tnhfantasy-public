@@ -28,8 +28,9 @@ RUN apk add --no-cache wget
 #
 # Every other service in the stack is pinned to uid/gid 1000 — the backend, all
 # five providers — and this one was the only exception, running as root. It is
-# also the ONLY service Traefik routes to, and its nginx terminates the public
-# entrypoint and proxies /api/ and /socket.io/ to the backend. Root RCE in the
+# also the ONLY service with a public, browser-facing entrypoint — its nginx
+# terminates the public entrypoint and proxies /api/ and /socket.io/ to the
+# backend, which has its own Traefik router (`comfyui-api`) for direct API use. Root RCE in the
 # process facing the internet is a full-stack compromise, so this is the one
 # container where the default mattered most.
 #

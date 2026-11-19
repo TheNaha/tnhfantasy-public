@@ -1,15 +1,18 @@
 # TNHFantasy — Project Map
 
-**Recorded commit:** `61b6ce3f`
-**Commit date:** 2026-11-18 (branch `maint-pass-2026-11-18`)
+**Recorded commit:** `1079a568`
+**Commit date:** 2026-11-19 (branch `maint-pass-2026-11-19`)
 **Env vars:** this map abbreviates the env list; `.env.example`, `.env.example.provider.engines` and `remote_agent/.env.example` are canonical. **Route groups:** see `docs/api.md`, which is generated from the live schema.
 
-> **Re-verified 2026-11-18** against the tree above. Since the 2026-11-17
-> re-verification the code changed only by removing ten proven-unused
-> definitions (`61b6ce3f`; recorded in `docs/maintenance/audit-2026-11-18.md`),
-> so no path or flow in this map moved. Treat every path
+> **Re-verified 2026-11-19** against the tree above. Since the 2026-11-18
+> re-verification the code changed only by the 2026-11-19 maintenance pass
+> (`1079a568` and the two commits before it: `MAX_AGENTIC_OVERRIDE` request
+> bounds, `thread_scope`, `set_pagination_headers`, the story context-token
+> delegation, and three lifecycle cleanups; recorded in
+> `docs/maintenance/audit-2026-11-19.md`), so no path or flow in this map moved.
+> Treat every path
 > here as a pointer to check, not as a fact; `AGENTS.md`,
-> `docs/architecture.md` and `docs/.audit/docs-audit-2026-11-18.md` are the
+> `docs/architecture.md` and `docs/.audit/docs-audit-2026-11-19.md` are the
 > maintained descriptions. Commit hashes in this tree may not resolve — the
 > history was rewritten for the public remote.
 
@@ -197,9 +200,9 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 **Backend tests (in container):**
 ```
 docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py
-docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py::test_create_job
+docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py::test_create_job_returns_job
 ```
-Full suite collects ~4,340 tests (~6 min with `-n 2`); host OOMs at 18GB — run targeted files, never vitest concurrent with docker pytest. Tests that read the checkout locate it through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → `/comfyui`). `pytest.ini` `addopts = -n auto` (xdist). Postgres/pgvector tests only when `PGVECTOR_TEST_URL` set.
+Full suite collects ~4,360 tests (~6 min with `-n 2`); host OOMs at 18GB — run targeted files, never vitest concurrent with docker pytest. Tests that read the checkout locate it through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → `/comfyui`). `pytest.ini` `addopts = -n auto` (xdist). Postgres/pgvector tests only when `PGVECTOR_TEST_URL` set.
 
 **Backend lint (host):** `cd backend_v2 && ruff check .` (F only; F401 on; `deployables/` has own ruff.toml; repo root ruff reports ~450 unrelated style errors).
 

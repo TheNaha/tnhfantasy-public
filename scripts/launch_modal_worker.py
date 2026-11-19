@@ -1,14 +1,13 @@
 """Launch TNHFantasy Worker or Interactive Jupyter Notebook on Modal with GPU and comfy-storage.
 
-Usage:
+Usage (the GPU is pinned per entrypoint by its @app.function decorator — there is
+no --gpu flag):
+
     # 1. Interactive Jupyter Lab with Web URL (to open TNHFantasy_Colab_Worker.ipynb):
-    modal run scripts/launch_modal_worker.py::jupyter --gpu A10G
+    modal run scripts/launch_modal_worker.py::jupyter
 
-    # 2. Multi-GPU worker (GPU 0: ComfyUI, GPU 1: llama-server + Laya):
-    modal run scripts/launch_modal_worker.py::jupyter --gpu 2xA10G
-
-    # 3. Headless background worker:
-    modal run scripts/launch_modal_worker.py::worker --gpu T4
+    # 2. Headless background worker:
+    modal run scripts/launch_modal_worker.py::worker --token "$COMFY_PROVIDER_TOKEN"
 
 Default Volume:
     Mounted at /mnt/data with volume name 'comfy-storage' (shared with Modal image worker).

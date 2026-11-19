@@ -4,6 +4,75 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-11-19
+
+Full-repo maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-19.md`;
+this is the summary.
+
+### Fixed
+- **Cancelled dispatch (`infrastructure/worker_registry.py`)**:
+  `_dispatch_to_local_worker` cleaned up only on `TimeoutError`. A
+  `CancelledError` left a `pending_job_futures` entry and `worker.current_job`
+  set, so the provider rejected every later dispatch as "busy" for the life of
+  the connection. Cleanup is now `try/finally`.
+- **Agentic budgets (`core/pipeline_limits.py`, `world_vault/{chats,stories}.py`)**:
+  `max_agentic_depth`, `max_agentic_images` and `max_agentic_narrations` were
+  unbounded integers, and every later turn honoured the stored value, so one
+  PATCH could raise a chat's paid-inference ceiling without limit. They are
+  bounded at the request edge to `MAX_AGENTIC_OVERRIDE` (10), **422** outside it.
+- **Story context tokens (`world_vault/stories.py`)**: a continuation read only
+  `ai.maxContextTokens`; a config using `max_context_tokens` silently fell back
+  to 4096 while chats used the configured value. It delegates to
+  `chat_utils.resolve_context_tokens` now, like every chat path.
+- **Provider deletion (`services/in_process_reconciliation.py`,
+  `services/provider_service.py`)**: the previous-orphans ledger outlived the
+  provider. `forget_orphan_tracking` drops it with the provider row.
+- **Resync status (`api/routes/models/maintenance.py`)**: the status route
+  shallow-copied `_RESYNC_STATE`, so callers observed later mutations. `results`
+  and its `errors` list are copied into the snapshot.
+- **Cancelled job (`services/job_runner.py`)**: `CancelledError` escaped before
+  `release_job`, leaving the provider's connection count permanently high.
+
+### Changed (internal)
+- One `message_repo.thread_scope(branch_id)` replaces five copies of the
+  original-vs-branch predicate (branch resolution had drifted once before).
+- One `world_vault/pagination.py::set_pagination_headers` replaces two copies of
+  the four `X-Total-Count`/`X-Limit`/`X-Offset`/`X-Has-More` headers.
+
+### Tests
+- `tests/test_agentic_budget_bounds.py` (14 cases) plus one regression test each
+  for the cancelled dispatch, the orphan ledger and the resync snapshot.
+- `test_worker_ws.py::test_dispatch_rejects_stale_worker_connection` was
+  order-dependent under xdist (it fell back to the shared provider table); it now
+  pins its own inputs.
+
+## [Unreleased] — 2026-11-18
+
+Full-repo maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-18.md`;
+this is the summary.
+
+### Removed
+- Ten proven-unused definitions: `character_cards.expression_assets_to_card`,
+  `characters.ExpressionUpdateRequest`, `stories._world_prompt_parts` /
+  `_scenario_prompt_template`, `schemas.UpdateProviderStatusRequest`,
+  `migrations/steps._ensure_index`, `model_repo_v2.get_provider_statuses_for_files`
+  / `garbage_collect_auto_discovered`, `story_beat_repo.count_by_chapter`, and
+  `SessionPanel.SessionsToolbar` (the controls live in `DashboardHeaderToolbar`).
+
+### Verified clean
+- Route shadowing (390 operations), frontend↔backend method+path parity,
+  timezone handling, swallowed exceptions, blocking I/O, N+1 / commit-in-loop,
+  and per-module test coverage — no defects found.
+
+### Tests
+- Moved seven `vi.hoisted`/`vi.mock` calls in
+  `test/failedFetchEmptyStates.test.jsx` out of `describe` bodies to module scope
+  (Vitest warns today, fails in a future major).
+
+### Docs
+- Marked the LLM provider handoff and roleplay-coherence documents historical
+  (both describe design passes, not today's code).
+
 ## [Unreleased] — 2026-11-17
 
 Full-repo maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-17.md`;

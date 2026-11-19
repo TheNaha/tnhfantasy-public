@@ -77,7 +77,7 @@ Who may reach it from outside is governed by the NetBird ACL on the reverse prox
 
 ### Frontend reachability — the same boundary applies
 
-**The frontend is a reverse proxy to that API, so its bind address is the API's reach.** `frontend_v2/nginx.conf` and `vite.config.js` forward `location /api/` to `backend_v2:8002`. Publishing the frontend therefore publishes every route above.
+**The frontend is a reverse proxy to that API, so its bind address is the API's reach.** `frontend_v2/nginx.conf` (`location /api/`) and `vite.config.js` (its `server.proxy['/api']` entry) forward `/api/` to `backend_v2:8002`. Publishing the frontend therefore publishes every route above.
 
 The bind comes from `COMFY_FRONTEND_BIND` in `.env`: unset → loopback only (`127.0.0.1`/`127.0.0.2`); `COMFY_FRONTEND_BIND=100.150.0.4` → plus that one VPN address; `COMFY_FRONTEND_BIND=0.0.0.0` → every interface (preflight fails on it). Leave unset behind the remote proxy.
 
@@ -88,9 +88,35 @@ Compose always sets `POSTGRES_HOST=db`, so in this stack the answer is Postgres.
 ### Data volumes
 
 The `./data` directory is the backend's storage root: `backend_v2` mounts it at
-`/data` (models, inputs, `output/` images, the writable `config.json`), and the
-`db` service uses `./data/pgdata` as its PostgreSQL cluster directory. The
-frontend mounts nothing.
+`/data` (models, inputs, `output/` images, the writable `config.json`, the
+Hugging Face cache at `/data/hf-cache`), and the `db` service uses
+`./data/pgdata` as its PostgreSQL cluster directory. The frontend mounts nothing
+in production; the dev override mounts its source (`src`, `public`,
+`index.html`, `vite.config.js`, `package.json`, `bun.lock`, `postcss.config.js`,
+`eslint.config.js`, `scripts`) plus an anonymous `/app/node_modules`.
+
+### What compose fixes (an `.env` line cannot change these)
+
+Only a service's `${VAR}` entries are overridable from `.env`. These are written
+as literals in `docker-compose.yml`, so setting them in `.env` has no effect on
+the compose stack:
+
+| Setting | Value | Effect |
+|---|---|---|
+| `OUTPUT_DIR` / `INPUT_DIR` | `/data/output` / `/data/input` | image and input roots (the code prefers the `COMFY_`-prefixed names) |
+| `COMFY_PREVIEW_CACHE_DIR` / `COMFY_PREVIEW_PREFETCH_ENABLED` | `/data/models/cache` / `true` | preview cache root and the 300 s prefetch gate |
+| `HF_HOME` / `XDG_CACHE_HOME` | `/data/hf-cache` / `/data/cache` | keeps model and tool caches on the `./data` volume |
+| `PYTHONPATH` | `/data/modal_pkg` | legacy `modal` shadow kept in the data volume; removing it is a rebuild-then-verify step (see the compose comment) |
+| `COMFY_UVICORN_RELOAD` | `0` (base) / `1` (dev) | the dev override turns reload on |
+| `COMFY_PROVIDER_ENV_PATH` | `/comfyui` | where per-provider `.env.<provider_id>` files are looked up |
+| `POSTGRES_HOST` / `POSTGRES_PORT` | `db` / `5432` | the DSN is assembled from these plus `POSTGRES_*` |
+
+The file also sets the container shape: db 4 CPU / 4 GiB with `shm_size: 1gb`,
+each app service 2 CPU / 2 GiB, `restart: unless-stopped` on all three, and
+bounded `json-file` logging (10m × 3). Everything else a service reads is
+`${VAR:-default}`, and the default matches its `.env.example` line — including
+`COMFY_CORS_ORIGINS`, whose compose default and example are the same six-origin
+array.
 
 ### Start the application
 
@@ -98,8 +124,11 @@ There are two ways to run: production and development.
 
 **Production mode:**
 
-1. Run `scripts/preflight.sh` first. It creates the `metrics` and `proxy` networks that `docker-compose.yml` declares `external: true`.
-2. Ensure `.env` is configured.
+1. Ensure `.env` is configured (copy `.env.example` and set at least
+   `COMFY_PROVIDER_TOKEN`).
+2. Run `scripts/preflight.sh`. It creates the `metrics` and `proxy` networks that
+   `docker-compose.yml` declares `external: true`, and it exits non-zero on a
+   missing `.env` or an empty `COMFY_PROVIDER_TOKEN`, so it must come after step 1.
 3. `docker compose -f docker-compose.yml up -d --build -V`
 
 **Development mode** (hot-reload for backend + frontend):
@@ -132,8 +161,12 @@ cp .env.agent.example .env.agent
 `DATA_DIR` — the GPU rig's storage root — must be in **compose's own environment**, because compose interpolates `${DATA_DIR}` at parse time to build the bind mount, before any `env_file:` is read. Putting it in `.env.agent` has no effect:
 
 ```bash
-DATA_DIR=/home/user/ComfyUI/models docker compose up -d
+DATA_DIR=/home/user/ComfyUI docker compose up -d
 ```
+
+`DATA_DIR` is the agent's **storage root** — the directory that holds
+`models/`, `output/`, `input/` and the rest — not the `models/` subdirectory
+itself.
 
 See [`remote_agent/README.md`](../remote_agent/README.md) for the binary build, the Windows path, and what `DATA_DIR` is expected to point at.
 
@@ -146,7 +179,7 @@ cd remote_agent && docker compose down   # the agent stack, if you run it
 
 ## Production considerations
 
-- **Security:** protect `.env`, provider credential files, the PostgreSQL bind mount (`data/pgdata`), and generated images (`data/output`). Two container-level footguns are already handled and are worth not undoing: the frontend image runs as uid 1000 rather than root (it is the only Traefik-exposed service), and the provider image build excludes nested `.env*` files — the build context is the repository root, so a root-anchored `.dockerignore` pattern would bake `remote_agent/.env.agent`, and with it a live `REMOTE_AGENT_TOKEN`, into a published image layer.
+- **Security:** protect `.env`, provider credential files, the PostgreSQL bind mount (`data/pgdata`), and generated images (`data/output`). Two container-level footguns are already handled and are worth not undoing: the frontend image runs as uid 1000 rather than root (it is the only service with a public, browser-facing entrypoint), and the provider image build excludes nested `.env*` files — the build context is the repository root, so a root-anchored `.dockerignore` pattern would bake `remote_agent/.env.agent`, and with it a live `REMOTE_AGENT_TOKEN`, into a published image layer.
 - **Reverse proxy:** `docker-compose.yml` includes Traefik labels for routing. Configure Traefik according to your domain setup.
 - **Persistent data:** the `./data` bind mount maps to the host filesystem, so data survives container restarts. `data/pgdata` is the PostgreSQL cluster, `data/output` holds generated images, and `data/config.json` is the Settings UI's writable state file (see `COMFY_CONFIG_PATH` — without it the container writes to its own layer and every setting reverts on recreate).
 - **No automated backup exists.** Nothing in this repo takes one. `data/pgdata` holds the entire World Vault, so a `pg_dump` on a schedule is the operator's responsibility.

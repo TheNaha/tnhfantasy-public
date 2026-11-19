@@ -16,7 +16,7 @@ An open-source **AI fantasy engine** combining image generation, roleplay chat, 
 ## Quick Links
 
 - [Architecture](docs/architecture.md) — System design and data flow
-- [Deployment Guide](docs/deployment.md) — Production setup and scaling
+- [Deployment Guide](docs/deployment.md) — Production setup and operations
 - [API Reference](docs/api.md) — REST endpoints and WebSocket schema
 - [Provider Setup](docs/provider-architecture.md) — Add custom compute backends
 - [Conventions](AGENTS.md) — Development workflow and conventions
@@ -145,7 +145,9 @@ bun run test -- --run
 
 ## Deployment
 
-See [docs/deployment.md](docs/deployment.md) for production setup, scaling, monitoring, and backup strategies.
+See [docs/deployment.md](docs/deployment.md) for production setup, the compose
+environment, logs, and the backup situation. Worker-count and multi-process
+behaviour is in [docs/architecture.md](docs/architecture.md).
 
 Key points:
 - The backend keeps no session state, but read the multi-worker note before scaling: single worker is the documented default, job dispatch is safe under `FOR UPDATE SKIP LOCKED`, and realtime events cross processes over a Postgres NOTIFY bus (`docs/events.md`)

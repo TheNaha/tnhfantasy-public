@@ -138,20 +138,23 @@ const mutation = useMutation({
 ### settingsStore.js
 
 - **Purpose**: Persistent UI preferences, backed by localStorage
+  (`comfyui-settings-storage`)
 - **State groups**: `ui`, `gallery`, `models`, `generator`, `ai` (the latter
   also carries the `charGen*` prompt slots spread from `CHAR_GEN_PROMPTS`)
 - **Methods**: `updateSetting(category, key, value)`, `updateSettings(updates)`,
-  `updateCategory(category, patch)`, `resetSettings()`, `resetCategory(category)`
+  `updateCategory(category, patch)`, `resetSettings()`, `resetCategory(category)`,
+  and the read helper `getSetting(category, key)`
 
 ### useStore.js
 
-- **Purpose**: Gallery UI state
+- **Purpose**: Gallery UI state, persisted as `comfy-ui-state`
 - **State**: `activeCollection`
 - **Methods**: `setActiveCollection()`
 
 ### generatorStore.js
 
-- **Purpose**: Image generation parameters and user presets (persisted)
+- **Purpose**: Image generation parameters and user presets (persisted as
+  `generator-storage`)
 - **State**: generation params (`prompt`, `negativePrompt`, `seed`, `steps`,
   `cfg`, `sampler`, `width`, `height`, `batchSize`), model selections
   (`selectedCheckpoint`, `selectedLoras`, `controlnets`, …), enhancement blocks
@@ -159,6 +162,19 @@ const mutation = useMutation({
 - **Methods**: one setter per field (`setPrompt`, `setSeed`, `setSteps`,
   `setSelectedCheckpoint`, `setHiresFix`, `setAdetailer`, …), plus
   `addPreset()` / `removePreset()`
+
+### confirmationStore.js
+
+- **Purpose**: the shared confirm dialog; not persisted. `components/ConfirmationHost.jsx`
+  is the single consumer, and every page test must mock this store because the
+  pages it guards call `confirm()`.
+
+### worldVaultStore.js
+
+- **Purpose**: `activeChatId` (hook: `useWorldVaultStore`), the bridge between
+  URL-driven chat selection (`ChatWorkspaceContext`) and component-local state
+  (`Characters.jsx` clears it on unmount). Streaming job state moved to React
+  Query (`useStreamingJobs.js`), so this store holds nothing else. Not persisted.
 
 ### React Query Hooks
 

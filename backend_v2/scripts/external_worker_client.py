@@ -11,7 +11,8 @@ routed to such a provider retried to failure.
 
 This is the smallest thing that makes the mode real: a worker that connects,
 heartbeats, reports progress, and answers the `job` messages it is sent. It does
-no inference — point `--handler` at your own callable to do that.
+no inference — the handler is the built-in `_default_handler`, which logs and
+echoes the job back; edit or import this file to run real work.
 
 Usage
 -----

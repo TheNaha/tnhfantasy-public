@@ -36,7 +36,9 @@ Zustand is used for things that don't need a server round-trip or are driven by 
 - **Collection UI state:** the active collection selection in `useStore`.
 - **Other stores:** `settingsStore` (the settings mirror the AI pages read),
   `generatorStore` (an in-progress generation form and its preview blob URLs),
-  `confirmationStore` (the shared confirm dialog — page tests must mock it).
+  `confirmationStore` (the shared confirm dialog — page tests must mock it),
+  `worldVaultStore` (the `activeChatId` bridge between URL-driven chat selection
+  and component-local state; not persisted).
 
 Realtime **job** updates are *not* Zustand: `useJobsRealtime` writes the React
 Query caches directly (`queryClient.setQueryData(['jobs', …])`).
