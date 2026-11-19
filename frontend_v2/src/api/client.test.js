@@ -117,6 +117,52 @@ describe('ApiClient', () => {
             await expect(api.get('/error')).rejects.toThrow('No provider has all required models installed');
         });
 
+        it('should surface per-field 422 messages instead of the generic envelope', async () => {
+            const errorData = {
+                error: 'Request validation failed',
+                code: 'REQUEST_VALIDATION_ERROR',
+                detail: [
+                    { field: 'body.max_agentic_depth', message: 'Input should be less than or equal to 10' },
+                ],
+            };
+            fetch.mockResolvedValue({
+                ok: false,
+                status: 422,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                json: async () => errorData,
+            });
+
+            try {
+                await api.get('/error');
+                throw new Error('expected rejection');
+            } catch (error) {
+                expect(error.status).toBe(422);
+                expect(error.message).toBe(
+                    'max_agentic_depth: Input should be less than or equal to 10'
+                );
+                expect(error.message).not.toContain('Request validation failed');
+            }
+        });
+
+        it('should read FastAPI default detail[{loc,msg}] and strip the request part', async () => {
+            const errorData = {
+                detail: [
+                    { type: 'less_than_equal', loc: ['body', 'max_images'], msg: 'Input should be <= 10' },
+                    { type: 'missing', loc: ['body', 'name'], msg: 'Field required' },
+                ],
+            };
+            fetch.mockResolvedValue({
+                ok: false,
+                status: 422,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                json: async () => errorData,
+            });
+
+            await expect(api.get('/error')).rejects.toThrow(
+                'max_images: Input should be <= 10; name: Field required'
+            );
+        });
+
         it('should handle network failures', async () => {
             fetch.mockRejectedValue(new Error('Network failure'));
 
