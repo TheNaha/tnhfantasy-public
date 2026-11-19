@@ -59,7 +59,7 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 
 This table records the 2026-11-01 measurement, kept for provenance. The current
 measurement is in `docs/maintenance/audit-2026-11-19.md`: in the container,
-backend **4,357 passed, 6 skipped, 0 failed** (`pytest -n 2 -q`) — the suite is
+backend **4,361 passed, 6 skipped, 0 failed** (`pytest -n 2 -q`) — the suite is
 host-independent, so the container needs no exception list.
 Frontend **2,117 passed across 243 files**; both linters and the build clean.
 

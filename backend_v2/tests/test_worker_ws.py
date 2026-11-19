@@ -32,8 +32,10 @@ from infrastructure.worker_registry import (
     PendingModelsMessage,
     ProtocolErrorMessage,
     connected_workers,
+    forget_job_future,
     parse_worker_message,
     pending_job_futures,
+    track_job_future,
 )
 from services.provider_client import ProviderCallError
 
@@ -283,6 +285,29 @@ async def test_cancelled_dispatch_releases_the_future_and_the_worker_slot():
 
     assert "job-cancelled" not in pending_job_futures
     assert worker.current_job is None
+
+
+@pytest.mark.asyncio
+async def test_forget_job_future_is_identity_checked():
+    """A retry reuses `job.id`, so the pop must not drop a newer dispatch's future.
+
+    The cancelled dispatch's cleanup runs after the socket handler has resolved
+    its future; if a retry has already tracked its own future under the same
+    id, an unconditional pop would leave that dispatch unreachable until its
+    full timeout.
+    """
+    loop = asyncio.get_running_loop()
+    old = loop.create_future()
+    new = loop.create_future()
+
+    await track_job_future("job-retry", old)
+    await track_job_future("job-retry", new)
+
+    assert await forget_job_future("job-retry", expected=old) is False
+    assert pending_job_futures["job-retry"] is new
+
+    assert await forget_job_future("job-retry") is True
+    assert "job-retry" not in pending_job_futures
 
 
 @pytest.mark.asyncio

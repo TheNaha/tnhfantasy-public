@@ -492,10 +492,23 @@ async def resolve_job_future(job_id: str, result: dict | None = None, error: Exc
             future.set_result(result)
 
 
-async def forget_job_future(job_id: str) -> None:
-    """Remove a tracked future without resolving it (dispatch cancelled/timed out)."""
+async def forget_job_future(job_id: str, expected: asyncio.Future | None = None) -> bool:
+    """Remove a tracked future without resolving it (dispatch cancelled/timed out).
+
+    `expected` makes the pop identity-checked. Retries reuse `job.id`, so a
+    newer dispatch can register its own future for the same id in the window
+    between the socket handler resolving this one and the cancelled dispatch's
+    cleanup running; popping by key alone would then drop the *newer* future,
+    leaving that dispatch unreachable by `resolve_job_future`/`unregister_worker`
+    until its full timeout. `_release_worker_slot` beside it is already
+    identity-checked for the same reason. Returns whether an entry was removed,
+    so the caller can tell "ours was still tracked" from "somebody already
+    resolved or replaced it".
+    """
     async with _futures_lock:
-        pending_job_futures.pop(job_id, None)
+        if expected is not None and pending_job_futures.get(job_id) is not expected:
+            return False
+        return pending_job_futures.pop(job_id, None) is not None
 
 
 async def _claim_worker_slot(worker: ConnectedWorker, job_id: str) -> str | None:
@@ -593,11 +606,19 @@ async def _dispatch_to_local_worker(
         # the connection. `_release_worker_slot` is identity-checked, so the
         # normal success path (where the socket handler has already cleared the
         # slot, possibly for a newer job) is a no-op. Nested so a second
-        # cancellation delivered to the first `await` cannot skip the release.
+        # cancellation delivered to the first `await` cannot skip the release
+        # (best effort: a cancel arriving inside the second lock acquisition
+        # still wins). Both pops are identity-checked: a retry of the same
+        # job id may already have registered its own future.
+        still_ours = False
         try:
-            await forget_job_future(job_id)
+            still_ours = await forget_job_future(job_id, expected=future)
         finally:
-            await _release_worker_slot(worker, job_id)
+            # Skip the slot release when the handler already resolved our
+            # future: by then it has cleared the slot itself, and a retry of the
+            # same job id (or a newer job) may own it now.
+            if still_ours:
+                await _release_worker_slot(worker, job_id)
 
 
 def _provider_has_ws_connection(provider_id: str) -> bool:
