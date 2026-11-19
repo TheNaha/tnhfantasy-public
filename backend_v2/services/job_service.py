@@ -45,14 +45,12 @@ MAX_TRACKED_ATTEMPTS = 20
 # Error strings are truncated on write to keep the JSON column small.
 MAX_ERROR_DETAIL_LENGTH = 500
 
-# The floor for an EXPLICIT stale window. Startup recovery does not use it:
-# it uses each job's own task-type timeout (`get_job_timeout`), because a
-# single global window was 300 seconds against a legal image timeout of
-# 3600, and recovery failed generations that were still running.
-#
-# It remains the floor for `POST /api/jobs/recover`, so a manual recover can
+# The message written when startup recovery fails a job whose task-type timeout
+# has elapsed. The window itself comes from `get_job_timeout` per task type
+# (see `fail_stale_running_jobs`), and the floor for an explicit
+# `POST /api/jobs/recover` lives in
+# `api/routes/jobs.py::_min_recover_timeout_seconds`, so a manual recover can
 # never be more aggressive than the shortest legal job timeout.
-STALE_JOB_TIMEOUT_SECONDS = 300
 STALE_JOB_ERROR = "Server restart during processing - job timed out"
 
 # A job still PENDING with no `enqueued_at` was never handed to the queue.
@@ -73,7 +71,6 @@ FAILURE_TIMEOUT = "timeout"
 FAILURE_NO_PROVIDERS = "no_providers"
 FAILURE_PROVIDERS_EXHAUSTED = "providers_exhausted"
 FAILURE_PROVIDER_ERROR = "provider_error"
-FAILURE_PROVIDER_UNAVAILABLE = "provider_unavailable"
 FAILURE_FINALIZATION = "finalization_failed"
 FAILURE_UNEXPECTED = "unexpected"
 FAILURE_CANCELLED = "cancelled"

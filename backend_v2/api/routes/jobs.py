@@ -461,11 +461,11 @@ async def recover_jobs(
     it on a live instance when a worker died. It is destructive, so this
     endpoint guards what it can from here:
 
-    * `timeout_seconds` is floored at MIN_RECOVER_TIMEOUT_SECONDS (300s) when
-      the caller gives one. It used to floor at 30s, shorter than a normal
-      image generation, so the caller's default wrote FAILED to every live
-      job. Omitting it entirely means "use each job's own task-type timeout",
-      which is what startup recovery does.
+    * `timeout_seconds` is floored at the shortest task-type timeout (see
+      `_min_recover_timeout_seconds`) when the caller gives one. It used to
+      floor at 30s, shorter than a normal image generation, so the caller's
+      default wrote FAILED to every live job. Omitting it entirely means "use
+      each job's own task-type timeout", which is what startup recovery does.
 
     * By default it performs only the safe half. `JobQueue.recover` fails stale
       jobs (safe: it only writes FAILED for jobs older than the timeout) and then
