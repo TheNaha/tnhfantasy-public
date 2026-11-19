@@ -8,6 +8,7 @@ from sqlmodel import Session, select
 
 from core.entities import Character, Chat, Message
 from infrastructure.logging import get_logger
+from infrastructure.repositories.message_repo import thread_scope
 from services.model_availability_service import ModelAvailabilityService
 
 logger = get_logger("illustrator_service")
@@ -175,10 +176,7 @@ def _load_session_messages(
     every branch's copies and asks it to illustrate a conversation that never
     happened.
     """
-    thread = (
-        (Message.branch_id == branch_id) if branch_id is not None
-        else Message.branch_id.is_(None)
-    )
+    thread = thread_scope(branch_id)
     newest = list(
         session.exec(
             select(Message)

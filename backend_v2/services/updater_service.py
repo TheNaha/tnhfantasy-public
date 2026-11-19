@@ -32,6 +32,7 @@ from core.entities import (
     WorldEdge,
 )
 from infrastructure.logging import get_logger
+from infrastructure.repositories.message_repo import thread_scope
 from services.chat_utils import insert_world_state_marker
 from services.decision_schema import (
     ALWAYS_ALLOWED_UPDATER_FIELDS,
@@ -756,10 +757,7 @@ async def enqueue_state_updater_if_needed(
     char_name = character.name if character else "Character"
     user_name = chat.persona_name or "User"
 
-    thread = (
-        (Message.branch_id == branch_id) if branch_id is not None
-        else Message.branch_id.is_(None)
-    )
+    thread = thread_scope(branch_id)
     recent_msgs = list(
         session.exec(
             select(Message)

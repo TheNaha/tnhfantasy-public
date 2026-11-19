@@ -32,8 +32,10 @@ from infrastructure.worker_registry import (
     PendingModelsMessage,
     ProtocolErrorMessage,
     connected_workers,
+    forget_job_future,
     parse_worker_message,
     pending_job_futures,
+    track_job_future,
 )
 from services.provider_client import ProviderCallError
 
@@ -253,6 +255,62 @@ async def test_dispatch_job_to_worker_sends_job_and_waits_for_result():
 
 
 @pytest.mark.asyncio
+async def test_cancelled_dispatch_releases_the_future_and_the_worker_slot():
+    """Cancellation is the third exit path, and the one that used to leak.
+
+    `_dispatch_to_local_worker` cleaned up on send failure and on timeout only.
+    A cancelled dispatch left its entry in `pending_job_futures` (unbounded) and
+    left `worker.current_job` set, which made every later dispatch to that
+    provider fail with "Worker is busy" until the connection dropped.
+    """
+    websocket = DummyWebSocket()
+    worker = ConnectedWorker(websocket, "provider-a")
+    connected_workers["provider-a"] = worker
+
+    dispatch_task = asyncio.create_task(
+        dispatch_job_to_worker(
+            "provider-a",
+            {"id": "job-cancelled", "workflow": {"1": {}}, "metadata": {}},
+            timeout=30.0,
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert "job-cancelled" in pending_job_futures
+    assert worker.current_job == "job-cancelled"
+
+    dispatch_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await dispatch_task
+
+    assert "job-cancelled" not in pending_job_futures
+    assert worker.current_job is None
+
+
+@pytest.mark.asyncio
+async def test_forget_job_future_is_identity_checked():
+    """A retry reuses `job.id`, so the pop must not drop a newer dispatch's future.
+
+    The cancelled dispatch's cleanup runs after the socket handler has resolved
+    its future; if a retry has already tracked its own future under the same
+    id, an unconditional pop would leave that dispatch unreachable until its
+    full timeout.
+    """
+    loop = asyncio.get_running_loop()
+    old = loop.create_future()
+    new = loop.create_future()
+
+    await track_job_future("job-retry", old)
+    await track_job_future("job-retry", new)
+
+    assert await forget_job_future("job-retry", expected=old) is False
+    assert pending_job_futures["job-retry"] is new
+
+    assert await forget_job_future("job-retry") is True
+    assert "job-retry" not in pending_job_futures
+
+
+@pytest.mark.asyncio
 async def test_request_worker_job_cancel_sends_cancel_message():
     websocket = DummyWebSocket()
     connected_workers["provider-a"] = ConnectedWorker(websocket, "provider-a")
@@ -267,7 +325,14 @@ async def test_request_worker_job_cancel_sends_cancel_message():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_rejects_stale_worker_connection():
+async def test_dispatch_rejects_stale_worker_connection(monkeypatch):
+    # `is_worker_connected` falls back to the shared `provider_ws_connections`
+    # table when the local registry has no live worker. Under xdist the sibling
+    # test workers share that Postgres database, so a concurrent test that
+    # registers "provider-a" made this assertion fail intermittently. The
+    # assertion is about the local registry rejecting a stale heartbeat, so pin
+    # the fallback off rather than read another worker's row.
+    monkeypatch.setattr("infrastructure.worker_registry.database_url", "")
     websocket = DummyWebSocket()
     worker = ConnectedWorker(websocket, "provider-a")
     worker.last_heartbeat = worker.last_heartbeat - timedelta(seconds=120)

@@ -715,3 +715,34 @@ class TestStoryImageBudgetIsPersisted:
         assert submitted["workflow"].get("tools", []) == []
         assert submitted["metadata"]["max_agentic_images"] == 0
         assert submitted["metadata"]["agentic"] is False
+
+
+class TestStoryContextBudget:
+    """`_resolve_context_tokens` delegates to the canonical chat resolver.
+
+    It used to read `ai.maxContextTokens` itself, so a config that set the
+    snake_case spelling borrowed story continuations down to the 4096 fallback
+    while every chat reply used the configured value.
+    """
+
+    def test_it_honours_the_snake_case_config_key(self, monkeypatch):
+        from api.routes.world_vault.stories import _resolve_context_tokens
+
+        monkeypatch.setattr(
+            app_config, "get_config", lambda: {"ai": {"max_context_tokens": 8192}}
+        )
+        assert _resolve_context_tokens() == 8192
+
+    def test_it_honours_the_camel_case_config_key(self, monkeypatch):
+        from api.routes.world_vault.stories import _resolve_context_tokens
+
+        monkeypatch.setattr(
+            app_config, "get_config", lambda: {"ai": {"maxContextTokens": 16384}}
+        )
+        assert _resolve_context_tokens() == 16384
+
+    def test_it_falls_back_to_4096_when_nothing_is_set(self, monkeypatch):
+        from api.routes.world_vault.stories import _resolve_context_tokens
+
+        monkeypatch.setattr(app_config, "get_config", lambda: {"ai": {}})
+        assert _resolve_context_tokens() == 4096

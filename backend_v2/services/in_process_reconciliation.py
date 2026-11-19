@@ -45,6 +45,16 @@ _RECONCILE_TASKS: set["asyncio.Task"] = set()
 # mass delete in a single tick. Same rule as the container flow.
 _PREVIOUS_ORPHANS: dict[str, set[str]] = {}
 
+
+def forget_orphan_tracking(provider_id: str) -> None:
+    """Drop a deleted provider's two-consecutive-runs orphan memory.
+
+    The set can hold thousands of paths for a large tree, and nothing else ever
+    removed it: a provider deleted and re-created under a new id left its entry
+    in the process for good.
+    """
+    _PREVIOUS_ORPHANS.pop(provider_id, None)
+
 # Bulk status-write chunk: the container's batch-status-update route used
 # 500-row chunks. One giant loop holds a DB thread for the whole catalogue on
 # large fleets.

@@ -12,7 +12,7 @@ from sqlalchemy import String, cast, func, delete, or_
 
 from api.deps import get_session, get_chat_repo, get_message_repo, get_character_repo, get_location_repo, get_story_repo, get_job_service
 from infrastructure.repositories.chat_repo import ChatRepository
-from infrastructure.repositories.message_repo import MessageRepository
+from infrastructure.repositories.message_repo import MessageRepository, thread_scope
 from infrastructure.repositories.character_repo import CharacterRepository
 from infrastructure.repositories.location_repo import LocationRepository
 from infrastructure.repositories.story_repo import StoryRepository
@@ -33,7 +33,11 @@ from core.entities import (
     VoiceModel,
 )
 from core.exceptions import ComfyError, NotFoundError, ValidationError
-from core.pipeline_limits import AUTONOMY_CHAIN_THRESHOLDS, MAX_AUTONOMOUS_TURNS
+from core.pipeline_limits import (
+    AUTONOMY_CHAIN_THRESHOLDS,
+    MAX_AGENTIC_OVERRIDE,
+    MAX_AUTONOMOUS_TURNS,
+)
 from core.sql_search import LIKE_ESCAPE_CHAR, like_contains
 from core.upload_validation import (
     MAX_CARD_SIZE_MB,
@@ -96,9 +100,7 @@ def _branch_scope(anchor: Message) -> tuple:
     tokens building. `branch_id IS NULL` is the original thread, so the
     `is_(None)` arm is what keeps branch-free chats behaving exactly as before.
     """
-    if anchor.branch_id is None:
-        return (Message.branch_id.is_(None),)
-    return (Message.branch_id == anchor.branch_id,)
+    return (thread_scope(anchor.branch_id),)
 
 
 def _load_characters_ordered(session: Session, primary_id: str | None, additional_ids: list[str]) -> list[Character]:
@@ -200,7 +202,7 @@ class UpdateChatRequest(BaseModel):
     system_prompt_override: str | None = None
     append_system_prompt: str | None = None
     max_context_tokens: int | None = None
-    max_agentic_depth: int | None = None
+    max_agentic_depth: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     # The per-exchange budget columns. Same failure as `additional_character_ids`
     # above, one entity over: the columns and migrations were in place
     # (`entities.py:1376,1381`), `budget_metadata_for` read them, and the
@@ -209,8 +211,8 @@ class UpdateChatRequest(BaseModel):
     # PATCHed exactly these two keys with an optimistic cache update, which
     # means the two budget sliders looked live and reverted on every refetch,
     # while the chat silently ran on the global `MAX_AGENTIC_*` defaults.
-    max_agentic_images: int | None = None
-    max_agentic_narrations: int | None = None
+    max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
+    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     # Whether the Illustrator may author the scene's generation PARAMETERS
     # (sampler, resolution, steps, LoRA) as well as its prompt, and how much
     # scene authoring this chat may spend. Off by default: the prompt-text
@@ -270,12 +272,12 @@ class CreateChatRequest(BaseModel):
     story_location: str | None = None
     location_id: str | None = None
     active_lorebook_ids: list[str] = []
-    max_agentic_depth: int | None = None
+    max_agentic_depth: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     # See `UpdateChatRequest.max_agentic_images` — a chat that never set its
     # budget could not be given one later without a PUT, which is a worse way
     # to start than editing it.
-    max_agentic_images: int | None = None
-    max_agentic_narrations: int | None = None
+    max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
+    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     idle_sim_enabled: bool = False
     persona_id: str | None = None
     director_enabled: bool = True

@@ -47,8 +47,18 @@ _RESYNC_STATE: dict[str, Any] = {
 
 
 def get_resync_status() -> dict[str, Any]:
-    """Return a snapshot of the current metadata resync state."""
-    return dict(_RESYNC_STATE)
+    """Return a snapshot of the current metadata resync state.
+
+    The nested `results` dict (and its `errors` list) is copied too. A shallow
+    `dict(_RESYNC_STATE)` shared the live list with every caller: the status
+    route serialised it while a run appended to it, and a test or dashboard
+    that kept the returned object kept observing later mutations.
+    """
+    snapshot = dict(_RESYNC_STATE)
+    results = snapshot.get("results")
+    if isinstance(results, dict):
+        snapshot["results"] = {**results, "errors": list(results.get("errors") or [])}
+    return snapshot
 router = APIRouter()
 
 # Tag provenance. CivitAI owns the rows it scraped and replaces them wholesale

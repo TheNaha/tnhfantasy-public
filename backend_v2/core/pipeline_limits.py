@@ -44,6 +44,14 @@ MAX_CONTINUATION_ATTEMPTS = 4
 # How many images one exchange may spend when the chat/story sets no limit.
 MAX_AGENTIC_IMAGES = 2
 
+# Upper bound for the per-entity overrides the API accepts for the agentic
+# budgets (`Chat`/`Story.max_agentic_depth`, `.max_agentic_images`,
+# `.max_agentic_narrations`). Those columns are plain nullable `int`s, so
+# without a bound at the edge one PATCH could raise a chat's paid-inference
+# ceiling to any number and every later turn would honour it. 10 is the widest
+# the UI sliders offer, so no reachable value is rejected.
+MAX_AGENTIC_OVERRIDE = 10
+
 # Probability above which a Statekeeper gate is considered to have fired, and
 # therefore which fields the Updater is allowed to write.
 UPDATER_GATE_THRESHOLD = 0.55

@@ -453,3 +453,29 @@ def test_resync_all_route_starts_background_task_on_event_loop(client, session, 
     assert body["status"] == "processing"
     assert body["count"] == 1
     assert started == ["civitai_resync_full"]
+
+
+def test_the_status_snapshot_is_isolated_from_the_live_state():
+    """`get_resync_status` used to be a shallow `dict(_RESYNC_STATE)`.
+
+    The nested `results` dict — and its `errors` list — stayed the live object,
+    so a caller serialising it raced the run appending to `errors`, and a caller
+    that kept the snapshot watched later mutations through it.
+    """
+    from api.routes.models import maintenance
+
+    maintenance._RESYNC_STATE["results"] = {
+        "success": 1,
+        "failed": 1,
+        "errors": [{"model_id": 1, "error": "boom"}],
+    }
+    try:
+        snapshot = maintenance.get_resync_status()
+        snapshot["results"]["errors"].append({"model_id": 2, "error": "later"})
+        snapshot["results"]["failed"] = 99
+
+        live = maintenance._RESYNC_STATE["results"]
+        assert live["errors"] == [{"model_id": 1, "error": "boom"}]
+        assert live["failed"] == 1
+    finally:
+        maintenance._RESYNC_STATE["results"] = {"success": 0, "failed": 0, "errors": []}

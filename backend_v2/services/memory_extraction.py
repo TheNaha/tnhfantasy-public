@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 
 from core.entities import CharacterMemory, Message, MessageRole
 from infrastructure.logging import get_logger
+from infrastructure.repositories.message_repo import thread_scope
 
 logger = get_logger("memory_extraction")
 
@@ -94,10 +95,7 @@ def _recent_messages(session: Session, chat_id: str, branch_id: str | None = Non
     returned every branch's copies interleaved, and those copies are what the
     extraction prompt was given.
     """
-    thread = (
-        (Message.branch_id == branch_id) if branch_id is not None
-        else Message.branch_id.is_(None)
-    )
+    thread = thread_scope(branch_id)
     return list(
         session.exec(
             select(Message)
