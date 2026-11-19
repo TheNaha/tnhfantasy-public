@@ -24,29 +24,14 @@ import copy
 import json
 import os
 
+# The env-var readers used to live here as `env_positive_int`/`env_positive_float`,
+# byte-identical to `core.config_utils.parse_positive_int`/`parse_positive_float`.
+# One implementation now, aliased so the `from config import env_positive_int`
+# callers (engines, comic exporter) keep working. `core.config_utils` imports
+# nothing, so this cannot create a cycle.
+from core.config_utils import parse_positive_float as env_positive_float  # noqa: F401  re-exported: engines call `from config import env_positive_float`
+from core.config_utils import parse_positive_int as env_positive_int  # noqa: F401  re-exported: engines call `from config import env_positive_int`
 
-def env_positive_int(raw_value: str | None, default: int) -> int:
-    """Read an int env var, falling back to `default` on a bad value.
-
-    The bare `int(os.getenv(...))` form crashes the whole process at import
-    when the value is misspelled — a typo in a deployment env file is then a
-    boot failure instead of a logged warning and a working default, which is
-    the opposite of what an operational knob should do.
-    """
-    try:
-        parsed = int(raw_value) if raw_value is not None else default
-    except (TypeError, ValueError):
-        parsed = default
-    return parsed if parsed > 0 else default
-
-
-def env_positive_float(raw_value: str | None, default: float) -> float:
-    """Float counterpart of `env_positive_int`, same failure mode."""
-    try:
-        parsed = float(raw_value) if raw_value is not None else default
-    except (TypeError, ValueError):
-        parsed = default
-    return parsed if parsed > 0 else default
 from functools import lru_cache
 from typing import Any
 
