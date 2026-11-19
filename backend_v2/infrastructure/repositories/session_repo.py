@@ -45,13 +45,6 @@ class SessionRepository:
         ).all()
         return [row for row in rows if row]
 
-    def count(self) -> int:
-        return self.session.execute(
-            select(func.count(GenerationSession.id)).where(
-                GenerationSession.deleted_at.is_(None)
-            )
-        ).scalar_one()
-
     def live_names(self, workspace: str | None = None) -> set[str]:
         """Names of live sessions, so a generated sibling name can avoid a clash."""
         statement = select(GenerationSession.name).where(

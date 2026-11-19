@@ -17,11 +17,6 @@ class CharacterRepository:
     def get(self, character_id: str) -> Character | None:
         return self.session.get(Character, character_id)
 
-    def get_by_ids(self, ids: list[str]) -> list[Character]:
-        if not ids:
-            return []
-        return self.session.exec(select(Character).where(Character.id.in_(ids))).all()
-
     def search(self, query: str, limit: int = 10) -> list[Character]:
         pattern = like_contains(query.lower())
         stmt = select(Character).where(

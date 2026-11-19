@@ -15,9 +15,3 @@ class LocationRepository:
     def get(self, location_id: str) -> Location | None:
         return self.session.get(Location, location_id)
 
-    def get_by_ids(self, ids: list[str]) -> list[Location]:
-        if not ids:
-            return []
-        return self.session.exec(
-            select(Location).where(Location.id.in_(ids))
-        ).all()

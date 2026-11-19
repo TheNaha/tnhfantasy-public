@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, model_validator
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from api.deps import (
     get_session,
@@ -50,12 +50,8 @@ class VoiceModelUpdate(BaseModel):
 @router.get("")
 def list_voices(
     character_id: str | None = None,
-    session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo), ):
-    query = select(VoiceModel).order_by(VoiceModel.name)
-    if character_id is not None:
-        query = query.where(VoiceModel.character_id == character_id)
-    return session.exec(query).all()
-
+    voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo), ):
+    return voice_model_repo.list(character_id)
 
 class VoiceModelCreate(BaseModel):
     """Create body for POST /voices. See `CharacterCreateRequest`.
