@@ -50,8 +50,10 @@ class VoiceModelUpdate(BaseModel):
 @router.get("")
 def list_voices(
     character_id: str | None = None,
-    voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo), ):
+    voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo),
+):
     return voice_model_repo.list(character_id)
+
 
 class VoiceModelCreate(BaseModel):
     """Create body for POST /voices. See `CharacterCreateRequest`.

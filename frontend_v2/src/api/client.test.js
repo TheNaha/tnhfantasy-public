@@ -163,6 +163,29 @@ describe('ApiClient', () => {
             );
         });
 
+        it('caps the number of field messages so a wide failure stays readable', async () => {
+            const detail = Array.from({ length: 9 }, (_, i) => ({
+                field: `body.field_${i}`,
+                message: 'invalid',
+            }));
+            fetch.mockResolvedValue({
+                ok: false,
+                status: 422,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                json: async () => ({ error: 'Request validation failed', detail }),
+            });
+
+            try {
+                await api.get('/error');
+                throw new Error('expected rejection');
+            } catch (error) {
+                expect(error.message).toContain('field_0: invalid');
+                // Five named fields, then a count of the rest (9 - 5 = 4).
+                expect(error.message).toContain('…and 4 more');
+                expect(error.message).not.toContain('field_5');
+            }
+        });
+
         it('should handle network failures', async () => {
             fetch.mockRejectedValue(new Error('Network failure'));
 

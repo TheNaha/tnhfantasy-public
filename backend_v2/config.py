@@ -23,6 +23,11 @@
 import copy
 import json
 import os
+from functools import lru_cache
+from typing import Any
+
+from pydantic import model_validator
+from pydantic_settings import BaseSettings
 
 # The env-var readers used to live here as `env_positive_int`/`env_positive_float`,
 # byte-identical to `core.config_utils.parse_positive_int`/`parse_positive_float`.
@@ -31,12 +36,6 @@ import os
 # nothing, so this cannot create a cycle.
 from core.config_utils import parse_positive_float as env_positive_float  # noqa: F401  re-exported: engines call `from config import env_positive_float`
 from core.config_utils import parse_positive_int as env_positive_int  # noqa: F401  re-exported: engines call `from config import env_positive_int`
-
-from functools import lru_cache
-from typing import Any
-
-from pydantic import model_validator
-from pydantic_settings import BaseSettings
 
 import structlog
 import tempfile

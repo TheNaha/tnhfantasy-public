@@ -66,7 +66,12 @@ function extractFieldErrors(detail) {
         field = field.replace(/^(body|query|path|header|cookie)\./, '');
         parts.push(field ? `${field}: ${message}` : message);
     }
-    return parts.length ? parts.join('; ') : null;
+    if (!parts.length) return null;
+    // A malformed body can fail dozens of fields; this string lands in a toast
+    // or banner verbatim, so cap it the way the backend logs do (`fields[:20]`).
+    const MAX = 5;
+    if (parts.length <= MAX) return parts.join('; ');
+    return `${parts.slice(0, MAX).join('; ')}; …and ${parts.length - MAX} more`;
 }
 
 function extractErrorMessage(payload) {

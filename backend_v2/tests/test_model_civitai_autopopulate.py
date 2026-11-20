@@ -90,7 +90,7 @@ def _civitai_payload(version_ids: list[int]) -> dict:
 
 
 def _patch_civitai(monkeypatch, payload: dict) -> None:
-    async def _get_civitai_model(self, civitai_id):
+    async def _get_civitai_model(self, civitai_id, **kwargs):
         return payload
 
     from services.external_model_service import ExternalModelService
