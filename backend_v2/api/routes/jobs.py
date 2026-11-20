@@ -79,9 +79,9 @@ MAX_RECOVER_TIMEOUT_SECONDS = 3600
 def _min_recover_timeout_seconds() -> int:
     """The shortest window any task type allows, computed from the config.
 
-    The constant above is the fallback for a config that cannot be read at
-    import time. This is the live value, and the test asserts the two agree
-    with what the config actually says.
+    The constant above mirrors the default this returns; the test asserts the
+    two agree with what the config actually says, so a config change that moves
+    the floor cannot leave the constant lying.
     """
     from config import get_job_timeout
     from core.entities import VALID_TASK_TYPES
