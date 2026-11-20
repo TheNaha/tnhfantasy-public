@@ -123,3 +123,40 @@ def test_search_normaliser_survives_a_payload_with_no_tags_key(service):
     result = service._normalize_huggingface_model({"id": "u/c"})
     assert result["tags"] == []
     assert result["type"] == "Checkpoint"
+
+
+# ── get_civitai_model timeout ──────────────────────────────────────────────
+#
+# The preview service documents COMFY_PREVIEW_METADATA_TIMEOUT_SECONDS in
+# `.env.example`, but the constant was never applied: get_civitai_model always
+# used a hardcoded 15s. The service now takes an optional timeout so the
+# preview path can honour the knob; these pin both directions.
+
+class _FakeResponse:
+    status_code = 200
+
+    def json(self):
+        return {"id": 1}
+
+
+async def _run_get_civitai_model(monkeypatch, **kwargs):
+    captured = {}
+
+    class _Client:
+        async def get(self, url, **kw):
+            captured["timeout"] = kw.get("timeout")
+            return _FakeResponse()
+
+    monkeypatch.setattr(
+        "services.external_model_service.get_http_client", lambda: _Client()
+    )
+    await ExternalModelService().get_civitai_model(1, **kwargs)
+    return captured["timeout"]
+
+
+async def test_get_civitai_model_defaults_to_the_historical_15_seconds(monkeypatch):
+    assert await _run_get_civitai_model(monkeypatch) == 15
+
+
+async def test_get_civitai_model_honours_an_explicit_timeout(monkeypatch):
+    assert await _run_get_civitai_model(monkeypatch, timeout=3.5) == 3.5

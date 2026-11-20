@@ -334,7 +334,9 @@ async def fetch_civitai_preview(
 
                 if not image_url:
                     external_service = ExternalModelService()
-                    model_data = await external_service.get_civitai_model(model_id)
+                    model_data = await external_service.get_civitai_model(
+                        model_id, timeout=PREVIEW_METADATA_TIMEOUT_SECONDS
+                    )
                     image_url = _select_preview_url(model_data, version_id, image_index)
 
                 if not image_url:

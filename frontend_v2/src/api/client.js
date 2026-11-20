@@ -29,6 +29,51 @@ class ApiError extends Error {
     }
 }
 
+/**
+ * Join the per-field messages of a validation-error `detail` array into one
+ * sentence.
+ *
+ * The backend answers a malformed body with
+ * `{error: "Request validation failed", code, detail: [{field, message}]}`,
+ * and that array is the only place the *specific* reason lives ("max_agentic
+ * _depth: Input should be less than or equal to 10"). The generic `error`
+ * string is true but useless to whoever has to fix the request. This used to
+ * be dropped entirely: `error` is checked before `detail`, so the UI showed
+ * "Request validation failed (REQUEST_VALIDATION_ERROR)" and nothing else.
+ *
+ * Accepts both our envelope (`field`/`message`) and FastAPI's default
+ * (`loc`/`msg`), and strips the leading request part (`body.`, `query.`, …)
+ * so the reader sees the field name they typed.
+ */
+function extractFieldErrors(detail) {
+    if (!Array.isArray(detail) || detail.length === 0) {
+        return null;
+    }
+    const parts = [];
+    for (const item of detail) {
+        if (item === null || typeof item !== 'object') continue;
+        const raw = typeof item.message === 'string'
+            ? item.message
+            : (typeof item.msg === 'string' ? item.msg : '');
+        const message = raw.trim();
+        if (!message) continue;
+        let field = typeof item.field === 'string' ? item.field.trim() : '';
+        if (!field && Array.isArray(item.loc)) {
+            field = item.loc
+                .filter((part) => typeof part === 'string' || typeof part === 'number')
+                .join('.');
+        }
+        field = field.replace(/^(body|query|path|header|cookie)\./, '');
+        parts.push(field ? `${field}: ${message}` : message);
+    }
+    if (!parts.length) return null;
+    // A malformed body can fail dozens of fields; this string lands in a toast
+    // or banner verbatim, so cap it the way the backend logs do (`fields[:20]`).
+    const MAX = 5;
+    if (parts.length <= MAX) return parts.join('; ');
+    return `${parts.slice(0, MAX).join('; ')}; …and ${parts.length - MAX} more`;
+}
+
 function extractErrorMessage(payload) {
     if (!payload) {
         return null;
@@ -50,7 +95,12 @@ function extractErrorMessage(payload) {
     }
 
     if (typeof payload === 'object') {
-        const directKeys = ['message', 'error', 'detail', 'reason', 'description'];
+        // The specific field messages beat the generic envelope text.
+        const fieldErrors = extractFieldErrors(payload.detail);
+        if (fieldErrors) {
+            return fieldErrors;
+        }
+        const directKeys = ['message', 'error', 'detail', 'reason', 'description', 'msg'];
         for (const key of directKeys) {
             const message = extractErrorMessage(payload[key]);
             if (message) {

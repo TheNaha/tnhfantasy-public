@@ -396,22 +396,6 @@ def _server_for_port(port: int) -> "_LaunchedServer":
     )
 
 
-def _require_healthy_server(model_id: str) -> "_LaunchedServer":
-    """Fail fast if this role's llama-server process is gone.
-
-    A Modal method on a dead llama-server raises a connection error that names
-    the HTTP layer, not the model. Naming the process here is what makes the
-    failure diagnosable instead of a stream of connection errors.
-    """
-    server = _SERVERS.get(model_id)
-    if server is None or not server.alive:
-        raise RuntimeError(
-            f"llama-server for {model_id!r} is not running in this container; "
-            "the container should be recycled"
-        )
-    return server
-
-
 def _proxy(port: int, path: str, payload: dict | None = None):
     """One call to the in-container llama-server.
 
@@ -602,13 +586,6 @@ class ChatLLM:
             f"{model_id!r} is not served by this container; it serves "
             f"{sorted(self.serving.values())}"
         )
-
-    @staticmethod
-    def _role_for(model_id: str) -> str | None:
-        try:
-            return registry.get(model_id).role
-        except KeyError:
-            return None
 
     @modal.method()
     def complete(self, messages: list, sampler: dict | None = None,

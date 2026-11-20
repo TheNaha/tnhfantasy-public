@@ -79,9 +79,9 @@ MAX_RECOVER_TIMEOUT_SECONDS = 3600
 def _min_recover_timeout_seconds() -> int:
     """The shortest window any task type allows, computed from the config.
 
-    The constant above is the fallback for a config that cannot be read at
-    import time. This is the live value, and the test asserts the two agree
-    with what the config actually says.
+    The constant above mirrors the default this returns; the test asserts the
+    two agree with what the config actually says, so a config change that moves
+    the floor cannot leave the constant lying.
     """
     from config import get_job_timeout
     from core.entities import VALID_TASK_TYPES
@@ -461,11 +461,11 @@ async def recover_jobs(
     it on a live instance when a worker died. It is destructive, so this
     endpoint guards what it can from here:
 
-    * `timeout_seconds` is floored at MIN_RECOVER_TIMEOUT_SECONDS (300s) when
-      the caller gives one. It used to floor at 30s, shorter than a normal
-      image generation, so the caller's default wrote FAILED to every live
-      job. Omitting it entirely means "use each job's own task-type timeout",
-      which is what startup recovery does.
+    * `timeout_seconds` is floored at the shortest task-type timeout (see
+      `_min_recover_timeout_seconds`) when the caller gives one. It used to
+      floor at 30s, shorter than a normal image generation, so the caller's
+      default wrote FAILED to every live job. Omitting it entirely means "use
+      each job's own task-type timeout", which is what startup recovery does.
 
     * By default it performs only the safe half. `JobQueue.recover` fails stale
       jobs (safe: it only writes FAILED for jobs older than the timeout) and then

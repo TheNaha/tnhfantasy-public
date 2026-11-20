@@ -1125,42 +1125,6 @@ AURAFLOW_DEFAULT_COMPONENTS = {
 }
 
 
-
-# Popular VAE options by style
-POPULAR_VAE_OPTIONS = {
-    "anime": [
-        {
-            "name": "kl-f8-anime2.safetensors",
-            "url": "https://huggingface.co/hakurei/waifu-diffusion-v1-4/resolve/main/vae/kl-f8-anime2.ckpt",
-            "description": "Waifu Diffusion VAE - Vibrant anime colors"
-        },
-        {
-            "name": "orangemix.vae.pt", 
-            "url": "https://huggingface.co/WarriorMama777/OrangeMixs/resolve/main/VAEs/orangemix.vae.pt",
-            "description": "OrangeMix VAE - Anime style"
-        }
-    ],
-    "realistic": [
-        {
-            "name": "vae-ft-mse-840000-ema-pruned.safetensors",
-            "url": "https://huggingface.co/stabilityai/sd-vae-ft-mse-original/resolve/main/vae-ft-mse-840000-ema-pruned.safetensors",
-            "description": "Stability AI MSE VAE - Best for realistic images"
-        }
-    ],
-    "sdxl": [
-        {
-            "name": "sdxl_vae.safetensors",
-            "url": "https://huggingface.co/stabilityai/sdxl-vae/resolve/main/sdxl_vae.safetensors",
-            "description": "Official SDXL VAE"
-        },
-        {
-            "name": "sdxl-vae-fp16-fix.safetensors",
-            "url": "https://huggingface.co/madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl_vae.safetensors",
-            "description": "SDXL VAE FP16 Fix - More stable"
-        }
-    ]
-}
-
 class DeletedFileTombstone(SQLModel, table=True):
     __tablename__ = "deleted_file_tombstones"
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)

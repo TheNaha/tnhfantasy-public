@@ -2,7 +2,6 @@
 from datetime import datetime, timezone
 import json
 from collections.abc import Sequence
-from typing import Any
 
 from sqlalchemy import func, text
 from sqlmodel import Session, col, delete, select, update
@@ -21,19 +20,6 @@ class JobRepository:
     
     def __init__(self, session: Session):
         self.session = session
-    
-    def create(self, workflow: dict[str, Any], metadata: dict[str, Any], task_type: str = "image") -> Job:
-        """Create a new job."""
-        job = Job(
-            task_type=task_type,
-            workflow=workflow,
-            metadata_=metadata,
-            status=JobStatus.PENDING
-        )
-        self.session.add(job)
-        self.session.commit()
-        self.session.refresh(job)
-        return job
     
     def get(self, job_id: str) -> Job | None:
         """Get a job by ID."""

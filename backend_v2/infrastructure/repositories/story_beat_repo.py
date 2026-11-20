@@ -204,8 +204,3 @@ class StoryBeatRepository:
             row.tts_source_job_id = tts_source_job_id
         self.session.add(row)
         return row
-
-    def delete(self, beat_id: str) -> None:
-        row = self.session.get(StoryBeat, beat_id)
-        if row is not None:
-            self.session.delete(row)

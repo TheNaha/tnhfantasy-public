@@ -298,7 +298,15 @@ class ExternalModelService:
                 detail=f"Failed to fetch from CivitAI: {exc!s}",
             ) from exc
 
-    async def get_civitai_model(self, model_id: int, prefer_red: bool = False) -> dict[str, Any]:
+    async def get_civitai_model(
+        self, model_id: int, prefer_red: bool = False, timeout: float | None = None
+    ) -> dict[str, Any]:
+        """Fetch a model's metadata from CivitAI.
+
+        `timeout` is optional and defaults to the 15s this call has always used;
+        the preview service passes its `COMFY_PREVIEW_METADATA_TIMEOUT_SECONDS`
+        knob so a slow catalogue page cannot exceed the documented budget.
+        """
         domains = ["civitai.red", "civitai.com"] if prefer_red else ["civitai.com", "civitai.red"]
         last_error = None
         for domain in domains:
@@ -306,7 +314,7 @@ class ExternalModelService:
                 response = await get_http_client().get(
                     f"https://{domain}/api/v1/models/{model_id}",
                     headers=self._civitai_headers(),
-                    timeout=15,
+                    timeout=timeout if timeout is not None else 15,
                 )
                 if response.status_code == 200:
                     return response.json()

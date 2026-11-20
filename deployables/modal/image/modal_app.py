@@ -47,11 +47,8 @@ from provider_core.downloads import pending_download_paths, pipeline_artifacts
 from provider_core.utils import get_safe_path, is_model_candidate, is_transient_artifact
 from provider_core.downloads import download_model_to_path
 from provider_worker_core.comfy_lifecycle import (
-    find_pids_on_port,
     free_comfy_vram,
     restart_comfy_process,
-    wait_for_pids_gone,
-    wait_for_port_closed,
 )
 from provider_worker_core.model_scan import scan_model_directory
 from provider_worker_core.http_client import get_http_client
@@ -353,15 +350,6 @@ def _wait_for_comfy_ready(port: int, timeout_seconds: float, label: str):
         except requests.exceptions.RequestException: pass
         time.sleep(1)
     return False
-
-def _find_comfy_pids(port: int, label: str = "") -> list[int]:
-    return find_pids_on_port(port, label, log=logger.info)
-
-def _wait_for_pids_gone(pids: list[int], timeout_seconds: float = 15.0) -> bool:
-    return wait_for_pids_gone(pids, timeout_seconds=timeout_seconds)
-
-def _wait_for_port_closed(port: int, timeout_seconds: float = 15.0) -> bool:
-    return wait_for_port_closed(port, timeout_seconds=timeout_seconds)
 
 def _restart_comfy_server(port: int, label: str, timeout_seconds: float = 180.0):
     restart_comfy_process(
