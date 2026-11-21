@@ -401,7 +401,11 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
                 await modelsApi.deleteV2(modelId);
                 toast.success(`Deleted ${displayName} and synced providers`);
             } else {
-                await filesApi.deleteMultiple([file.name]);
+                const result = await filesApi.deleteMultiple([file.name]);
+                if (result?.failed?.length) {
+                    toast.error(`Could not delete ${displayName}: ${result.failed[0]}`, { duration: 8000 });
+                    return;
+                }
                 toast.success("Deleted " + displayName);
             }
             refetch();
@@ -441,20 +445,35 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
         });
         if (!accepted) return;
 
+        const remaining = [];
         try {
             for (const file of selectedFiles) {
                 if (file.model_id) {
                     await modelsApi.deleteV2(file.model_id);
                 } else {
-                    await filesApi.deleteMultiple([file.name]);
+                    const result = await filesApi.deleteMultiple([file.name]);
+                    if (result?.failed?.length || result?.skipped?.length) {
+                        // The backend reports per-entry failures instead of
+                        // counting them as deletions. A file that could not go
+                        // stays selected so it can be retried.
+                        remaining.push(file);
+                    }
                 }
             }
-            toast.success(`Deleted ${selectedFiles.length} models`);
-            setSelectedFiles([]);
+            setSelectedFiles(remaining);
             refetch();
             queryClient?.invalidateQueries?.({ queryKey: ['models', 'storage-breakdown'] });
-        } catch {
-            toast.error("Error during batch delete");
+            if (remaining.length) {
+                toast.error(
+                    `${remaining.length} of ${selectedFiles.length} could not be deleted: ` +
+                    remaining.map(f => f.display_name || f.name).join(', ').slice(0, 200),
+                    { duration: 8000 }
+                );
+            } else {
+                toast.success(`Deleted ${selectedFiles.length} models`);
+            }
+        } catch (e) {
+            toast.error(`Error during batch delete: ${e?.message || e}`);
         }
     }, [openConfirm, refetch, selectedFiles, queryClient]);
 

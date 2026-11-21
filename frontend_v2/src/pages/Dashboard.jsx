@@ -371,7 +371,15 @@ export default function Dashboard() {
         });
         if (!accepted) return;
         try {
-            await filesApi.deleteMultiple([filename]);
+            const result = await filesApi.deleteMultiple([filename]);
+            if (result?.failed?.length) {
+                toast.error(`Could not delete ${filename}: ${result.failed[0]}`, { duration: 8000 });
+                return;
+            }
+            if (result?.skipped?.length) {
+                toast.error(`${filename} was skipped (${result.skipped[0]})`, { duration: 6000 });
+                return;
+            }
             // A DELETION, not an addition: the item is gone, so the whole
             // listing has to be re-read. But a full invalidation of an
             // infinite query refetches EVERY loaded page, one after the

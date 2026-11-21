@@ -117,17 +117,38 @@ export function useDashboardSelection({
             isDangerous: true,
         });
         if (!accepted) return;
+        const requested = selectedFiles.size;
         try {
-            await filesApi.deleteMultiple(Array.from(selectedFiles));
+            const result = await filesApi.deleteMultiple(Array.from(selectedFiles));
             // A DELETION, not an addition: the item is gone, so the whole
             // listing has to be re-read. But a full invalidation of an
             // infinite query refetches EVERY loaded page, one after the
             // other - and a deletion removes one item, usually from the
             // first page.
             await refetchNewestGalleryPage(queryClient);
-            setSelectedFiles(new Set());
+
+            // The backend reports `deleted` / `failed` / `skipped` separately,
+            // and its `status` is "partial" when any entry did not go. Read it:
+            // clearing the selection after a partial delete silently dropped the
+            // images that were still on disk from the user's "to delete" set,
+            // so they became impossible to retry without reselecting by hand.
+            const failed = result?.failed || [];
+            const skipped = result?.skipped || [];
+            setSelectedFiles(new Set(failed));
+            if (failed.length || skipped.length) {
+                setSelectionMode(failed.length > 0);
+                const bits = [];
+                if (failed.length) bits.push(`${failed.length} could not be deleted`);
+                if (skipped.length) bits.push(`${skipped.length} skipped`);
+                toast.error(
+                    `Deleted ${result.deleted ?? 0} of ${requested} — ${bits.join(', ')}. ` +
+                    `Still selected: ${failed.join(', ').slice(0, 200)}`,
+                    { duration: 8000 }
+                );
+                return;
+            }
             setSelectionMode(false);
-            toast.success(`Deleted ${selectedFiles.size} images`);
+            toast.success(`Deleted ${result.deleted ?? requested} images`);
         } catch (e) {
             console.error(e);
             toast.error(`Failed to delete: ${e.message}`);
