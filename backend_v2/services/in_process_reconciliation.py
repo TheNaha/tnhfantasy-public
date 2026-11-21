@@ -768,7 +768,23 @@ async def _run_reconciliation(
                         try:
                             await asyncio.wait_for(monitor_task, timeout=5.0)
                         except asyncio.TimeoutError:
+                            # A cancelled monitor that raises is otherwise never
+                            # reaped: the task is dropped on the floor with its
+                            # exception unretrieved, which asyncio reports only
+                            # when the loop next collects it — long after the
+                            # download it was reporting on has finished.
                             monitor_task.cancel()
+                            try:
+                                await monitor_task
+                            except asyncio.CancelledError:
+                                pass
+                            except Exception as monitor_exc:
+                                logger.debug(
+                                    "reconcile_progress_monitor_failed",
+                                    provider_id=provider_id,
+                                    path=storage_path,
+                                    error=str(monitor_exc),
+                                )
 
                     # Final stats after download completes
                     elapsed = time.monotonic() - start_time

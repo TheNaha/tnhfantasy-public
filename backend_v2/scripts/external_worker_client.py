@@ -147,6 +147,22 @@ async def run_worker(
 
         task: asyncio.Task | None = None
         beat = asyncio.create_task(heartbeat())
+
+        def _drain(finished: asyncio.Task) -> None:
+            """Retrieve a finished job task's result or exception.
+
+            A task that is overwritten while done keeps its exception
+            unretrieved, and asyncio only reports that when the loop next
+            collects the task — which may be never for a long-lived worker.
+            Synchronous because it runs as a done-callback, never as a blocking
+            call on the reader loop.
+            """
+            if finished.cancelled():
+                return
+            exc = finished.exception()
+            if exc is not None:
+                log("error", "job_task_failed", error=str(exc))
+
         try:
             async for raw in ws:
                 try:
@@ -164,12 +180,26 @@ async def run_worker(
                     if task and not task.done():
                         log("error", "job_while_busy_rejected", job_id=message.get("data", {}).get("id"))
                         continue
+                    if task is not None:
+                        # The previous job finished; collect its outcome before
+                        # dropping the only reference to it. Deliberately NOT
+                        # awaited here — this loop is the socket reader, and
+                        # blocking it would stop heartbeats and cancel_job from
+                        # being seen for as long as the drain takes.
+                        _drain(task)
                     task = asyncio.create_task(handle_job(message.get("data") or {}))
+                    task.add_done_callback(_drain)
                 elif kind == "cancel_job":
                     log("info", "cancel_requested", job_id=message.get("job_id"))
                     cancel.set()
                     if task and not task.done():
                         task.cancel()
+                        # Reaped by the done-callback rather than by blocking the
+                        # reader: awaiting it here would delay every later
+                        # message, and a cancelled `handle_job` unwinds promptly
+                        # on its own. What matters is that the cancellation is
+                        # collected at all instead of waiting for the socket to
+                        # close, which may be minutes away.
                 elif kind == "error":
                     log("warning", "backend_error", message=message.get("message"))
                 elif kind == "heartbeat_ack":
