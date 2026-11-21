@@ -18,17 +18,6 @@ import EmptyState from '../components/EmptyState';
  * The backend describes the image (vision-capable LLM or user prompt) and
  * writes a story opening. Returns a job id the frontend can poll.
  */
-/** The first chapter of a story, or null while it has none. */
-async function firstChapterId(storyId) {
-    try {
-        const res = await api.get(`/api/v2/stories/${storyId}/chapters`);
-        const chapters = res?.data || res;
-        return Array.isArray(chapters) && chapters.length ? chapters[0].id : null;
-    } catch {
-        return null;
-    }
-}
-
 export default function ImageToStory() {
     const navigate = useNavigate();
     const queryClient = useQueryClient();
@@ -55,24 +44,26 @@ export default function ImageToStory() {
                 headers: { 'Content-Type': 'multipart/form-data' },
             });
             const data = resp?.data || resp;
-            // The route creates the Story and queues a turn that writes the
-            // opening. Wait for the turn, then write its prose into the chapter
-            // it created — otherwise the user opens a brand-new story whose
-            // first chapter is empty and has to press "continue" to see anything.
+            // The Story is created by the request; the opening is written by the
+            // backend's own completion handler (`_handle_image_to_story`). This
+            // page waits for the job and re-reads the chapter so the user can open
+            // a story that already has prose, instead of an empty first chapter.
+            //
+            // It does NOT write the chapter itself. It used to PUT the job text
+            // as `content`, which works only while the handler and the client
+            // agree on the text — and the PUT is an overwrite, so any beat the
+            // handler had already written was replaced by the client's copy.
             if (data?.job_id && data?.story_id) {
                 try {
                     const { text } = await awaitJobText({ jobId: data.job_id, queryClient });
-                    if (text) {
-                        const chapterId = await firstChapterId(data.story_id);
-                        if (chapterId) {
-                            await api.put(
-                                `/api/v2/stories/${data.story_id}/chapters/${chapterId}`,
-                                { content: text.trim() }
-                            );
-                            queryClient.invalidateQueries({
-                                queryKey: buildQueryKey(QUERY_KEYS.STORIES, data.story_id, 'chapters'),
-                            });
-                        }
+                    queryClient.invalidateQueries({
+                        queryKey: buildQueryKey(QUERY_KEYS.STORIES, data.story_id, 'chapters'),
+                    });
+                    if (!text) {
+                        toast.error('The story was created but the opening is missing.', {
+                            id: 'image-to-story-opening',
+                            duration: 8000,
+                        });
                     }
                 } catch (err) {
                     // The story still exists; only the opening is missing. Say so

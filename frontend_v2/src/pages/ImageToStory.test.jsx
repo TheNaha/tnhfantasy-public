@@ -59,7 +59,7 @@ describe('ImageToStory page', () => {
         postMock.mockResolvedValue({
             data: { job_id: 'job-1', story_id: 'story-1', status: 'queued' },
         });
-        getMock.mockResolvedValue({ data: [{ id: 'chapter-1' }] });
+        getMock.mockResolvedValue({ data: [{ id: 'chapter-1', content: 'Prose from the backend.' }] });
         putMock.mockResolvedValue({ data: {} });
     });
 
@@ -74,15 +74,31 @@ describe('ImageToStory page', () => {
         );
     });
 
-    it('writes the opening into the first chapter', async () => {
-        renderPage();
+    it('re-reads the chapters through the cache, without writing them', async () => {
+        // The backend's completion handler owns the prose. The page used to PUT
+        // the job text as `content`, which is an overwrite — it replaced whatever
+        // the handler had written, and only worked while both agreed on the text.
+        // Now it invalidates the chapter query and lets React Query re-read.
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+        });
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+        render(
+            <QueryClientProvider client={queryClient}>
+                <MemoryRouter>
+                    <ImageToStory />
+                </MemoryRouter>
+            </QueryClientProvider>
+        );
         uploadAndSubmit();
 
-        await waitFor(() => expect(putMock).toHaveBeenCalled());
-        expect(putMock).toHaveBeenCalledWith(
-            '/api/v2/stories/story-1/chapters/chapter-1',
-            { content: 'The harbour was empty when the bell rang.' }
+        await waitFor(() =>
+            expect(invalidate).toHaveBeenCalledWith({
+                queryKey: ['world_vault', 'stories', 'story-1', 'chapters'],
+            })
         );
+        expect(putMock).not.toHaveBeenCalled();
+        expect(postMock).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the story when the opening fails', async () => {
