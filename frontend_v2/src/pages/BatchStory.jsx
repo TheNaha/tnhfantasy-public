@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
     BookOpen, Sparkles, ArrowRight, Loader2, FileText, LayoutList,
     Copy, Play, X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { awaitJobText } from '../hooks/useLLMJobResult';
 import toast from 'react-hot-toast';
 import FormInput from '../components/common/FormInput';
 import NumberInput from '../components/common/NumberInput';
@@ -19,11 +20,37 @@ import NumberInput from '../components/common/NumberInput';
  */
 export default function BatchStory() {
     const navigate = useNavigate();
+    const queryClient = useQueryClient();
     const [premise, setPremise] = useState('');
     const [count, setCount] = useState(3);
 
     const [results, setResults] = useState([]);
     const [selectedVariantId, setSelectedVariantId] = useState(null);
+
+    /**
+     * Split one LLM reply into the variants the model was asked to delimit.
+     *
+     * The route returns a job id, not the prose: it always did, and the old
+     * `onSuccess` read a `data.variants` field the backend never sent, so this
+     * page generated nothing visible however many times it was clicked. The
+     * format is the `### VARIANT N` line the prompt asks for.
+     */
+    function parseVariants(text, expected) {
+        if (!text) return [];
+        const parts = String(text)
+            .split(/^\s*#{1,4}\s*VARIANT\s+\d+\s*[:—-]?\s*$/gim)
+            .map((chunk) => chunk.trim())
+            .filter(Boolean);
+        const chunks = parts.length > 1 ? parts : [String(text).trim()].filter(Boolean);
+        return chunks.slice(0, expected).map((content, index) => ({
+            id: `variant-${index}`,
+            index,
+            title: `Variant ${index + 1}`,
+            content,
+            word_count: content.split(/\s+/).filter(Boolean).length,
+            chapter_number: 1,
+        }));
+    }
 
     const generateMutation = useMutation({
         mutationFn: async ({ premise, count }) => {
@@ -31,11 +58,19 @@ export default function BatchStory() {
                 premise,
                 count,
             });
-            return resp?.data || resp;
+            const data = resp?.data || resp;
+            const { job_id } = data;
+            if (!job_id) return { variants: data?.variants || [] };
+            const { text } = await awaitJobText({ jobId: job_id, queryClient });
+            if (!text) {
+                throw new Error('The model returned no variants. Try again.');
+            }
+            return { variants: parseVariants(text, data.count || count) };
         },
-        onSuccess: (data) => {
-            setResults(data?.variants || []);
-            toast.success(`Generated ${data?.variants?.length || 0} chapter variants`, { id: 'batch-story' });
+        onSuccess: ({ variants }) => {
+            setResults(variants);
+            setSelectedVariantId(null);
+            toast.success(`Generated ${variants.length} chapter variant${variants.length === 1 ? '' : 's'}`, { id: 'batch-story' });
         },
         onError: (err) => {
             toast.error(`Failed to generate variants: ${err.message}`, { id: 'batch-story-error' });

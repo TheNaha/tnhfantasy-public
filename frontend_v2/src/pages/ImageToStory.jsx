@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
+import { awaitJobText } from '../hooks/useLLMJobResult';
 import toast from 'react-hot-toast';
 import FormInput from '../components/common/FormInput';
 import EmptyState from '../components/EmptyState';
@@ -17,6 +18,17 @@ import EmptyState from '../components/EmptyState';
  * The backend describes the image (vision-capable LLM or user prompt) and
  * writes a story opening. Returns a job id the frontend can poll.
  */
+/** The first chapter of a story, or null while it has none. */
+async function firstChapterId(storyId) {
+    try {
+        const res = await api.get(`/api/v2/stories/${storyId}/chapters`);
+        const chapters = res?.data || res;
+        return Array.isArray(chapters) && chapters.length ? chapters[0].id : null;
+    } catch {
+        return null;
+    }
+}
+
 export default function ImageToStory() {
     const navigate = useNavigate();
     const queryClient = useQueryClient();
@@ -42,18 +54,45 @@ export default function ImageToStory() {
             const resp = await api.post('/api/v2/stories/image-to-story', formData, {
                 headers: { 'Content-Type': 'multipart/form-data' },
             });
-            return resp?.data || resp;
+            const data = resp?.data || resp;
+            // The route creates the Story and queues a turn that writes the
+            // opening. Wait for the turn, then write its prose into the chapter
+            // it created — otherwise the user opens a brand-new story whose
+            // first chapter is empty and has to press "continue" to see anything.
+            if (data?.job_id && data?.story_id) {
+                try {
+                    const { text } = await awaitJobText({ jobId: data.job_id, queryClient });
+                    if (text) {
+                        const chapterId = await firstChapterId(data.story_id);
+                        if (chapterId) {
+                            await api.put(
+                                `/api/v2/stories/${data.story_id}/chapters/${chapterId}`,
+                                { content: text.trim() }
+                            );
+                            queryClient.invalidateQueries({
+                                queryKey: buildQueryKey(QUERY_KEYS.STORIES, data.story_id, 'chapters'),
+                            });
+                        }
+                    }
+                } catch (err) {
+                    // The story still exists; only the opening is missing. Say so
+                    // rather than failing the whole action.
+                    toast.error(`Story created, but the opening was not written: ${err.message}`, {
+                        id: 'image-to-story-opening',
+                        duration: 8000,
+                    });
+                }
+            }
+            return data;
         },
         onSuccess: (res) => {
             // The story is created by this request, so the vault caches that
-            // list it are stale the moment the response lands. Nothing else was
-            // listening for the queued job, so without this the new story only
-            // appeared on a manual reload.
+            // list it are stale the moment the response lands.
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
             const created = res?.story_id || null;
             setStoryId(created);
             toast.success(
-                created ? 'Story created — open it from your stories' : 'Story generation started — check your stories',
+                created ? 'Story created from your image' : 'Story generation started — check your stories',
                 { id: 'image-to-story' }
             );
         },

@@ -3261,36 +3261,50 @@ async def batch_generate_stories(
         "is the variant number, then the prose."
     )
 
-    # Build N prompt variants
-    prompts = []
-    for i in range(req.count):
-        variant_prompt = (
-            f"Premise: {req.premise}\n\n"
-            f"Write variant {i + 1} of {req.count}. Take a different angle "
-            f"than the others — vary the genre, tone, or protagonist focus. "
-            f"Output: '### VARIANT {i + 1}' followed by the chapter prose."
-        )
-        prompts.append(variant_prompt)
+    # One prompt that asks for all N variants, each behind a fixed delimiter.
+    # The single turn is the point: N separate calls would be N paid requests
+    # for one user action, and the model already handles "write 3 openings".
+    user_prompt = (
+        f"Premise: {req.premise}\n\n"
+        f"Write {req.count} distinct chapter openings. Take a different angle "
+        f"each time — vary the genre, tone, or protagonist focus. Prefix each "
+        f"with the exact line '### VARIANT N' (N from 1 to {req.count}), then "
+        f"the prose."
+    )
 
     metadata = {
         "type": "story_batch_generate",
         "system_prompt": system_prompt,
-        "prompts": prompts,
+        "user_prompt": user_prompt,
         "count": req.count,
         "premise": req.premise,
     }
 
+    # Same two defects as `/image-to-story`, which was fixed first: this called
+    # `build_llm_workflow(prompt=…, system_prompt=…, model=None,
+    # temperature=…)` — none of which it accepts — so the route answered 400 on
+    # every call; and the completion was unclaimed (nothing has a
+    # `story_batch_generate` branch), while `BatchStory.jsx` waited for a
+    # `variants` array the response never contained.
+    #
+    # One real LLM turn that must produce N clearly-delimited variants, then a
+    # local split on the delimiter. That is a single paid request, which is what
+    # the "one batched prompt" design was for; it just needs the answer parsed
+    # rather than queued and forgotten.
     try:
-        workflow = build_llm_workflow(
-            prompt=prompts[0],
-            system_prompt=system_prompt,
-            model=None,
-            temperature=0.9,
+        workflow, workflow_metadata = build_llm_workflow(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            type_="story_batch_generate",
+            source="story_batch_generate",
+            extra_metadata={"count": req.count, "premise": req.premise},
         )
     except Exception as exc:
         raise ValidationError(f"Failed to build LLM workflow: {exc}")
 
-    job = await submit_llm_job(session, workflow, metadata)
+    job = await submit_llm_job(session, workflow, {**workflow_metadata, **metadata})
     await asyncio.to_thread(session.commit)
 
     return {

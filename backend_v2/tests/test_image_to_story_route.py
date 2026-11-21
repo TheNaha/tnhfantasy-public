@@ -98,6 +98,38 @@ def test_image_to_story_rejects_an_oversized_upload(client):
     assert resp.json()["code"] == "UPLOAD_TOO_LARGE"
 
 
+def test_batch_generate_builds_a_valid_workflow(client, session):
+    """The sibling route had the same wrong-kwargs bug, so it 400'd every call.
+
+    `BatchStory.jsx` then waited for a `variants` array that the response never
+    carried. This pins the part that is checkable without an LLM: the route must
+    reach job submission with a well-formed workflow and return its job id.
+    """
+    resp = client.post(
+        "/api/v2/stories/batch-generate", json={"premise": "A quiet kingdom.", "count": 3}
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "queued"
+    assert body["count"] == 3
+
+    from core.entities import Job
+
+    job = session.get(Job, body["job_id"])
+    assert job is not None
+    # `build_llm_workflow` owns `messages`; a workflow without them is what the
+    # engines reject.
+    assert job.workflow["messages"][0]["role"] == "system"
+    assert "3 distinct chapter openings" in job.workflow["messages"][1]["content"]
+
+
+def test_batch_generate_rejects_an_oversized_count(client):
+    resp = client.post(
+        "/api/v2/stories/batch-generate", json={"premise": "x", "count": 99}
+    )
+    assert resp.status_code == 422, resp.text
+
+
 def test_image_to_story_rejects_a_non_image(client):
     resp = client.post(
         "/api/v2/stories/image-to-story",
