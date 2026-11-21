@@ -13,7 +13,13 @@ from io import BytesIO
 from pydantic import BaseModel, Field, model_validator
 from sqlmodel import Session, select
 
-from api.deps import get_session, get_character_repo, get_session_sync
+from api.deps import get_character_repo, get_session, get_session_sync
+from api.routes.world_vault.list_pagination import (
+    page_params,
+    paginate,
+    set_page_headers,
+    total_rows,
+)
 from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.logging import get_logger
 from infrastructure.repositories.character_repo import CharacterRepository
@@ -279,8 +285,34 @@ def _safe_card_basename(character: Character) -> str:
 
 
 @router.get("")
-def list_characters(session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
-    characters = character_repo.list()
+def list_characters(
+    response: Response,
+    session: Session = Depends(get_session),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+    page: tuple[int | None, int] = Depends(page_params),
+):
+    """Every character, or one page of them.
+
+    Omitting `limit` returns the whole list, which is what every caller does
+    today. Passing it returns at most `MAX_PAGE_SIZE` rows and sets
+    `X-Total-Count` / `X-Has-More`, so a caller can page without the response
+    changing shape.
+    """
+    limit, offset = page
+    characters = paginate(
+        session,
+        select(Character).order_by(Character.sort_order, Character.name),
+        model=Character,
+        limit=limit,
+        offset=offset,
+    )
+    set_page_headers(
+        response,
+        total=total_rows(session, Character),
+        limit=limit,
+        offset=offset,
+        returned=len(characters),
+    )
     return [_character_to_dict(c) for c in characters]
 
 @router.post("")

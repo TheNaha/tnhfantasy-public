@@ -10,7 +10,19 @@ class CollectionRepository:
     def __init__(self, session: Session):
         self.session = session
 
-    def list_collections_with_counts(self, workspace: str | None = None) -> list[dict[str, Any]]:
+    def list_collections_with_counts(
+        self,
+        workspace: str | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Collections with their image counts, newest first.
+
+        `limit`/`offset` are applied in SQL rather than in Python: this query
+        GROUPs every collection's images, so slicing the finished list would
+        still have paid for the whole aggregation on every page.
+        """
         query = text("""
             SELECT c.*, COUNT(ci.id) as image_count
             FROM collections c
@@ -19,11 +31,31 @@ class CollectionRepository:
             GROUP BY c.id
             ORDER BY c.updated_at DESC
         """)
-        result = self.session.execute(query, {"workspace": workspace})
-        collections = []
-        for row in result:
-            collections.append(dict(row._mapping))
-        return collections
+        params: dict[str, Any] = {"workspace": workspace}
+        if limit is not None:
+            # Bound parameters, not interpolation: `limit` is an int from the
+            # route's Query(ge=1, le=MAX_PAGE_SIZE), and `::int` keeps Postgres
+            # from inferring a type from the literal.
+            query = text(
+                str(query)
+                + " LIMIT CAST(:limit AS int) OFFSET CAST(:offset AS int)"
+            )
+            params["limit"] = limit
+            params["offset"] = offset
+        result = self.session.execute(query, params)
+        return [dict(row._mapping) for row in result]
+
+    def count_collections(self, workspace: str | None = None) -> int:
+        """Row count for the same filter `list_collections_with_counts` uses."""
+        result = self.session.execute(
+            text("""
+                SELECT COUNT(*) FROM collections
+                WHERE (CAST(:workspace AS text) IS NULL
+                       OR workspace = CAST(:workspace AS text))
+            """),
+            {"workspace": workspace},
+        )
+        return int(result.scalar() or 0)
 
     def get_collection(self, collection_id: int) -> Collection | None:
         return self.session.get(Collection, collection_id)

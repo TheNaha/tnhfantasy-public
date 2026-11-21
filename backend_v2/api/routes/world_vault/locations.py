@@ -2,11 +2,17 @@ import asyncio
 from datetime import datetime, timezone
 import os
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 from pydantic import BaseModel, model_validator
 from sqlmodel import Session, select, func
 
-from api.deps import get_session, get_location_repo, get_session_sync
+from api.deps import get_location_repo, get_session, get_session_sync
+from api.routes.world_vault.list_pagination import (
+    page_params,
+    paginate,
+    set_page_headers,
+    total_rows,
+)
 from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.location_repo import LocationRepository
 from services.reference_cleanup import scrub_entity_references
@@ -65,8 +71,29 @@ class LocationUpdate(BaseModel):
 
 
 @router.get("", response_model=list[Location])
-def list_locations(session: Session = Depends(get_session), location_repo: LocationRepository = Depends(get_location_repo)):
-    return location_repo.list()
+def list_locations(
+    response: Response,
+    session: Session = Depends(get_session),
+    location_repo: LocationRepository = Depends(get_location_repo),
+    page: tuple[int | None, int] = Depends(page_params),
+):
+    """Every location, or one page of them (see `list_pagination`)."""
+    limit, offset = page
+    locations = paginate(
+        session,
+        select(Location).order_by(Location.name),
+        model=Location,
+        limit=limit,
+        offset=offset,
+    )
+    set_page_headers(
+        response,
+        total=total_rows(session, Location),
+        limit=limit,
+        offset=offset,
+        returned=len(locations),
+    )
+    return list(locations)
 
 
 @router.post("", response_model=Location)

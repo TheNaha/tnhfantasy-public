@@ -7,9 +7,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, Header, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import String, cast, delete, func, or_
 from sqlmodel import Session, select
-from sqlalchemy import String, cast, func, delete, or_
 
+from api.routes.world_vault.list_pagination import set_page_headers
 from api.deps import get_session, get_chat_repo, get_message_repo, get_character_repo, get_location_repo, get_story_repo, get_job_service
 from infrastructure.repositories.chat_repo import ChatRepository
 from infrastructure.repositories.message_repo import MessageRepository, thread_scope
@@ -319,6 +320,7 @@ class SendMessageRequest(BaseModel):
 
 @router.get("", response_model=list[Chat])
 def list_chats(
+    response: Response,
     session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo),
     limit: int = Query(50, ge=1, le=MAX_CHAT_PAGE_SIZE),
     offset: int = Query(0, ge=0),
@@ -329,7 +331,7 @@ def list_chats(
     # same file, with an explicit range check. A bare `limit: int = 50` meant
     # `?limit=100000` read the whole chat table, and a reader had no local signal
     # that the house style is the strict one.
-    stmt = select(Chat).order_by(Chat.updated_at.desc()).offset(offset).limit(limit)
+    stmt = select(Chat).order_by(Chat.updated_at.desc())
     if workspace:
         stmt = stmt.where(Chat.chat_type == workspace)
     if character_id:
@@ -367,7 +369,26 @@ def list_chats(
         )
     if q and q.strip():
         stmt = stmt.where(Chat.name.ilike(like_contains(q.strip()), escape=LIKE_ESCAPE_CHAR))
-    return session.exec(stmt).all()
+
+    # The pagination is applied at the end, after every filter, so the count and
+    # the page see the same predicate.
+    count_stmt = select(func.count()).select_from(Chat)
+    # `stmt.whereclause` is a single ClauseElement (or None), not a list — the
+    # original form here iterated it and raised "Boolean value of this clause is
+    # not defined" on the first filtered request.
+    where = stmt.whereclause
+    if where is not None:
+        count_stmt = count_stmt.where(where)
+    total = session.exec(count_stmt).one()
+
+    rows = session.exec(stmt.offset(offset).limit(limit)).all()
+    # This route has always paginated (limit=50 by default) and advertised
+    # nothing. `X-Total-Count` is what lets a sidebar say "142 chats" instead of
+    # counting what it happens to have loaded.
+    set_page_headers(
+        response, total=total, limit=limit, offset=offset, returned=len(rows)
+    )
+    return rows
 
 
 def _st_speaker_name(msg: Message, chat: Chat, char_names: dict[str, str]) -> str:

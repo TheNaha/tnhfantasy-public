@@ -9,12 +9,18 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from api.deps import get_session, get_session_sync
+from api.routes.world_vault.list_pagination import (
+    page_params,
+    paginate,
+    set_page_headers,
+    total_rows,
+)
 import config as app_config
 from core.entities import AgentProfile, AgentPromptVariant
 from core.exceptions import NotFoundError, ValidationError
@@ -153,14 +159,30 @@ def _get_variant_or_404(
 
 @router.get("", response_model=List[AgentProfile])
 def list_agents(
+    response: Response,
     session: Session = Depends(get_session),
     enabled_only: bool = Query(False),
+    page: tuple[int | None, int] = Depends(page_params),
 ) -> List[AgentProfile]:
-    """List all registered agent profiles."""
-    stmt = select(AgentProfile).order_by(AgentProfile.is_builtin.desc(), AgentProfile.created_at.asc())
+    """Registered agent profiles, or one page of them (see `list_pagination`)."""
+    limit, offset = page
+    stmt = select(AgentProfile).order_by(
+        AgentProfile.is_builtin.desc(), AgentProfile.created_at.asc()
+    )
     if enabled_only:
         stmt = stmt.where(AgentProfile.enabled == True)  # noqa: E712
-    return list(session.exec(stmt).all())
+    profiles = paginate(
+        session, stmt, model=AgentProfile, limit=limit, offset=offset
+    )
+    where = (AgentProfile.enabled == True,) if enabled_only else ()  # noqa: E712
+    set_page_headers(
+        response,
+        total=total_rows(session, AgentProfile, *where),
+        limit=limit,
+        offset=offset,
+        returned=len(profiles),
+    )
+    return list(profiles)
 
 
 @router.post("", response_model=AgentProfile)

@@ -7,8 +7,6 @@ problem produced the single most reassuring sentence on a diagnostics page.
 `query_error` is now carried in the response so the tab can say the lookup
 failed instead.
 """
-from sqlmodel import select
-
 from core.entities import Job, JobStatus, Provider
 
 

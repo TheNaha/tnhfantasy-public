@@ -1,10 +1,16 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, field_validator, model_validator
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from api.deps import get_session, get_persona_repo
+from api.routes.world_vault.list_pagination import (
+    page_params,
+    paginate,
+    set_page_headers,
+    total_rows,
+)
 from api.routes.world_vault.update_guards import reject_explicit_null
 from core.entities import Persona
 from core.exceptions import NotFoundError, ValidationError
@@ -43,8 +49,29 @@ class PersonaCreate(BaseModel):
 
 
 @router.get("", response_model=list[Persona])
-def list_personas(persona_repo: PersonaRepository = Depends(get_persona_repo)):
-    return persona_repo.list()
+def list_personas(
+    response: Response,
+    session: Session = Depends(get_session),
+    persona_repo: PersonaRepository = Depends(get_persona_repo),
+    page: tuple[int | None, int] = Depends(page_params),
+):
+    """Every persona, or one page of them (see `list_pagination`)."""
+    limit, offset = page
+    personas = paginate(
+        session,
+        select(Persona).order_by(Persona.name),
+        model=Persona,
+        limit=limit,
+        offset=offset,
+    )
+    set_page_headers(
+        response,
+        total=total_rows(session, Persona),
+        limit=limit,
+        offset=offset,
+        returned=len(personas),
+    )
+    return list(personas)
 
 
 @router.post("", response_model=Persona)

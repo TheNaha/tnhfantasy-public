@@ -13,7 +13,8 @@ from sqlmodel import Session, delete, select
 
 import config as app_config
 from config import get_config
-from api.deps import get_session, get_story_repo, get_story_chapter_repo, get_story_revision_repo, get_chat_repo
+from api.deps import get_chat_repo, get_session, get_story_chapter_repo, get_story_repo, get_story_revision_repo
+from api.routes.world_vault.list_pagination import set_page_headers, total_rows
 from infrastructure.background_tasks import start_background_task
 from infrastructure.logging import get_logger
 from infrastructure.repositories.chat_repo import ChatRepository
@@ -301,6 +302,7 @@ def _chapter_panel_images(ch: StoryChapter, story_asset_paths: list[str], asset_
 
 @router.get("", response_model=list[Story])
 def list_stories(
+    response: Response,
     session: Session = Depends(get_session),
     story_repo: StoryRepository = Depends(get_story_repo),
     # Bound at the declaration, not inside the handler: this route has a bound
@@ -315,7 +317,17 @@ def list_stories(
     limit: int = Query(100, ge=1, le=MAX_STORIES_PAGE_SIZE),
     offset: int = Query(0, ge=0),
 ):
-    return story_repo.list_active(limit=limit, offset=offset)
+    stories = story_repo.list_active(limit=limit, offset=offset)
+    # This route has always paginated (limit=100 by default) but advertised
+    # nothing, so a client could not tell a full first page from the whole list.
+    set_page_headers(
+        response,
+        total=total_rows(session, Story),
+        limit=limit,
+        offset=offset,
+        returned=len(stories),
+    )
+    return stories
 
 @router.post("", response_model=Story)
 def create_story(req: CreateStoryRequest, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)):
