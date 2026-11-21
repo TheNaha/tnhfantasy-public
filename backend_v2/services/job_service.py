@@ -249,6 +249,26 @@ def build_job_diagnostics(job: Job) -> dict[str, Any]:
     }
 
 
+def _contains_data_uri(content: Any) -> bool:
+    """Does this message content carry an inline `data:` payload?
+
+    Multimodal turns are `[{type: text}, {type: image_url, image_url: {url:
+    "data:image/png;base64,…"}}]`. A plain string is left alone: a chat message
+    that happens to contain the text "data:" is not a file, and treating it as
+    one would strip a real conversation from the event stream.
+    """
+    if not isinstance(content, list):
+        return False
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        image = block.get("image_url")
+        url = image.get("url") if isinstance(image, dict) else image
+        if isinstance(url, str) and url.startswith("data:"):
+            return True
+    return False
+
+
 class JobService:
     """
     Handles job lifecycle and business logic.
@@ -1286,6 +1306,23 @@ class JobService:
     #: response. The full metadata is still returned by GET /api/jobs/{id}.
     LIST_METADATA_OMIT = ("original_messages", "messages")
 
+    # Keys of a job's `workflow` that are too big to ship on an event.
+    #
+    # `update_job` emits the whole `_job_to_dict(job)` on every progress and
+    # completion frame, and `_job_to_dict` always includes `workflow`. That is
+    # fine for a ComfyUI graph (kilobytes), and catastrophic for the one job
+    # type that puts a file in it: `POST /stories/image-to-story` carries the
+    # uploaded image as a base64 data URI inside `workflow["messages"]`, so a
+    # 10 MB photo was re-serialised onto every progress frame of the job it
+    # belonged to. `metadata` was fixed for exactly this reason; `workflow` was
+    # not, because nothing had ever put a file in it before.
+    #
+    # What reads `workflow` downstream reads scalar fields only — `type`,
+    # `chat_id`, `checkpoint`, `prompt` (`world_integration_service.py`) — and
+    # the frontend reads none of it. A `GET /api/jobs/{id}` still returns the
+    # full workflow, which is where a debugger would look.
+    EVENT_WORKFLOW_OMIT = ("messages",)
+
     def _job_to_dict(self, job: Job, *, include_full_metadata: bool = True) -> dict[str, Any]:
         """Convert job to dictionary for API responses.
 
@@ -1300,6 +1337,24 @@ class JobService:
                 for key, value in metadata.items()
                 if key not in self.LIST_METADATA_OMIT
             }
+
+        workflow_payload = job.workflow
+        if isinstance(workflow_payload, dict):
+            # Only the message list is omitted, and only when it is large enough
+            # to matter: a chat turn's messages are the conversation, and
+            # trimming them unconditionally would change what every event has
+            # always carried. The image case is a data URI, which is tens of
+            # kilobytes at best and megabytes at worst.
+            messages = workflow_payload.get("messages")
+            if isinstance(messages, list) and any(
+                isinstance(m, dict) and _contains_data_uri(m.get("content"))
+                for m in messages
+            ):
+                workflow_payload = {
+                    k: v
+                    for k, v in workflow_payload.items()
+                    if k not in self.EVENT_WORKFLOW_OMIT
+                }
         diagnostics = build_job_diagnostics(job)
         return {
             "id": job.id,
@@ -1313,7 +1368,7 @@ class JobService:
             # not been seen yet, and so the "show dismissed" toggle can label
             # what it is about to show.
             "acknowledged_at": job.acknowledged_at.isoformat() if job.acknowledged_at else None,
-            "workflow": job.workflow,
+            "workflow": workflow_payload,
             "metadata": metadata,
             "outputs": job.outputs,
             "progress": job.progress,

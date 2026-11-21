@@ -571,6 +571,27 @@ async def _run_pipeline_stages_isolated(start_key: str, ctx: dict[str, Any]) -> 
     return ctx
 
 
+# Every LLM job type `_finalize_llm_job` knows how to build a completion event
+# for. A type absent from this set is a programming error, not a runtime
+# condition: `_classify_llm_job_type` returns one of these, so the set is the
+# contract between the classifier and the finalizer. Keep both in step — the
+# test `test_every_classified_llm_job_type_has_a_branch` reads this set.
+_LLM_JOB_TYPES_WITH_EVENT = frozenset(
+    {
+        "impersonation",
+        "story_illustrate_prompt",
+        "image_to_story",
+        "narrator",
+        "suggest_reply",
+        "state_updater",
+        "memory_extraction",
+        "story_parse",
+        "chat_reply",
+        "story_continue",
+    }
+)
+
+
 async def _finalize_llm_job(
     *,
     job,
@@ -781,6 +802,30 @@ async def _finalize_llm_job(
             "story_id": story_id,
             "content": extract_first_text(final_result) or "",
         }
+    elif job_type == "image_to_story":
+        # The opening is written into the chapter by `_handle_image_to_story`,
+        # which is on the pre-completion persist path — this branch only has to
+        # build the completion event the way the other story kinds do.
+        #
+        # Without an explicit branch this fell through to the shared tail below
+        # with `event_extra` never assigned: the local is bound only inside the
+        # branches above, so a completed image-to-story job raised
+        # `UnboundLocalError` and was marked FAILED. The Story existed; the
+        # chapter stayed empty; and the reconciler could not help because it
+        # only looks at COMPLETED jobs.
+        story_id = (job.metadata_.get("story_id") if job.metadata_ else None)
+        chapter_id = (job.metadata_.get("chapter_id") if job.metadata_ else None) or final_result.get("chapter_id")
+        event_extra = {
+            "type": "image_to_story",
+            "metadata": {
+                "story_id": story_id,
+                "chapter_id": chapter_id,
+                "type": "image_to_story",
+            },
+            "story_id": story_id,
+            "chapter_id": chapter_id,
+            "content": extract_first_text(final_result) or "",
+        }
     elif job_type in ("chat_reply", "story_continue"):
         assistant_content = ""
         assistant_output: dict[str, Any] = {}
@@ -934,6 +979,20 @@ async def _finalize_llm_job(
                 "chapter_id": chapter_id,
                 "content": assistant_content,
             }
+
+    # `event_extra` is assigned inside whichever branch above matched. A new
+    # job_type added without a branch used to reach here unbound and raise
+    # `UnboundLocalError` on a *completed* job — which the runner then marked
+    # FAILED, so the failure looked like the generation's fault. Fail with the
+    # type named instead of a bare unbound-local, which is what actually
+    # happened to `image_to_story`.
+    if job_type not in _LLM_JOB_TYPES_WITH_EVENT:
+        logger.error(
+            "llm_job_type_has_no_completion_event",
+            job_id=job_id,
+            job_type=job_type,
+        )
+        return
 
     await finalize_persisted_job_outputs(
         job_service=job_service,

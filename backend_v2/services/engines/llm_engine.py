@@ -173,8 +173,59 @@ def translate_messages_anthropic(raw_messages: Any) -> tuple[List[Dict[str, Any]
                 }],
             })
             continue
-        messages.append(m)
+        messages.append(_translate_user_content_anthropic(m))
     return _normalize_anthropic_messages(messages), system_prompt
+
+
+def _translate_user_content_anthropic(message: Dict[str, Any]) -> Dict[str, Any]:
+    """Rewrite an OpenAI multimodal user turn into Anthropic's image block.
+
+    OpenAI sends ``{"type": "image_url", "image_url": {"url": "data:image/png;base64,…"}}``;
+    Anthropic sends ``{"type": "image", "source": {"type": "base64", "media_type":
+    "image/png", "data": "…"}}``. Passing the OpenAI shape through (which is what
+    this translator did for every non-assistant, non-tool turn) is a 400 from
+    Anthropic — the same class of failure the alternating-role normalisation
+    above exists to prevent.
+
+    A remote ``http(s)`` URL becomes Anthropic's ``{"type": "url"}`` form rather
+    than being dropped: it is a reference the API can fetch itself.
+    """
+    content = message.get("content")
+    if not isinstance(content, list):
+        return message
+
+    blocks: List[Dict[str, Any]] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") != "image_url":
+            blocks.append(block)
+            continue
+        image = block.get("image_url")
+        url = image.get("url") if isinstance(image, dict) else image
+        if not isinstance(url, str) or not url:
+            continue
+        if url.startswith("data:"):
+            # data:[<mediatype>][;base64],<data>
+            header, _, data = url.partition(",")
+            meta = header[5:]
+            is_b64 = meta.endswith(";base64")
+            media_type = meta[:-7] if is_b64 else meta
+            if not is_b64 or not media_type or not data:
+                # Anthropic only accepts base64 or a URL. An unparseable data
+                # URI is dropped rather than sent as a broken block.
+                continue
+            blocks.append({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": media_type,
+                    "data": data,
+                },
+            })
+        elif url.startswith(("http://", "https://")):
+            blocks.append({"type": "image", "source": {"type": "url", "url": url}})
+    return {**message, "content": blocks}
 
 
 def _normalize_anthropic_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -292,13 +343,41 @@ def translate_messages_google(raw_messages: Any) -> tuple[List[Dict[str, Any]], 
             })
             continue
         content = m.get("content", "")
+        parts: List[Dict[str, Any]] = []
         if isinstance(content, list):
-            content = " ".join(
-                b.get("text", "") for b in content
+            # A multimodal user turn is a list of blocks. Text blocks are
+            # joined the way they always were; an image block becomes an
+            # `inline_data` part. Dropping the image (which is what "keep only
+            # text blocks" did) silently answered "write a story from this
+            # picture" with no picture attached.
+            texts = [
+                b.get("text", "")
+                for b in content
                 if isinstance(b, dict) and b.get("type") == "text"
-            )
+            ]
+            if texts:
+                parts.append({"text": " ".join(texts)})
+            for b in content:
+                if not isinstance(b, dict) or b.get("type") != "image_url":
+                    continue
+                image = b.get("image_url")
+                url = image.get("url") if isinstance(image, dict) else image
+                if not isinstance(url, str) or not url.startswith("data:"):
+                    continue
+                header, _, data = url.partition(",")
+                meta = header[5:]
+                if not meta.endswith(";base64") or not data:
+                    continue
+                parts.append({
+                    "inline_data": {
+                        "mime_type": meta[:-7],
+                        "data": data,
+                    }
+                })
+        else:
+            parts.append({"text": content})
         g_role = "model" if role == "assistant" else "user"
-        contents.append({"role": g_role, "parts": [{"text": content}]})
+        contents.append({"role": g_role, "parts": parts})
     return contents, system_prompt
 
 

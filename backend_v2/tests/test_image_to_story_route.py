@@ -280,3 +280,137 @@ def test_a_redelivered_completion_does_not_double_the_opening(client, session):
     assert chapter is not None
     assert (chapter.content or "").count("Only once, please.") == 1, chapter.content
     assert len(chapter.beats) == 1, chapter.beats
+
+
+# ---------------------------------------------------------------------------
+# The real completion path, not the handler in isolation
+# ---------------------------------------------------------------------------
+
+def test_finalize_successful_job_completes_an_image_to_story_job(client, session):
+    """Drive `finalize_successful_job`, which is what the worker calls.
+
+    Calling `_handle_image_to_story` directly (as the test above does) cannot
+    catch the defect this test exists for: `_finalize_llm_job` builds its
+    completion event inside a per-type `if/elif` chain, and a type with no
+    branch reached the shared tail with `event_extra` unbound — an
+    `UnboundLocalError` on a *completed* job, which the runner then marked
+    FAILED. The Story was created; the chapter stayed empty; and the reconciler
+    could not repair it, because it only looks at COMPLETED jobs.
+    """
+    import asyncio
+
+    from core.entities import Job, JobStatus, StoryChapter
+    from services.job_processing import finalize_successful_job
+    from services.job_service import JobService
+
+    body = _post(client, title="Real path").json()
+    job = session.get(Job, body["job_id"])
+
+    class _LB:
+        async def report_success(self, _pid):
+            return None
+
+        async def release_job(self, _pid):
+            return None
+
+    # The exact shape a provider returns for an LLM job.
+    final_result = {
+        "outputs": [{"role": "assistant", "content": "The real opening prose."}],
+        "type": "image_to_story",
+    }
+    asyncio.run(
+        finalize_successful_job(
+            job=job,
+            job_id=job.id,
+            job_service=JobService(session),
+            load_balancer=_LB(),
+            provider_id=None,
+            final_result=final_result,
+            process_image_background_fn=None,
+        )
+    )
+
+    session.expire_all()
+    refreshed = session.get(Job, job.id)
+    assert refreshed.status == JobStatus.COMPLETED, (
+        f"job ended {refreshed.status}: {refreshed.error}"
+    )
+
+    from sqlmodel import select
+
+    chapter = session.exec(
+        select(StoryChapter).where(StoryChapter.story_id == body["story_id"])
+    ).first()
+    assert chapter is not None
+    assert "The real opening prose." in (chapter.content or ""), chapter.content
+
+
+def test_every_classified_llm_job_type_has_a_completion_branch():
+    """The classifier and the finalizer must agree, or a job dies as FAILED.
+
+    `_finalize_llm_job` assigns `event_extra` inside one branch per type and then
+    uses it unconditionally. A type the classifier can return but the finalizer
+    has no branch for therefore raises `UnboundLocalError` at the end of a
+    *successful* generation. That is exactly how `image_to_story` shipped.
+    """
+    from services.job_processing import (
+        _LLM_JOB_TYPES_WITH_EVENT,
+        _classify_llm_job_type,
+    )
+
+    class _Job:
+        def __init__(self, workflow, metadata):
+            self.workflow = workflow
+            self.metadata_ = metadata
+
+    class _Result(dict):
+        pass
+
+    # Every type the classifier can produce, driven through its own evidence.
+    cases = {
+        "chat_reply": _Job({"type": "chat_reply"}, {"chat_id": "c1"}),
+        "story_continue": _Job({"type": "story_continue"}, {"story_id": "s1"}),
+        "narrator": _Job({"type": "narrator"}, {"chat_id": "c1"}),
+        "suggest_reply": _Job({"type": "suggest_reply"}, {"chat_id": "c1"}),
+        "story_parse": _Job({"type": "story_parse"}, {"story_id": "s1"}),
+        "state_updater": _Job({"type": "state_updater"}, {"chat_id": "c1"}),
+        "memory_extraction": _Job({"type": "memory_extraction"}, {"character_id": "x"}),
+        "story_illustrate_prompt": _Job(
+            {}, {"source": "story_illustrate_prompt"}
+        ),
+        "impersonation": _Job({}, {"is_impersonation": True}),
+        "image_to_story": _Job({"type": "image_to_story"}, {"chapter_id": "ch1"}),
+    }
+    for expected, job in cases.items():
+        actual = _classify_llm_job_type(job, _Result())
+        assert actual == expected, f"{expected}: classified as {actual}"
+        assert actual in _LLM_JOB_TYPES_WITH_EVENT, (
+            f"{actual} has no completion branch; a completed job would raise"
+        )
+
+
+def test_the_event_payload_does_not_carry_the_uploaded_image(client, session):
+    """`update_job` ships the whole job dict on every progress frame.
+
+    The route keeps the image out of `metadata`, but the multimodal turn lives
+    in `workflow["messages"]` — which `_job_to_dict` always included. A 10 MB
+    photo therefore rode every `job.progress` and `job.completed` frame of the
+    job it belonged to. `_job_to_dict` now drops `messages` when one of them
+    contains a `data:` URI.
+    """
+    from core.entities import Job
+    from services.job_service import JobService
+
+    body = _post(client, title="Payload").json()
+    job = session.get(Job, body["job_id"])
+
+    payload = JobService(session)._job_to_dict(job)
+    assert "messages" not in payload["workflow"], (
+        "the event payload carries the base64 image"
+    )
+    # The rest of the workflow still travels: the consumers read `type` and
+    # `story_id` from it.
+    assert payload["workflow"]["type"] == "image_to_story"
+    # And a single GET still returns the whole thing for debugging.
+    full = JobService(session)._job_to_dict(job)
+    assert "workflow" in full
