@@ -11,8 +11,9 @@ routed to such a provider retried to failure.
 
 This is the smallest thing that makes the mode real: a worker that connects,
 heartbeats, reports progress, and answers the `job` messages it is sent. It does
-no inference — the handler is the built-in `_default_handler`, which logs and
-echoes the job back; edit or import this file to run real work.
+no inference — the handler is the built-in `_default_handler`, which logs
+`no_handler_configured_echoing_job` and completes the job with an empty output
+list; edit or import this file to run real work.
 
 Usage
 -----
@@ -73,7 +74,7 @@ def log(level: str, event: str, exc_info: bool = False, **fields: Any) -> None:
 
 
 async def _default_handler(job: dict[str, Any]) -> list[Any]:
-    """Echo the workflow back. Replace this with real work."""
+    """Placeholder handler: log, and complete the job with no outputs."""
     log("warning", "no_handler_configured_echoing_job", job_id=job.get("id"))
     return []
 

@@ -37,7 +37,7 @@ Use Zustand for:
 
 **Example Stores:**
 
-- `settingsStore.js` - User preferences (branding, theme, viewMode)
+- `settingsStore.js` - User preferences persisted to localStorage (`ui`, `gallery`, `models`, `generator`, `ai` groups; branding is server data via `useBranding`, and the theme is CSS)
 - `useStore.js` - Gallery UI state (active collection cache)
 
 ### React Query - Server Data
@@ -53,9 +53,14 @@ Use React Query for:
 **Example Usage:**
 
 ```javascript
-const { data: models } = useQuery({
-  queryKey: ["models", "v2"],
-  queryFn: () => modelsApi.listV2(),
+// The installed-model list is one key, built by `modelListKey()` in
+// `src/constants/queryKeys.js` — the generator's picker and the Model Manager
+// tab read the same cache, so a metadata edit invalidates both at once.
+import { modelListKey } from "../constants/queryKeys";
+
+const { data } = useInfiniteQuery({
+  queryKey: modelListKey({ directory: "checkpoints", search }),
+  queryFn: ({ pageParam = 0 }) => filesApi.list({ directory: "checkpoints", limit: 50, offset: pageParam, search }),
 });
 ```
 
@@ -126,7 +131,10 @@ const mutation = useMutation({
     // Invalidate and refetch. React Query v5 takes the **object** form: a
     // positional array is spread into the filters object and invalidates the
     // whole cache (see src/hooks/useAutopopulate.js).
-    queryClient.invalidateQueries({ queryKey: ["providers"] });
+    // Provider server data is keyed under `['providers-page', …]`; import
+    // `PROVIDERS_PAGE_QUERY_KEYS` from `useProvidersPageData.js` rather than
+    // guessing the prefix, or the invalidation silently matches nothing.
+    queryClient.invalidateQueries({ queryKey: PROVIDERS_PAGE_QUERY_KEYS.providers });
   },
 });
 ```

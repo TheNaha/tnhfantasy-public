@@ -5,7 +5,7 @@ Provides direct compute execution for LLM generation:
 - OpenAICompatLLMEngine: Direct streaming client for OpenAI-compatible APIs (Ollama, OpenRouter, vLLM, LM Studio)
 - AnthropicLLMEngine: Direct streaming client for Anthropic Messages API (Claude)
 - GoogleLLMEngine: Direct streaming client for Google Gemini API
-- ModalLlamaCPPEngine: Serverless vLLM execution directly on Modal cloud
+- ModalLlamaCPPEngine: Serverless llama.cpp execution directly on Modal cloud
 """
 
 import asyncio

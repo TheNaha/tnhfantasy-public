@@ -26,7 +26,7 @@ there was nothing to write it in.
 | `modal/llm/app.py` | Modal app **`tnh-llm`** (llama.cpp) | `backend_v2/services/engines/llm_engine.py` (`ModalLlamaCPPEngine`) |
 | `beam/beam_app.py` | Beam deployments `comfy-gpu`, `comfy-storage`, `comfy-download`, `comfyui-extractor` | `backend_v2/services/engines/beam_engine.py` (`BeamEngine`) |
 | `beam/llm_tts_app.py` | Beam deployments `comfy-llm`, `comfy-tts` | `backend_v2/services/engines/worker_transport_engines.py` (`BeamLLMEngine`, `BeamTTSEngine`) |
-| `provider_worker_core/` | `provider_core` modules the 2026-10-08 slimming deleted | imported by all three of the above |
+| `provider_worker_core/` | `provider_core` modules the 2026-10-08 slimming deleted | imported by the Modal image app, the Modal TTS app, and `beam_app.py`; `modal/llm/app.py` imports `remote_agent/provider_core` instead, and `beam/llm_tts_app.py` imports neither |
 
 `modal/llm/app.py` is the odd one: its registry (`registry.py` +
 `models.json`) is shared with the backend's `llm_router` and with
@@ -42,8 +42,11 @@ is the ComfyUI executor shared by the GPU deployment (its Modal twin is inlined
 at the top of `modal/image/modal_app.py`); `beam/models_utils.py` is the
 listing implementation behind `POST /list-models`.
 
-Engines are selected by provider type in
-`backend_v2/services/engines/engine_factory.py` (`"comfy-modal-stack"`, `"comfy-modal-tts"`); both names are overridable per provider row.
+Engines are selected by provider **type** in
+`backend_v2/services/engines/registry.py` / `engine_factory.py` (`modal`,
+`modal_tts`, `modal_llm`, …); the app names above (`comfy-modal-stack`,
+`comfy-modal-tts`) are the default `app_name` values a provider row can
+override, not provider types.
 
 ## The name contract — enforced, not asserted
 
@@ -77,7 +80,7 @@ file can drift away from the code without CI going red.
 | `modal/llm/app.py` | `tnh-llm` | `llm_engine.py` (`ModalLlamaCPPEngine`) |
 | `beam/beam_app.py` | `comfy-gpu`, `comfy-storage`, `comfy-download`, `comfyui-extractor` | `beam_engine.py` (`BeamEngine`) |
 | `beam/llm_tts_app.py` | `comfy-llm`, `comfy-tts` | `worker_transport_engines.py` (`BeamLLMEngine`, `BeamTTSEngine`) |
-| `remote_agent/server.py` | the `remote_agent` sidecar | `remote_agent_files.py`, `direct_comfy_engine.py` |
+| `remote_agent/server.py` | the `remote_agent` sidecar | `remote_agent_files.py`, `direct_comfy_engine.py`, `worker_transport_engines.py` (`RemoteLLMEngine`, `RemoteTTSEngine`), `hybrid_engine.py` (`RemoteHybridEngine`: `/info`, `/vram/prepare`, `/vram/release`) |
 
 `beam/llm_tts_app.py` is separate from `beam_app.py` because its contract is a
 socket rather than a ComfyUI graph. `@realtime` binds one handler at a
@@ -149,6 +152,22 @@ Knobs: `MODAL_TTS_APP_NAME`, `MODAL_TTS_GPU_TYPE`, `MODAL_TTS_SCALEDOWN`
 (`/mnt/data/models/TTS`), `MODAL_VOLUME_NAME`. The two apps deliberately share
 the volume so a TTS model downloaded once is visible to both.
 
+### Modal — LLM (`tnh-llm`)
+
+```bash
+# Required once per Modal workspace: the app reads LLAMA_API_KEY from this
+# secret, and every request is checked against it.
+modal secret create tnh-llm-key LLAMA_API_KEY=<long-random-string>
+modal deploy deployables/modal/llm/app.py     # or: bash scripts/deploy.sh llm
+```
+
+The app is llama.cpp (`llama-server` per role), not vLLM. It exposes no HTTP
+surface of its own — the backend reaches it through the Modal SDK (`from_name`
+on `tnh-llm`), so a deploy without the `tnh-llm-key` secret produces a provider
+that deploys and then fails at its first call. `scripts/deploy.sh llm` does not
+create or check the secret. Knobs are read from the deploy environment; see the
+constants near the top of `modal/llm/app.py`.
+
 ### Beam
 
 ```bash
@@ -192,6 +211,32 @@ image-engine deployment URLs the deploy publishes (`BEAM_GPU_URL`,
 `BEAM_STORAGE_URL`, `BEAM_DOWNLOAD_URL`, `BEAM_EXTRACTOR_URL`); a `beam_llm` or
 `beam_tts` provider row instead takes that deployment's own URL as its
 `gpu_url`. See `.env.example.provider.engines`.
+
+### Deploy-time tuning knobs
+
+Every constant below is read from the **deploying shell's environment when the
+app is imported by `modal deploy` / `beam deploy`**, so a change needs a
+redeploy to take effect. They live in one block near the top of each file; the
+table is a summary, and the code is the source of truth.
+
+| App | Knobs (default) |
+|---|---|
+| `modal/image/modal_app.py` | `MODAL_APP_NAME` (`comfy-modal-stack`), `MODAL_VOLUME_NAME` (`comfy-storage`), `MODAL_GPU_TYPE` (`L4`), `MODAL_BUILD_GPU_TYPE` (follows `MODAL_GPU_TYPE`), `MODAL_GPU_CPU` (2), `MODAL_GPU_TIMEOUT` (3600), `MODAL_GPU_MAX_CONTAINERS` (1), `MODAL_GPU_SCALEDOWN` (40), `MODAL_GPU_SCALEDOWN_SNAPSHOT` (40), `MODAL_COMFYUI_STALL_TIMEOUT_SECONDS` (300), `MODAL_COMFYUI_HEALTHCHECK_TIMEOUT_SECONDS` (180), `MODAL_COMFYUI_MAX_RUNS_BEFORE_RESTART` (10), `MODAL_COMFYUI_CAPTURE_STALL_DIAGNOSTICS` (true), `MODAL_COMFYUI_STALL_DIAGNOSTICS_TIMEOUT_SECONDS` (8), `MODAL_COMFYUI_STALL_DIAGNOSTICS_MAX_CHARS` (12000), `MODAL_DOWNLOAD_TIMEOUT` (3600), `MODAL_DOWNLOAD_MAX_CONTAINERS` (5), `MODAL_DOWNLOAD_CPU` (2.0), `MODAL_DOWNLOAD_HTTP_TIMEOUT` (follows `MODAL_DOWNLOAD_TIMEOUT`), `MODAL_STORAGE_TIMEOUT` (300), `MODAL_STORAGE_MAX_CONTAINERS` (1), `MODAL_STORAGE_SCALEDOWN` (5), `MODAL_VALIDATE_TIMEOUT` (600), `MODAL_VALIDATE_MAX_CONTAINERS` (1), `MODAL_VALIDATE_MAX_CONCURRENT` (16) |
+| `modal/tts/modal_app.py` | `MODAL_TTS_APP_NAME` (`comfy-modal-tts`), `MODAL_VOLUME_NAME`, `MODAL_TTS_GPU_TYPE` (falls back to `MODAL_GPU_TYPE`, then `L4`), `MODAL_TTS_CPU` (falls back to `MODAL_GPU_CPU`, then 2), `MODAL_TTS_SCALEDOWN` (300), `MODAL_TTS_MAX_CONTAINERS` (1), `MODAL_TTS_MAX_RUNS_BEFORE_RESTART` (10), `MODAL_TTS_TIMEOUT` (1800), `MODAL_TTS_HEALTHCHECK_TIMEOUT` (180), `MODAL_TTS_PORT` (8199), `MODAL_TTS_MODEL_DIR` (`/mnt/data/models/TTS`) |
+| `modal/llm/app.py` | `LLAMA_API_KEY` (from the `tnh-llm-key` Modal secret, required), `MODAL_LLM_APP_NAME`/`MODAL_LLM_CLASS` on the backend side (`tnh-llm`); tune the roles in the file itself |
+| `beam/beam_app.py` | `BEAM_VOLUME_NAME` (`comfy-storage`), `BEAM_GPU_TYPE` (`RTX4090`), `BEAM_GPU_CPU` (2), `BEAM_GPU_MEMORY` (`16Gi`), `BEAM_GPU_TIMEOUT` (600), `BEAM_GPU_KEEP_WARM` (40), `BEAM_GPU_CONCURRENT` (1), `BEAM_STORAGE_CPU` (3), `BEAM_STORAGE_MEMORY` (`4Gi`), `BEAM_STORAGE_TIMEOUT` (600), `BEAM_STORAGE_KEEP_WARM` (10), `BEAM_STORAGE_CONCURRENT` (10), `BEAM_STORAGE_MAX_CONTAINERS` (1), `BEAM_DOWNLOAD_CPU` (2), `BEAM_DOWNLOAD_MEMORY` (`4Gi`), `BEAM_DOWNLOAD_TIMEOUT` (1800), `BEAM_DOWNLOAD_HTTP_TIMEOUT` (follows `BEAM_DOWNLOAD_TIMEOUT`), `BEAM_DOWNLOAD_KEEP_WARM` (5), `BEAM_DOWNLOAD_CONCURRENT` (5), `BEAM_DOWNLOAD_MAX_CONTAINERS` (3) |
+| `beam/llm_tts_app.py` | `BEAM_VOLUME_NAME`, `BEAM_LLM_DIR` (`llm`), `BEAM_TTS_DIR` (`tts`), `BEAM_GPU_TYPE` (`RTX4090`), `BEAM_GPU_CPU` (2), `BEAM_GPU_MEMORY` (`16Gi`), `BEAM_LLM_TIMEOUT` (1800), `BEAM_LLM_KEEP_WARM` (40), `BEAM_LLM_CONCURRENT` (1), `BEAM_TTS_TIMEOUT` (600), `BEAM_TTS_KEEP_WARM` (20), `BEAM_TTS_CONCURRENT` (4) |
+
+The Beam TTS deployment has no built-in synthesiser: it runs the operator's own
+`TTS_COMMAND` (read at request time, with `TTS_TEXT`, `TTS_VOICE`,
+`TTS_LANGUAGE` and `TTS_OUTPUT` in its environment), plus `TTS_DEFAULT_VOICE`,
+`TTS_DEFAULT_LANGUAGE` and `TTS_COMMAND_TIMEOUT` (defaults to
+`BEAM_TTS_TIMEOUT`). With `TTS_COMMAND` unset it rejects every request with a
+permanent error rather than retrying.
+
+`BEAM_API_KEY` is also read *inside* the deployed Beam apps as the credential
+that authenticates their `@realtime`/`@asgi` handlers, so it must be present in
+the Beam deployment's environment, not only on the backend.
 
 ## This is a CLOUD artifact: reviving the source does not redeploy it
 
@@ -275,8 +320,8 @@ surface). `cd deployables && ruff check .` is clean.
 - **`provider_containers/llm_worker/engines/modal/modal_app.py` is not
   revived.** It was the vLLM LLM app and it is superseded: the LLM provider is
   now `deployables/modal/llm/app.py` (`tnh-llm`, llama.cpp, one `ChatLLM` class
-  parametrized by model id) and is now a sibling of this directory rather than a
-  file inside `backend_v2/`. Nothing looks up the vLLM app name, class or
+  parametrized by model id) and lives in `deployables/modal/llm/` rather than
+  inside `backend_v2/`. Nothing looks up the vLLM app name, class or
   functions any more. Do not resurrect it — see `backend_v2/modal_llm/README.md`.
 - **`beam/client.py` is not revived.** It was the *backend-side* HTTP client for
   the Beam **container** worker; `backend_v2/services/engines/beam_engine.py` is

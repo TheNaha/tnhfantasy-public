@@ -18,7 +18,7 @@ bun run test:e2e                                 # Playwright; starts its own de
 ## Key technologies
 
 - **React 19:** component-based UI rendering.
-- **Vite:** fast local dev server and bundler. Dev port 5174; HMR uses polling in Docker (`usePolling: true` in `vite.config.js`).
+- **Vite:** fast local dev server and bundler. Dev port 5174; HMR uses polling (`usePolling: true`, 1 s interval, in `vite.config.js`) — unconditional, so it applies to a bare `bun run dev` too.
 - **Zustand:** client state only — UI state and form drafts (realtime job updates belong to React Query; see below).
 - **React Query:** server data fetching and caching (jobs, models, configuration).
 - **Lucide React:** icon library.
@@ -35,7 +35,8 @@ Zustand is used for things that don't need a server round-trip or are driven by 
 - **Form state:** draft inputs, temporary selections before submission.
 - **Collection UI state:** the active collection selection in `useStore`.
 - **Other stores:** `settingsStore` (the settings mirror the AI pages read),
-  `generatorStore` (an in-progress generation form and its preview blob URLs),
+  `generatorStore` (an in-progress generation form; image/preview blob fields are
+  held in memory only and stripped by the persistor),
   `confirmationStore` (the shared confirm dialog — page tests must mock it),
   `worldVaultStore` (the `activeChatId` bridge between URL-driven chat selection
   and component-local state; not persisted).
@@ -99,6 +100,32 @@ The browser client is separate from the proxy: `src/api/config.js` resolves an
 deliberately want absolute URLs.
 
 The frontend is a reverse proxy to the API, so its bind address is the API's reach. `COMFY_FRONTEND_BIND` in `.env` names the one address to serve on; unset means loopback only. `0.0.0.0` publishes the whole unauthenticated API and `scripts/preflight.sh` fails on it.
+
+## API client and error handling
+
+Every request goes through `src/api/client.js` (`api.get|post|put|patch|delete`),
+which exports `API_V2_BASE` (`/api/v2`) and `API_BASE` (`/api`) so the version
+prefix and the legacy prefix each live in one place.
+
+- **Timeouts.** 30 s by default; pass `{ timeout }` per request (`0` disables
+  it). A caller-supplied `signal` (React Query passes one to every `queryFn`)
+  and the timeout share one `AbortController`, so forwarding the signal does not
+  drop the timeout guard.
+- **Failures are `ApiError`** (`{ message, status, data }`). A timeout is
+  `status: 408`, a network failure `status: 0`; a caller cancellation is
+  re-thrown as an `AbortError` so React Query cancels the query silently instead
+  of marking it failed and re-running it.
+- **Error text** comes from the body: `detail[]` per-field messages win over the
+  generic envelope (`field: message`, accepting both the backend's
+  `{field, message}` and FastAPI's `{loc, msg}`, at most five fields then
+  "…and N more"), then `message` / `error` / `detail` / `reason` /
+  `description` / `msg`, with the body's `code` appended as ` (CODE)`. That is
+  why a 422 from `PATCH /api/v2/chats/{id}` names the field and the limit rather
+  than "Request validation failed".
+- **`Idempotency-Key`.** Pass `{ idempotencyKey: createIdempotencyKey(scope) }`
+  on a create; generation and batch routes honour it server-side.
+- **Base URL** resolution is in `src/api/config.js`: empty (relative URLs) →
+  `VITE_API_URL` → `localStorage["comfy_backend_url"]`.
 
 ## Styling
 

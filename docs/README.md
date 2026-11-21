@@ -23,6 +23,11 @@
 19. [CHANGELOG](../CHANGELOG.md) — maintenance-pass history
 20. [OpenSpec](../openspec/) — the published behaviour specs (world vault, chat pipeline, provider system, …)
 
+Not in the list above because it is a one-off security note rather than a
+guide: [`rclone-tf-removed.md`](rclone-tf-removed.md) records that
+`rclone_tf.py` was deleted for leaking live credentials and must not be
+restored.
+
 ## Introduction
 
 TNHFantasy is an AI fantasy engine with three pillars — image generation, roleplay chat, and a story sandbox — sharing the World Vault data layer (Characters, Chats, Lorebooks, Stories, Personas, Worlds, Locations, Scenarios, Voices, Memories) in PostgreSQL + pgvector.

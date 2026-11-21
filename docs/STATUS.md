@@ -7,7 +7,7 @@ commit hashes here often do not resolve — treat them as labels).
 
 For the **current** state, in order:
 
-1. the newest maintenance audit — `docs/maintenance/audit-2026-11-19.md`;
+1. the newest maintenance audit — `docs/maintenance/audit-2026-11-20.md`;
 2. the "Verified state" section below (2026-11-01 numbers, kept for provenance);
 3. `docs/api.md`'s generated block for the live route surface.
 
