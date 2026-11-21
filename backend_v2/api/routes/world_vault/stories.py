@@ -13,7 +13,8 @@ from sqlmodel import Session, delete, select
 
 import config as app_config
 from config import get_config
-from api.deps import get_session, get_story_repo, get_story_chapter_repo, get_story_revision_repo, get_chat_repo
+from api.deps import get_chat_repo, get_session, get_story_chapter_repo, get_story_repo, get_story_revision_repo
+from api.routes.world_vault.list_pagination import set_page_headers, total_rows
 from infrastructure.background_tasks import start_background_task
 from infrastructure.logging import get_logger
 from infrastructure.repositories.chat_repo import ChatRepository
@@ -301,6 +302,7 @@ def _chapter_panel_images(ch: StoryChapter, story_asset_paths: list[str], asset_
 
 @router.get("", response_model=list[Story])
 def list_stories(
+    response: Response,
     session: Session = Depends(get_session),
     story_repo: StoryRepository = Depends(get_story_repo),
     # Bound at the declaration, not inside the handler: this route has a bound
@@ -315,7 +317,21 @@ def list_stories(
     limit: int = Query(100, ge=1, le=MAX_STORIES_PAGE_SIZE),
     offset: int = Query(0, ge=0),
 ):
-    return story_repo.list_active(limit=limit, offset=offset)
+    stories = story_repo.list_active(limit=limit, offset=offset)
+    # This route has always paginated (limit=100 by default) but advertised
+    # nothing, so a client could not tell a full first page from the whole list.
+    #
+    # `is_archived == False` is part of the count, not a detail: `list_active`
+    # filters it, and counting every row made `X-Has-More` stay "true" after the
+    # last active story — a client paging until it went false would never stop.
+    set_page_headers(
+        response,
+        total=total_rows(session, Story, Story.is_archived == False),  # noqa: E712
+        limit=limit,
+        offset=offset,
+        returned=len(stories),
+    )
+    return stories
 
 @router.post("", response_model=Story)
 def create_story(req: CreateStoryRequest, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)):
@@ -3102,20 +3118,38 @@ async def image_to_story(
     """Create a story from an uploaded image using an LLM.
 
     The image is described (via the LLM's vision capability when available,
-    otherwise via the user prompt) and used as the seed for a new story with
-    a first chapter. Returns the job id so the frontend can poll for completion.
+    otherwise via the user prompt) and used as the seed for a new story with a
+    first chapter. Returns the story id and the job id, so the caller can open
+    the story straight away and poll the job for the opening prose.
+
+    Three things were wrong here, and all three are fixed rather than papered
+    over:
+
+    * The workflow was built with `prompt=` / `system_prompt=` / `model=` /
+      `temperature=`, none of which `build_llm_workflow` accepts (it takes
+      `messages` + `type_` and returns `(workflow, metadata)`). The route
+      therefore answered **400 on every call**, and the only thing recording that
+      was a log line — no test covered this path.
+    * The image never reached the model. The turn was two *text* messages, and
+      every engine reads only `workflow["messages"]` (`llm_engine.py`), so the
+      prose was written from "Describe this image…" with no image in it. The
+      user turn is now the multimodal shape `world_onboarding_service` already
+      uses for vision: `[{type: text}, {type: image_url}]`.
+    * The completion was unclaimed: `_classify_llm_job_type` has no
+      `image_to_story` branch, so the job fell through to `chat_reply`, found no
+      `chat_id`, and stored its prose as a job output nothing reads. The prose is
+      now written into the chapter by `_handle_image_to_story` in
+      `world_integration_service`, which is the single writer.
     """
     import base64
 
-    from core.upload_validation import MAX_INPUT_SIZE_MB, MB, inspect_image, read_upload_bounded
+    from core.upload_validation import MB, MAX_INPUT_SIZE_MB, inspect_image, read_upload_bounded
     from services.llm_workflow import build_llm_workflow
 
     # Read the image bytes with an upper size bound and validate image headers.
     image_bytes = await read_upload_bounded(image, max_bytes=MAX_INPUT_SIZE_MB * MB, field="image")
     await asyncio.to_thread(inspect_image, image_bytes, field="image")
-    image_b64 = base64.b64encode(image_bytes).decode("ascii")
 
-    # Build a workflow that describes the image and writes a story opening
     system_prompt = (
         "You are a storyteller. Given an image (and an optional user "
         "description), write the opening of a short story inspired by what "
@@ -3126,36 +3160,114 @@ async def image_to_story(
 
     user_prompt = prompt or "Describe this image and write a story opening inspired by it."
 
-    metadata = {
-        "type": "image_to_story",
-        "system_prompt": system_prompt,
-        "user_prompt": user_prompt,
-        "image_b64": image_b64,
-        "image_filename": image.filename,
-        "image_content_type": image.content_type,
-        "title": title or "Untitled Story",
-        "genre": genre,
-    }
+    story_title = (title or "").strip() or "Untitled Story"
+    story_genre = (genre or "").strip() or None
 
-    try:
-        workflow = build_llm_workflow(
-            prompt=user_prompt,
-            system_prompt=system_prompt,
-            model=None,  # Let the router pick
-            temperature=0.8,
-        )
-    except Exception as exc:
-        raise ValidationError(f"Failed to build LLM workflow: {exc}")
+    # The Story and its first chapter are created in a worker thread, alongside
+    # the job submission: this is an `async def` route, and three inline
+    # `commit()` calls put three Postgres round trips on the event loop while
+    # every other request waits. `_continue_story_prep_sync` is the existing
+    # pattern for exactly this.
+    image_b64 = base64.b64encode(image_bytes).decode("ascii")
+    user_content = [
+        {"type": "text", "text": user_prompt},
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:{image.content_type or 'image/png'};base64,{image_b64}"},
+        },
+    ]
 
-    job = await submit_llm_job(session, workflow, metadata)
-    await asyncio.to_thread(session.commit)
+    # The Story + Chapter are three round trips. `create_job` already does its
+    # own INSERT in a thread, so this runs the *other* writes there too instead
+    # of putting three commits on the event loop in front of every other request.
+    story, chapter = await asyncio.to_thread(
+        _image_to_story_seed_sync,
+        session,
+        story_title=story_title,
+        story_genre=story_genre,
+        created_at=datetime.now(timezone.utc),
+    )
+
+    workflow, workflow_metadata = build_llm_workflow(
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ],
+        type_="image_to_story",
+        story_id=story.id,
+        chapter_id=chapter.id,
+        source="image_to_story",
+        extra_metadata={
+            "title": story_title,
+            "genre": story_genre,
+            "chapter_id": chapter.id,
+            "user_prompt": user_prompt,
+            "image_filename": image.filename,
+            "image_content_type": image.content_type,
+        },
+    )
+    # The builder owns the metadata; carry the route-specific keys through it
+    # rather than passing two dicts that can disagree.
+    job = await submit_llm_job(
+        session,
+        workflow,
+        {
+            **workflow_metadata,
+            "type": "image_to_story",
+            "story_id": story.id,
+            "chapter_id": chapter.id,
+            "title": story_title,
+            "genre": story_genre,
+        },
+    )
 
     return {
         "job_id": job.id,
+        "story_id": story.id,
         "status": "queued",
         "image_filename": image.filename,
-        "message": "Story generation queued from image",
+        "message": "Story created from image",
     }
+
+
+def _image_to_story_seed_sync(
+    session: Session,
+    *,
+    story_title: str,
+    story_genre: str | None,
+    created_at: datetime,
+):
+    """Create the Story and its empty first chapter. Runs in a worker thread.
+
+    It exists for one reason: this route is `async def`, and three inline
+    `commit()` calls would put three Postgres round trips on the event loop
+    while every other request waits. `_continue_story_prep_sync` is the existing
+    pattern for the same thing.
+
+    The chapter is created empty on purpose. The opening arrives from the LLM
+    and is written by `_handle_image_to_story` on completion, through the same
+    single-writer path a story continuation uses — not by the route, which has
+    no prose yet.
+    """
+    story = Story(title=story_title, genre=story_genre)
+    story.created_at = created_at
+    story.updated_at = created_at
+    session.add(story)
+    session.commit()
+    session.refresh(story)
+
+    chapter = StoryChapter(
+        story_id=story.id,
+        chapter_number=1,
+        title="Chapter 1",
+        content="",
+        created_at=created_at,
+        updated_at=created_at,
+    )
+    session.add(chapter)
+    session.commit()
+    session.refresh(chapter)
+    return story, chapter
 
 
 class BatchGenerateRequest(BaseModel):
@@ -3196,36 +3308,50 @@ async def batch_generate_stories(
         "is the variant number, then the prose."
     )
 
-    # Build N prompt variants
-    prompts = []
-    for i in range(req.count):
-        variant_prompt = (
-            f"Premise: {req.premise}\n\n"
-            f"Write variant {i + 1} of {req.count}. Take a different angle "
-            f"than the others — vary the genre, tone, or protagonist focus. "
-            f"Output: '### VARIANT {i + 1}' followed by the chapter prose."
-        )
-        prompts.append(variant_prompt)
+    # One prompt that asks for all N variants, each behind a fixed delimiter.
+    # The single turn is the point: N separate calls would be N paid requests
+    # for one user action, and the model already handles "write 3 openings".
+    user_prompt = (
+        f"Premise: {req.premise}\n\n"
+        f"Write {req.count} distinct chapter openings. Take a different angle "
+        f"each time — vary the genre, tone, or protagonist focus. Prefix each "
+        f"with the exact line '### VARIANT N' (N from 1 to {req.count}), then "
+        f"the prose."
+    )
 
     metadata = {
         "type": "story_batch_generate",
         "system_prompt": system_prompt,
-        "prompts": prompts,
+        "user_prompt": user_prompt,
         "count": req.count,
         "premise": req.premise,
     }
 
+    # Same two defects as `/image-to-story`, which was fixed first: this called
+    # `build_llm_workflow(prompt=…, system_prompt=…, model=None,
+    # temperature=…)` — none of which it accepts — so the route answered 400 on
+    # every call; and the completion was unclaimed (nothing has a
+    # `story_batch_generate` branch), while `BatchStory.jsx` waited for a
+    # `variants` array the response never contained.
+    #
+    # One real LLM turn that must produce N clearly-delimited variants, then a
+    # local split on the delimiter. That is a single paid request, which is what
+    # the "one batched prompt" design was for; it just needs the answer parsed
+    # rather than queued and forgotten.
     try:
-        workflow = build_llm_workflow(
-            prompt=prompts[0],
-            system_prompt=system_prompt,
-            model=None,
-            temperature=0.9,
+        workflow, workflow_metadata = build_llm_workflow(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            type_="story_batch_generate",
+            source="story_batch_generate",
+            extra_metadata={"count": req.count, "premise": req.premise},
         )
     except Exception as exc:
         raise ValidationError(f"Failed to build LLM workflow: {exc}")
 
-    job = await submit_llm_job(session, workflow, metadata)
+    job = await submit_llm_job(session, workflow, {**workflow_metadata, **metadata})
     await asyncio.to_thread(session.commit)
 
     return {

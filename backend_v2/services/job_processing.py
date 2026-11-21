@@ -497,8 +497,8 @@ def _classify_llm_job_type(job, final_result: dict[str, Any]) -> str:
     """Classify an LLM job into a single semantic type.
 
     Returns one of: "chat_reply", "story_continue", "narrator",
-    "story_illustrate_prompt", "impersonation", "suggest_reply",
-    "memory_extraction", "state_updater".
+    "story_illustrate_prompt", "image_to_story", "impersonation",
+    "suggest_reply", "memory_extraction", "state_updater".
     """
     workflow_type = (job.workflow or {}).get("type") if isinstance(job.workflow, dict) else None
     result_type = final_result.get("type")
@@ -506,6 +506,10 @@ def _classify_llm_job_type(job, final_result: dict[str, Any]) -> str:
 
     if metadata_source == "story_illustrate_prompt":
         return "story_illustrate_prompt"
+    if metadata_source == "image_to_story" or workflow_type == "image_to_story":
+        # Without this the job fell through to `chat_reply`, which requires a
+        # `chat_id` the metadata never had, and the prose was persisted nowhere.
+        return "image_to_story"
     if (job.metadata_ or {}).get("is_impersonation") is True or metadata_source == "impersonation":
         return "impersonation"
     if metadata_source == "state_updater" or workflow_type == "state_updater":
@@ -514,7 +518,7 @@ def _classify_llm_job_type(job, final_result: dict[str, Any]) -> str:
         return "memory_extraction"
 
     for candidate in (result_type, workflow_type):
-        if candidate in {"chat_reply", "story_continue", "narrator", "suggest_reply", "story_parse", "state_updater"}:
+        if candidate in {"chat_reply", "story_continue", "narrator", "suggest_reply", "story_parse", "state_updater", "image_to_story"}:
             return candidate
 
     return "chat_reply"
@@ -565,6 +569,27 @@ async def _run_pipeline_stages_isolated(start_key: str, ctx: dict[str, Any]) -> 
             break
         await _run_one(next_key)
     return ctx
+
+
+# Every LLM job type `_finalize_llm_job` knows how to build a completion event
+# for. A type absent from this set is a programming error, not a runtime
+# condition: `_classify_llm_job_type` returns one of these, so the set is the
+# contract between the classifier and the finalizer. Keep both in step — the
+# test `test_every_classified_llm_job_type_has_a_branch` reads this set.
+_LLM_JOB_TYPES_WITH_EVENT = frozenset(
+    {
+        "impersonation",
+        "story_illustrate_prompt",
+        "image_to_story",
+        "narrator",
+        "suggest_reply",
+        "state_updater",
+        "memory_extraction",
+        "story_parse",
+        "chat_reply",
+        "story_continue",
+    }
+)
 
 
 async def _finalize_llm_job(
@@ -777,6 +802,30 @@ async def _finalize_llm_job(
             "story_id": story_id,
             "content": extract_first_text(final_result) or "",
         }
+    elif job_type == "image_to_story":
+        # The opening is written into the chapter by `_handle_image_to_story`,
+        # which is on the pre-completion persist path — this branch only has to
+        # build the completion event the way the other story kinds do.
+        #
+        # Without an explicit branch this fell through to the shared tail below
+        # with `event_extra` never assigned: the local is bound only inside the
+        # branches above, so a completed image-to-story job raised
+        # `UnboundLocalError` and was marked FAILED. The Story existed; the
+        # chapter stayed empty; and the reconciler could not help because it
+        # only looks at COMPLETED jobs.
+        story_id = (job.metadata_.get("story_id") if job.metadata_ else None)
+        chapter_id = (job.metadata_.get("chapter_id") if job.metadata_ else None) or final_result.get("chapter_id")
+        event_extra = {
+            "type": "image_to_story",
+            "metadata": {
+                "story_id": story_id,
+                "chapter_id": chapter_id,
+                "type": "image_to_story",
+            },
+            "story_id": story_id,
+            "chapter_id": chapter_id,
+            "content": extract_first_text(final_result) or "",
+        }
     elif job_type in ("chat_reply", "story_continue"):
         assistant_content = ""
         assistant_output: dict[str, Any] = {}
@@ -930,6 +979,20 @@ async def _finalize_llm_job(
                 "chapter_id": chapter_id,
                 "content": assistant_content,
             }
+
+    # `event_extra` is assigned inside whichever branch above matched. A new
+    # job_type added without a branch used to reach here unbound and raise
+    # `UnboundLocalError` on a *completed* job — which the runner then marked
+    # FAILED, so the failure looked like the generation's fault. Fail with the
+    # type named instead of a bare unbound-local, which is what actually
+    # happened to `image_to_story`.
+    if job_type not in _LLM_JOB_TYPES_WITH_EVENT:
+        logger.error(
+            "llm_job_type_has_no_completion_event",
+            job_id=job_id,
+            job_type=job_type,
+        )
+        return
 
     await finalize_persisted_job_outputs(
         job_service=job_service,
@@ -1160,6 +1223,11 @@ _PRECOMPLETION_PERSISTED_TYPES = frozenset(
         "story_continue",
         "story_image",
         "story_tts",
+        # The image-to-story opening. It is idempotent on `source_job_id` like
+        # `story_continue`, and without it the pre-completion path would be
+        # skipped and the prose would depend entirely on the event bus — which
+        # is the queue that drops events under load.
+        "image_to_story",
         # A TTS artefact is a mutation of a durable message rather than an
         # insert, but it is now stamped, so it is as safe to write early as the
         # rest: the event bus redelivery finds the stamp and no-ops.

@@ -173,6 +173,50 @@ describe('the sibling handlers stay on one request too', () => {
         await waitFor(() => expect(result.current.selectedFiles.size).toBe(0));
     });
 
+    it('reselects exactly the entries a partial delete could not remove', async () => {
+        // The backend reports `deleted` / `failed` / `skipped` separately and
+        // sets `status: "partial"` when anything did not go. Clearing the whole
+        // selection after a partial delete silently dropped the images that were
+        // still on disk, so they could not be retried without reselecting by hand.
+        filesApi.deleteMultiple.mockResolvedValueOnce({
+            status: 'partial',
+            deleted: 2,
+            failed: ['c.png'],
+            skipped: ['d.png'],
+        });
+        const { result } = mount();
+
+        await act(async () => {
+            await result.current.handleBatchDelete();
+        });
+
+        expect([...result.current.selectedFiles]).toEqual(['c.png']);
+        expect(result.current.selectionMode).toBe(true);
+        // The toast reads "Deleted N of M — 1 could not be deleted, 1 skipped",
+        // because `failed` names files and `skipped` counts the ones the backend
+        // declined to touch (a directory, a missing row).
+        expect(toastMock.error).toHaveBeenCalledWith(
+            expect.stringContaining('2 of 4'),
+            expect.objectContaining({ duration: 8000 })
+        );
+        expect(toastMock.error.mock.calls[0][0]).toContain('c.png');
+        expect(toastMock.success).not.toHaveBeenCalled();
+    });
+
+    it('clears the selection and reports success when everything went', async () => {
+        filesApi.deleteMultiple.mockResolvedValueOnce({
+            status: 'success', deleted: 4, failed: [], skipped: [],
+        });
+        const { result } = mount();
+
+        await act(async () => {
+            await result.current.handleBatchDelete();
+        });
+
+        await waitFor(() => expect(result.current.selectedFiles.size).toBe(0));
+        expect(toastMock.success).toHaveBeenCalledWith('Deleted 4 images');
+    });
+
     it('sends the whole un-starred selection to addFavorites once', () => {
         const addFavorites = vi.fn();
         const { result } = renderHook(() => useDashboardSelection({

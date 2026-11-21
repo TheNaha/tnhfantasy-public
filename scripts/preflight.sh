@@ -361,10 +361,10 @@ gate COMFY_WORKER_HOSTS \
   "no exclusions; remote-agent hosts are allowlisted for token attach here" \
   "hosts excluded from token attachment"
 gate COMFY_DISCOVERY_ALLOWED_HOSTS \
-  "no allowlist, so any remote agent may register. Setting it is a RESTRICTION: a host whose hostname is not listed is refused with 422" \
-  "remote-agent host allowlist (restrictive)"
+  "report-only: nothing reads this name, so it restricts nothing. Provider registration does not check hostnames" \
+  "remote-agent host allowlist (NOT enforced)"
 gate COMFY_UVICORN_WORKERS \
-  "single worker, which is required: >1 raises at boot (the websocket broadcast is in-process)" \
+  "single worker. >1 is supported (dispatch uses FOR UPDATE SKIP LOCKED, events cross processes on the Postgres NOTIFY bus) and only logs a warning; boot-time steps then run once per worker under advisory locks" \
   "requested uvicorn workers"
 
 echo

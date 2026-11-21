@@ -18,14 +18,16 @@ All three share the **World Vault** data layer (Characters, Chats, Lorebooks, St
 | Backend | `backend_v2/` | FastAPI + SQLModel + Python 3.13 | Orchestrator: routes → services → repositories |
 | In-process engines | `backend_v2/services/engines/` | Python (modal/beam SDKs, httpx) | Execute inference against provider workers; never run ComfyUI locally |
 | Cloud worker source | `deployables/` | Modal apps + Beam deployments | What runs in Modal/Beam on the other end of the engine calls |
-| Remote agent sidecar | `remote_agent/` | Python + ComfyUI host | Optional self-hosted GPU rig; backend reaches it through `external_worker` |
+| Remote agent sidecar | `remote_agent/` | Python + ComfyUI host | Optional self-hosted GPU rig; backend reaches it over HTTP through the remote engines |
 | Database | `data/pgdata` (compose `db` service) | PostgreSQL 16 + pgvector | The World Vault — jobs, providers, characters, chats, stories, assets |
 
 The backend is the only **user-facing** HTTP surface. The remote agent is also a
-FastAPI app (its own host, its own token) and the Modal/Beam deployables expose
-HTTP endpoints, but nothing in this stack's UI talks to them: engines call them
-from inside the backend. The frontend is a static bundle plus a dev server that
-proxies `/api`.
+FastAPI app (its own host, its own token) and the Beam deployables expose HTTP
+and WebSocket endpoints, but nothing in this stack's UI talks to them: engines
+call them from inside the backend. The Modal deployables have **no** HTTP surface
+at all — they are invoked through the Modal SDK (`Function.from_name` /
+`Cls.from_name`). The frontend is a static bundle plus a dev server that proxies
+`/api`.
 
 ---
 

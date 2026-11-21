@@ -1,12 +1,18 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, model_validator
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from api.deps import (
     get_session,
     get_voice_model_repo,
+)
+from api.routes.world_vault.list_pagination import (
+    page_params,
+    paginate,
+    set_page_headers,
+    total_rows,
 )
 from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.voice_model_repo import VoiceModelRepository
@@ -49,10 +55,31 @@ class VoiceModelUpdate(BaseModel):
 
 @router.get("")
 def list_voices(
+    response: Response,
+    session: Session = Depends(get_session),
     character_id: str | None = None,
     voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo),
+    page: tuple[int | None, int] = Depends(page_params),
 ):
-    return voice_model_repo.list(character_id)
+    """Voices, optionally scoped to one character, or one page of them."""
+    limit, offset = page
+    stmt = select(VoiceModel).order_by(VoiceModel.name)
+    if character_id is not None:
+        stmt = stmt.where(VoiceModel.character_id == character_id)
+    voices = paginate(
+        session, stmt, model=VoiceModel, limit=limit, offset=offset
+    )
+    where = (
+        (VoiceModel.character_id == character_id,) if character_id is not None else ()
+    )
+    set_page_headers(
+        response,
+        total=total_rows(session, VoiceModel, *where),
+        limit=limit,
+        offset=offset,
+        returned=len(voices),
+    )
+    return list(voices)
 
 
 class VoiceModelCreate(BaseModel):

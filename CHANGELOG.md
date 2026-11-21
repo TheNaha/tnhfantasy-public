@@ -4,6 +4,46 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-11-20
+
+Full-repo maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-20.md`;
+this is the summary.
+
+### Fixed
+- **Validation errors on the frontend (`src/api/client.js`)**: a 422 was
+  reported as "Request validation failed (REQUEST_VALIDATION_ERROR)" because
+  `error` matched before `detail`. The per-field `detail[]` messages are joined
+  now (`field: message`, both our `{field,message}` envelope and FastAPI's
+  `{loc,msg}`, capped at five fields), so the message names what to fix.
+- **Preview metadata timeout (`services/model_preview_service.py`,
+  `services/external_model_service.py`)**: `COMFY_PREVIEW_METADATA_TIMEOUT_SECONDS`
+  was read and never applied; the CivitAI lookup hardcoded 15 s. It is passed
+  through now, so the fetch honours the knob's 10 s default — set the knob to 15
+  to recover the old budget.
+- **Voices route (`api/routes/world_vault/voices.py`)**: `list_voices` re-queried
+  what `VoiceModelRepository.list` already expresses; it calls the repo.
+
+### Removed (proven unused)
+- Nine repository methods with no caller (`character_repo`/`location_repo`/
+  `lorebook_repo.get_by_ids`, `prompt_repo.search_prompts`, `session_repo.count`,
+  `story_beat_repo.delete`, `job_repo.create`, `character_memory_repo.list`);
+  five unreferenced Modal deployable helpers; `POPULAR_VAE_OPTIONS` in
+  `core/entities.py`; `STALE_JOB_TIMEOUT_SECONDS` and
+  `FAILURE_PROVIDER_UNAVAILABLE` in the job service.
+
+### Changed (internal)
+- `config.py`'s `env_positive_int`/`env_positive_float` alias the single
+  `core/config_utils` implementation instead of duplicating it.
+- The `recover_jobs` docstring and the job-service comment now name the live
+  recovery floor, `_min_recover_timeout_seconds()` (`MIN_RECOVER_TIMEOUT_SECONDS`
+  = 180 s), not the deleted 300 s constant.
+
+### Tests
+- `test_external_model_service.py`: the preview timeout default (15) and an
+  explicit forwarded value. `src/api/client.test.js`: the 422 envelope, the
+  FastAPI-default shape and the five-field cap. Full suite 4,363 passed /
+  6 skipped; frontend 2,120 passed.
+
 ## [Unreleased] — 2026-11-19
 
 Full-repo maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-19.md`;

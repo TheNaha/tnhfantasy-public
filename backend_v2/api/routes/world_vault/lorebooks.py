@@ -7,7 +7,12 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlmodel import Session
 
-from api.deps import get_embedding_service, get_session, get_lorebook_repo, get_lorebook_entry_repo
+from api.deps import get_embedding_service, get_lorebook_entry_repo, get_lorebook_repo, get_session
+from api.routes.world_vault.list_pagination import (
+    page_params,
+    set_page_headers,
+    total_rows,
+)
 from infrastructure.logging import get_logger
 from infrastructure.repositories.lorebook_repo import LorebookRepository
 from infrastructure.repositories.lorebook_entry_repo import LorebookEntryRepository
@@ -107,8 +112,23 @@ class LorebookEntryCreateRequest(BaseModel):
 
 
 @router.get("", response_model=list[Lorebook])
-def list_lorebooks(session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo)):
-    return lorebook_repo.list()
+def list_lorebooks(
+    response: Response,
+    session: Session = Depends(get_session),
+    lorebook_repo: LorebookRepository = Depends(get_lorebook_repo),
+    page: tuple[int | None, int] = Depends(page_params),
+):
+    """Every lorebook, or one page of them (see `list_pagination`)."""
+    limit, offset = page
+    lorebooks = lorebook_repo.list() if limit is None else lorebook_repo.list_page(limit, offset)
+    set_page_headers(
+        response,
+        total=total_rows(session, Lorebook),
+        limit=limit,
+        offset=offset,
+        returned=len(lorebooks),
+    )
+    return list(lorebooks)
 
 @router.post("", response_model=Lorebook)
 def create_lorebook(payload: LorebookCreateRequest, session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo)):

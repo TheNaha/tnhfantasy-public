@@ -58,6 +58,10 @@ which is deliberate:
 - `openai_compat` + `ollama` → `OpenAICompatLLMEngine`
 - `modal_llm` (and legacy `modal_vllm`) → `ModalLlamaCPPEngine`
 
+`registry.py` also keeps a `_TYPE_ALIASES` table so older provider rows keep
+resolving: `modal_vllm`→`modal_llm`, `tts`→`modal_tts`,
+`openai`→`openai_compat`, `gemini`→`google`, `direct`/`comfy_direct`→`direct_url`.
+
 Provider *selection* is not in the factory: it is the load balancer's job, and it
 filters by **capability**, not by worker type
 (`backend_v2/services/load_balancer.py`, `provider.serves(task_type)`).
@@ -104,8 +108,9 @@ reasons:
   job has been billed.
 * **There is no cost guard.** `EmptyLatentImage.width` and `.height` are
   unbounded, `KSampler.steps` is unbounded, and `batch_size` is unbounded.
-  `core/upload_validation.py`'s `MAX_IMAGE_DIMENSION` is about uploaded
-  image BYTES and says nothing about the dimensions a workflow requests.
+  `core/upload_validation.py`'s `MAX_IMAGE_DIMENSION`/`MAX_IMAGE_PIXELS` bound
+  only an **uploaded** image and say nothing about the dimensions a workflow
+  requests.
 * **The gallery depends on the builder's metadata.** `prompt`, `seed`,
   `steps`, `checkpoint`, `width` and `height` are what the assets table and
   `frontend_v2/src/utils/reuseParameters.js` read. A raw graph bypasses that

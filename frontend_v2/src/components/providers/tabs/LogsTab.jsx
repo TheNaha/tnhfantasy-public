@@ -362,6 +362,12 @@ export default function LogsTab({ providerId }) {
                             );
                         })}
                     </div>
+                ) : data?.query_error ? (
+                    <div className="p-6 text-center text-xs text-gray-400 flex flex-col items-center gap-2">
+                        <AlertCircle size={24} className="text-amber-500/50" />
+                        <span>Could not read this provider's job history.</span>
+                        <span className="font-mono text-2xs text-gray-500 break-all">{data.query_error}</span>
+                    </div>
                 ) : (
                     <div className="p-6 text-center text-xs text-gray-500 flex flex-col items-center gap-2">
                         <CheckCircle2 size={24} className="text-emerald-500/40" />

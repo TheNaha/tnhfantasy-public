@@ -356,7 +356,7 @@ async def get_available_models(session: Session = Depends(get_session)):
                     return models
         except Exception as exc:
             logger.debug("provider_model_fetch_failed", provider_id=provider.id, error=str(exc))
-        return [{"id": "default", "name": f"{provider.id} (default)"}]
+        return [{"id": "default", "name": f"{provider.id} (default)", "is_placeholder": True}]
 
     if not runtime.worker_url:
         return []
@@ -368,8 +368,12 @@ async def get_available_models(session: Session = Depends(get_session)):
             return models
     except Exception as exc:
         logger.debug("provider_model_fetch_failed", provider_id=provider.id, error=str(exc))
-    # Fallback: return provider record itself as a selectable "model"
-    return [{"id": "default", "name": f"{provider.id} (default)"}]
+    # Fallback: the provider record itself, flagged as a placeholder. It used to
+    # be returned bare, indistinguishable from a real model id — and selecting
+    # it stored a model id no engine knows, which then failed on every request
+    # with the provider's own "unknown model". `is_placeholder` lets a picker
+    # say "could not list models" instead of offering it as a choice.
+    return [{"id": "default", "name": f"{provider.id} (default)", "is_placeholder": True}]
 
 
 def _default_provider_row(session: Session) -> Provider | None:

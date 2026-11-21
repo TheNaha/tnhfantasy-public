@@ -721,6 +721,13 @@ async def get_provider_logs(
         active_deploy = get_active_deploy()
 
     # Fetch recent job failures for this provider
+    #
+    # `recent_failures`/`recent_jobs` used to fall back to `[]` on a query
+    # error, and `LogsTab` renders an empty list as "No recent job failures on
+    # record for this provider." A DB hiccup therefore read as the most
+    # reassuring answer on the page. `query_error` carries the reason so the tab
+    # can say the lookup failed instead.
+    query_error: str | None = None
     try:
         stmt = (
             select(Job)
@@ -744,6 +751,7 @@ async def get_provider_logs(
     except Exception as exc:
         logger.warning("get_provider_logs_failed_jobs_query_error", provider_id=provider_id, error=str(exc))
         recent_failures = []
+        query_error = str(exc)
 
     # Fetch recent jobs (both completed and failed) with performance & timing diagnostics
     recent_jobs = []
@@ -779,6 +787,7 @@ async def get_provider_logs(
     except Exception as exc:
         logger.warning("get_provider_logs_recent_jobs_query_error", provider_id=provider_id, error=str(exc))
         recent_jobs = []
+        query_error = query_error or str(exc)
 
     # Get status card for diagnostics & connectivity summary
     status_card = await status_service.build_provider_status_card(provider_id, provider=provider)
@@ -789,6 +798,7 @@ async def get_provider_logs(
         "active_deploy": active_deploy,
         "recent_failures": recent_failures,
         "recent_jobs": recent_jobs,
+        "query_error": query_error,
         "diagnostics": status_card.get("diagnostics", {}),
         "runtime": status_card.get("runtime", {}),
         "reconciliation": status_card.get("reconciliation", {}),

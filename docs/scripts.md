@@ -1,8 +1,11 @@
 # Host scripts
 
-Scripts at the repository root that operators run from the host — never from
-inside a container and never from an HTTP route. Each one is a CLI tool with a
-documented purpose, preconditions, and exit behaviour.
+Scripts at the repository root that operators run from the host. Most are CLI
+tools with a documented purpose, preconditions, and exit behaviour; two are the
+exception to the "host only" rule — `deploy.sh` is also executed by
+`POST /api/v2/providers/deploy` inside the backend (which is containerised in
+the compose stack), and `generate_api_docs.py` runs wherever a checkout and the
+backend's dependencies exist.
 
 ## `scripts/preflight.sh` — pre-deploy checks
 
@@ -19,17 +22,25 @@ What it does:
 - **Docker networks** — creates the `metrics` and `proxy` networks if missing.
   `docker-compose.yml` declares both as `external: true`, so compose fails at
   network creation for every service if they are absent — with an error that
-  names nothing useful.
-- **Leftover provider env files** — notes `.env.modal-*`, `.env.llm-local`,
-  `.env.tts-modal-hp196`, `.env.direct-url`, `.env.remote-comfy` as safe to
-  delete (containerized providers were removed on 2026-10-09; engines now
-  resolve credentials from provider rows + `COMFY_PROVIDER_ENV_PATH`).
-- **Auth tokens** — verifies `COMFY_PROVIDER_TOKEN` is non-empty in `.env`.
-  Both the backend and remote agents fail closed without it. The check reads the
-  file only: a value exported solely in your shell is invisible to it, while
-  compose does honour it. Also flags stale `PROVIDER_WORKER_TOKEN` /
-  `COMFY_DISCOVERY_TOKEN` lines from the two-token era. A missing `.env` itself
-  is a failure, so run the `.env` setup before this script, not after.
+  names nothing useful. An absent `tnhfantasy` network is only a note (compose
+  creates that one).
+- **Leftover provider env files** — notes the specific files
+  `.env.modal-zetsuke`, `.env.modal-hp196`, `.env.modal-stepmania`,
+  `.env.llm-local`, `.env.tts-modal-hp196`, `.env.direct-url` and
+  `.env.remote-comfy` as safe to delete (containerized providers were removed on
+  2026-10-09; engines now resolve credentials from provider rows +
+  `COMFY_PROVIDER_ENV_PATH`). The list is fixed; another `.env.<provider_id>` is
+  not reported.
+- **Auth tokens** — verifies `COMFY_PROVIDER_TOKEN` is non-empty in `.env`. The
+  backend attaches it as `X-Provider-Token` to outbound calls to known provider
+  hosts and logs `provider_token_unset` when it is missing (the provider then
+  answers 401); the remote agent enforces its **own** `REMOTE_AGENT_TOKEN`, and
+  worker registration authenticates with the per-provider `worker_token`, not
+  this value. The check reads the file only: a value exported solely in your
+  shell is invisible to it, while compose does honour it. Also flags stale
+  `PROVIDER_WORKER_TOKEN` / `COMFY_DISCOVERY_TOKEN` lines from the two-token
+  era. A missing `.env` itself is a failure, so run the `.env` setup before this
+  script, not after.
 - **Network exposure** — fails on `COMFY_FRONTEND_BIND=0.0.0.0` or
   `COMFY_BACKEND_BIND=0.0.0.0` (the unauthenticated API on every interface).
   Also verifies `COMFY_BACKEND_BIND` is an address this host actually owns, so
@@ -47,8 +58,12 @@ What it does:
   `COMFY_LB_HEALTH_CHECKS_ENABLED`, `COMFY_ASSET_MIGRATION_FORCE`,
   `COMFY_DB_POOL_SIZE/MAX_OVERFLOW/POOL_TIMEOUT`, `COMFY_WORKER_HOSTS`,
   `COMFY_DISCOVERY_ALLOWED_HOSTS`, `COMFY_UVICORN_WORKERS` and what each
-  costs when unset. `COMFY_DISCOVERY_ALLOWED_HOSTS` is reported there but **read
-  by nothing** in the backend (see `docs/.audit/docs-audit-2026-11-19.md` §4).
+  costs when unset. Two of those lines do not describe the backend:
+  `COMFY_DISCOVERY_ALLOWED_HOSTS` is reported but **read by nothing** (see
+  `docs/.audit/docs-audit-2026-11-19.md` §4), and the `COMFY_UVICORN_WORKERS`
+  line still says `>1` "raises at boot" — `api/main.py` only logs a
+  `multiple_uvicorn_processes` warning, because multi-worker is supported
+  (`docs/architecture.md` → "Multi-worker").
 
 Exit code is non-zero on any `FAIL`.
 
@@ -59,9 +74,10 @@ that `POST /api/v2/providers/deploy` runs when you ask the API instead. Run it o
 the host; it `cd`s to the repo root itself, so it works from anywhere.
 
 ```bash
+bash scripts/deploy.sh                      # no arguments is the same as `list`
 bash scripts/deploy.sh list                 # what can be deployed
-bash scripts/deploy.sh --help               # usage (same text as the file header)
-bash scripts/deploy.sh check [target]       # preconditions only
+bash scripts/deploy.sh --help               # usage — the header comment (source lines 2–28)
+bash scripts/deploy.sh check [target]       # preconditions only; no target checks image, tts, llm and beam
 bash scripts/deploy.sh image [--dry-run]    # Modal app comfy-modal-stack
 bash scripts/deploy.sh tts [--dry-run]      # Modal app comfy-modal-tts
 bash scripts/deploy.sh llm [--dry-run]      # Modal app tnh-llm (llama.cpp)
@@ -77,7 +93,9 @@ Targets:
 - `llm` → `deployables/modal/llm/app.py` → Modal app `tnh-llm`. The name is
   hardcoded in that file (`APP_NAME = "tnh-llm"`); `MODAL_LLM_APP_NAME` only
   changes the name `deploy.sh` prints, so renaming a deployment also means
-  editing the app and the provider row.
+  editing the app and the provider row. The app needs the Modal secret
+  `tnh-llm-key` (with `LLAMA_API_KEY`); nothing creates or checks it, so a
+  deploy without it produces a provider that fails at its first call.
 - `beam` → `deployables/beam/beam_app.py` + `deployables/beam/llm_tts_app.py` → 6 Beam deployments
 
 The Modal apps find `remote_agent/provider_core` and
@@ -89,9 +107,12 @@ the working directory rather than trusting the caller's.
 `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` (Modal) or `BEAM_API_KEY` (Beam), then a
 `.env.<provider_id>` file when `PROVIDER_ID` is set, then `.env.modal-*` /
 `.env.beam-*`, then `.env` — each candidate is sourced and the first file that
-fills the pair wins. `list` prints "beam -> 4 deployments" from
-`beam_app.py` only; the `beam` target actually ships six (four from
-`beam_app.py`, two from `llm_tts_app.py`).
+fills the pair wins. The Modal check fails when the pair is missing; the Beam
+check only fails on a missing `beam` CLI and prints a note about
+`beam configure` when no key resolves, so `check beam` can exit 0 without
+credentials. `list` prints "beam -> 4 deployments" from `beam_app.py` only; the
+`beam` target actually ships six (four from `beam_app.py`, two from
+`llm_tts_app.py`).
 
 `POST /api/v2/providers/deploy` takes `{target, dry_run, provider_id, timeout,
 stream}`. It resolves credentials from the provider row you name (or the first
@@ -161,7 +182,15 @@ python scripts/migrate_sqlite_to_pg.py \
 a usage error. A table whose SQLite source is non-empty is truncated
 (`TRUNCATE … CASCADE`) and replaced; a table whose source is empty is skipped
 and the PostgreSQL rows are left alone. `--yes` is the confirmation for the
-replacement, not a formality. Not part of normal operation.
+replacement, not a formality.
+
+**The table list is fixed** (`TABLES_TO_MIGRATE`): `providers`,
+`load_balancing_config`, `load_balancer_state`, `jobs`, `models_v2`,
+`model_versions`, `model_tags`, `model_files`, `model_images`,
+`provider_version_status`, `prompts`, `collections`, `collection_images`. It
+does **not** include the World Vault (`characters`, `chats`, `lorebooks`,
+`stories`, `personas`, `worlds`, …), so this is a job/provider/model/prompt
+migration, not a vault migration. Not part of normal operation.
 
 ## `scripts/update_colab_notebooks.py` — notebook sync
 
@@ -183,10 +212,12 @@ its `build_cell_*` functions, failing if a notebook drifts from them.
 Starts the backend and frontend without Docker, in one foreground process pair:
 creates `backend_v2/.venv`, installs `backend_v2/requirements.txt`, runs
 `bun install --frozen-lockfile` in `frontend_v2/`, sources the root `.env`, then
-runs uvicorn on `${COMFY_BACKEND_BIND:-127.0.0.1}:8002` (with `--reload` unless
-`COMFY_UVICORN_RELOAD=0`) and `bun run dev -- --host 0.0.0.0 --port 5174`,
-killing both on exit. This path uses the SQLite default database, not the
-Compose Postgres. See `docs/backend.md` for the manual equivalent.
+runs uvicorn on `${COMFY_BACKEND_BIND:-127.0.0.1}:8002` and
+`bun run dev -- --host 0.0.0.0 --port 5174`, killing both on exit. `--reload` is
+passed only when `COMFY_UVICORN_RELOAD` is exactly `1` (the default) — `0`,
+`true` or an empty value all leave it off. This path uses the SQLite default
+database, not the Compose Postgres. See `docs/backend.md` for the manual
+equivalent.
 
 > The frontend is started with `--host 0.0.0.0`. Because it proxies `/api` to
 > the backend, that publishes the unauthenticated API on every interface the
@@ -201,16 +232,21 @@ of the request path or the deploy path.
 
 ### Data migrations
 
-- `migrate_sqlite_to_postgres.py` — Migrates a SQLite World Vault into PostgreSQL.
+- `migrate_sqlite_to_postgres.py` — Migrates a SQLite job/provider/model database
+  into PostgreSQL (the fixed `TABLES_TO_MIGRATE` list; the World Vault is not
+  included).
   Takes `--sqlite-url` and `--pg-url` (or the `COMFY_SQLITE_DATABASE_URL` /
   `COMFY_DATABASE_URL` env vars); both are required. Tables with a non-empty
   source are truncated and replaced; empty source tables are skipped and their
   PostgreSQL rows left intact. Use `--dry-run` to see the plan.
-- `migrate_output.py` — Data migration for generated outputs. Steps are flags
-  and combine: `--delete-thumbs`, `--delete-medium`,
-  `--regenerate-thumbnails`, `--reorganize-images`, `--restore-mtime`,
-  `--embed-metadata`, `--delete-sidecar`; `--all` runs every step and
-  `--dry-run` previews. The output root comes from `OUTPUT_DIR`.
+- `migrate_output.py` — Data migration for generated outputs. Steps are flags:
+  `--delete-thumbs`, `--delete-medium`, `--regenerate-thumbnails`,
+  `--reorganize-images`, `--restore-mtime`, `--embed-metadata`,
+  `--delete-sidecar`; `--all` turns every step on and `--dry-run` previews. The
+  output root comes from `OUTPUT_DIR`. `--delete-sidecar` is **not** an
+  independent step: it only runs inside the `--embed-metadata` pass, for images
+  whose sidecar was embedded, so passing it alone prints usage and changes
+  nothing.
 - `migrate_unet_models.py` — Data migration for UNET models. Runs immediately;
   it parses no arguments.
 
@@ -218,7 +254,8 @@ of the request path or the deploy path.
 
 - `reindex_asset_loras.py` — Reindexes asset LoRA metadata. Flags:
   `--batch-size`, `--limit`, `--after-id` (resume from an id), `--from-png`
-  (read LoRAs from PNG metadata instead of the DB row), `--output-dir`,
+  (first re-read asset metadata from PNG files, then reindex the refreshed DB
+  rows), `--output-dir` (the PNG tree; read only together with `--from-png`),
   `--database-url`, `--dry-run`.
 - `backfill_download_urls.py` — Backfills download URLs. Takes
   `--database-url` and reads `CIVITAI_TOKEN`. Its SQLite source
@@ -228,17 +265,20 @@ of the request path or the deploy path.
 - `clean_preview_cache.py` — Scans the preview cache (`COMFY_PREVIEW_CACHE_DIR`,
   default `backend_v2/data/preview_cache`) and deletes corrupted image files.
   Runs immediately (no arguments).
-- `benchmark_statistics.py` — Times detailed-statistics generation over a
-  synthetic 200-job fixture in a temp directory, then removes it. Runs
-  immediately (no arguments).
+- `benchmark_statistics.py` — Times detailed-statistics generation twice (cold,
+  then with the cache warm) over 200 synthetic images, each carrying a job
+  metadata blob, in `backend_v2/test_output_stats`, which it deletes when the
+  timing block finishes. Runs immediately (no arguments).
 
 ### Remote-agent helper
 
 - `external_worker_client.py` — Reference client for the `external_worker`
   provider mode: connects to `/ws/worker/{provider_id}`, heartbeats, reports
   progress and answers dispatched `job` frames, doing no inference by default —
-  the handler is the built-in `_default_handler` that echoes the job back, so
-  adapt this file (or import it) to run real work. Flags: `--backend`
+  the handler is the built-in `_default_handler`, which logs
+  `no_handler_configured_echoing_job` and returns an empty output list
+  (`{"outputs": []}`), so a job "completes" with nothing in it. Adapt this file
+  (or import it) to run real work. Flags: `--backend`
   (`ws://localhost:8002`), `--provider-id` (required), `--token` (required),
   `--heartbeat` (30 s), `-v`. Needs a token from
   `POST /api/v2/providers/{provider_id}/worker-token`; see

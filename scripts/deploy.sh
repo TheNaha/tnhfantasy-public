@@ -20,7 +20,7 @@
 #   bash scripts/deploy.sh image [--dry-run]    # Modal app `comfy-modal-stack`
 #   bash scripts/deploy.sh tts [--dry-run]      # Modal app `comfy-modal-tts`
 #   bash scripts/deploy.sh llm [--dry-run]      # Modal app `tnh-llm` (llama.cpp)
-#   bash scripts/deploy.sh beam [--dry-run]     # all four Beam deployments
+#   bash scripts/deploy.sh beam [--dry-run]     # all six Beam deployments
 #   bash scripts/deploy.sh all [--dry-run]      # every target whose check passes
 #
 # Run it from anywhere; it `cd`s to the repo root first. That is not cosmetic:
@@ -139,7 +139,7 @@ case "${TARGETS[0]}" in
     printf '  %-10s %s\n' 'image -> comfy-modal-stack' deployables/modal/image/modal_app.py
     printf '  %-10s %s\n' 'tts -> comfy-modal-tts' deployables/modal/tts/modal_app.py
     printf '  %-10s %s\n' 'llm -> tnh-llm' deployables/modal/llm/app.py
-    printf '  %-10s %s\n' 'beam -> 4 deployments' deployables/beam/beam_app.py
+    printf '  %-10s %s\n' 'beam -> 6 deployments' 'deployables/beam/beam_app.py (4), deployables/beam/llm_tts_app.py (2)'
     echo
     note "container workers (provider_containers/) are gone; in-process engines are the only path"
     exit 0

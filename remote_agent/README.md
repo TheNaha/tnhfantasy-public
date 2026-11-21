@@ -24,10 +24,10 @@ ComfyUI host.
      ```
      → `dist/tnhfantasy-agent`
    - **Windows**: grab the `windows` artifact from the same workflow (the
-     `.spec` cross-compiles cleanly on a Windows runner). To build locally on
-     Windows: install Python 3.13, `pip install -r build-requirements.txt` and
-     the runtime pins, then run the same `pyinstaller` command →
-     `dist\tnhfantasy-agent.exe`.
+     workflow builds natively on a `windows-2022` runner; PyInstaller does not
+     cross-compile). To build locally on Windows: install Python 3.13,
+     `pip install -r build-requirements.txt` and the runtime pins, then run the
+     same `pyinstaller` command → `dist\tnhfantasy-agent.exe`.
 
 2. **Configure**
    ```bash
@@ -249,14 +249,14 @@ A ready-to-use Jupyter Notebook is provided at [`remote_agent/TNHFantasy_Colab_W
 3. **NetBird by Default with Static IP**: Saves `/var/lib/netbird` to Google Drive upon initial setup so the setup key is only required **once**. On subsequent runs, it reconnects automatically with the **same static WireGuard IP** without burning peer licenses.
 4. **Google Drive ComfyUI Integration**: Directly mounts and runs your existing ComfyUI workspace from Google Drive (`/content/drive/MyDrive/comfyui` copied from Modal). All checkpoints, LoRAs, VAEs, and custom nodes are immediately available without re-downloading.
 5. **Multi-Model LLM Parity**: Serves curated roleplay (`rp`) and utility/tool (`util`) models matching `backend_v2/modal_llm/models.json` via CUDA-accelerated `llama-server`.
-6. **Zero Duplicate Secrets**: `HF_TOKEN` and `CIVITAI_TOKEN` are resolved on-demand directly from your TNHFantasy backend per request.
+6. **Zero Duplicate Secrets**: `HF_TOKEN` and `CIVITAI_TOKEN` are resolved from the Colab form, the environment, or Colab Secrets (in that order), and passed to the backend once when the notebook registers its provider row. The agent reads them from its own environment at start-up.
 7. **Connection Card & Keep-Alive**: Renders a styled HTML card with connection parameters, and includes an inaudible audio context keep-alive to prevent Colab idle timeouts.
 8. **Automatic provider registration**: The notebook creates (or updates) the
-   provider row on your backend itself, using a provider id derived from the
-   endpoint, so re-running the cell updates the same row rather than
-   accumulating duplicates. The credentials are still printed, because the
-   backend may be unreachable from the notebook and the manual path has to
-   remain.
+   provider row on your backend itself, using a provider id from the form
+   (`PROVIDER_ID`, default `colab_worker`), so re-running the cell updates the
+   same row rather than accumulating duplicates. The credentials are still
+   printed, because the backend may be unreachable from the notebook and the
+   manual path has to remain.
 
 **One owner per GPU.** In `llm` mode the agent's stack serves the LLM — one
 `llama-server` per registry primary on adjacent loopback ports — and the
@@ -330,7 +330,7 @@ worker takes port **8003** so a runtime can host more than one mode side by side
 | `HOST` | `0.0.0.0` | Listen address. Honoured as given when a token is set. With `REMOTE_AGENT_ALLOW_INSECURE` set **and** a non-loopback address, the bind is **clamped to `127.0.0.1`**; the insecure flag is for loopback dev and never widens an unauthenticated writer. |
 | `PORT` | `8001` | Listen port. |
 | `REMOTE_AGENT_TOKEN` | *(no default — the agent refuses to start without it)* | Shared secret the worker must send as `Authorization: Bearer <token>`. |
-| `REMOTE_AGENT_ALLOW_INSECURE` | `0` | Set to `1`/`true`/`yes` to start with **no authentication at all** (and to let `HOST` bind beyond loopback). |
+| `REMOTE_AGENT_ALLOW_INSECURE` | `0` | Set to `1`/`true`/`yes` to start with **no authentication at all**. It does not widen the bind: with a non-loopback `HOST` the agent still clamps to `127.0.0.1` (see the `HOST` row). |
 | `HF_TOKEN` | *(from env)* | HuggingFace token for model downloads. |
 | `CIVITAI_TOKEN` | *(from env)* | CivitAI token (`?token=`) for model downloads. |
 | `DOWNLOAD_TIMEOUT` | `1800` | Per-download seconds. |

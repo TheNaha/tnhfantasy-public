@@ -21,6 +21,7 @@ import { settingsApi } from '../api/settingsApi';
 import { api } from '../api';
 import * as ws from '../api/websocket';
 import { QueryErrorState } from '../components/common/QueryState';
+import { QUERY_KEYS } from '../constants/queryKeys';
 
 const INTERVAL_PRESETS = [
     { label: '1m', seconds: 60 },
@@ -148,6 +149,12 @@ export default function BackgroundTasks() {
             setResyncProgress(payload);
             if (payload?.status === 'completed') {
                 queryClient.invalidateQueries({ queryKey: ['scheduler_status'] });
+                // The resync rewrote names, tags and stats on Model rows, so the
+                // model caches are stale too. `BatchResyncModal` already did
+                // this on the same event; starting the resync from here did not,
+                // so the Model Manager kept showing pre-resync data until a
+                // manual reload.
+                queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
                 toast.success('Metadata resync completed!');
             }
         };
@@ -161,6 +168,10 @@ export default function BackgroundTasks() {
         onSuccess: (res, jobId) => {
             toast.success(`Job "${jobId}" triggered`);
             queryClient.invalidateQueries({ queryKey: ['scheduler_status'] });
+            // The scheduler rows that mutate model metadata
+            // (`civitai_resync_full`, `civitai_resync_random`) leave every model
+            // cache stale for the same reason the resync button does.
+            queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
         },
         onError: (err, jobId) => {
             toast.error(`Failed to run "${jobId}": ${err.message}`);

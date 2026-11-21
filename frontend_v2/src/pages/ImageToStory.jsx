@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
     Image as ImageIcon, Upload, BookOpen, Sparkles, ArrowRight, Loader2,
     FileText, RotateCcw,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
+import { awaitJobText } from '../hooks/useLLMJobResult';
 import toast from 'react-hot-toast';
 import FormInput from '../components/common/FormInput';
 import EmptyState from '../components/EmptyState';
@@ -18,6 +20,7 @@ import EmptyState from '../components/EmptyState';
  */
 export default function ImageToStory() {
     const navigate = useNavigate();
+    const queryClient = useQueryClient();
 
     const [imageFile, setImageFile] = useState(null);
     const [imagePreview, setImagePreview] = useState(null);
@@ -40,10 +43,49 @@ export default function ImageToStory() {
             const resp = await api.post('/api/v2/stories/image-to-story', formData, {
                 headers: { 'Content-Type': 'multipart/form-data' },
             });
-            return resp?.data || resp;
+            const data = resp?.data || resp;
+            // The Story is created by the request; the opening is written by the
+            // backend's own completion handler (`_handle_image_to_story`). This
+            // page waits for the job and re-reads the chapter so the user can open
+            // a story that already has prose, instead of an empty first chapter.
+            //
+            // It does NOT write the chapter itself. It used to PUT the job text
+            // as `content`, which works only while the handler and the client
+            // agree on the text — and the PUT is an overwrite, so any beat the
+            // handler had already written was replaced by the client's copy.
+            if (data?.job_id && data?.story_id) {
+                try {
+                    const { text } = await awaitJobText({ jobId: data.job_id, queryClient });
+                    queryClient.invalidateQueries({
+                        queryKey: buildQueryKey(QUERY_KEYS.STORIES, data.story_id, 'chapters'),
+                    });
+                    if (!text) {
+                        toast.error('The story was created but the opening is missing.', {
+                            id: 'image-to-story-opening',
+                            duration: 8000,
+                        });
+                    }
+                } catch (err) {
+                    // The story still exists; only the opening is missing. Say so
+                    // rather than failing the whole action.
+                    toast.error(`Story created, but the opening was not written: ${err.message}`, {
+                        id: 'image-to-story-opening',
+                        duration: 8000,
+                    });
+                }
+            }
+            return data;
         },
-        onSuccess: () => {
-            toast.success('Story generation started — check your stories', { id: 'image-to-story' });
+        onSuccess: (res) => {
+            // The story is created by this request, so the vault caches that
+            // list it are stale the moment the response lands.
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+            const created = res?.story_id || null;
+            setStoryId(created);
+            toast.success(
+                created ? 'Story created from your image' : 'Story generation started — check your stories',
+                { id: 'image-to-story' }
+            );
         },
         onError: (err) => {
             toast.error(`Failed to generate story: ${err.message}`, { id: 'image-to-story-error' });
@@ -118,7 +160,7 @@ export default function ImageToStory() {
                                     {imageFile ? imageFile.name : 'Upload an image'}
                                 </p>
                                 <p className="text-xs text-gray-500">
-                                    PNG, JPG, WEBP — up to 10 MB
+                                    PNG, JPG, WEBP — up to 50 MB
                                 </p>
                             </div>
                         </div>

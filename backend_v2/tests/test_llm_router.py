@@ -457,3 +457,74 @@ class TestSharedModelRoles:
         assert re.search(r"for index, model_id in enumerate\(distinct\):", source), (
             "the container must iterate distinct models, not roles"
         )
+
+
+class TestMultimodalTurnsSurviveTranslation:
+    """A user turn that carries an image must reach each provider in its dialect.
+
+    `POST /stories/image-to-story` builds the OpenAI shape
+    `[{type: text}, {type: image_url, image_url: {url: "data:…"}}]`. Both
+    translators used to mishandle it: the Anthropic one passed the OpenAI block
+    through verbatim (Anthropic 400s on it), and the Gemini one kept only text
+    blocks, silently dropping the image.
+    """
+
+    DATA_URI = "data:image/png;base64,AAAB"
+    MESSAGE = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "Describe this."},
+            {"type": "image_url", "image_url": {"url": DATA_URI}},
+        ],
+    }
+
+    def test_anthropic_gets_a_source_block(self):
+        from services.engines.llm_engine import translate_messages_anthropic
+
+        messages, _system = translate_messages_anthropic([self.MESSAGE])
+        blocks = messages[0]["content"]
+        images = [b for b in blocks if b.get("type") == "image"]
+        assert len(images) == 1, blocks
+        assert images[0]["source"] == {
+            "type": "base64",
+            "media_type": "image/png",
+            "data": "AAAB",
+        }
+        # The OpenAI shape must not survive anywhere.
+        assert not any(b.get("type") == "image_url" for b in blocks)
+
+    def test_google_gets_an_inline_data_part(self):
+        from services.engines.llm_engine import translate_messages_google
+
+        contents, _system = translate_messages_google([self.MESSAGE])
+        parts = contents[0]["parts"]
+        inline = [p for p in parts if "inline_data" in p]
+        assert len(inline) == 1, parts
+        assert inline[0]["inline_data"] == {"mime_type": "image/png", "data": "AAAB"}
+        assert any(p.get("text") == "Describe this." for p in parts)
+
+    def test_a_plain_text_turn_is_unchanged(self):
+        from services.engines.llm_engine import (
+            translate_messages_anthropic,
+            translate_messages_google,
+        )
+
+        plain = [{"role": "user", "content": "hello"}]
+        messages, _ = translate_messages_anthropic(plain)
+        assert messages[0]["content"] == "hello"
+        contents, _ = translate_messages_google(plain)
+        assert contents[0]["parts"] == [{"text": "hello"}]
+
+    def test_a_non_base64_data_uri_is_dropped_not_forwarded(self):
+        from services.engines.llm_engine import translate_messages_anthropic
+
+        bad = {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/png,rawbytes"}}
+            ],
+        }
+        messages, _ = translate_messages_anthropic([bad])
+        # The block is dropped, and the resulting empty turn is dropped with it —
+        # `_normalize_anthropic_messages` rule 3, which Anthropic also requires.
+        assert messages == [], messages

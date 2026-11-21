@@ -7,6 +7,7 @@ api/routes/files.py (plus the world_vault upload endpoints that share them).
 import base64
 import io
 import json
+import os
 import struct
 import zipfile
 import zlib
@@ -771,19 +772,30 @@ class TestBatchDeleteOffLoop:
             "/api/batch/delete", json={"directory": "output", "files": ["a.png", "b.png"]}
         )
         assert resp.status_code == 200
-        assert resp.json() == {"status": "success", "deleted": 2, "total": 2}
+        assert resp.json()["status"] == "success"
+        assert resp.json()["deleted"] == 2
+        assert resp.json()["total"] == 2
+        assert resp.json()["failed"] == []
 
         assert not (sandbox_dirs["output"] / "a.png").exists()
         assert not (sandbox_dirs["output"] / "b.png").exists()
         assert not (sandbox_dirs["output"] / "thumb" / "a.webp").exists()
         assert not (sandbox_dirs["output"] / "thumb" / "b.webp").exists()
 
-    def test_counts_a_name_that_does_not_exist(self, client: TestClient, sandbox_dirs):
+    def test_reports_a_name_that_does_not_exist(self, client: TestClient, sandbox_dirs):
+        """A miss is a skip, and a batch that skipped anything is "partial".
+
+        Calling this "success" while counting it as `deleted: 1` was the bug: a
+        client read `deleted: 1` and believed a file had been unlinked when
+        nothing was there to unlink.
+        """
         resp = client.post(
             "/api/batch/delete", json={"directory": "output", "files": ["ghost.png"]}
         )
         assert resp.status_code == 200
-        assert resp.json() == {"status": "success", "deleted": 1, "total": 1}
+        assert resp.json()["status"] == "partial"
+        assert resp.json()["deleted"] == 0
+        assert resp.json()["skipped"] == ["ghost.png"]
 
     def test_traversal_entries_are_skipped_not_deleted(self, client: TestClient, tmp_path):
         secret = tmp_path / "secret.png"
@@ -936,3 +948,56 @@ class TestChatImport:
         )
         assert resp.status_code == 400
         assert resp.json()["code"] == "UPLOAD_TOO_LARGE"
+
+
+class TestBatchDeleteReportsWhatItDid:
+    """`deleted` must count files that were actually unlinked.
+
+    It used to include entries whose `os.remove` raised, and entries that
+    matched a directory (deliberately skipped), while the response's `status`
+    was `"success"` whatever happened. A client that deleted 20 images and read
+    `deleted: 20` with two still on disk had nothing in the payload to tell it.
+    """
+
+    def test_a_failed_unlink_is_not_counted_as_deleted(self, client, sandbox_dirs, monkeypatch):
+        (sandbox_dirs["output"] / "kept.png").write_bytes(PNG_BYTES)
+        real_remove = os.remove
+
+        def remove_that_fails(path, *a, **k):
+            if str(path).endswith("kept.png"):
+                raise PermissionError("disk on fire")
+            return real_remove(path, *a, **k)
+
+        monkeypatch.setattr(files_module.os, "remove", remove_that_fails)
+        resp = client.post(
+            "/api/batch/delete", json={"directory": "output", "files": ["kept.png"]}
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["deleted"] == 0
+        assert body["failed"] == ["kept.png"]
+        assert body["status"] == "partial"
+        assert (sandbox_dirs["output"] / "kept.png").exists()
+
+    def test_a_directory_entry_is_reported_as_skipped(self, client, sandbox_dirs):
+        nested = sandbox_dirs["output"] / "2026" / "11"
+        nested.mkdir(parents=True)
+
+        resp = client.post(
+            "/api/batch/delete", json={"directory": "output", "files": ["2026"]}
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["deleted"] == 0
+        assert body["skipped"] == ["2026"]
+        assert body["status"] == "partial"
+        assert nested.exists(), "a directory must never be removed by this endpoint"
+
+    def test_cleanup_reports_a_scandir_failure_instead_of_zero(self, client, sandbox_dirs, monkeypatch):
+        def scandir_that_fails(path):
+            raise PermissionError("input dir is read-only")
+
+        monkeypatch.setattr(files_module.os, "scandir", scandir_that_fails)
+        result = files_module._cleanup_expired_inputs_sync(max_age_days=1)
+        assert result["removed"] == 0
+        assert result["errors"], "an unreadable INPUT_DIR must be distinguishable from an empty sweep"

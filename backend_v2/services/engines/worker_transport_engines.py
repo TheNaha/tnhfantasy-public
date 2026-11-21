@@ -49,7 +49,6 @@ from typing import Any, AsyncIterator, Dict, Optional
 import httpx
 import websockets
 
-from config import env_positive_float, env_positive_int
 from infrastructure.logging import get_logger
 from services.engines.base import (
     TERMINAL_EVENTS,
@@ -79,16 +78,12 @@ TTS_DEFAULT_PORT = 8002
 # single home for the sidecar's auth header. This module used to define its
 # own copy with the same value, which is how two stop agreeing.
 
-#: Poll interval while a remote LLM request is in flight. The container streams
-#: SSE, so this only bounds how long we wait for the *first* byte.
-_LLM_STREAM_TIMEOUT_SECONDS = env_positive_float(
-    os.getenv("REMOTE_LLM_STREAM_TIMEOUT_SECONDS"), 300.0
-)
-
-#: How many bytes of a synthesised clip to hold in memory before spilling.
-_TTS_MAX_BODY_BYTES = env_positive_int(
-    os.getenv("REMOTE_TTS_MAX_BODY_BYTES"), 512 * 1024 * 1024
-)
+# Nothing here bounds the wait for the first byte or the audio body size: the
+# job's own timeout governs the stream end-to-end, and `get_file_stream` bodies
+# are capped by `PROVIDER_GET_FILE_MAX_BYTES` in the engine that serves them.
+# Two env knobs once claimed those jobs here — `REMOTE_LLM_STREAM_TIMEOUT_SECONDS`
+# and `REMOTE_TTS_MAX_BODY_BYTES` — but neither constant was ever read, so an
+# operator setting either saw nothing change.
 
 
 class _BeamLLMEngineBase(BeamEngine):

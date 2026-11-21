@@ -1284,6 +1284,66 @@ async def _handle_story_image(job_data: dict[str, Any], session: Any = None):
             logger.warning("story_image_failed", job_id=job_data.get("id"), error=str(e))
 
 
+async def _handle_image_to_story(
+    job_data: dict[str, Any], session: Any = None
+):
+    """Write the generated opening into the chapter the route already created.
+
+    `POST /stories/image-to-story` creates the Story and an empty first chapter
+    synchronously, then queues this turn. Until this handler existed the prose
+    had nowhere to land: `_classify_llm_job_type` has no `image_to_story` branch,
+    so the job fell through to `chat_reply`, found no `chat_id`, and stored its
+    text as a job output nothing reads. The user got a 200, a "Story created"
+    toast, and a first chapter that was empty forever.
+
+    Idempotent on `source_job_id`, stamped on the chapter's beats the same way a
+    story continuation is — so the pre-completion path and the event-bus
+    redelivery are both free. The chapter's `content` is set rather than
+    appended: this is the opening, and a redelivery must not produce it twice.
+    """
+    from api.routes.world_vault.stories import append_beat, ensure_beat_ids
+
+    chapter_id = _job_metadata(job_data).get("chapter_id")
+    content = _persistable_text(job_data)
+    if not chapter_id or not content:
+        return
+
+    async def _write(active_session):
+        try:
+            chapter = active_session.get(StoryChapter, chapter_id)
+            if not chapter:
+                return
+            ensure_beat_ids(chapter)
+            # `append_beat` is the single writer: it appends the row and then
+            # calls `sync_from_rows`, which rebuilds `chapter.beats` and
+            # re-renders `chapter.content` from them. Setting `content` here as
+            # well would write the prose twice — once as a beat and once as the
+            # rendered field — on the first delivery.
+            append_beat(
+                chapter,
+                active_session,
+                role=StoryBeatRole.NARRATOR.value,
+                content=content,
+                source_job_id=job_data.get("id"),
+            )
+            chapter.updated_at = datetime.now(timezone.utc)
+            active_session.add(chapter)
+            active_session.commit()
+        except Exception as e:
+            active_session.rollback()
+            logger.warning(
+                "image_to_story_failed", job_id=job_data.get("id"), error=str(e)
+            )
+
+    await _write_once(
+        job_data,
+        session,
+        label="image_to_story",
+        write=_write,
+        already_written=_beat_already_stamped,
+    )
+
+
 async def _handle_story_parse(job_data: dict[str, Any]):
     text = _first_text(job_data)
     story_id = _job_metadata(job_data).get("story_id")
@@ -1666,6 +1726,7 @@ _EVENT_DISPATCH: dict[str, Any] = {
     "story_tts": _handle_story_tts,
     "story_image": _handle_story_image,
     "story_parse": _handle_story_parse,
+    "image_to_story": _handle_image_to_story,
     "character_avatar_animate": _handle_avatar_animate,
 }
 
@@ -1711,6 +1772,11 @@ _RECONCILABLE_EVENT_TYPES = (
     "story_tts",
     "chat_tts",
     "impersonation",
+    # The image-to-story opening. Recoverable for the same reason
+    # `story_continue` is — it stamps `source_job_id` on a beat, so a replay
+    # finds the stamp and no-ops — and without it a dropped JOB_COMPLETED was a
+    # paid opening whose prose existed nowhere.
+    "image_to_story",
 )
 
 # How far back the reconciler looks. Chats are read newest-first and only the

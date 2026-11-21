@@ -842,3 +842,40 @@ async def test_unregister_worker_leaves_a_replacement_worker_alone():
     finally:
         pending_job_futures.pop("job-old", None)
         connected_workers.pop("provider-replaced", None)
+
+
+class TestReferenceClientReapsItsJobTasks:
+    """`external_worker_client` overwrites one task reference per job message.
+
+    A task that is dropped while done keeps its exception unretrieved, and
+    asyncio only reports that whenever the loop next collects it — which may be
+    never on a long-lived worker. The client drains each task exactly once; the
+    done-callback and the reader loop can both reach a finished task, so the
+    drain has to be idempotent or one failed job logs its error twice.
+    """
+
+    def test_the_client_declares_an_idempotent_drain(self):
+        source = REFERENCE_CLIENT.read_text()
+        # A set of drained tasks, checked before the exception is read.
+        assert re.search(r"drained:\s*set\[asyncio\.Task\]", source), (
+            "the drain is not idempotent; a failed job can be reported twice"
+        )
+        assert "if finished in drained:" in source
+        assert "drained.add(finished)" in source
+
+    def test_the_client_never_awaits_a_task_on_the_reader_loop(self):
+        """The reader loop carries heartbeats and cancel_job.
+
+        Awaiting a job task there would stall both for as long as the drain
+        takes, which on a hung provider is the whole job.
+        """
+        source = REFERENCE_CLIENT.read_text()
+        body = source[source.index("async for raw in ws"):]
+        # Only the reader loop's own body — the `finally` after it legitimately
+        # awaits the cancelled task while the socket is already closing.
+        reader = body[: body.index("\n        finally:")]
+        awaits = re.findall(r"await\s+([A-Za-z_][\w\.]*)", reader)
+        for target in awaits:
+            assert "task" not in target.lower(), (
+                f"the reader loop awaits `{target}`; a slow task would block it"
+            )

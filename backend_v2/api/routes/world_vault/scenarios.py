@@ -1,11 +1,16 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, model_validator
 from sqlmodel import Session
 from typing import Literal
 
-from api.deps import get_session, get_scenario_repo
+from api.deps import get_scenario_repo, get_session
+from api.routes.world_vault.list_pagination import (
+    page_params,
+    set_page_headers,
+    total_rows,
+)
 from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.scenario_repo import ScenarioRepository
 from services.reference_cleanup import scrub_entity_references
@@ -64,8 +69,23 @@ class ScenarioUpdate(BaseModel):
         return self
 
 @router.get("", response_model=list[Scenario])
-def list_scenarios(session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):
-    return scenario_repo.list()
+def list_scenarios(
+    response: Response,
+    session: Session = Depends(get_session),
+    scenario_repo: ScenarioRepository = Depends(get_scenario_repo),
+    page: tuple[int | None, int] = Depends(page_params),
+):
+    """Every scenario, or one page of them (see `list_pagination`)."""
+    limit, offset = page
+    scenarios = scenario_repo.list() if limit is None else scenario_repo.list_page(limit, offset)
+    set_page_headers(
+        response,
+        total=total_rows(session, Scenario),
+        limit=limit,
+        offset=offset,
+        returned=len(scenarios),
+    )
+    return list(scenarios)
 
 @router.post("", response_model=Scenario)
 def create_scenario(payload: ScenarioCreate, session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):

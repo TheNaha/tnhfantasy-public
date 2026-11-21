@@ -56,7 +56,7 @@ jobs:
         run: |
           # SPECPATH must be absolute so the spec can resolve REPO/pathex
           # correctly on the build host.
-          pyinstaller --noconfirm --distpath ./dist --workpath ./build "${{ github.workspace }}/remote_agent/tnhfantasy-agent.spec"
+          pyinstaller --noconfirm --distpath ./dist --workpath ./build "${{ github.workspace }}/remote_agent/tnhcomfy-agent.spec"
 
       - name: Verify binary (Linux)
         if: runner.os == 'Linux'

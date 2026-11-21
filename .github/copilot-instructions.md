@@ -21,7 +21,7 @@ TNHFantasy is a serverless ComfyUI wrapper with three parts:
 
 Main request flow:
 
-`POST /api/generate` -> `JobService.create_job` -> `job_queue.enqueue` -> provider call (`/inference` NDJSON stream) -> `infrastructure/image_processor.py` -> WebSocket event -> frontend refresh.
+`POST /api/generate` -> `JobSubmissionService.create_and_enqueue_job` -> `JobService.create_job` -> `job_queue.enqueue` -> a worker claims the row -> `job_runner.execute_job` -> the provider's in-process engine calls its worker -> `asset_reconciler` -> WebSocket event -> frontend refresh.
 
 ## Build And Test
 
@@ -64,12 +64,12 @@ bun run test
 
 - Read `frontend_v2/STATE_MANAGEMENT.md` before changing app state.
 - Keep state ownership strict:
-  - Zustand: client/UI and realtime socket state
-  - React Query: server-fetched data and cache
+  - Zustand: client/UI state and form drafts
+  - React Query: server-fetched data, plus realtime job/provider updates bridged into the cache
 - Use `src/api/client.js` for HTTP requests and `src/api/websocket.js` for socket usage.
 - Keep store tests close to stores and use Vitest + Testing Library patterns already present.
 
-- `POST /inference` streams NDJSON progress and finishes with a success or error payload (served by backend in-process engines in `backend_v2/services/engines/`).
+- The backend exposes no `/inference` route: provider engines in `backend_v2/services/engines/` execute inference and call the cloud/remote worker over HTTP or WebSocket. Progress reaches the browser as Socket.IO events, not an NDJSON stream from the backend.
 - Keep model directory conventions unchanged:
   `models/checkpoints`, `models/loras`, `models/vae`, `models/controlnet`, `models/unet`, `models/clip`.
 

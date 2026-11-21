@@ -15,11 +15,13 @@
 #   POST   /api/v2/collections/import               – Bulk import (for localStorage migration)
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
 from sqlmodel import Session
 
 from api.deps import get_collection_repo, get_session
+from api.routes.world_vault.list_pagination import MAX_PAGE_SIZE
 from core.entities import Collection, CollectionImage
 from core.exceptions import NotFoundError
 from core.upload_validation import require_batch_size
@@ -75,11 +77,40 @@ class CollectionMove(BaseModel):
 
 @router.get("")
 def list_collections(
+    response: Response,
     workspace: str | None = None,
-    repo: CollectionRepository = Depends(get_collection_repo)
+    limit: int | None = Query(
+        default=None, ge=1, le=MAX_PAGE_SIZE,
+        description=f"Collections to return (max {MAX_PAGE_SIZE}). Omit for all.",
+    ),
+    offset: int = Query(default=0, ge=0),
+    repo: CollectionRepository = Depends(get_collection_repo),
 ):
-    """List all collections with image counts, optionally filtered by workspace."""
-    return {"collections": repo.list_collections_with_counts(workspace=workspace)}
+    """Collections with image counts, optionally filtered by workspace.
+
+    This route returns an envelope (`{"collections": [...]}`), not a bare array,
+    so it does not use `list_pagination` — but it takes the same `limit`/`offset`
+    and advertises the same headers, so a caller paging one vault list can page
+    them all.
+    """
+    collections = repo.list_collections_with_counts(
+        workspace=workspace, limit=limit, offset=offset
+    )
+    if limit is not None:
+        total = repo.count_collections(workspace=workspace)
+        response.headers["X-Total-Count"] = str(total)
+        response.headers["X-Limit"] = str(limit)
+        response.headers["X-Offset"] = str(offset)
+        response.headers["X-Has-More"] = (
+            "true" if offset + len(collections) < total else "false"
+        )
+    elif offset:
+        # Same rule as `set_page_headers`: an offset with no limit is a caller
+        # bug that would otherwise be invisible.
+        raise RequestValidationError(
+            [{"loc": ("query", "offset"), "msg": "offset requires limit", "type": "value_error"}]
+        )
+    return {"collections": collections}
 
 
 @router.post("/import")

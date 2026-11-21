@@ -14,6 +14,16 @@ class CharacterRepository:
     def list(self) -> list[Character]:
         return self.session.exec(select(Character).order_by(Character.sort_order, Character.name)).all()
 
+    def list_page(self, limit: int, offset: int) -> list[Character]:
+        """One page, ordered the same way `list()` is.
+
+        The ordering lives here rather than at the route: a route that wrote its
+        own `select(...).order_by(...)` would silently bypass any filter or
+        ordering this repository grew later.
+        """
+        stmt = select(Character).order_by(Character.sort_order, Character.name).offset(offset).limit(limit)
+        return self.session.exec(stmt).all()
+
     def get(self, character_id: str) -> Character | None:
         return self.session.get(Character, character_id)
 

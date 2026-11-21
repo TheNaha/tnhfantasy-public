@@ -5,16 +5,15 @@ PyInstaller spec for the TNHFantasy Remote Agent standalone executable.
 Build (Linux) — run it from ``remote_agent/``, not from the repository root:
 
     cd remote_agent
-    pyinstaller --noconfirm --distpath ./dist --workpath ./build tnhfantasy-agent.spec
+    pyinstaller --noconfirm --distpath ./dist --workpath ./build tnhcomfy-agent.spec
 
 The ``cd`` is load-bearing, not a convenience. ``Analysis(["server.py"])`` below
 resolves ``server.py`` against the *current working directory*, and there is no
 ``server.py`` at the repository root — invoking this spec from there fails with a
 ModuleNotFoundError that reads like a broken spec rather than a wrong CWD. Every
-documented and automated build does the ``cd``: ``remote_agent/README.md`` and
-the ``working-directory: remote_agent`` in ``.github/workflows/
-build-agent-binaries.yml``. This header previously documented the repo-root form,
-which cannot work.
+documented build does the ``cd``: ``remote_agent/README.md`` and
+``.github/workflows/build-agent-binaries.yml`` (``working-directory:
+remote_agent``, and it passes the spec by absolute path).
 
 The frozen binary runs ``remote_agent/server.py`` as ``__main__`` (its own
 ``if __name__ == "__main__": uvicorn.run(...)`` block), so the entry point is

@@ -551,7 +551,13 @@ class TestFilesRoutesDelegateToWorkerThreads:
 
         result = files_module._batch_delete_sync("output", [f"missing-{i}.png" for i in range(5)])
 
-        assert result["deleted"] == 5
+        # Every entry is a miss on disk, but the DB mirror is still cleared, so
+        # none of them is a *failure* — and none is silently folded into
+        # `deleted` either (that was the bug: five missing files reported five
+        # deletions).
+        assert result["deleted"] == 0
+        assert result["skipped"] == [f"missing-{i}.png" for i in range(5)]
+        assert result["failed"] == []
         assert opened["count"] == 1
 
 

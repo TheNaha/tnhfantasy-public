@@ -1,9 +1,14 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel
 
 from api.deps import get_session, get_world_repo
+from api.routes.world_vault.list_pagination import (
+    page_params,
+    set_page_headers,
+    total_rows,
+)
 from infrastructure.repositories.world_repo import WorldRepository
 from core.entities import Character, Chat, Location, Lorebook, Scenario, Story, VoiceModel, World
 from core.exceptions import NotFoundError
@@ -25,7 +30,12 @@ class WorldUpdate(BaseModel):
 
 
 @router.get("")
-def list_worlds(session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)):
+def list_worlds(
+    response: Response,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+    page: tuple[int | None, int] = Depends(page_params),
+):
     """Every world, each carrying the size of its roster.
 
     The counts replace the id arrays this route used to return verbatim.
@@ -39,7 +49,15 @@ def list_worlds(session: Session = Depends(get_session), world_repo: WorldReposi
     row read, but they had to be kept in step by hand, which is why they are
     gone.
     """
-    worlds = world_repo.list()
+    limit, offset = page
+    worlds = world_repo.list() if limit is None else world_repo.list_page(limit, offset)
+    set_page_headers(
+        response,
+        total=total_rows(session, World),
+        limit=limit,
+        offset=offset,
+        returned=len(worlds),
+    )
     counts = {w.id: {label: 0 for _model, label in MEMBER_TABLES} for w in worlds}
     for model, label in MEMBER_TABLES:
         rows = session.exec(

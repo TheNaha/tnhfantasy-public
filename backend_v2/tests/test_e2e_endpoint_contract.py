@@ -33,9 +33,12 @@ variable rather than a literal (`waitForJob` passes `` `/jobs/${jobId}` ``), the
 template is resolved with a placeholder that is then replaced by the route
 table's own parameter name, so `/jobs/{jobId}` matches `/api/jobs/{job_id}`.
 
-Both halves of the API are covered: the *harness* (this file) and the *app*
-(`test_frontend_backend_endpoint_contract.py`), because a route the app calls
-wrongly is just as dead as a route the tests call wrongly.
+Both halves of the API are meant to be covered: the *harness* (this file) and
+the *app* (`test_frontend_endpoint_paths.py`, which resolves every literal call
+site in `frontend_v2/src` against `app.openapi()` and checks the verb too). It
+was missing for a long time — this docstring named a companion
+`test_frontend_backend_endpoint_contract.py` that did not exist, so the claim to
+two halves was coverage in prose only.
 
 **And the bodies are checked, not only the paths.** Checking paths was not enough,
 which is the second half of why this job was red: `seedStoryChapter` posted

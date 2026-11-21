@@ -11,8 +11,9 @@ routed to such a provider retried to failure.
 
 This is the smallest thing that makes the mode real: a worker that connects,
 heartbeats, reports progress, and answers the `job` messages it is sent. It does
-no inference — the handler is the built-in `_default_handler`, which logs and
-echoes the job back; edit or import this file to run real work.
+no inference — the handler is the built-in `_default_handler`, which logs
+`no_handler_configured_echoing_job` and completes the job with an empty output
+list; edit or import this file to run real work.
 
 Usage
 -----
@@ -73,7 +74,7 @@ def log(level: str, event: str, exc_info: bool = False, **fields: Any) -> None:
 
 
 async def _default_handler(job: dict[str, Any]) -> list[Any]:
-    """Echo the workflow back. Replace this with real work."""
+    """Placeholder handler: log, and complete the job with no outputs."""
     log("warning", "no_handler_configured_echoing_job", job_id=job.get("id"))
     return []
 
@@ -146,6 +147,31 @@ async def run_worker(
 
         task: asyncio.Task | None = None
         beat = asyncio.create_task(heartbeat())
+
+        # Tasks whose outcome has already been collected. The done-callback and
+        # the reader loop can both reach a finished task (the callback runs on
+        # `call_soon`, so it may land after the loop has drained it), and without
+        # this a single failed job logged `job_task_failed` twice.
+        drained: set[asyncio.Task] = set()
+
+        def _drain(finished: asyncio.Task) -> None:
+            """Retrieve a finished job task's result or exception.
+
+            A task that is overwritten while done keeps its exception
+            unretrieved, and asyncio only reports that when the loop next
+            collects the task — which may be never for a long-lived worker.
+            Synchronous because it runs as a done-callback, never as a blocking
+            call on the reader loop.
+            """
+            if finished in drained:
+                return
+            drained.add(finished)
+            if finished.cancelled():
+                return
+            exc = finished.exception()
+            if exc is not None:
+                log("error", "job_task_failed", error=str(exc))
+
         try:
             async for raw in ws:
                 try:
@@ -163,12 +189,26 @@ async def run_worker(
                     if task and not task.done():
                         log("error", "job_while_busy_rejected", job_id=message.get("data", {}).get("id"))
                         continue
+                    if task is not None:
+                        # The previous job finished; collect its outcome before
+                        # dropping the only reference to it. Deliberately NOT
+                        # awaited here — this loop is the socket reader, and
+                        # blocking it would stop heartbeats and cancel_job from
+                        # being seen for as long as the drain takes.
+                        _drain(task)
                     task = asyncio.create_task(handle_job(message.get("data") or {}))
+                    task.add_done_callback(_drain)
                 elif kind == "cancel_job":
                     log("info", "cancel_requested", job_id=message.get("job_id"))
                     cancel.set()
                     if task and not task.done():
                         task.cancel()
+                        # Reaped by the done-callback rather than by blocking the
+                        # reader: awaiting it here would delay every later
+                        # message, and a cancelled `handle_job` unwinds promptly
+                        # on its own. What matters is that the cancellation is
+                        # collected at all instead of waiting for the socket to
+                        # close, which may be minutes away.
                 elif kind == "error":
                     log("warning", "backend_error", message=message.get("message"))
                 elif kind == "heartbeat_ack":

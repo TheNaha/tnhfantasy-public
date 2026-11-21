@@ -77,6 +77,24 @@ from services.world_ownership import link_to_world
 
 logger = get_logger("world_onboarding_service")
 
+def _read_file_bytes(path: str | None) -> Optional[bytes]:
+    """Read a file's bytes, or None when it is missing or unreadable.
+
+    Blocking, and called from `async def` — but every call site is an avatar or
+    a small card image whose bytes are then handed to a vision model, so the
+    read is bounded by the file the user just chose. Kept in a helper because
+    the same "exists, open, read, swallow OSError" quartet was open-coded at
+    each site, and one of them had no `try` at all.
+    """
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
 
 def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
     """Extract a JSON object from an LLM response that may include markdown fences."""
@@ -639,13 +657,7 @@ async def analyze_existing_character_for_onboarding(
     if not character:
         raise NotFoundError("Character", character_id)
 
-    avatar_bytes: Optional[bytes] = None
-    if character.avatar_path and os.path.exists(character.avatar_path):
-        try:
-            with open(character.avatar_path, "rb") as f:
-                avatar_bytes = f.read()
-        except OSError:
-            avatar_bytes = None
+    avatar_bytes = _read_file_bytes(character.avatar_path)
 
     char_data = character.model_dump()
     if character.embedded_lorebook_id:
@@ -3097,12 +3109,7 @@ async def analyze_image_to_state(
         if not target_path and character and character.avatar_path:
             target_path = character.avatar_path
 
-        if target_path and os.path.exists(target_path):
-            try:
-                with open(target_path, "rb") as f:
-                    raw_bytes = f.read()
-            except OSError:
-                raw_bytes = None
+        raw_bytes = _read_file_bytes(target_path)
 
     vision_res, vision_used = await _analyze_avatar_with_vision(
         session,
