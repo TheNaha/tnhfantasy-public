@@ -12,5 +12,15 @@ class PersonaRepository:
     def list(self) -> list[Persona]:
         return self.session.exec(select(Persona).order_by(Persona.name)).all()
 
+    def list_page(self, limit: int, offset: int) -> list[Persona]:
+        """One page, ordered the same way `list()` is.
+
+        The ordering lives here rather than at the route: a route that wrote its
+        own `select(...).order_by(...)` would silently bypass any filter or
+        ordering this repository grew later.
+        """
+        stmt = select(Persona).order_by(Persona.name).offset(offset).limit(limit)
+        return self.session.exec(stmt).all()
+
     def get(self, persona_id: str) -> Persona | None:
         return self.session.get(Persona, persona_id)

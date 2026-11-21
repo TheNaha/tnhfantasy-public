@@ -320,9 +320,13 @@ def list_stories(
     stories = story_repo.list_active(limit=limit, offset=offset)
     # This route has always paginated (limit=100 by default) but advertised
     # nothing, so a client could not tell a full first page from the whole list.
+    #
+    # `is_archived == False` is part of the count, not a detail: `list_active`
+    # filters it, and counting every row made `X-Has-More` stay "true" after the
+    # last active story — a client paging until it went false would never stop.
     set_page_headers(
         response,
-        total=total_rows(session, Story),
+        total=total_rows(session, Story, Story.is_archived == False),  # noqa: E712
         limit=limit,
         offset=offset,
         returned=len(stories),
@@ -3118,21 +3122,27 @@ async def image_to_story(
     first chapter. Returns the story id and the job id, so the caller can open
     the story straight away and poll the job for the opening prose.
 
-    Two things were wrong here and both are fixed below rather than left as a
-    "queued" answer the client cannot act on:
+    Three things were wrong here, and all three are fixed rather than papered
+    over:
 
-    * The workflow was built with `prompt=`/`system_prompt=`/
+    * The workflow was built with `prompt=` / `system_prompt=` / `model=` /
       `temperature=`, none of which `build_llm_workflow` accepts (it takes
       `messages` + `type_` and returns `(workflow, metadata)`). The route
-      therefore answered **400 on every call**, and the only thing recording
-      that was a log line — no test covered this path.
+      therefore answered **400 on every call**, and the only thing recording that
+      was a log line — no test covered this path.
+    * The image never reached the model. The turn was two *text* messages, and
+      every engine reads only `workflow["messages"]` (`llm_engine.py`), so the
+      prose was written from "Describe this image…" with no image in it. The
+      user turn is now the multimodal shape `world_onboarding_service` already
+      uses for vision: `[{type: text}, {type: image_url}]`.
     * The completion was unclaimed: `_classify_llm_job_type` has no
-      `image_to_story` branch, so the job fell through to `chat_reply`, found
-      no `chat_id`, and stored its prose as a job output nothing reads. The
-      page's toast said "check your stories" and no story existed. The Story +
-      Chapter are now written here, before the job is queued, so the promise is
-      true whether or not anything ever consumes the job.
+      `image_to_story` branch, so the job fell through to `chat_reply`, found no
+      `chat_id`, and stored its prose as a job output nothing reads. The prose is
+      now written into the chapter by `_handle_image_to_story` in
+      `world_integration_service`, which is the single writer.
     """
+    import base64
+
     from core.upload_validation import MB, MAX_INPUT_SIZE_MB, inspect_image, read_upload_bounded
     from services.llm_workflow import build_llm_workflow
 
@@ -3153,66 +3163,63 @@ async def image_to_story(
     story_title = (title or "").strip() or "Untitled Story"
     story_genre = (genre or "").strip() or None
 
-    # The Story and its first chapter exist before the job is queued, not when
-    # the LLM answers: nothing consumes the completion, so a story written only
-    # at completion is a story that never appears.
-    story = Story(title=story_title, genre=story_genre)
-    story.created_at = datetime.now(timezone.utc)
-    story.updated_at = story.created_at
-    session.add(story)
-    session.commit()
-    session.refresh(story)
-    session.add(
-        StoryChapter(
-            story_id=story.id,
-            chapter_number=1,
-            title="Chapter 1",
-            content="",
-            created_at=story.created_at,
-            updated_at=story.created_at,
-        )
-    )
-    session.commit()
+    # The Story and its first chapter are created in a worker thread, alongside
+    # the job submission: this is an `async def` route, and three inline
+    # `commit()` calls put three Postgres round trips on the event loop while
+    # every other request waits. `_continue_story_prep_sync` is the existing
+    # pattern for exactly this.
+    image_b64 = base64.b64encode(image_bytes).decode("ascii")
+    user_content = [
+        {"type": "text", "text": user_prompt},
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:{image.content_type or 'image/png'};base64,{image_b64}"},
+        },
+    ]
 
-    # The image bytes are deliberately NOT stored on the job. `Job.metadata_` is
-    # shipped whole on every `job.created` / `job.progress` / `job.completed`
-    # websocket event (`update_job` defaults to `include_full_metadata=True`), and
-    # `LIST_METADATA_OMIT` only strips `messages` — a 10 MB upload would ride
-    # every progress frame of the job it belongs to, and no engine reads it back
-    # (the finalizer's `_classify_llm_job_type` has no `image_to_story` branch,
-    # so the turn's only consumer is the caller polling `/api/jobs/{id}`).
-    # What the job carries is the pointer; the prose arrives as its output.
-    metadata = {
-        "type": "image_to_story",
-        "story_id": story.id,
-        "title": story_title,
-        "genre": story_genre,
-        "system_prompt": system_prompt,
-        "user_prompt": user_prompt,
-        "image_filename": image.filename,
-        "image_content_type": image.content_type,
-    }
+    # The Story + Chapter are three round trips. `create_job` already does its
+    # own INSERT in a thread, so this runs the *other* writes there too instead
+    # of putting three commits on the event loop in front of every other request.
+    story, chapter = await asyncio.to_thread(
+        _image_to_story_seed_sync,
+        session,
+        story_title=story_title,
+        story_genre=story_genre,
+        created_at=datetime.now(timezone.utc),
+    )
 
     workflow, workflow_metadata = build_llm_workflow(
         messages=[
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
+            {"role": "user", "content": user_content},
         ],
         type_="image_to_story",
         story_id=story.id,
+        chapter_id=chapter.id,
         source="image_to_story",
         extra_metadata={
             "title": story_title,
             "genre": story_genre,
+            "chapter_id": chapter.id,
+            "user_prompt": user_prompt,
             "image_filename": image.filename,
             "image_content_type": image.content_type,
         },
     )
     # The builder owns the metadata; carry the route-specific keys through it
     # rather than passing two dicts that can disagree.
-    metadata = {**workflow_metadata, **metadata}
-
-    job = await submit_llm_job(session, workflow, metadata)
+    job = await submit_llm_job(
+        session,
+        workflow,
+        {
+            **workflow_metadata,
+            "type": "image_to_story",
+            "story_id": story.id,
+            "chapter_id": chapter.id,
+            "title": story_title,
+            "genre": story_genre,
+        },
+    )
 
     return {
         "job_id": job.id,
@@ -3221,6 +3228,46 @@ async def image_to_story(
         "image_filename": image.filename,
         "message": "Story created from image",
     }
+
+
+def _image_to_story_seed_sync(
+    session: Session,
+    *,
+    story_title: str,
+    story_genre: str | None,
+    created_at: datetime,
+):
+    """Create the Story and its empty first chapter. Runs in a worker thread.
+
+    It exists for one reason: this route is `async def`, and three inline
+    `commit()` calls would put three Postgres round trips on the event loop
+    while every other request waits. `_continue_story_prep_sync` is the existing
+    pattern for the same thing.
+
+    The chapter is created empty on purpose. The opening arrives from the LLM
+    and is written by `_handle_image_to_story` on completion, through the same
+    single-writer path a story continuation uses — not by the route, which has
+    no prose yet.
+    """
+    story = Story(title=story_title, genre=story_genre)
+    story.created_at = created_at
+    story.updated_at = created_at
+    session.add(story)
+    session.commit()
+    session.refresh(story)
+
+    chapter = StoryChapter(
+        story_id=story.id,
+        chapter_number=1,
+        title="Chapter 1",
+        content="",
+        created_at=created_at,
+        updated_at=created_at,
+    )
+    session.add(chapter)
+    session.commit()
+    session.refresh(chapter)
+    return story, chapter
 
 
 class BatchGenerateRequest(BaseModel):

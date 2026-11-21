@@ -16,7 +16,6 @@ from sqlmodel import Session, select
 from api.deps import get_character_repo, get_session, get_session_sync
 from api.routes.world_vault.list_pagination import (
     page_params,
-    paginate,
     set_page_headers,
     total_rows,
 )
@@ -299,13 +298,7 @@ def list_characters(
     changing shape.
     """
     limit, offset = page
-    characters = paginate(
-        session,
-        select(Character).order_by(Character.sort_order, Character.name),
-        model=Character,
-        limit=limit,
-        offset=offset,
-    )
+    characters = character_repo.list() if limit is None else character_repo.list_page(limit, offset)
     set_page_headers(
         response,
         total=total_rows(session, Character),

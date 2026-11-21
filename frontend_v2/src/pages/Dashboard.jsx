@@ -376,9 +376,13 @@ export default function Dashboard() {
                 toast.error(`Could not delete ${filename}: ${result.failed[0]}`, { duration: 8000 });
                 return;
             }
-            if (result?.skipped?.length) {
-                toast.error(`${filename} was skipped (${result.skipped[0]})`, { duration: 6000 });
-                return;
+            // A skip is not a failure: "not found" means the file was already
+            // gone and the DB mirror was still cleared, so the tile must still
+            // be refreshed and the lightbox closed. Only a skip that left the
+            // bytes in place ("is a directory") is worth reporting — and even
+            // then the refresh below is what removes the stale tile.
+            if (result?.skipped?.length && !result.skipped.includes('not found')) {
+                toast.error(`${filename} was not removed (${result.skipped[0]})`, { duration: 6000 });
             }
             // A DELETION, not an addition: the item is gone, so the whole
             // listing has to be re-read. But a full invalidation of an

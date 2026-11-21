@@ -782,12 +782,18 @@ class TestBatchDeleteOffLoop:
         assert not (sandbox_dirs["output"] / "thumb" / "a.webp").exists()
         assert not (sandbox_dirs["output"] / "thumb" / "b.webp").exists()
 
-    def test_counts_a_name_that_does_not_exist(self, client: TestClient, sandbox_dirs):
+    def test_reports_a_name_that_does_not_exist(self, client: TestClient, sandbox_dirs):
+        """A miss is a skip, and a batch that skipped anything is "partial".
+
+        Calling this "success" while counting it as `deleted: 1` was the bug: a
+        client read `deleted: 1` and believed a file had been unlinked when
+        nothing was there to unlink.
+        """
         resp = client.post(
             "/api/batch/delete", json={"directory": "output", "files": ["ghost.png"]}
         )
         assert resp.status_code == 200
-        assert resp.json()["status"] == "success"
+        assert resp.json()["status"] == "partial"
         assert resp.json()["deleted"] == 0
         assert resp.json()["skipped"] == ["ghost.png"]
 
@@ -984,7 +990,7 @@ class TestBatchDeleteReportsWhatItDid:
         body = resp.json()
         assert body["deleted"] == 0
         assert body["skipped"] == ["2026"]
-        assert body["status"] == "success"
+        assert body["status"] == "partial"
         assert nested.exists(), "a directory must never be removed by this endpoint"
 
     def test_cleanup_reports_a_scandir_failure_instead_of_zero(self, client, sandbox_dirs, monkeypatch):

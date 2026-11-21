@@ -199,6 +199,75 @@ def test_voice_filter_and_page_agree(client: TestClient):
     assert int(resp.headers[PAGE_HEADER]) == 4, "the count must honour the filter too"
 
 
+def test_offset_without_limit_is_rejected(client: TestClient):
+    """`offset` alone would otherwise return the whole table from row 0.
+
+    Every page would look identical, with no header to explain why — so an
+    offset-paging caller would loop forever over the same response.
+    """
+    for route in BARE_ARRAY_ROUTES + ["/api/v2/collections"]:
+        resp = client.get(route, params={"offset": 50})
+        # 400 from `set_page_headers`, or 422 if the route's own validation
+        # catches it first — either way it is refused, not silently ignored.
+        assert resp.status_code in (400, 422), (
+            f"{route} accepted offset without limit: {resp.status_code} {resp.text[:200]}"
+        )
+
+
+def test_archived_stories_are_not_counted_but_are_listed(client: TestClient):
+    """`list_active` filters `is_archived`; the count must apply the same filter.
+
+    Counting every row made `X-Has-More` stay "true" after the last active
+    story, so a client paging until it went false never terminated.
+    """
+    ids = []
+    for index in range(4):
+        ids.append(client.post("/api/v2/stories", json={"title": f"S{index}"}).json()["id"])
+    # Archive one through the update route.
+    resp = client.put(f"/api/v2/stories/{ids[0]}", json={"is_archived": True})
+    assert resp.status_code == 200, resp.text
+
+    page = client.get("/api/v2/stories", params={"limit": 2})
+    assert page.status_code == 200, page.text
+    body = page.json()
+    assert len(body) == 2
+    # 4 created, 1 archived -> 3 active.
+    assert int(page.headers[PAGE_HEADER]) == 3, page.headers
+    assert page.headers[MORE_HEADER] == "true"
+
+    last = client.get("/api/v2/stories", params={"limit": 10, "offset": 0})
+    assert len(last.json()) == 3
+    assert last.headers[MORE_HEADER] == "false"
+
+
+def test_the_models_branch_of_a_batch_delete_reports_a_missing_file(
+    client: TestClient, tmp_path, monkeypatch
+):
+    """A model row whose file is already gone is the common case.
+
+    It used to increment nothing at all, so `deleted + failed + skipped < total`
+    while `status` stayed "success" — the exact lie this change was made to fix,
+    in the branch it had not touched.
+    """
+    import api.routes.files as files_module
+
+    cache_dir = tmp_path / "cache"
+    (cache_dir / "models" / "checkpoints").mkdir(parents=True)
+    monkeypatch.setattr(files_module, "CACHE_DIR", str(cache_dir))
+
+    resp = client.post(
+        "/api/batch/delete",
+        json={"directory": "models/checkpoints", "files": ["gone.safetensors"]},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["deleted"] == 0
+    assert body["failed"] == []
+    assert body["skipped"] == ["gone.safetensors"]
+    assert body["status"] == "partial"
+    assert body["deleted"] + len(body["failed"]) + len(body["skipped"]) == body["total"]
+
+
 def test_worlds_page_carries_the_same_roster_counts(client: TestClient):
     """A page of worlds still reports each world's roster size."""
     world = client.post("/api/v2/worlds", json={"name": "Paged World"}).json()

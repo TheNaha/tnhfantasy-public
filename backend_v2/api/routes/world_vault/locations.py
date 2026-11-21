@@ -9,7 +9,6 @@ from sqlmodel import Session, select, func
 from api.deps import get_location_repo, get_session, get_session_sync
 from api.routes.world_vault.list_pagination import (
     page_params,
-    paginate,
     set_page_headers,
     total_rows,
 )
@@ -79,13 +78,7 @@ def list_locations(
 ):
     """Every location, or one page of them (see `list_pagination`)."""
     limit, offset = page
-    locations = paginate(
-        session,
-        select(Location).order_by(Location.name),
-        model=Location,
-        limit=limit,
-        offset=offset,
-    )
+    locations = location_repo.list() if limit is None else location_repo.list_page(limit, offset)
     set_page_headers(
         response,
         total=total_rows(session, Location),

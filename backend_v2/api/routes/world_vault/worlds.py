@@ -6,7 +6,6 @@ from pydantic import BaseModel
 from api.deps import get_session, get_world_repo
 from api.routes.world_vault.list_pagination import (
     page_params,
-    paginate,
     set_page_headers,
     total_rows,
 )
@@ -51,13 +50,7 @@ def list_worlds(
     gone.
     """
     limit, offset = page
-    worlds = paginate(
-        session,
-        select(World).order_by(World.name),
-        model=World,
-        limit=limit,
-        offset=offset,
-    )
+    worlds = world_repo.list() if limit is None else world_repo.list_page(limit, offset)
     set_page_headers(
         response,
         total=total_rows(session, World),

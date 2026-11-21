@@ -497,8 +497,8 @@ def _classify_llm_job_type(job, final_result: dict[str, Any]) -> str:
     """Classify an LLM job into a single semantic type.
 
     Returns one of: "chat_reply", "story_continue", "narrator",
-    "story_illustrate_prompt", "impersonation", "suggest_reply",
-    "memory_extraction", "state_updater".
+    "story_illustrate_prompt", "image_to_story", "impersonation",
+    "suggest_reply", "memory_extraction", "state_updater".
     """
     workflow_type = (job.workflow or {}).get("type") if isinstance(job.workflow, dict) else None
     result_type = final_result.get("type")
@@ -506,6 +506,10 @@ def _classify_llm_job_type(job, final_result: dict[str, Any]) -> str:
 
     if metadata_source == "story_illustrate_prompt":
         return "story_illustrate_prompt"
+    if metadata_source == "image_to_story" or workflow_type == "image_to_story":
+        # Without this the job fell through to `chat_reply`, which requires a
+        # `chat_id` the metadata never had, and the prose was persisted nowhere.
+        return "image_to_story"
     if (job.metadata_ or {}).get("is_impersonation") is True or metadata_source == "impersonation":
         return "impersonation"
     if metadata_source == "state_updater" or workflow_type == "state_updater":
@@ -514,7 +518,7 @@ def _classify_llm_job_type(job, final_result: dict[str, Any]) -> str:
         return "memory_extraction"
 
     for candidate in (result_type, workflow_type):
-        if candidate in {"chat_reply", "story_continue", "narrator", "suggest_reply", "story_parse", "state_updater"}:
+        if candidate in {"chat_reply", "story_continue", "narrator", "suggest_reply", "story_parse", "state_updater", "image_to_story"}:
             return candidate
 
     return "chat_reply"
@@ -1160,6 +1164,11 @@ _PRECOMPLETION_PERSISTED_TYPES = frozenset(
         "story_continue",
         "story_image",
         "story_tts",
+        # The image-to-story opening. It is idempotent on `source_job_id` like
+        # `story_continue`, and without it the pre-completion path would be
+        # skipped and the prose would depend entirely on the event bus — which
+        # is the queue that drops events under load.
+        "image_to_story",
         # A TTS artefact is a mutation of a durable message rather than an
         # insert, but it is now stamped, so it is as safe to write early as the
         # rest: the event bus redelivery finds the stamp and no-ops.

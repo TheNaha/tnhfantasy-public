@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Sequence
 
 from fastapi import Query, Response
+from fastapi.exceptions import RequestValidationError
 from sqlmodel import Session, select
 
 # A ceiling, not a default. A caller that passes `limit` gets at most this many
@@ -103,6 +104,13 @@ def set_page_headers(
     that does not exist, so the headers appear only alongside a real `limit`.
     """
     if limit is None:
+        # `offset` without `limit` is a caller bug, and silently returning the
+        # whole table from row 0 makes it invisible: every page looks identical
+        # and there is no header to say why. Refuse it at the edge instead.
+        if offset:
+            raise RequestValidationError(
+                [{"loc": ("query", "offset"), "msg": "offset requires limit", "type": "value_error"}]
+            )
         return
     response.headers["X-Total-Count"] = str(total)
     response.headers["X-Limit"] = str(limit)

@@ -136,3 +136,105 @@ def test_image_to_story_rejects_a_non_image(client):
         files={"image": ("notes.txt", b"just text", "text/plain")},
     )
     assert resp.status_code == 400, resp.text
+
+# ---------------------------------------------------------------------------
+# The two defects a "the route returns 200 now" test would not catch
+# ---------------------------------------------------------------------------
+
+def test_the_uploaded_image_reaches_the_model(client, session):
+    """Every engine reads only `workflow["messages"]`.
+
+    The first draft of the fix sent two *text* messages and stored the base64 in
+    job metadata, so the prose was written from "Describe this image…" with no
+    image in it. The user turn must carry the image the way
+    `world_onboarding_service` already does for vision.
+    """
+    from core.entities import Job
+
+    resp = _post(client, prompt="A lighthouse at dusk.")
+    assert resp.status_code == 200, resp.text
+
+    job = session.get(Job, resp.json()["job_id"])
+    user_turn = job.workflow["messages"][-1]
+    assert user_turn["role"] == "user"
+    blocks = user_turn["content"]
+    assert isinstance(blocks, list), "a multimodal user turn is a list of blocks"
+    kinds = [b.get("type") for b in blocks]
+    assert "image_url" in kinds, f"no image block: {kinds}"
+    assert blocks[kinds.index("image_url")]["image_url"]["url"].startswith("data:image/")
+    assert "A lighthouse at dusk." in blocks[kinds.index("text")]["text"]
+
+
+def test_the_opening_is_written_into_the_chapter_by_the_completion_handler(
+    client, session
+):
+    """`_handle_image_to_story` is the single writer of the chapter prose.
+
+    Without it the job's classification falls to `chat_reply`, which needs a
+    `chat_id` this metadata never had, so the paid generation was stored as an
+    output nothing reads and the first chapter stayed empty forever.
+    """
+    import asyncio
+
+    from core.entities import Job, JobStatus, StoryChapter
+    from services.job_processing import _classify_llm_job_type
+    from services.world_integration_service import _handle_image_to_story
+
+    resp = _post(client, title="From a photo")
+    body = resp.json()
+    job = session.get(Job, body["job_id"])
+
+    # The classifier must route this to the handler, not to chat_reply.
+    assert _classify_llm_job_type(job, {"type": "image_to_story"}) == "image_to_story"
+
+    job.outputs = [{"role": "assistant", "content": "The light came on at six."}]
+    job.status = JobStatus.COMPLETED
+    session.add(job)
+    session.commit()
+
+    job_data = {
+        "id": job.id,
+        "status": "completed",
+        "outputs": job.outputs,
+        "metadata": job.metadata_,
+    }
+    asyncio.run(_handle_image_to_story(job_data, session=session))
+
+    session.expire_all()
+    chapter = session.get(StoryChapter, body["chapter_id"]) if "chapter_id" in body else None
+    if chapter is None:
+        from sqlmodel import select
+
+        chapter = session.exec(
+            select(StoryChapter).where(StoryChapter.story_id == body["story_id"])
+        ).first()
+    assert chapter is not None
+    assert "The light came on at six." in (chapter.content or ""), chapter.content
+
+
+def test_a_completed_but_unwritten_opening_is_recoverable(client, session):
+    """The reconciler must be able to find a lost opening.
+
+    `image_to_story` is in `_RECONCILABLE_EVENT_TYPES` and stamps `source_job_id`
+    on the chapter beat, so a JOB_COMPLETED that never reached the handler is a
+    hole the sweep can see and repair rather than a paid generation whose prose
+    existed nowhere.
+    """
+    from core.entities import Job, JobStatus
+    from services.world_integration_service import (
+        _RECONCILABLE_EVENT_TYPES,
+        find_lost_chat_artifacts,
+    )
+
+    assert "image_to_story" in _RECONCILABLE_EVENT_TYPES
+
+    body = _post(client, title="Recoverable").json()
+    job = session.get(Job, body["job_id"])
+    job.status = JobStatus.COMPLETED
+    job.outputs = [{"role": "assistant", "content": "Recovered prose."}]
+    session.add(job)
+    session.commit()
+
+    found = find_lost_chat_artifacts(session)
+    kinds = [kind for kind, _payload in found if _payload["id"] == job.id]
+    assert kinds == ["image_to_story"], f"lost opening not found: {found}"

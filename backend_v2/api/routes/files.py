@@ -2297,9 +2297,20 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                         deleted += 1
                     except Exception as e:
                         _fail(str(e))
+                else:
+                    # A model row whose file is already gone is the common case,
+                    # not an error — and leaving it unreported made
+                    # `deleted + failed + skipped < total` while `status` stayed
+                    # "success", which is exactly the lie this function was
+                    # changed to stop telling.
+                    _skip("not found")
 
+    # "partial" means something the caller asked for did not happen — either it
+    # failed or it was skipped. Reporting only `failed` here contradicted every
+    # caller comment that says "partial when anything did not go".
+    incomplete = bool(failed or skipped)
     return {
-        "status": "success" if not failed else "partial",
+        "status": "partial" if incomplete else "success",
         "deleted": deleted,
         "total": len(filenames),
         "failed": failed,

@@ -16,6 +16,7 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query, Response
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
 from sqlmodel import Session
 
@@ -102,6 +103,12 @@ def list_collections(
         response.headers["X-Offset"] = str(offset)
         response.headers["X-Has-More"] = (
             "true" if offset + len(collections) < total else "false"
+        )
+    elif offset:
+        # Same rule as `set_page_headers`: an offset with no limit is a caller
+        # bug that would otherwise be invisible.
+        raise RequestValidationError(
+            [{"loc": ("query", "offset"), "msg": "offset requires limit", "type": "value_error"}]
         )
     return {"collections": collections}
 

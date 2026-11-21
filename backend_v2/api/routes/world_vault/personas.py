@@ -2,12 +2,11 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, field_validator, model_validator
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from api.deps import get_session, get_persona_repo
 from api.routes.world_vault.list_pagination import (
     page_params,
-    paginate,
     set_page_headers,
     total_rows,
 )
@@ -57,13 +56,7 @@ def list_personas(
 ):
     """Every persona, or one page of them (see `list_pagination`)."""
     limit, offset = page
-    personas = paginate(
-        session,
-        select(Persona).order_by(Persona.name),
-        model=Persona,
-        limit=limit,
-        offset=offset,
-    )
+    personas = persona_repo.list() if limit is None else persona_repo.list_page(limit, offset)
     set_page_headers(
         response,
         total=total_rows(session, Persona),

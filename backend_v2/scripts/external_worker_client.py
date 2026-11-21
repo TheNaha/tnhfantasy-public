@@ -148,6 +148,12 @@ async def run_worker(
         task: asyncio.Task | None = None
         beat = asyncio.create_task(heartbeat())
 
+        # Tasks whose outcome has already been collected. The done-callback and
+        # the reader loop can both reach a finished task (the callback runs on
+        # `call_soon`, so it may land after the loop has drained it), and without
+        # this a single failed job logged `job_task_failed` twice.
+        drained: set[asyncio.Task] = set()
+
         def _drain(finished: asyncio.Task) -> None:
             """Retrieve a finished job task's result or exception.
 
@@ -157,6 +163,9 @@ async def run_worker(
             Synchronous because it runs as a done-callback, never as a blocking
             call on the reader loop.
             """
+            if finished in drained:
+                return
+            drained.add(finished)
             if finished.cancelled():
                 return
             exc = finished.exception()

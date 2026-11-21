@@ -5,12 +5,11 @@ import re
 from fastapi import APIRouter, Depends, Body, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from api.deps import get_embedding_service, get_lorebook_entry_repo, get_lorebook_repo, get_session
 from api.routes.world_vault.list_pagination import (
     page_params,
-    paginate,
     set_page_headers,
     total_rows,
 )
@@ -121,13 +120,7 @@ def list_lorebooks(
 ):
     """Every lorebook, or one page of them (see `list_pagination`)."""
     limit, offset = page
-    lorebooks = paginate(
-        session,
-        select(Lorebook).order_by(Lorebook.name),
-        model=Lorebook,
-        limit=limit,
-        offset=offset,
-    )
+    lorebooks = lorebook_repo.list() if limit is None else lorebook_repo.list_page(limit, offset)
     set_page_headers(
         response,
         total=total_rows(session, Lorebook),

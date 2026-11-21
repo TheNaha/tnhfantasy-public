@@ -169,7 +169,7 @@ export default function ImageToStory() {
                                     {imageFile ? imageFile.name : 'Upload an image'}
                                 </p>
                                 <p className="text-xs text-gray-500">
-                                    PNG, JPG, WEBP — up to 10 MB
+                                    PNG, JPG, WEBP — up to 50 MB
                                 </p>
                             </div>
                         </div>
