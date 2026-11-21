@@ -2,7 +2,7 @@
  * App.jsx - Root application component
  *
  * ARCHITECTURE OVERVIEW:
- *   - Routing: React Router v6 with lazy-loaded page components to minimise
+ *   - Routing: React Router v7 with lazy-loaded page components to minimise
  *     the initial JS bundle.  AnimatePresence wraps route transitions for
  *     smooth page animations via Framer Motion.
  *   - State: Zustand stores (settingsStore) are initialised

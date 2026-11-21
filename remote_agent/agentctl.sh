@@ -85,7 +85,7 @@ fi
 
 if [ ! -x "$EXEC" ]; then
     printf 'error: agent executable not found at %s\n' "$EXEC" >&2
-    printf 'Build it with: pyinstaller --distpath %s --workpath %s/build %s/tnhfantasy-agent.spec\n' "$SCRIPT_DIR" "$SCRIPT_DIR" "$SCRIPT_DIR" >&2
+    printf 'Build it with: pyinstaller --distpath %s --workpath %s/build %s/tnhcomfy-agent.spec\n' "$SCRIPT_DIR" "$SCRIPT_DIR" "$SCRIPT_DIR" >&2
     exit 1
 fi
 

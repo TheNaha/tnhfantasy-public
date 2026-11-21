@@ -379,7 +379,14 @@ export default React.memo(function StoryContextPanel({
                          >
                              <option value="default">Provider Default ({defaultLlmConfig?.model_id || 'default'})</option>
                              {llmModels.map(m => (
-                                 <option key={m.id} value={m.id}>{m.name || m.id}</option>
+                                 <option
+                                     key={m.id}
+                                     value={m.id}
+                                     disabled={m.is_placeholder}
+                                     title={m.is_placeholder ? 'The provider could not be asked for its model list' : undefined}
+                                 >
+                                     {m.is_placeholder ? `${m.name || m.id} (model list unavailable)` : (m.name || m.id)}
+                                 </option>
                              ))}
                          </select>
                          <p className="text-xs text-gray-500 mt-1">Per-story model override; used for continuations and titles.</p>

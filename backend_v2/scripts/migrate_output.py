@@ -297,7 +297,18 @@ def main():
         args.regenerate_thumbnails = True
         args.embed_metadata = True
         args.delete_sidecar = True
-    
+
+    # The delete step lives inside the embed branch below, so on its own this
+    # flag did nothing at all: it was missing from the action guard, so the run
+    # fell through to "No actions specified" and exited 0. Fail loudly instead
+    # of pretending the sidecars were removed — and never delete without the
+    # embed, which would discard the metadata rather than move it into the PNG.
+    if args.delete_sidecar and not args.embed_metadata:
+        parser.error(
+            "--delete-sidecar requires --embed-metadata: the sidecar is only "
+            "removed after its metadata has been embedded in the PNG"
+        )
+
     if not any([args.delete_thumbs, args.delete_medium, args.embed_metadata, args.regenerate_thumbnails, args.reorganize_images, args.restore_mtime]):
         parser.print_help()
         print("\nNo actions specified. Use --help for usage.")

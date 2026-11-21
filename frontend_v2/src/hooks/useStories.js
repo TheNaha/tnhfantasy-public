@@ -310,9 +310,20 @@ export const useStoryAiAction = () => {
 };
 
 export const useRetryLastContinuation = () => {
+    const queryClient = useQueryClient();
     return useMutation({
         mutationFn: ({ storyId, chapterId }) =>
             api.post(`/api/v2/stories/${storyId}/chapters/${chapterId}/retry-last`),
+        // `retry-last` writes a "pre_retry" revision snapshot synchronously
+        // (the backend creates it before the job is queued) and stamps
+        // `chapter.updated_at`. Without this the new revision only appears when
+        // the job-completion websocket event lands — and that event is gated on
+        // the user still looking at the same chapter.
+        onSuccess: (_, variables) => {
+            queryClient.invalidateQueries({ queryKey: STORY_CHAPTERS_KEY(variables.storyId) });
+            queryClient.invalidateQueries({ queryKey: revisionsKey(variables.storyId, variables.chapterId) });
+            invalidateVaultAggregates(queryClient);
+        }
     });
 };
 
@@ -352,9 +363,20 @@ export const useRestoreChapterRevision = () => {
 };
 
 export const useIllustrateChapter = () => {
+    const queryClient = useQueryClient();
     return useMutation({
         mutationFn: ({ storyId, chapterId, image_prompt }) =>
             api.post(`/api/v2/stories/${storyId}/chapters/${chapterId}/illustrate`, { image_prompt: image_prompt || '' }),
+        // The image itself arrives with the job-completion event, but the
+        // chapter's illustration state flips on this response and the images
+        // query is what shows the spinner. Neither was read again without a
+        // manual reload. `useIllustrateChat` already invalidates its detail key;
+        // this is the chapter twin.
+        onSuccess: (_, variables) => {
+            queryClient.invalidateQueries({ queryKey: STORY_CHAPTERS_KEY(variables.storyId) });
+            queryClient.invalidateQueries({ queryKey: STORY_IMAGES_KEY(variables.storyId) });
+            invalidateVaultAggregates(queryClient);
+        }
     });
 };
 

@@ -1328,7 +1328,14 @@ export default function LLMStudio() {
                                         >
                                             <option value="">Default Model</option>
                                             {availableModels.map(m => (
-                                                <option key={m.id || m} value={m.id || m}>{m.name || m.id || m}</option>
+                                                <option
+                                                    key={m.id || m}
+                                                    value={m.id || m}
+                                                    disabled={m.is_placeholder}
+                                                    title={m.is_placeholder ? 'The provider could not be asked for its model list' : undefined}
+                                                >
+                                                    {m.is_placeholder ? `${m.name || m.id || m} (model list unavailable)` : (m.name || m.id || m)}
+                                                </option>
                                             ))}
                                         </select>
                                     </div>

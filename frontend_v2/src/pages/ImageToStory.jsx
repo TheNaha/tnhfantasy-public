@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
     Image as ImageIcon, Upload, BookOpen, Sparkles, ArrowRight, Loader2,
     FileText, RotateCcw,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import toast from 'react-hot-toast';
 import FormInput from '../components/common/FormInput';
 import EmptyState from '../components/EmptyState';
@@ -18,6 +19,7 @@ import EmptyState from '../components/EmptyState';
  */
 export default function ImageToStory() {
     const navigate = useNavigate();
+    const queryClient = useQueryClient();
 
     const [imageFile, setImageFile] = useState(null);
     const [imagePreview, setImagePreview] = useState(null);
@@ -42,8 +44,18 @@ export default function ImageToStory() {
             });
             return resp?.data || resp;
         },
-        onSuccess: () => {
-            toast.success('Story generation started — check your stories', { id: 'image-to-story' });
+        onSuccess: (res) => {
+            // The story is created by this request, so the vault caches that
+            // list it are stale the moment the response lands. Nothing else was
+            // listening for the queued job, so without this the new story only
+            // appeared on a manual reload.
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+            const created = res?.story_id || null;
+            setStoryId(created);
+            toast.success(
+                created ? 'Story created — open it from your stories' : 'Story generation started — check your stories',
+                { id: 'image-to-story' }
+            );
         },
         onError: (err) => {
             toast.error(`Failed to generate story: ${err.message}`, { id: 'image-to-story-error' });

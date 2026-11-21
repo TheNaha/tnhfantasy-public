@@ -3102,20 +3102,34 @@ async def image_to_story(
     """Create a story from an uploaded image using an LLM.
 
     The image is described (via the LLM's vision capability when available,
-    otherwise via the user prompt) and used as the seed for a new story with
-    a first chapter. Returns the job id so the frontend can poll for completion.
+    otherwise via the user prompt) and used as the seed for a new story with a
+    first chapter. Returns the story id and the job id, so the caller can open
+    the story straight away and poll the job for the opening prose.
+
+    Two things were wrong here and both are fixed below rather than left as a
+    "queued" answer the client cannot act on:
+
+    * The workflow was built with `prompt=`/`system_prompt=`/
+      `temperature=`, none of which `build_llm_workflow` accepts (it takes
+      `messages` + `type_` and returns `(workflow, metadata)`). The route
+      therefore answered **400 on every call**, and the only thing recording
+      that was a log line — no test covered this path.
+    * The completion was unclaimed: `_classify_llm_job_type` has no
+      `image_to_story` branch, so the job fell through to `chat_reply`, found
+      no `chat_id`, and stored its prose as a job output nothing reads. The
+      page's toast said "check your stories" and no story existed. The Story +
+      Chapter are now written here, before the job is queued, so the promise is
+      true whether or not anything ever consumes the job.
     """
     import base64
 
-    from core.upload_validation import MAX_INPUT_SIZE_MB, MB, inspect_image, read_upload_bounded
+    from core.upload_validation import MB, MAX_INPUT_SIZE_MB, inspect_image, read_upload_bounded
     from services.llm_workflow import build_llm_workflow
 
     # Read the image bytes with an upper size bound and validate image headers.
     image_bytes = await read_upload_bounded(image, max_bytes=MAX_INPUT_SIZE_MB * MB, field="image")
     await asyncio.to_thread(inspect_image, image_bytes, field="image")
-    image_b64 = base64.b64encode(image_bytes).decode("ascii")
 
-    # Build a workflow that describes the image and writes a story opening
     system_prompt = (
         "You are a storyteller. Given an image (and an optional user "
         "description), write the opening of a short story inspired by what "
@@ -3126,35 +3140,75 @@ async def image_to_story(
 
     user_prompt = prompt or "Describe this image and write a story opening inspired by it."
 
+    story_title = (title or "").strip() or "Untitled Story"
+    story_genre = (genre or "").strip() or None
+
+    # The Story and its first chapter exist before the job is queued, not when
+    # the LLM answers: nothing consumes the completion, so a story written only
+    # at completion is a story that never appears.
+    story = Story(title=story_title, genre=story_genre)
+    story.created_at = datetime.now(timezone.utc)
+    story.updated_at = story.created_at
+    session.add(story)
+    session.commit()
+    session.refresh(story)
+    session.add(
+        StoryChapter(
+            story_id=story.id,
+            chapter_number=1,
+            title="Chapter 1",
+            content="",
+            created_at=story.created_at,
+            updated_at=story.created_at,
+        )
+    )
+    session.commit()
+
+    # The image rides in the job metadata so the LLM turn can describe it. It is
+    # a base64 blob, so this is only safe because `Job.metadata_` is a JSON
+    # column and this job is never listed (`LIST_METADATA_OMIT` strips the
+    # conversation blobs, and nothing reads this key back).
+    image_b64 = base64.b64encode(image_bytes).decode("ascii")
     metadata = {
         "type": "image_to_story",
+        "story_id": story.id,
+        "title": story_title,
+        "genre": story_genre,
         "system_prompt": system_prompt,
         "user_prompt": user_prompt,
         "image_b64": image_b64,
         "image_filename": image.filename,
         "image_content_type": image.content_type,
-        "title": title or "Untitled Story",
-        "genre": genre,
     }
 
-    try:
-        workflow = build_llm_workflow(
-            prompt=user_prompt,
-            system_prompt=system_prompt,
-            model=None,  # Let the router pick
-            temperature=0.8,
-        )
-    except Exception as exc:
-        raise ValidationError(f"Failed to build LLM workflow: {exc}")
+    workflow, workflow_metadata = build_llm_workflow(
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        type_="image_to_story",
+        story_id=story.id,
+        source="image_to_story",
+        extra_metadata={
+            "title": story_title,
+            "genre": story_genre,
+            "image_filename": image.filename,
+            "image_content_type": image.content_type,
+            "image_b64": image_b64,
+        },
+    )
+    # The builder owns the metadata; carry the route-specific keys through it
+    # rather than passing two dicts that can disagree.
+    metadata = {**workflow_metadata, **metadata}
 
     job = await submit_llm_job(session, workflow, metadata)
-    await asyncio.to_thread(session.commit)
 
     return {
         "job_id": job.id,
+        "story_id": story.id,
         "status": "queued",
         "image_filename": image.filename,
-        "message": "Story generation queued from image",
+        "message": "Story created from image",
     }
 
 

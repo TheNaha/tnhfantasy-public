@@ -2102,8 +2102,11 @@ async def delete_single_file(filename: str):
 
         if local_path and os.path.exists(local_path):
             if os.path.isdir(local_path):
+                # A directory is not a file this endpoint can remove, so
+                # reporting `deleted: true` for it was wrong. The DB rows still
+                # go, as before.
                 _soft_delete_assets(safe_filename)
-                return {"status": "success", "deleted": True}
+                return {"status": "success", "deleted": False, "skipped": "is a directory"}
             os.remove(local_path)
             meta_path = f"{local_path}.json"
             if os.path.exists(meta_path):
@@ -2199,13 +2202,30 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
     One session is opened for the whole batch and threaded through
     `_soft_delete_assets`, so a 1000-item delete checks out one pooled
     connection for the duration instead of 1000.
+
+    Each entry is reported as deleted, failed or skipped. That split is not
+    cosmetic: `deleted` used to include entries whose `os.remove` raised, and
+    entries that matched a *directory* (skipped on purpose) — while the route's
+    `status` was `"success"` whatever happened. A client that deleted 20 images
+    and read `deleted: 20` while two files were still on disk had no way to know
+    from the response. Callers that only look at `status` keep working.
     """
     import glob
 
-    success_count = 0
+    deleted = 0
+    skipped: list[str] = []
+    failed: list[str] = []
     with _sync_session() as session:
         for filename in filenames:
             filename = filename.lstrip("/\\")
+
+            def _skip(reason: str) -> None:
+                logger.info("delete_file_skipped", filename=filename, reason=reason)
+                skipped.append(filename)
+
+            def _fail(reason: str) -> None:
+                logger.warning("delete_file_failed", filename=filename, error=reason)
+                failed.append(filename)
 
             # Handle output directory (supports hierarchical date-based folders)
             if directory == "output":
@@ -2214,6 +2234,7 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                     local_path = get_safe_path(OUTPUT_DIR, filename)
                 except ValidationError:
                     logger.warning("delete_path_traversal_blocked", filename=filename, directory="output")
+                    skipped.append(filename)
                     continue
 
                 if not os.path.exists(local_path):
@@ -2227,21 +2248,23 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                         if matches:
                             local_path = matches[0]
                         else:
+                            # Nothing to unlink; the DB mirror is still cleared.
                             logger.info("delete_file_not_found", filename=filename)
                             _soft_delete_assets(filename, session)
-                            success_count += 1
+                            _skip("not found")
                             continue
                     else:
                         logger.info("delete_file_not_found", filename=filename)
                         _soft_delete_assets(filename, session)
-                        success_count += 1
+                        _skip("not found")
                         continue
 
                 if os.path.exists(local_path):
                     if os.path.isdir(local_path):
                         logger.warning("delete_is_directory", filename=filename, path=local_path)
+                        # The directory itself is left alone; only its DB rows go.
                         _soft_delete_assets(filename, session)
-                        success_count += 1
+                        _skip("is a directory")
                         continue
                     try:
                         os.remove(local_path)
@@ -2255,9 +2278,9 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                         _delete_thumbnails(local_path, session)
                         _soft_delete_assets(filename, session)
 
-                        success_count += 1
+                        deleted += 1
                     except Exception as e:
-                        logger.warning("delete_file_failed", filename=filename, error=str(e))
+                        _fail(str(e))
             else:
                 # Handle model files
                 try:
@@ -2265,16 +2288,23 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                     model_path = get_safe_path(target_dir, filename)
                 except ValidationError:
                     logger.warning("delete_path_traversal_blocked", filename=filename, directory="models")
+                    skipped.append(filename)
                     continue
 
                 if os.path.exists(model_path):
                     try:
                         os.remove(model_path)
-                        success_count += 1
+                        deleted += 1
                     except Exception as e:
-                        logger.warning("delete_file_failed", filename=filename, error=str(e))
+                        _fail(str(e))
 
-    return {"status": "success", "deleted": success_count, "total": len(filenames)}
+    return {
+        "status": "success" if not failed else "partial",
+        "deleted": deleted,
+        "total": len(filenames),
+        "failed": failed,
+        "skipped": skipped,
+    }
 
 
 class BatchMetadataRequest(BaseModel):
@@ -2434,23 +2464,32 @@ def _cleanup_expired_inputs_sync(max_age_days: int = 7) -> dict[str, int]:
     removed = 0
     freed_bytes = 0
 
+    # An `os.scandir` failure returned `{"removed": 0, "freed_bytes": 0}` — byte
+    # for byte the same answer as "nothing was old enough to delete" — so a
+    # permissions problem on INPUT_DIR read as a clean sweep. The failures are
+    # reported alongside the counts instead.
     try:
-        for entry in os.scandir(INPUT_DIR):
-            if not entry.is_file():
-                continue
-            try:
-                stat = entry.stat()
-                if stat.st_mtime < cutoff:
-                    size = stat.st_size
-                    os.unlink(entry.path)
-                    removed += 1
-                    freed_bytes += size
-            except Exception as e:
-                logger.warning("cleanup_input_file_failed", path=entry.path, error=str(e))
-    except Exception as e:
+        entries = list(os.scandir(INPUT_DIR))
+    except OSError as e:
         logger.warning("cleanup_input_dir_failed", error=str(e))
+        return {"removed": 0, "freed_bytes": 0, "errors": [str(e)]}
 
-    return {"removed": removed, "freed_bytes": freed_bytes}
+    errors: list[str] = []
+    for entry in entries:
+        if not entry.is_file():
+            continue
+        try:
+            stat = entry.stat()
+            if stat.st_mtime < cutoff:
+                size = stat.st_size
+                os.unlink(entry.path)
+                removed += 1
+                freed_bytes += size
+        except OSError as e:
+            logger.warning("cleanup_input_file_failed", path=entry.path, error=str(e))
+            errors.append(f"{entry.name}: {e}")
+
+    return {"removed": removed, "freed_bytes": freed_bytes, "errors": errors}
 
 
 @router.post("/api/files/cleanup-inputs")

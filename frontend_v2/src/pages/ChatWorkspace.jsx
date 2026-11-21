@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
 import clsx from 'clsx';
 import { useSearchParams } from 'react-router-dom';
@@ -46,8 +46,15 @@ function ChatWorkspaceLayout() {
     const [ttsBannerDismissed, setTtsBannerDismissed] = useState(false);
     const [isStageMode, setIsStageMode] = useState(false);
 
+    const queryClient = useQueryClient();
     const enableTtsMutation = useMutation({
         mutationFn: () => settingsApi.update(TTS_ENABLE_PAYLOAD),
+        // Every other `settingsApi.update` caller invalidates `settings_config`.
+        // This one only wrote the Zustand mirror, so the Settings page kept the
+        // pre-change value of `ai.ttsEnabled` until it was refetched.
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ['settings_config'] });
+        },
         onError: () => {
             // Store update still stands; backend sync failure is non-fatal.
         }
