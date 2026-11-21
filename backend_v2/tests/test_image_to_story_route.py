@@ -12,6 +12,7 @@ was ever set.
 These tests pin the contract the page relies on.
 """
 import io
+import json
 
 from PIL import Image as PILImage
 from sqlmodel import select
@@ -55,6 +56,26 @@ def test_image_to_story_creates_the_story_and_first_chapter(client, session):
     # not "the opening is already written".
     assert body["status"] == "queued"
     assert body["job_id"]
+
+
+def test_image_to_story_does_not_store_the_upload_on_the_job(client, session):
+    """`Job.metadata_` rides every websocket event for the job.
+
+    The original route put a base64 copy of the whole upload in it, so a 10 MB
+    image was re-serialised onto every `job.progress` / `job.completed` frame —
+    and nothing ever read it back. The job carries the filename, not the bytes.
+    """
+    from core.entities import Job
+
+    resp = _post(client, title="Big upload")
+    assert resp.status_code == 200, resp.text
+
+    job = session.get(Job, resp.json()["job_id"])
+    assert job is not None
+    blob = job.metadata_ or {}
+    assert "image_b64" not in blob
+    # And the whole metadata stays small enough to sit on a websocket frame.
+    assert len(json.dumps(blob)) < 4096, blob.keys()
 
 
 def test_image_to_story_titles_an_untitled_story(client, session):

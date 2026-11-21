@@ -3133,8 +3133,6 @@ async def image_to_story(
       Chapter are now written here, before the job is queued, so the promise is
       true whether or not anything ever consumes the job.
     """
-    import base64
-
     from core.upload_validation import MB, MAX_INPUT_SIZE_MB, inspect_image, read_upload_bounded
     from services.llm_workflow import build_llm_workflow
 
@@ -3176,11 +3174,14 @@ async def image_to_story(
     )
     session.commit()
 
-    # The image rides in the job metadata so the LLM turn can describe it. It is
-    # a base64 blob, so this is only safe because `Job.metadata_` is a JSON
-    # column and this job is never listed (`LIST_METADATA_OMIT` strips the
-    # conversation blobs, and nothing reads this key back).
-    image_b64 = base64.b64encode(image_bytes).decode("ascii")
+    # The image bytes are deliberately NOT stored on the job. `Job.metadata_` is
+    # shipped whole on every `job.created` / `job.progress` / `job.completed`
+    # websocket event (`update_job` defaults to `include_full_metadata=True`), and
+    # `LIST_METADATA_OMIT` only strips `messages` — a 10 MB upload would ride
+    # every progress frame of the job it belongs to, and no engine reads it back
+    # (the finalizer's `_classify_llm_job_type` has no `image_to_story` branch,
+    # so the turn's only consumer is the caller polling `/api/jobs/{id}`).
+    # What the job carries is the pointer; the prose arrives as its output.
     metadata = {
         "type": "image_to_story",
         "story_id": story.id,
@@ -3188,7 +3189,6 @@ async def image_to_story(
         "genre": story_genre,
         "system_prompt": system_prompt,
         "user_prompt": user_prompt,
-        "image_b64": image_b64,
         "image_filename": image.filename,
         "image_content_type": image.content_type,
     }
@@ -3206,7 +3206,6 @@ async def image_to_story(
             "genre": story_genre,
             "image_filename": image.filename,
             "image_content_type": image.content_type,
-            "image_b64": image_b64,
         },
     )
     # The builder owns the metadata; carry the route-specific keys through it
