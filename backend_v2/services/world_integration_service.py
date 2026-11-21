@@ -1314,6 +1314,11 @@ async def _handle_image_to_story(
             if not chapter:
                 return
             ensure_beat_ids(chapter)
+            # `append_beat` is the single writer: it appends the row and then
+            # calls `sync_from_rows`, which rebuilds `chapter.beats` and
+            # re-renders `chapter.content` from them. Setting `content` here as
+            # well would write the prose twice — once as a beat and once as the
+            # rendered field — on the first delivery.
             append_beat(
                 chapter,
                 active_session,
@@ -1321,11 +1326,6 @@ async def _handle_image_to_story(
                 content=content,
                 source_job_id=job_data.get("id"),
             )
-            # `append_beat` mirrors the beat into `chapter.content` through the
-            # single writer, so a redelivery that stamps a second time would
-            # double the prose. Only fill it when the chapter is still empty.
-            if not (chapter.content or "").strip():
-                chapter.content = content
             chapter.updated_at = datetime.now(timezone.utc)
             active_session.add(chapter)
             active_session.commit()

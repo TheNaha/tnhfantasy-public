@@ -209,7 +209,11 @@ def test_the_opening_is_written_into_the_chapter_by_the_completion_handler(
             select(StoryChapter).where(StoryChapter.story_id == body["story_id"])
         ).first()
     assert chapter is not None
-    assert "The light came on at six." in (chapter.content or ""), chapter.content
+    # Exactly once. `append_beat` re-renders `chapter.content` from the beats, so
+    # also assigning `content` in the handler wrote the prose twice — a bug the
+    # earlier version of this test missed because it only checked containment.
+    assert (chapter.content or "").count("The light came on at six.") == 1, chapter.content
+    assert len(chapter.beats) == 1, chapter.beats
 
 
 def test_a_completed_but_unwritten_opening_is_recoverable(client, session):
@@ -238,3 +242,41 @@ def test_a_completed_but_unwritten_opening_is_recoverable(client, session):
     found = find_lost_chat_artifacts(session)
     kinds = [kind for kind, _payload in found if _payload["id"] == job.id]
     assert kinds == ["image_to_story"], f"lost opening not found: {found}"
+
+
+def test_a_redelivered_completion_does_not_double_the_opening(client, session):
+    """The pre-completion path and the event-bus consumer both call the handler.
+
+    Without the `source_job_id` stamp, the second delivery appends the same
+    paragraph again — a paid generation appearing twice in the chapter.
+    """
+    import asyncio
+
+    from core.entities import Job, JobStatus, StoryChapter
+    from services.world_integration_service import _handle_image_to_story
+
+    body = _post(client, title="Twice").json()
+    job = session.get(Job, body["job_id"])
+    job.status = JobStatus.COMPLETED
+    job.outputs = [{"role": "assistant", "content": "Only once, please."}]
+    session.add(job)
+    session.commit()
+
+    job_data = {
+        "id": job.id,
+        "status": "completed",
+        "outputs": job.outputs,
+        "metadata": job.metadata_,
+    }
+    asyncio.run(_handle_image_to_story(job_data, session=session))
+    asyncio.run(_handle_image_to_story(job_data, session=session))
+
+    session.expire_all()
+    from sqlmodel import select
+
+    chapter = session.exec(
+        select(StoryChapter).where(StoryChapter.story_id == body["story_id"])
+    ).first()
+    assert chapter is not None
+    assert (chapter.content or "").count("Only once, please.") == 1, chapter.content
+    assert len(chapter.beats) == 1, chapter.beats
