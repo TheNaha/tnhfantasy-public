@@ -364,7 +364,16 @@ class JobQueue:
         for task_type in self._claim_task_types:
             try:
                 longest = max(longest, int(get_job_timeout(task_type)))
-            except Exception:
+            except Exception as exc:
+                # Skipping a pool whose timeout cannot be read silently shortens
+                # the lease. If that pool is the long one, a slow-but-healthy
+                # job gets reclaimed and paid for twice — the exact failure the
+                # lease exists to prevent.
+                logger.warning(
+                    "claim_lease_timeout_unreadable",
+                    task_type=task_type,
+                    error=str(exc),
+                )
                 continue
         if longest <= 0:
             longest = 3600

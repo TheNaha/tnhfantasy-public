@@ -1569,7 +1569,14 @@ async def extract_statekeeper_turn0_section(
         try:
             tension = float(curr["scene_tension"])
         except (ValueError, TypeError):
-            pass
+            # Every other locked field above is applied unconditionally. A
+            # malformed locked value cannot be represented as a number, so the
+            # lock is skipped — but silently, which made it look respected
+            # while the generated value was used instead. Say so.
+            logger.warning(
+                "locked_scene_tension_not_numeric",
+                value=curr["scene_tension"],
+            )
     if "emotional_tone" in locked_set and "emotional_tone" in curr:
         tone = curr["emotional_tone"]
     if "relationship_status" in locked_set and "relationship_status" in curr:
