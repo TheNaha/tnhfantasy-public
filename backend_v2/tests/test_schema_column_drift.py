@@ -21,6 +21,14 @@ extra database columns that no model declares (the generated `jobs.prompt_tsv`,
 the legacy `lorebooks.entries` and `providers.container_config`) are harmless
 and are deliberately not checked — a guard that fails on an intentional legacy
 column is a guard that gets deleted.
+
+Two tables are exempt, and only these: `lorebooks` and `lorebook_entries`.
+`tests/test_pgvector_integration.py` DROPs and recreates exactly those two per
+test on the same `PGVECTOR_TEST_URL`, and CI runs everything under `-n auto` on
+one Postgres, so an inspection that lands in its drop window reports a table
+"absent" that is absent only because another test is mid-fixture. A guard that
+cries wolf is a guard that gets deleted; those two tables are covered by that
+suite's own assertions instead.
 """
 
 import os
@@ -31,6 +39,10 @@ from sqlmodel import SQLModel
 
 from core import entities as _entities  # noqa: F401  (registers every table)
 from infrastructure.migrations import run_migrations
+
+#: The two tables `tests/test_pgvector_integration.py` drops and recreates per
+#: test on the same database. See the module docstring.
+_OWNED_BY_PGVECTOR_SUITE = {"lorebooks", "lorebook_entries"}
 
 
 @pytest.fixture(scope="module")
@@ -44,6 +56,10 @@ def migrated_engine():
     try:
         with engine.connect() as conn:
             if conn.dialect.name != "postgresql":
+                # `pytest.skip` raises `Skipped` (a BaseException), so the
+                # `except Exception` below would not run; dispose here or this
+                # path leaks the pool.
+                engine.dispose()
                 pytest.skip("PGVECTOR_TEST_URL is not PostgreSQL")
     except Exception as exc:  # pragma: no cover - environment dependent
         engine.dispose()
@@ -52,7 +68,13 @@ def migrated_engine():
     try:
         with engine.begin() as conn:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        SQLModel.metadata.create_all(engine)
+        # Serialised across xdist workers: the sibling Postgres suite creates the
+        # same schema on the same database, and two concurrent `create_all` calls
+        # race on pg_type (see tests/pg_setup.py). `run_migrations` takes its own
+        # advisory lock, so this one is released first.
+        from pg_setup import create_all_locked
+
+        create_all_locked(engine)
         run_migrations(engine)
     except Exception as exc:  # pragma: no cover - environment dependent
         engine.dispose()
@@ -71,6 +93,8 @@ def test_every_model_column_exists(migrated_engine) -> None:
 
     missing: list[str] = []
     for table_name, table in sorted(SQLModel.metadata.tables.items()):
+        if table_name in _OWNED_BY_PGVECTOR_SUITE:
+            continue
         if table_name not in existing_tables:
             missing.append(f"{table_name} (whole table absent)")
             continue

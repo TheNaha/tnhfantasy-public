@@ -85,9 +85,15 @@ def run_migrations(engine) -> None:
             if not acquired:
                 # Fall back to a blocking wait with a timeout, so a rolling
                 # restart serialises rather than failing.
+                #
+                # The timeout is interpolated, not bound: PostgreSQL rejects a
+                # parameter in `SET` ("syntax error at or near $1"), so the
+                # bind-parameter form of this statement raised exactly on the
+                # path it exists for — a second process starting while the first
+                # migrates. The value is an int constant, so there is nothing to
+                # inject.
                 conn.execute(
-                    text("SET lock_timeout = :timeout"),
-                    {"timeout": f"{_MIGRATION_LOCK_TIMEOUT_SECONDS}s"},
+                    text(f"SET lock_timeout = '{int(_MIGRATION_LOCK_TIMEOUT_SECONDS)}s'")
                 )
                 conn.execute(
                     text("SELECT pg_advisory_lock(:key)"),

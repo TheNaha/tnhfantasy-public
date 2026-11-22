@@ -1991,6 +1991,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Re-add story_chapter_revisions.beats when 092 is recorded as applied but the column is absent (a restored or hand-migrated volume drifts this way, and every SELECT of a revision then fails with UndefinedColumn)",
             apply_fn=_migration_115_repair_revisions_beats_column,
         ),
+        MigrationStep(
+            version="116_world_edge_composite_indexes",
+            description="Create the world_edges (source_entity_type, source_entity_id) and (target_entity_type, target_entity_id) indexes that 099 only created on a database where the table did not already exist, so every fresh install was missing them",
+            apply_fn=_migration_116_world_edge_composite_indexes,
+        ),
     ]
 
 
@@ -2228,28 +2233,47 @@ def _migration_115_repair_revisions_beats_column(conn) -> bool:
     on a healthy database the column is present and this is a no-op, so it also
     does nothing on a fresh install (`create_all` makes the column first).
     """
+    return _ensure_revision_beats_column(conn, repairing=True)
+
+
+def _migration_116_world_edge_composite_indexes(conn) -> bool:
+    """Create the world_edges composite indexes that 099 only made on some installs.
+
+    `099_world_edges` creates the table *and* its two lookup indexes, but it
+    returns early when the table already exists:
+
+        if "world_edges" in tables:
+            return True        # <- `create_all` made the table microseconds earlier
+
+    `create_all` runs before the steps runner on every boot and builds
+    `world_edges` from the entity, which declares only single-column indexes.
+    So on every install that ever ran normally, 099 short-circuited and the two
+    composite indexes were never created — while a database that predated the
+    entity got them from 099. Fresh and migrated installs diverged, and the
+    ``test_migration_indexes_exist`` sweep caught it: the source declared both
+    indexes and neither was in `pg_indexes`.
+
+    A lookup is always by (source_entity_type, source_entity_id) or the target
+    pair, which is what a composite serves and two single-column indexes cannot
+    without a BitmapAnd. This step asserts the effect instead of trusting 099's
+    version row, and is idempotent on the installs that already have them.
+    """
     inspector = inspect(conn)
-    if "story_chapter_revisions" not in inspector.get_table_names():
+    if "world_edges" not in inspector.get_table_names():
         return False
 
-    columns = _get_table_columns(conn, "story_chapter_revisions")
-    if "beats" in columns:
-        logger.info(
-            "migration_noop",
-            note="story_chapter_revisions.beats present; 092 is honest",
-        )
-        return True
-
-    conn.execute(
-        text("ALTER TABLE story_chapter_revisions ADD COLUMN beats JSON DEFAULT '[]'")
-    )
-    logger.warning(
-        "migration_repaired_missing_column",
-        table="story_chapter_revisions",
-        column="beats",
-        note="092 was recorded applied but the column was absent",
-    )
-    _verify_required_columns(conn, "story_chapter_revisions", {"beats"})
+    for name, ddl in (
+        (
+            "idx_world_edges_source",
+            "ON world_edges (source_entity_type, source_entity_id)",
+        ),
+        (
+            "idx_world_edges_target",
+            "ON world_edges (target_entity_type, target_entity_id)",
+        ),
+    ):
+        conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} {ddl}"))
+        logger.info("migration_index_ensured", table="world_edges", index=name)
     return True
 
 
@@ -2449,6 +2473,46 @@ def _migration_091_agentic_image_budget(conn) -> bool:
     return True
 
 
+def _ensure_revision_beats_column(conn, *, repairing: bool) -> bool:
+    """Give `story_chapter_revisions` a `beats` column, or confirm it is there.
+
+    Both `092_revisions_carry_beats` and `115_repair_revisions_beats_column` end
+    up here: 092 became aware the column can be missing even though its version
+    row is recorded, and two copies of the ALTER would let a future schema tweak
+    fix one path and not the other. `repairing` only changes the log line, so a
+    repaired volume is distinguishable from a normal first run.
+
+    Returns False when the table does not exist at all — the caller's step is
+    then left unrecorded and retried on the next boot, like every other step
+    that depends on a table an earlier step creates.
+    """
+    from sqlalchemy import inspect, text
+
+    tables = inspect(conn).get_table_names()
+    if "story_chapter_revisions" not in tables:
+        return False
+    cols = {c["name"] for c in inspect(conn).get_columns("story_chapter_revisions")}
+    if "beats" in cols:
+        logger.info("migration_noop", note="story_chapter_revisions.beats already present")
+        return True
+    conn.execute(
+        text("ALTER TABLE story_chapter_revisions ADD COLUMN beats JSON DEFAULT '[]'")
+    )
+    if repairing:
+        # 092 is already recorded applied, so reaching the ALTER from here means
+        # the volume drifted; say so loudly instead of logging a first-time add.
+        logger.warning(
+            "migration_repaired_missing_column",
+            table="story_chapter_revisions",
+            column="beats",
+            note="092 was recorded applied but the column was absent",
+        )
+    else:
+        logger.info("migration_column_added", table="story_chapter_revisions", column="beats")
+    _verify_required_columns(conn, "story_chapter_revisions", {"beats"})
+    return True
+
+
 def _migration_092_revisions_carry_beats(conn) -> bool:
     """Give `story_chapter_revisions` a `beats` column so a restore is total.
 
@@ -2464,20 +2528,7 @@ def _migration_092_revisions_carry_beats(conn) -> bool:
     the restore path checks for an empty list rather than treating it as
     "the chapter had no beats".
     """
-    from sqlalchemy import inspect, text
-
-    tables = inspect(conn).get_table_names()
-    if "story_chapter_revisions" not in tables:
-        return False
-    cols = {c["name"] for c in inspect(conn).get_columns("story_chapter_revisions")}
-    if "beats" in cols:
-        logger.info("migration_noop", note="story_chapter_revisions.beats already present")
-        return True
-    conn.execute(
-        text("ALTER TABLE story_chapter_revisions ADD COLUMN beats JSON DEFAULT '[]'")
-    )
-    logger.info("migration_column_added", table="story_chapter_revisions", column="beats")
-    return True
+    return _ensure_revision_beats_column(conn, repairing=False)
 
 
 def _migration_093_agentic_narration_budget(conn) -> bool:
