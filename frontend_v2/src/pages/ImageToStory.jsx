@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
+import { invalidateVaultAggregates } from '../hooks/useWorldVaultResource';
 import { awaitJobText } from '../hooks/useLLMJobResult';
 import toast from 'react-hot-toast';
 import FormInput from '../components/common/FormInput';
@@ -78,8 +79,11 @@ export default function ImageToStory() {
         },
         onSuccess: (res) => {
             // The story is created by this request, so the vault caches that
-            // list it are stale the moment the response lands.
+            // list it are stale the moment the response lands. Stories and their
+            // chapters feed the timeline and the dashboard counts, which only
+            // `invalidateVaultAggregates` reaches.
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+            invalidateVaultAggregates(queryClient);
             const created = res?.story_id || null;
             setStoryId(created);
             toast.success(

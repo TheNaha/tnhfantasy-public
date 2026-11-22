@@ -1,9 +1,14 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import WorldMap from './WorldMap';
 
 const mockMutateAsync = vi.fn();
 const mockRefetch = vi.fn();
+
+vi.mock('../hooks/useWorldVaultResource', () => ({
+    invalidateVaultAggregates: vi.fn(),
+}));
 
 vi.mock('../hooks/useLocations', () => ({
     useLocations: () => ({
@@ -38,18 +43,30 @@ vi.mock('../api/client', () => ({
     api: { post: vi.fn(), delete: vi.fn() },
 }));
 
+// WorldMap invalidates vault aggregates through React Query, so it needs a client.
+function renderMap() {
+    const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    return render(
+        <QueryClientProvider client={queryClient}>
+            <WorldMap worldId="world-1" />
+        </QueryClientProvider>
+    );
+}
+
 describe('WorldMap', () => {
     beforeEach(() => {
         vi.clearAllMocks();
     });
 
     it('renders the map and existing location pins', () => {
-        render(<WorldMap worldId="world-1" />);
+        renderMap();
         expect(screen.getByText('The Citadel')).toBeInTheDocument();
     });
 
     it('opens location editor on svg click with normalized coordinates', () => {
-        const { container } = render(<WorldMap worldId="world-1" />);
+        const { container } = renderMap();
         const mapSvg = container.querySelector('svg[width="1200"]');
 
         vi.spyOn(mapSvg, 'getBoundingClientRect').mockReturnValue({
@@ -74,7 +91,7 @@ describe('WorldMap', () => {
     });
 
     it('updates position correctly on pin drag end without double-untransform', async () => {
-        const { container } = render(<WorldMap worldId="world-1" />);
+        const { container } = renderMap();
         const mapSvg = container.querySelector('svg[width="1200"]');
         vi.spyOn(mapSvg, 'getBoundingClientRect').mockReturnValue({
             left: 0,

@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { Loader2, Download, Check, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { sanitizeHtml } from '../../utils/sanitize';
 import { api } from '../../api';
-import { useCheckInstalledVersions } from '../../hooks/useCivitaiSearch';
+import { QUERY_KEYS } from '../../constants/queryKeys';
+import { installedVersionsKey, useCheckInstalledVersions } from '../../hooks/useCivitaiSearch';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { formatBytes, KB } from '../../utils/bytes';
 import StatCard from '../ui/StatCard';
@@ -13,6 +15,7 @@ export default function ModelImportCard({ model, onCancel }) {
     // Escape dismisses, matching the shared ModalOverlay dialogs and the
     // "Esc → Close modals" line in KeyboardShortcutsModal.
     useEscapeKey(onCancel);
+    const queryClient = useQueryClient();
     const [selectedVersionId, setSelectedVersionId] = useState(model.modelVersions?.[0]?.id);
     const [activeImageIndex, setActiveImageIndex] = useState(0);
     const [installing, setInstalling] = useState(false);
@@ -69,6 +72,16 @@ export default function ModelImportCard({ model, onCancel }) {
                 toast.success(`Added ${model.name} (${selectedVersion.name}). Skipped ${result.skipped_versions.length} already installed version(s).`);
             } else {
                 toast.success(`Added ${model.name} (${selectedVersion.name}) to library. Workers will download on next sync.`);
+            }
+            // This card wrote the catalog through the raw client, which used to
+            // close with nothing invalidated: the installed list and the
+            // generator pickers kept the pre-install catalogue for the 5-minute
+            // global staleTime, and this card's own version checkmarks stayed
+            // wrong on reopen. Every sibling write path invalidates these.
+            queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
+            queryClient.invalidateQueries({ queryKey: ['model-directory'] });
+            if (model.id) {
+                queryClient.invalidateQueries({ queryKey: installedVersionsKey(model.id) });
             }
             onCancel();
         } catch (err) {

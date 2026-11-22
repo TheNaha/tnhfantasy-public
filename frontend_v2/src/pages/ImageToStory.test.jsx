@@ -28,6 +28,9 @@ const jobResult = vi.hoisted(() => ({ text: '' }));
 vi.mock('../hooks/useLLMJobResult', () => ({
     awaitJobText: vi.fn(async () => ({ jobId: 'job-1', text: jobResult.text })),
 }));
+vi.mock('../hooks/useWorldVaultResource', () => ({
+    invalidateVaultAggregates: vi.fn(),
+}));
 
 function renderPage() {
     const queryClient = new QueryClient({

@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
     MapPin, ZoomIn, ZoomOut, Target, X, Save, Trash2,
 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useLocations } from '../hooks/useLocations';
 import { useWorlds } from '../hooks/useWorlds';
 import { useUpdateLocation } from '../hooks/useLocations';
+import { invalidateVaultAggregates } from '../hooks/useWorldVaultResource';
 import { api } from '../api/client';
 import toast from 'react-hot-toast';
 import ModalOverlay from '../components/common/ModalOverlay';
@@ -19,6 +21,7 @@ export default function WorldMap({ worldId }) {
     const { data: locations = [], isLoading, isError, error, refetch } = useLocations();
     const { data: worlds = [], isLoading: worldsLoading, isError: worldsError, error: worldsErr, refetch: refetchWorlds } = useWorlds();
     const updateLocation = useUpdateLocation();
+    const queryClient = useQueryClient();
 
     const [draggingLocationId, setDraggingLocationId] = useState(null);
     const [mapScale, setMapScale] = useState(1);
@@ -100,6 +103,11 @@ export default function WorldMap({ worldId }) {
                 });
                 toast.success(`${locData.name} updated`, { id: 'map-update' });
             }
+            // Create and delete went through the raw client here, skipping the
+            // vault-aggregate invalidation the `useLocations` hooks perform — so
+            // the World Vault hub counts and the Activity feed omitted the
+            // location for the 5-minute stale window.
+            invalidateVaultAggregates(queryClient);
             await refetch();
             setEditingLocation(null);
         } catch {
@@ -113,6 +121,7 @@ export default function WorldMap({ worldId }) {
         if (!window.confirm(`Delete "${loc.name}" from the map?`)) return;
         try {
             await api.delete(`/api/v2/locations/${editingLocation.id}`);
+            invalidateVaultAggregates(queryClient);
             await refetch();
             setEditingLocation(null);
             toast.success(`${loc.name} removed`, { id: 'map-delete' });
