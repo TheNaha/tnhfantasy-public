@@ -1,7 +1,9 @@
 import { memo, useState } from 'react';
 import { Check, ChevronDown, Layers, Info, Star, ImageIcon } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../../api';
+import { QUERY_KEYS } from '../../constants/queryKeys';
 import { formatBytes, KB } from '../../utils/bytes';
 import ModelPreviewImage from './ModelPreviewImage';
 
@@ -19,6 +21,7 @@ const TriggerBox = memo(function TriggerBox({
   refetch,
 }) {
   const [showVersionDropdown, setShowVersionDropdown] = useState(false);
+  const queryClient = useQueryClient();
 
   const hasVersions = selectedModel?.versions && selectedModel.versions.length > 1;
 
@@ -176,6 +179,14 @@ const TriggerBox = memo(function TriggerBox({
                                     { version_id: version.id },
                                   );
                                   toast.success(`Set "${version.name}" as default`);
+                                  // The default flag lives on the model's versions,
+                                  // which the installed list and every other
+                                  // selector read from the shared model caches.
+                                  // Refetching only this selector left the others
+                                  // showing the old default until the staleTime
+                                  // lapsed.
+                                  queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
+                                  queryClient.invalidateQueries({ queryKey: ['model-directory'] });
                                   if (directory) {
                                     if (refetch) await refetch();
                                     // If we need the updated model, we fetch it locally or just pass the current version
