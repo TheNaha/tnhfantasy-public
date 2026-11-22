@@ -33,6 +33,9 @@ export default function RelationshipTimeline() {
     useEffect(() => {
         if (!charAId || !charBId) {
             setTimeline([]);
+            // A pair selected and then cleared must not leave the spinner on:
+            // the cancelled fetch's `finally` deliberately skips this now.
+            setTimelineLoading(false);
             return;
         }
 
