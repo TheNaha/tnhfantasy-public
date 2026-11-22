@@ -294,6 +294,37 @@ class TestModelDirectoryNarrowing:
         assert result["total_indeterminate"] == 1
 
     @pytest.mark.asyncio
+    async def test_validate_models_does_not_report_a_clean_sweep_when_body_is_not_json(
+        self, monkeypatch
+    ):
+        """A 200 with an HTML/empty body is also "could not be asked", not zero.
+
+        This is the same laundering as the 422 case, one branch down: the 200
+        path called `resp.json()` inside a bare `except: payload = {}`, and an
+        empty dict normalises to `status: ok, total_invalid: 0`. A proxy error
+        page or a truncated response therefore reported a clean sweep forever.
+        """
+        engine = RemoteLLMEngine("p", "http://x:8001", "tok")
+
+        class _Resp:
+            status_code = 200
+            text = "<html><body>502 Bad Gateway</body></html>"
+
+            def json(self):
+                raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+        class _Client:
+            async def post(self, path, json=None, **kw):
+                return _Resp()
+
+        monkeypatch.setattr(engine, "get_agent_client", lambda: _Client())
+        result = await engine.validate_models(["models"])
+        assert result["status"] == "error"
+        assert result["total_invalid"] == 0
+        assert result["total_indeterminate"] == 1
+        assert "non-JSON" in result["error"]
+
+    @pytest.mark.asyncio
     async def test_a_models_subdirectory_is_still_allowed(self):
         """The `models/`-prefixed escape hatch, matching ModalLlamaCPPEngine's rule."""
         engine = RemoteLLMEngine("p", "http://x:8001", "tok")

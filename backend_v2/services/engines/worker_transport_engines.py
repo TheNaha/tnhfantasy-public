@@ -892,6 +892,13 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
             # and bills a clip nobody will collect.
             if synth_task is not None and not synth_task.done():
                 synth_task.cancel()
+                # Cancel AND reap, like every sibling engine. A bare `cancel()`
+                # leaves the httpx POST to tear down at GC time, and if it had
+                # already raised, the exception is never retrieved.
+                try:
+                    await synth_task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
         if job_id and job_id in self._cancelled_jobs:
             # A cancel that arrived after the response did: the clip exists but

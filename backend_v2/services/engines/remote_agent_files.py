@@ -517,7 +517,20 @@ class RemoteAgentFileMixin:
         try:
             payload = resp.json()
         except Exception:
-            payload = {}
+            # A 200 whose body is not JSON — a proxy's HTML error page, a
+            # truncated or empty response — has told us nothing about the models
+            # on disk. Same reasoning as the non-200 branch above: falling
+            # through to `normalize_validation_result({})` fabricates
+            # `total_invalid: 0` and records the sweep as a clean run. Report an
+            # indeterminate result instead of a success we did not observe.
+            return normalize_validation_result(
+                {
+                    "status": "error",
+                    "total_indeterminate": len(self._narrow_dirs(directories)),
+                    "error": f"HTTP 200 with a non-JSON body: {resp.text[:200]}",
+                },
+                directories,
+            )
         return normalize_validation_result(payload, directories)
 
     async def get_file_stream(self, path: str) -> AsyncIterator[bytes]:

@@ -210,6 +210,19 @@ async def trigger_in_process_reconciliation(
     def _done(_t: asyncio.Task) -> None:
         _RUNNING.discard(provider_id)
         _RECONCILE_TASKS.discard(_t)
+        # `_run_reconciliation` catches its own failures and pushes a "failed"
+        # status, so anything escaping it is a bug in the task itself. Retrieve
+        # it here; a bare discard leaves asyncio to print "Task exception was
+        # never retrieved" at GC time, after the API has already answered.
+        if _t.cancelled():
+            return
+        exc = _t.exception()
+        if exc is not None:
+            logger.error(
+                "reconcile_task_failed",
+                provider_id=provider_id,
+                error=str(exc),
+            )
 
     task.add_done_callback(_done)
     sync_mode = "Quick Sync" if quick_sync else "Full Reconciliation"
@@ -1092,7 +1105,20 @@ async def trigger_targeted_model_downloads(
         name=f"targeted-download:{provider_id}:{len(files_to_download)}",
     )
     _RECONCILE_TASKS.add(task)
-    task.add_done_callback(_RECONCILE_TASKS.discard)
+
+    def _targeted_done(t: asyncio.Task) -> None:
+        _RECONCILE_TASKS.discard(t)
+        if t.cancelled():
+            return
+        exc = t.exception()
+        if exc is not None:
+            logger.error(
+                "targeted_download_task_failed",
+                provider_id=provider_id,
+                error=str(exc),
+            )
+
+    task.add_done_callback(_targeted_done)
 
     return {
         "status": "started",
