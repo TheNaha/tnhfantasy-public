@@ -58,11 +58,12 @@ What it does:
   `COMFY_LB_HEALTH_CHECKS_ENABLED`, `COMFY_ASSET_MIGRATION_FORCE`,
   `COMFY_DB_POOL_SIZE/MAX_OVERFLOW/POOL_TIMEOUT`, `COMFY_WORKER_HOSTS`,
   `COMFY_DISCOVERY_ALLOWED_HOSTS`, `COMFY_UVICORN_WORKERS` and what each
-  costs when unset. Two of those lines do not describe the backend:
-  `COMFY_DISCOVERY_ALLOWED_HOSTS` is reported but **read by nothing** (see
-  `docs/.audit/docs-audit-2026-11-19.md` §4), and the `COMFY_UVICORN_WORKERS`
-  line still says `>1` "raises at boot" — `api/main.py` only logs a
-  `multiple_uvicorn_processes` warning, because multi-worker is supported
+  costs when unset. Two of those are deliberately honest about the backend:
+  `COMFY_DISCOVERY_ALLOWED_HOSTS` is labelled **NOT enforced** because nothing
+  reads it (provider registration does not check hostnames), and the
+  `COMFY_UVICORN_WORKERS` line says `>1` is supported — `api/main.py` logs a
+  `multiple_uvicorn_processes` warning only, because dispatch uses
+  `FOR UPDATE SKIP LOCKED` and events cross processes on the Postgres NOTIFY bus
   (`docs/architecture.md` → "Multi-worker").
 
 Exit code is non-zero on any `FAIL`.
@@ -110,9 +111,8 @@ the working directory rather than trusting the caller's.
 fills the pair wins. The Modal check fails when the pair is missing; the Beam
 check only fails on a missing `beam` CLI and prints a note about
 `beam configure` when no key resolves, so `check beam` can exit 0 without
-credentials. `list` prints "beam -> 4 deployments" from `beam_app.py` only; the
-`beam` target actually ships six (four from `beam_app.py`, two from
-`llm_tts_app.py`).
+credentials. `list` prints `beam -> 6 deployments` (four from `beam_app.py`,
+two from `llm_tts_app.py`), matching what the `beam` target ships.
 
 `POST /api/v2/providers/deploy` takes `{target, dry_run, provider_id, timeout,
 stream}`. It resolves credentials from the provider row you name (or the first

@@ -102,10 +102,13 @@ query validation, so they are recorded once here.
   `max_agentic_narrations` on the chat and story create/update models
   (`POST`/`PATCH /api/v2/chats…` and `/api/v2/stories…`) accept `0`–`10`
   (`MAX_AGENTIC_OVERRIDE`, the widest the UI sliders offer) and answer **422**
-  outside it. The columns are read verbatim by
-  the orchestrator (the agentic-loop bound) and the image-spend gate, so the
-  bound at the request edge is what stops one PATCH from raising a chat's paid
-  inference ceiling. `0` still means "off" for the image budget.
+  outside it. `max_agentic_depth` and `max_agentic_images` are read by the
+  orchestrator (the agentic-loop bound) and the image-spend gate, so the bound at
+  the request edge is what stops one PATCH from raising a chat's paid inference
+  ceiling; `0` still means "off" for the image budget.
+  `max_agentic_narrations` is stored and bounded but **read by nothing** — a
+  vestigial column kept because removing it is a public-contract change
+  (`docs/maintenance/audit-2026-11-22.md` §6.1).
 - **Upstream failure vs bad request** — `POST /api/prompts/magic` answers **502**
   (`ProviderError`) when the LLM job fails upstream (timeout, provider gone) and
   **422** on a malformed body. A bare `ComfyError` here used to answer 500, which
@@ -127,24 +130,47 @@ query validation, so they are recorded once here.
 
 ## List pagination
 
-List routes differ in shape: some page with `limit`/`offset` or a cursor and
-return an object, the World Vault collection lists (`/characters`, `/lorebooks`,
-`/personas`, …) return the whole table, and two lists return a **bare array**
-because that is the shape their frontend callers iterate —
-`GET /api/v2/chats/{chat_id}/branches` and `GET /api/v2/memories`. Those two
-advertise truncation in headers instead of wrapping the body:
+List routes come in three shapes, and none of them wraps a bare array in an
+envelope — every frontend caller iterates the array directly:
+
+- **Wrapper objects with a `limit`/`offset` or cursor**: `/api/jobs` (returns
+  `jobs` plus `next_cursor` when a cursor was used), `/api/v2/assets` (cursor),
+  and the memory search routes — the page and its continuation live in named
+  fields, so no headers are involved.
+- **Bare arrays that page by default**: `GET /api/v2/chats` (`limit` default 50),
+  `GET /api/v2/stories` (default 100), `GET /api/v2/chats/{chat_id}/branches`
+  (default 500) and `GET /api/v2/memories` (default 200) — each capped at its own
+  maximum and each advertising the total in headers.
+- **Bare arrays that page only on request**: the nine World Vault collection
+  lists — `/api/v2/characters`, `/api/v2/lorebooks`, `/api/v2/personas`,
+  `/api/v2/locations`, `/api/v2/scenarios`, `/api/v2/worlds`, `/api/v2/voices`,
+  `/api/v2/agents` and `/api/v2/collections`. Omitting `limit` returns the whole
+  table, which is the historical (and still default) behaviour; passing it
+  returns at most `MAX_PAGE_SIZE` (200) rows.
+
+Truncation is advertised in headers rather than in the body:
 
 | Header | Meaning |
 |---|---|
-| `X-Total-Count` | rows matching the filter before `limit`/`offset` (messages, on the branches route) |
+| `X-Total-Count` | rows matching the filter before `limit`/`offset` |
 | `X-Limit` | the applied page size |
 | `X-Offset` | the applied offset |
-| `X-Has-More` | `"true"` when `offset + limit < total`, else `"false"` |
+| `X-Has-More` | `"true"` when more rows follow the page, else `"false"` |
 
 `X-Has-More` is derived from the total, so a client can tell a truncated page
-from a complete one without counting rows. The four headers are written by one
-function (`api/routes/world_vault/pagination.py::set_pagination_headers`) so the
-two routes cannot drift apart.
+from a complete one without counting rows. The collection lists send the four
+headers **only when `limit` is present** — `X-Has-More: false` on an
+unpaginated response would describe a page that does not exist — and they answer
+**422** for `offset` without `limit`, because silently returning the whole table
+from row 0 makes every page look identical. The header names live in one place
+per family: `api/routes/world_vault/pagination.py::set_pagination_headers`
+(branches, memories) and `api/routes/world_vault/list_pagination.py`
+(`set_page_headers`, the collection lists).
+
+The collection list metrics come from `list_pagination.paginate`/`total_rows`,
+so `X-Total-Count` is a real `count(*)` over the same filter as the list, not
+the length of the page. The frontend does not pass `limit` on these lists yet;
+the parameters exist so a page can adopt paging without a response-shape change.
 
 Branch pagination is **message-level**, so one branch (its root plus its
 alternates) can straddle a page boundary and appear in more than one page;
@@ -259,6 +285,8 @@ DB-backed gallery index (replaces the old in-memory `GalleryIndexer`). The asset
 
 - `GET /api/v2/stories` — List stories.
 - `POST /api/v2/stories` — Create a story. Body: `{title, description, genre?}`.
+- `POST /api/v2/stories/image-to-story` — Create a story from an uploaded image (multipart `image`, optional `prompt`, `title`, `genre`). The story and an **empty first chapter** are written before the LLM job is queued, and the response is `{job_id, story_id}`, so the page can open the story immediately and poll the job for the opening prose. The image is described with the multimodal turn (`[{type: text}, {type: image_url}]`, the same shape `world_onboarding_service` uses) when the provider supports vision, otherwise the `prompt` seeds it. `world_integration_service._handle_image_to_story` is the only writer of that chapter — do not write the opening anywhere else or it lands twice.
+- `POST /api/v2/stories/batch-generate` — Queue one LLM job that writes N (1–10, default 3) variant openings for a `premise` (≤2000 chars; `extra="forbid"`). Body: `{premise, count}`. It returns `{job_id, status, count, premise}` — the variants are split client-side from the job's reply (`BatchStory.jsx`), not returned by the route.
 - `GET /api/v2/stories/{story_id}` — Fetch a story.
 - `PUT /api/v2/stories/{story_id}` — Update a story: title, description, genre, world, `character_ids` / `lorebook_ids` / `location_ids`, scenario, `llm_model`, `memory`, persona triple (`persona_id` / `persona_name` / `persona_description`), sampling overrides (`temperature`, `top_p`, `max_output_tokens`, `frequency_penalty`, `presence_penalty`), per-story agentic budgets, `pov`, `word_count_goal`, `is_archived`. A field missing from `UpdateStoryRequest` or from the route's `allowed` set is silently dropped (200, no effect), so add new fields to both.
 - `DELETE /api/v2/stories/{story_id}` — Delete (cascades chapters + assets).
@@ -318,7 +346,7 @@ The prefix is `/llm`, not `/llm-config`; this file used to document both, and th
 
 - `GET /api/v2/llm/default-provider` — Currently configured default LLM provider for roleplay/story.
 - `PUT /api/v2/llm/default-provider` — Set the default LLM provider.
-- `GET /api/v2/llm/available-models` — Models exposed by the configured LLM provider.
+- `GET /api/v2/llm/available-models` — Models exposed by the configured LLM provider. When the provider's model list cannot be fetched, the route returns a single `{"id": "default", "name": "<provider> (default)", "is_placeholder": true}` entry instead of pretending it is a real model; the pickers disable it while flagged.
 - `GET /api/v2/llm/providers` — Available LLM providers for chat/story narration.
 - `GET /api/v2/llm/providers/health` — Aggregate health of every LLM/hybrid provider, probed in parallel. Returns `{providers, healthy_count, total_count}`.
 - `POST /api/v2/llm/providers/{provider_id}/test` — **Test Connection**: instantiates the provider's in-process engine and runs its `health`/`object_info`/list path, returning liveness and available models (no remote worker URL involved).
@@ -468,7 +496,7 @@ credential, diagnostics and deploy groups added below).
   VRAM probes for one provider.
 - `GET /api/v2/providers/deploy/targets`: What this host can deploy, and whether `scripts/deploy.sh` is present.
 - `POST /api/v2/providers/deploy`: Run `scripts/deploy.sh` for one target (`stream: true` for NDJSON). See `docs/scripts.md`.
-- `GET /api/v2/providers/{provider_id}/logs`: Latest deploy, recent job errors and diagnostics for one provider.
+- `GET /api/v2/providers/{provider_id}/logs`: Latest deploy, recent job errors and diagnostics for one provider. A failed query returns `query_error` with the reason; `recent_failures: []` without it means the query genuinely found none, so the UI can say "lookup failed" instead of "nothing failed".
 - `GET /api/v2/providers/config/load-balancing`: Current load-balancer configuration with stats.
 - `PUT /api/v2/providers/config/load-balancing`: Update load-balancer configuration.
 - `POST /api/v2/providers/{provider_id}/reconcile`: Trigger model sync for a provider.
@@ -477,9 +505,9 @@ credential, diagnostics and deploy groups added below).
 - `GET /api/v2/providers/{provider_id}/modal-stats`: Provider storage/model counts (cached 30s).
 - `GET /api/v2/providers/{provider_id}/sync-status`: V2-backed sync counts for a provider.
 - `GET /api/v2/providers/{provider_id}/models`: Provider models grouped by directory.
-- `GET /api/v2/providers/{provider_id}/models/discovered`: Files found on the provider but not yet in the model table.
+- `GET /api/v2/providers/{provider_id}/models/discovered`: Files found on the provider but not yet in the model table. A failed discovery returns `{models: [], count: 0, error: "…"}` — read `error`, not `count`.
 - `POST /api/v2/providers/{provider_id}/models/sync` and `…/models/download`: Start a manifest sync or a single-file download.
-- `DELETE /api/v2/providers/{provider_id}/models`: Delete a model file from a provider.
+- `DELETE /api/v2/providers/{provider_id}/models`: Delete a model file from a provider. `status` is `"success"` when the request was handled, not when the engine confirmed the unlink: a failed delete re-marks the row `pending` and it will be downloaded again, so a caller that needs certainty polls `sync-status`.
 - `POST /api/v2/providers/models/custom`: Create a custom model entry and trigger downloads.
 - `POST /api/v2/providers/{provider_id}/setup`: Run provider setup (initialize directories).
 - `POST /api/v2/providers/cleanup-orphaned-statuses`: Clean up orphaned provider status records.
@@ -541,13 +569,22 @@ The Characters, Chats, Lorebooks, Scenarios, Stories and LLM Config sections abo
 ### Files
 
 - `GET /api/files`: List files in output directory.
-- `DELETE /api/files/{filename}`: Delete one file.
+- `DELETE /api/files/{filename}`: Delete one file. A directory is **not** deleted
+  (its rows are soft-deleted, the directory stays) and the response says so.
 - `GET /api/view/{path}`: Serve an output image by relative path.
 - `GET /api/thumbnail/{size}/{filename}`: Serve a thumbnail by size and filename.
-- `POST /api/upload`: Upload an image file.
-- `POST /api/upload/input`: Upload an input file.
-- `POST /api/upload/mask`: Upload a mask file.
-- `POST /api/batch/delete`: Batch delete files.
+- `POST /api/upload`: Upload an image file (up to 500 MB).
+- `POST /api/upload/input`: Upload an input file (up to 50 MB,
+  `COMFY_MAX_INPUT_SIZE_MB`).
+- `POST /api/upload/mask`: Upload a mask file (same 50 MB cap).
+- `POST /api/batch/delete`: Batch delete files. The response reports
+  `deleted` (count), `failed` and `skipped` (filename lists) separately, and
+  `status` is `"partial"` whenever anything failed or was skipped — including a
+  matched directory, a model row whose file is already gone, and a blocked
+  path traversal. `deleted: 20, status: "success"` while two files are still on
+  disk is the response this used to send.
+- `POST /api/files/cleanup-inputs`: Delete temporary masks and orphaned uploads
+  older than `max_age_days` (1–365, default 7).
 - `POST /api/files/batch-download`: Batch download as an archive.
 - `POST /api/files/metadata/batch`: Get metadata for multiple files in batch.
 

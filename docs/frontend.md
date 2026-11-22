@@ -127,6 +127,26 @@ prefix and the legacy prefix each live in one place.
 - **Base URL** resolution is in `src/api/config.js`: empty (relative URLs) →
   `VITE_API_URL` → `localStorage["comfy_backend_url"]`.
 
+## Upload limits
+
+`src/api/upload.js` mirrors the backend's budgets so an oversized or wrong-type
+file fails immediately instead of after a slow round trip. `UPLOAD_LIMITS` is
+the only place these numbers live in the frontend:
+
+| Kind | Route(s) | Cap |
+|---|---|---|
+| `input` | `/api/upload/input`, `/api/upload/mask` | 50 MB (`COMFY_MAX_INPUT_SIZE_MB`), images only |
+| `file` | `/api/upload` | 500 MB (`COMFY_MAX_UPLOAD_SIZE_MB`) |
+| `avatar` | character / location avatars | 20 MB (`COMFY_MAX_AVATAR_SIZE_MB`), images only |
+| `card` | `/api/v2/characters/import` | 25 MB (`MAX_CARD_SIZE_MB`), PNG or JSON |
+
+The backend remains the authority: `assertUploadAllowed(file, kind)` only saves
+a round trip, and the server's error payload wins when the two disagree. Do not
+add a second hardcoded size check in a component — `ImageUploader.jsx` used to
+reject above 20 MB and therefore refused images `/api/upload/input` accepts;
+it now validates through `filesApi.uploadInput` and renders the limit from
+`UPLOAD_LIMITS.input`.
+
 ## Styling
 
 Tailwind CSS v4 with the `@tailwindcss/postcss` plugin, configured in `postcss.config.js`. Base styles are in `src/index.css` (`@import "tailwindcss"`).
