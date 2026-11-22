@@ -441,7 +441,12 @@ async def test_llm_provider(provider_id: str, session: Session = Depends(get_ses
             try:
                 models = _extract_model_ids(await engine.list_models(""))
             except Exception as exc:
-                logger.debug("llm_list_models_fetch_failed", provider_id=provider.id, error=str(exc))
+                # A failed model fetch used to leave `models: []` with `error: None`,
+                # so a caller reading only the list saw "this provider serves no
+                # models" when the truth was "listing failed". Record it in the
+                # field that already exists for exactly this.
+                error = f"Model list failed: {exc}"
+                logger.warning("llm_list_models_fetch_failed", provider_id=provider.id, error=str(exc))
         except Exception as e:
             error = f"Health check failed: {e}"
         return {"healthy": healthy, "models": models, "error": error, "worker_url": None}
@@ -467,7 +472,10 @@ async def test_llm_provider(provider_id: str, session: Session = Depends(get_ses
         try:
             models = _extract_model_ids(await _fetch_remote_list_models(base_url))
         except Exception as exc:
-            logger.debug("llm_list_models_fetch_failed", url=base_url, error=str(exc))
+            # Same shape as the in-process branch: report the failure instead of
+            # an empty list that reads as "serves no models".
+            error = f"Model list failed: {exc}"
+            logger.warning("llm_list_models_fetch_failed", url=base_url, error=str(exc))
 
     return {"healthy": healthy, "models": models, "error": error, "worker_url": base_url}
 

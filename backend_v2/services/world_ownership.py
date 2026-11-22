@@ -107,8 +107,8 @@ def detach_world(session: Session, world_id: str) -> None:
 
     Covers all seven member tables, not just chats and stories: that is the whole
     point of the FK form. `scrub_entity_references` delegates here rather than
-    repeating the loops, and entity deletes go through `detach_entity`, which is
-    the mirror of this function.
+    repeating the loops. Deleting a single member needs no mirror of this: its
+    `world_id` lives on its own row and goes away with it.
     """
     for model, _label in MEMBER_TABLES:
         for entity in session.exec(
@@ -116,18 +116,6 @@ def detach_world(session: Session, world_id: str) -> None:
         ).all():
             entity.world_id = None
             session.add(entity)
-
-
-def detach_entity(session: Session, entity) -> None:
-    """The mirror of `detach_world`, for a single member being deleted.
-
-    Called from `scrub_entity_references` before an entity is removed. Clears
-    the entity's own `world_id` so the world it belonged to stops counting it —
-    the reason this exists is that the old arrays kept the id after the entity
-    was gone, in all three columns that had no scrub branch.
-    """
-    entity.world_id = None
-    session.add(entity)
 
 
 def apply_world_id(session: Session, entity, update_data: dict) -> None:

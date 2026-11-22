@@ -1086,7 +1086,25 @@ def _run_notify_listener(
                     worker = asyncio.run_coroutine_threadsafe(
                         _get_live_worker(provider_id), loop
                     ).result(timeout=5.0)
-                except Exception:
+                except Exception as exc:
+                    # The outbox row is already 'claimed', and that claim is what
+                    # stops any other process from picking the job up. A silent
+                    # `continue` here left it claimed with nothing dispatched, so the
+                    # sender polled out its whole timeout before failing the job.
+                    # Report the failure, which the sender turns into a retryable
+                    # ProviderCallError immediately.
+                    logger.warning(
+                        "cross_process_dispatch_worker_lookup_failed",
+                        job_id=job_id,
+                        provider_id=provider_id,
+                        error=str(exc),
+                    )
+                    try:
+                        asyncio.run_coroutine_threadsafe(
+                            _mark_failed_async(job_id, f"Worker lookup failed: {exc}"), loop
+                        ).result(timeout=5.0)
+                    except Exception:
+                        pass
                     continue
                 if worker is None:
                     try:
@@ -1101,7 +1119,21 @@ def _run_notify_listener(
                     busy_with = asyncio.run_coroutine_threadsafe(
                         _claim_worker_slot(worker, job_id), loop
                     ).result(timeout=5.0)
-                except Exception:
+                except Exception as exc:
+                    # Same shape as the lookup above: the row is claimed, so a
+                    # silent `continue` strands the job until the sender times out.
+                    logger.warning(
+                        "cross_process_dispatch_slot_claim_failed",
+                        job_id=job_id,
+                        provider_id=provider_id,
+                        error=str(exc),
+                    )
+                    try:
+                        asyncio.run_coroutine_threadsafe(
+                            _mark_failed_async(job_id, f"Worker slot claim failed: {exc}"), loop
+                        ).result(timeout=5.0)
+                    except Exception:
+                        pass
                     continue
                 if busy_with is not None:
                     try:
@@ -1112,9 +1144,32 @@ def _run_notify_listener(
                         pass
                     continue
 
-                future = asyncio.run_coroutine_threadsafe(
-                    _create_and_track_job_future_async(loop, job_id), loop
-                ).result(timeout=5.0)
+                try:
+                    future = asyncio.run_coroutine_threadsafe(
+                        _create_and_track_job_future_async(loop, job_id), loop
+                    ).result(timeout=5.0)
+                except Exception as exc:
+                    # Until now an exception here escaped the per-notification body
+                    # into the outer handler, which ended the whole listener — one
+                    # bad job took cross-process dispatch down for every provider
+                    # this process holds, until a restart. Fail this job instead,
+                    # releasing the worker slot claimed a moment ago.
+                    logger.warning(
+                        "cross_process_dispatch_future_track_failed",
+                        job_id=job_id,
+                        provider_id=provider_id,
+                        error=str(exc),
+                    )
+                    try:
+                        asyncio.run_coroutine_threadsafe(
+                            _release_worker_slot(worker, job_id), loop
+                        ).result(timeout=5.0)
+                        asyncio.run_coroutine_threadsafe(
+                            _mark_failed_async(job_id, f"Could not track job: {exc}"), loop
+                        ).result(timeout=5.0)
+                    except Exception:
+                        pass
+                    continue
 
                 # Hand the send-and-wait to a worker thread. This loop used to
                 # wait `future` out inline (up to 300 s per job), so one

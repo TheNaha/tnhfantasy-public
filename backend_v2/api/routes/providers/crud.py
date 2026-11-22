@@ -499,7 +499,17 @@ async def get_provider_discovered_models(
                                 {**m, "directory": m.get("directory") or d} if isinstance(m, dict) else m
                                 for m in (dir_files or [])
                             ]
-                        except Exception:
+                        except Exception as exc:
+                            # A failed directory used to be indistinguishable from an
+                            # empty one, so a broken or unauthorised provider quietly
+                            # reported a partial catalogue. Log it per directory; the
+                            # response shape stays the bare list it has always been.
+                            logger.warning(
+                                "provider_discovered_models_dir_failed",
+                                provider_id=provider_id,
+                                directory=d,
+                                error=str(exc),
+                            )
                             return []
 
                 results = await asyncio.gather(*[_fetch_dir(d) for d in scan_dirs])

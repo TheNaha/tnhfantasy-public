@@ -10,9 +10,10 @@ six JSON id arrays on the `worlds` row, and only two of them (`chat_ids`,
 `story_ids`) had a scrub branch here. Deleting a Character, Lorebook, Location,
 Scenario or VoiceModel left its id in the array forever, and deleting a world
 left every member pointing at a row that no longer existed. Membership is now
-`<member>.world_id` on the member side, so both directions are one column:
-`detach_entity` on member delete, `detach_world` on world delete, both in
-`services.world_ownership.py`. Nothing here reaches into `worlds` at all.
+`<member>.world_id` on the member side, so the two directions need nothing in
+common here: deleting a member removes its own FK with the row, and deleting a
+world goes through `detach_world` (`services.world_ownership.py`). Nothing here
+reaches into `worlds` at all.
 """
 
 from sqlalchemy import Text, cast
