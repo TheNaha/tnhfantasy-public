@@ -1986,6 +1986,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Add jobs.estimated_cost_cents and .cost_currency columns for per-job and per-provider cost dashboards",
             apply_fn=_migration_114_job_cost_tracking,
         ),
+        MigrationStep(
+            version="115_repair_revisions_beats_column",
+            description="Re-add story_chapter_revisions.beats when 092 is recorded as applied but the column is absent (a restored or hand-migrated volume drifts this way, and every SELECT of a revision then fails with UndefinedColumn)",
+            apply_fn=_migration_115_repair_revisions_beats_column,
+        ),
     ]
 
 
@@ -2198,6 +2203,53 @@ def _migration_114_job_cost_tracking(conn) -> bool:
         "jobs",
         {"estimated_cost_cents", "cost_currency"},
     )
+    return True
+
+
+def _migration_115_repair_revisions_beats_column(conn) -> bool:
+    """Re-add `story_chapter_revisions.beats` when it is gone but 092 claims it ran.
+
+    `092_revisions_carry_beats` adds the column, and on a database that ran the
+    app's own startup path it always did. But `schema_migrations` and the
+    schema it describes can disagree: a volume restored from a backup taken
+    before 092 while the migration table was restored from after it, or a
+    hand-run `ALTER TABLE ... DROP COLUMN` during debugging, leaves the version
+    recorded and the column missing. Nothing re-checks the effect.
+
+    The consequence is not subtle: `StoryChapterRevision` declares `beats`, so
+    every `SELECT` of the model names the column, and `list_for_chapter` /
+    `create_snapshot` fail with
+    `psycopg.errors.UndefinedColumn: column story_chapter_revisions.beats does
+    not exist`. Creating or restoring a chapter revision is unreachable.
+
+    A migration that asserts the effect rather than trusting the version row is
+    the only repair available from here — a boot-time column check would have
+    to run every time and still would not fix anything. The step is idempotent:
+    on a healthy database the column is present and this is a no-op, so it also
+    does nothing on a fresh install (`create_all` makes the column first).
+    """
+    inspector = inspect(conn)
+    if "story_chapter_revisions" not in inspector.get_table_names():
+        return False
+
+    columns = _get_table_columns(conn, "story_chapter_revisions")
+    if "beats" in columns:
+        logger.info(
+            "migration_noop",
+            note="story_chapter_revisions.beats present; 092 is honest",
+        )
+        return True
+
+    conn.execute(
+        text("ALTER TABLE story_chapter_revisions ADD COLUMN beats JSON DEFAULT '[]'")
+    )
+    logger.warning(
+        "migration_repaired_missing_column",
+        table="story_chapter_revisions",
+        column="beats",
+        note="092 was recorded applied but the column was absent",
+    )
+    _verify_required_columns(conn, "story_chapter_revisions", {"beats"})
     return True
 
 
