@@ -44,6 +44,12 @@ export default function RelationshipTimeline() {
             return ids.has(charAId) && ids.has(charBId);
         });
 
+        // A pair change (or a chat-list refetch) starts a second fan-out while
+        // the first is still in flight. Without this guard whichever resolves
+        // LAST wins, so the previous pair's messages can render under the new
+        // pair's headers. `TokenMeter` and `DiscoverTab` use the same shape.
+        let cancelled = false;
+
         setTimelineLoading(true);
         // Fetch messages for each relevant chat and merge into one timeline
         const fetchTimeline = async () => {
@@ -65,6 +71,7 @@ export default function RelationshipTimeline() {
                     }
                 });
                 const allMessages = (await Promise.all(messagePromises)).flat();
+                if (cancelled) return;
                 // Sort by created_at ascending
                 allMessages.sort((a, b) => {
                     const da = new Date(a.created_at || 0).getTime();
@@ -73,10 +80,15 @@ export default function RelationshipTimeline() {
                 });
                 setTimeline(allMessages);
             } finally {
-                setTimelineLoading(false);
+                // A stale fetch must not clear the loading state of the current one.
+                if (!cancelled) setTimelineLoading(false);
             }
         };
         fetchTimeline();
+
+        return () => {
+            cancelled = true;
+        };
     }, [charAId, charBId, chats]);
 
     const charById = useMemo(

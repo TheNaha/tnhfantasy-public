@@ -11,6 +11,8 @@ import { useDropzone } from 'react-dropzone';
 import { Upload, X, Image as ImageIcon, Folder, Loader2 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { filesApi } from '../../api';
+import { UPLOAD_LIMITS } from '../../api/upload';
+import { formatBytes } from '../../utils/bytes';
 import { getApiUrl } from '../../api/config';
 
 export default function ImageUploader({
@@ -33,11 +35,11 @@ export default function ImageUploader({
             return;
         }
 
-        // Validate file size (max 20MB)
-        if (file.size > 20 * 1024 * 1024) {
-            toast.error('Image too large. Max size is 20MB.');
-            return;
-        }
+        // Size is validated by `filesApi.uploadInput` against
+        // `UPLOAD_LIMITS.input` (50 MB, mirrored from the backend's
+        // MAX_INPUT_SIZE_MB). A second hardcoded 20 MB check here rejected
+        // images the route accepts, and its message contradicted both the API
+        // layer and the Image-to-Story page.
 
         setUploading(true);
 
@@ -202,7 +204,7 @@ export default function ImageUploader({
                             Drop image here or click to upload
                         </p>
                         <p className="text-gray-500 text-sm mt-1">
-                            PNG, JPG, WEBP up to 20MB
+                            PNG, JPG, WEBP up to {formatBytes(UPLOAD_LIMITS.input.maxBytes)}
                         </p>
                     </>
                 )}
