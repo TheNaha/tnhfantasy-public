@@ -9,9 +9,21 @@ layer: the leaves of `DEFAULT_CONFIG` in `backend_v2/config.py`, persisted to
 accepts exactly the sections declared on `SettingsUpdate` in
 `backend_v2/api/routes/settings.py`: `worker`, `jobs`, `api`, `generator`, `ai`,
 `image_processing`, `roleplay`, `jobs_cleanup`. `model_sync`, `downloads` and
-`modal` are read by getters but are **not** on that model (and `modal` is marked
-`readonly` in `GET /api/settings/schema`), so a PUT naming them is a 422. Change
-those by editing `config.json` and restarting.
+`modal` are **not** on that model (and `modal` is marked `readonly` in
+`GET /api/settings/schema`), so a PUT naming them is a 422. Change those by
+editing `config.json` and restarting.
+
+**Not every leaf is consumed, either.** `worker`, `model_sync`, `downloads`,
+`modal` and `jobs_cleanup` each have getters, validation and persistence, but no
+production code calls those getters — the job loop sleeps a fixed second rather
+than `worker.poll_interval`, reconciliation uses
+`IN_PROCESS_RECONCILE_INTERVAL_SECONDS` (7200) rather than
+`model_sync.reconciliation_interval`, and the Modal deployables own their own
+timeouts. `worker` and `jobs_cleanup` are on `SettingsUpdate`, so a PUT naming
+them answers 200 and changes nothing at runtime; `model_sync`, `downloads` and
+`modal` are not on the model, so a PUT naming them is a 422. The sections below
+mark each leaf group accordingly; do not treat a value there as a knob until
+something reads it. (`docs/maintenance/audit-2026-11-22.md` §6.3.)
 
 ## Precedence (highest to lowest)
 
@@ -20,8 +32,7 @@ those by editing `config.json` and restarting.
    (`jobs.timeout`, `jobs.max_retries`, `jobs.retry_base_delay`,
    `jobs.retry_max_delay`, `api.cors_origins`, `api.gzip_minimum_size`) plus
    `jobs.5xx_max_retries`. `worker.*`, `model_sync.*`, `downloads.*` and
-   `modal.*` have **no** environment form: the `Settings` fields for them exist
-   but no getter consults them.
+   `modal.*` have **no** environment form.
 2. `config.json` — runtime-editable via the Settings UI for the sections above,
    written atomically
 3. `DEFAULT_CONFIG` in `backend_v2/config.py` — compiled-in fallback
@@ -66,7 +77,9 @@ a no-op until something writes `config["_server_last_seen_at"]`. See
 | `poll_limit` | int | `50` | `> 0` | Max jobs fetched per poll cycle. |
 
 Env overrides: none of these have a `COMFY_*` form; they live only in
-`config.json`.
+`config.json`. **None is consumed**: the queue loop (`services/job_queue.py`)
+sleeps a fixed second between polls, and `get_worker_poll_interval()` /
+`get_worker_retry_delay()` / `get_worker_poll_limit()` have no production caller.
 
 ## Section: `jobs`
 
@@ -91,7 +104,10 @@ Env overrides: none of these have a `COMFY_*` form; they live only in
 
 Not writable through `PUT /api/settings`, and no `COMFY_*` variable reaches any
 of these leaves — `get_model_sync_interval()` and friends read `config.json`
-directly.
+directly. **Nothing consumes them either**: the reconciliation timer uses
+`IN_PROCESS_RECONCILE_INTERVAL_SECONDS` (7200) from
+`services/in_process_reconciliation.py`, and the getters have no production
+caller.
 
 | Leaf | Type | Default | Range / rule | Purpose |
 |---|---|---|---|---|
@@ -110,7 +126,9 @@ directly.
 ## Section: `downloads`
 
 Not writable through `PUT /api/settings`; no env override — `get_download_chunk_size()`
-and `get_download_auto_remove_delay()` read `config.json`.
+and `get_download_auto_remove_delay()` read `config.json`. **No production caller
+reads either**, so the values are inert; downloads use their own constants in the
+model-downloader engines.
 
 | Leaf | Type | Default | Range / rule | Purpose |
 |---|---|---|---|---|
@@ -121,7 +139,9 @@ and `get_download_auto_remove_delay()` read `config.json`.
 
 Read-only in the Settings schema (`GET /api/settings/schema` marks it
 `readonly`), not accepted by `PUT /api/settings`, and with no env override —
-`get_modal_timeout()` and friends read `config.json`.
+`get_modal_timeout()` and friends read `config.json`. **Nothing consumes them**:
+the Modal deployables own their own timeouts and container settings, and the
+backend cannot import `deployables/`.
 
 | Leaf | Type | Default | Range / rule | Purpose |
 |---|---|---|---|---|

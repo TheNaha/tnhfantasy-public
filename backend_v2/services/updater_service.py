@@ -1200,7 +1200,15 @@ def _apply_updater_result(
                                 )
                             )
                 except Exception as exc:
-                    logger.debug("state_updater_world_edge_sync_skipped", error=str(exc))
+                    # Not silent: the relationship graph is a World Vault
+                    # contract, and a failure here drops an edge the Statekeeper
+                    # reported. The turn still commits (one bad edge must not
+                    # cost the whole narration), but it has to be visible.
+                    logger.warning(
+                        "state_updater_world_edge_sync_failed",
+                        target=t_key,
+                        error=str(exc),
+                    )
 
     snapshot["relationships"] = list(rel_by_target.values())
 

@@ -454,7 +454,16 @@ async def call_in_process_llm_provider(
         if kind and session:
             try:
                 resolved_model = resolve_model_for_kind(kind, session=session)
-            except Exception:
+            except Exception as exc:
+                # Falling back to the global model is not "no model configured":
+                # the job then runs and bills a model different from the role's,
+                # and its own `llm_model` metadata disagrees with what ran.
+                logger.warning(
+                    "llm_role_model_resolve_failed",
+                    job_id=job_id,
+                    kind=kind,
+                    error=str(exc),
+                )
                 resolved_model = get_default_llm_model()
         else:
             resolved_model = get_default_llm_model()

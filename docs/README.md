@@ -60,6 +60,8 @@ code. Know which is which:
 | Every env var the code reads | `tests/test_env_contracts.py` against `.env.example*` |
 | Engine ↔ deployable names | `tests/test_deployable_contract.py` |
 | `provider_core` fork semantics | `tests/test_provider_core_parity.py` |
+| Every literal/template frontend call site → a live route and verb | `tests/test_frontend_endpoint_paths.py` |
+| Every model column exists on the migrated schema | `tests/test_schema_column_drift.py` (needs `PGVECTOR_TEST_URL`) |
 | Event vocabulary (frontend mirror) | `frontend_v2/src/test/eventContractInvariants.test.js` |
 
 Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**

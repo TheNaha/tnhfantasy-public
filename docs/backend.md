@@ -59,6 +59,17 @@ Precedence (highest to lowest): `COMFY_*` environment variables > `config.json` 
 
 Migrations run **automatically at backend startup** via the ordered steps runner in `infrastructure/migrations/steps.py`. Each step is a `MigrationStep(version=..., apply_fn=...)` entry, recorded in `schema_migrations`, and applied once. Add new migrations as new entries in that list — there is no Alembic. Do not introduce Alembic unless explicitly requested.
 
+**A step must assert its effect, not trust its version row.** `schema_migrations`
+and the schema it describes can disagree: a volume restored from a backup taken
+before a step ran, while the version table came from after it, leaves the step
+recorded and the change absent. `092_revisions_carry_beats` failed exactly this
+way — `story_chapter_revisions.beats` was gone and every `SELECT` of
+`StoryChapterRevision` raised `UndefinedColumn`. Repair steps check the table
+(`_get_table_columns`), re-apply the change idempotently, and confirm it with
+`_verify_required_columns` (see `115_repair_revisions_beats_column`). A step that
+only names a version and runs SQL unconditionally reproduces the original bug on
+a database it has already run against.
+
 ## Background tasks and lifecycle
 
 The lifespan (`api/main.py` → `api/lifecycle.py` `startup_application`) runs,
@@ -134,8 +145,8 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 
 ## Testing
 
-- `pytest.ini` sets `addopts = -n auto` (xdist). The full suite (~4,360 tests) has OOM'd this host — run targeted files, and never run vitest at the same time as backend pytest.
-- Postgres/pgvector tests run only when `PGVECTOR_TEST_URL` is set (as it is in CI).
+- `pytest.ini` sets `addopts = -n auto` (xdist). The full suite (~4,430 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`, and never run vitest at the same time as backend pytest.
+- Postgres/pgvector tests run only when `PGVECTOR_TEST_URL` is set (as it is in CI). That set includes `test_migration_indexes_exist.py` (every recorded migration created its index) and `test_schema_column_drift.py` (every column a `table=True` model declares exists on the schema the app's own `create_all` + `run_migrations` produces).
 - Tests that create DB sessions must override both `api.deps.get_session` and `infrastructure.database.get_session` — use the `session` fixture and never open your own session.
 - `docs/api.md` is generated; after changing any router, run `scripts/generate_api_docs.py` or `test_api_docs_contract.py` fails.
 - The two contract tests that read files outside `backend_v2` locate the checkout through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → the `/comfyui` compose mount), so they work both from a checkout and inside the backend container. Verified 2026-11-19 in the container: both modules together, 16 passed / 1 skipped under `TNH_REPO_ROOT=/comfyui`.
@@ -159,6 +170,10 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 ### Flagged configuration (present but not fully wired)
 
 - `jobs_cleanup` (`max_age_hours`, `auto_cleanup`, `cleanup_interval`) is defined in `config.py`, validated, exposed via Settings, and tested, but no scheduler consumes `get_jobs_cleanup_*` — the knobs are inert today (`docs/maintenance/audit-2026-11-09.md` finding F1). Do not assume enabling `auto_cleanup` cleans anything yet.
+- The same is true of whole settings groups: `worker`, `model_sync`, `downloads`
+  and `modal` persist and validate, but nothing reads them (`docs/config.md`
+  says so per section; `docs/maintenance/audit-2026-11-22.md` §6.3 lists the
+  values that look like knobs and are not).
 - `prune_stale_providers` (in `run_data_cleanup`) only trusts
   `config["_server_last_seen_at"]`, which nothing writes, and
   `provider_service` strips both liveness keys from client payloads. The pruning
@@ -188,6 +203,13 @@ The backend uses **structlog** (`infrastructure/logging.py`) for structured logg
 
 - Log through the module logger; use keyword arguments for fields (`logger.info("msg", key=value)`), not f-strings, so fields stay queryable.
 - Swallowed exceptions should at least emit `logger.debug(..., exc_info=True)` rather than `pass` (a repeated finding across the maintenance audits — see `docs/maintenance/audit-2026-11-14.md` §3).
+- **A fallback that changes behaviour is a `warning`, not noise.** Per-request
+  chatter stays at `debug`, but when a failed lookup silently substitutes a
+  different value — the global LLM model standing in for a role's model, an
+  engine resolved from empty provider fields after a DB failure, a "clean" model
+  sweep fabricated from an unreadable body, a dropped World edge — the log line
+  is the only place the substitution is visible. Name the fallback in the message
+  (the 2026-11-22 pass promoted six such sites).
 - Retries, provider calls, and job lifecycle emit at `info`/`warning`; per-request noise stays at `debug`.
 - Every HTTP request is logged with `request_id`, method, path, status, and `duration_ms` by the `log_requests` middleware (`api/app_setup.py`); `/api/live`, `/api/ready`, and `/metrics` probes are skipped so orchestrator polling does not drown out real traffic. The same middleware emits Prometheus metrics via `infrastructure/metrics.py`.
 
@@ -229,7 +251,7 @@ backend test command:
 cd backend_v2 && .venv/bin/python -m pytest -q
 ```
 
-The full suite (~4,360 tests) has OOM'd this host — run targeted files
+The full suite (~4,430 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`
 (`docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py`)
 and never run vitest at the same time as backend pytest.
 
@@ -240,19 +262,24 @@ and `infrastructure.database.get_session` (see `tests/conftest.py`). An autouse
 fixture redirects `get_session_sync()` and rebinds it in every module that
 already imported it. **Use the `session` fixture and never open your own
 session**, or the test hits the real DB. Postgres/pgvector tests
-(`test_migration_indexes_exist.py`, `test_pgvector_integration.py`, …) run only
-when `PGVECTOR_TEST_URL` is set, as it is in CI.
+(`test_migration_indexes_exist.py`, `test_schema_column_drift.py`,
+`test_pgvector_integration.py`, …) run only when `PGVECTOR_TEST_URL` is set, as
+it is in CI.
 
 ### Environment-contract and API-docs contract tests
 
 `tests/test_env_contracts.py` fails if code reads a variable that appears in no
 `.env.example*` file, so the env reference cannot silently fall behind the code.
 `tests/test_api_docs_contract.py` checks `docs/api.md` against
-`app.openapi()["paths"]`. Both need the checkout (they read files outside
-`backend_v2`), and both find it through `tests/repo_paths.py`: ancestor
-directories first, then `TNH_REPO_ROOT`, then `/comfyui` — which is where
-compose mounts the repo when `backend_v2` itself is bind-mounted at `/app`.
-When no checkout is reachable they skip with a reason instead of failing.
+`app.openapi()["paths"]`. `tests/test_frontend_endpoint_paths.py` resolves every
+literal and template call site in `frontend_v2/src` — including const prefix
+aliases — against `app.openapi()` and checks the verb too, so a renamed or
+deleted route cannot leave a dead call in the UI. All three need the checkout
+(they read files outside `backend_v2`), and they find it through
+`tests/repo_paths.py`: ancestor directories first, then `TNH_REPO_ROOT`, then
+`/comfyui` — which is where compose mounts the repo when `backend_v2` itself is
+bind-mounted at `/app`. When no checkout is reachable they skip with a reason
+instead of failing.
 
 Tests that read files outside `backend_v2` (`docs/`, `frontend_v2/e2e/`,
 `remote_agent/`) locate the repo root through `tests/repo_paths.py`:

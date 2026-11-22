@@ -420,6 +420,49 @@ class TestRunMigrations:
             assert _migration_042_add_branching_and_expressions(conn) is True
             assert _migration_042_add_branching_and_expressions(conn) is True
 
+    def test_revisions_beats_repair_migration_adds_a_missing_column_once(self, tmp_path):
+        """092 can be recorded applied while the column is gone; 115 repairs it.
+
+        This is the drift the 2026-11-22 pass found on the live volume: a
+        `schema_migrations` row for 092 and no `beats` column, so every SELECT
+        of `StoryChapterRevision` raised `UndefinedColumn`.
+        """
+        engine = create_engine(f"sqlite:///{tmp_path / 'revisions.db'}")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE story_chapter_revisions ("
+                    "id TEXT PRIMARY KEY, chapter_id TEXT, story_id TEXT, "
+                    "content TEXT, source TEXT, word_count INTEGER, created_at TIMESTAMP)"
+                )
+            )
+
+        from infrastructure.migrations.steps import (
+            _migration_115_repair_revisions_beats_column,
+        )
+
+        with engine.begin() as conn:
+            assert _migration_115_repair_revisions_beats_column(conn) is True
+            # A second run is a no-op, so the step is safe on every boot.
+            assert _migration_115_repair_revisions_beats_column(conn) is True
+            columns = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(story_chapter_revisions)"))
+            }
+        assert "beats" in columns
+
+    def test_revisions_beats_repair_migration_does_nothing_without_the_table(self, tmp_path):
+        engine = create_engine(f"sqlite:///{tmp_path / 'empty.db'}")
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE jobs (id TEXT PRIMARY KEY)"))
+
+        from infrastructure.migrations.steps import (
+            _migration_115_repair_revisions_beats_column,
+        )
+
+        with engine.begin() as conn:
+            assert _migration_115_repair_revisions_beats_column(conn) is False
+
     def test_run_migrations_normalizes_legacy_job_statuses(self, tmp_path):
         db_path = tmp_path / "legacy_job_statuses.db"
         engine = create_engine(f"sqlite:///{db_path}")

@@ -35,6 +35,7 @@ import {
     useLLMCatalog,
     useSetActiveModels,
     useEvaluateDirectorDecisions,
+    LLM_RUNTIME_DEFAULTS_KEY,
 } from '../hooks/useLLMProviderStatus';
 import useProvidersPageData from '../hooks/useProvidersPageData';
 import { useSettings, useUpdateSettings } from '../store/settingsStore';
@@ -552,6 +553,12 @@ export default function LLMStudio() {
             // its mirror from a pre-save cache within the 30s stale time and
             // its next save writes the old defaults back.
             await queryClient.invalidateQueries({ queryKey: ['settings_config'] });
+            // `/llm/runtime-defaults` is derived from the `ai` block just
+            // written, and ChatContextPanel reads it to show "the backend's
+            // resolved defaults". Nothing invalidated it, so the panel kept
+            // presenting (and letting the user re-save) the pre-save values
+            // for its 60s stale window.
+            await queryClient.invalidateQueries({ queryKey: LLM_RUNTIME_DEFAULTS_KEY });
             toast.success('Inference and runtime defaults saved to backend');
         } catch {
             toast.error('Failed to save AI settings');

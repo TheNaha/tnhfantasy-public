@@ -401,7 +401,16 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
             finally:
                 session.close()
         except Exception as exc:
-            logger.debug("engine_factory_db_lookup_failed", provider_id=provider_id, error=str(exc))
+            # A transient DB failure leaves `provider` None, so the engine is
+            # built from empty type/worker/capabilities and resolved by the
+            # registry's legacy id-prefix heuristics — then cached for the TTL.
+            # That is a wrong engine serving a provider for 30 minutes; it must
+            # not be a debug line.
+            logger.warning(
+                "engine_factory_db_lookup_failed",
+                provider_id=provider_id,
+                error=str(exc),
+            )
 
     provider_type = getattr(provider, "type", "") if provider else ""
     worker_type = getattr(provider, "worker_type", "") if provider else ""

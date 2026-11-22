@@ -892,6 +892,24 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
             # and bills a clip nobody will collect.
             if synth_task is not None and not synth_task.done():
                 synth_task.cancel()
+                # Cancel AND reap, like every sibling engine. A bare `cancel()`
+                # leaves the httpx POST to tear down at GC time, and if it had
+                # already raised, the exception is never retrieved.
+                try:
+                    await synth_task
+                except asyncio.CancelledError:
+                    # Either the inner POST was cancelled (the expected case) or
+                    # this generator is being cancelled as it closes; both mean
+                    # "stop", and the original cancellation keeps propagating.
+                    pass
+                except Exception as exc:
+                    # A failed POST is exactly the swallowed failure this series
+                    # is removing; the user already left, so debug is enough.
+                    logger.debug(
+                        "tts_synthesize_drain_failed",
+                        job_id=job_id,
+                        error=str(exc),
+                    )
 
         if job_id and job_id in self._cancelled_jobs:
             # A cancel that arrived after the response did: the clip exists but

@@ -3292,9 +3292,10 @@ async def batch_generate_stories(
 ):
     """Generate N distinct chapter openings from one premise.
 
-    Builds a single LLM job with N batched prompts, each asking for a
-    different take on the same premise. Returns the variants so the user
-    can pick one to continue as a full story.
+    Builds one LLM job with a single prompt that asks for N variants behind a
+    fixed `### VARIANT N` delimiter, and returns the job id. The caller polls
+    the job's output and splits the reply into variants (`BatchStory.jsx` does
+    this), then the user picks one to continue as a full story.
     """
     from services.llm_workflow import build_llm_workflow
 

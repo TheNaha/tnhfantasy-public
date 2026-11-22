@@ -9,6 +9,7 @@ import CommandPalette from './CommandPalette';
 import StreamingInput from './StreamingInput';
 import TokenMeter from './TokenMeter';
 import MentionPicker from '../story/MentionPicker';
+import { hasOpenEscapeDialog } from '../../hooks/useEscapeKey';
 
 export default function ChatInputContainer({
     pendingAttachment, setPendingAttachment, activeChat, targetCharacterId,
@@ -84,6 +85,10 @@ export default function ChatInputContainer({
     useEffect(() => {
         const handleKeyDownEsc = (e) => {
             if (e.key === 'Escape') {
+                // A dialog owns Escape while it is open. Every other Escape
+                // handler in the app checks this; without it, closing a modal
+                // also collapsed the composer menus behind it.
+                if (hasOpenEscapeDialog()) return;
                 if (showMoreTools) setShowMoreTools(false);
                 if (showFateMenu) setShowFateMenu(false);
                 if (showSteerBar) setShowSteerBar(false);

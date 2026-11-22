@@ -94,7 +94,15 @@ class JobSubmissionService:
 
                 try:
                     resolved = resolve_default_provider(self.session)
-                except Exception:
+                except Exception as exc:
+                    # A DB failure here is not "no default provider": the job
+                    # then runs with no preferred provider and no llm_model,
+                    # and the failure surfaces later as "all providers failed"
+                    # with nothing pointing at the real cause.
+                    logger.warning(
+                        "default_llm_provider_resolve_failed",
+                        error=str(exc),
+                    )
                     resolved = None
                 if resolved:
                     resolved_provider_id = resolved[0]

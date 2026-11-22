@@ -46,12 +46,19 @@ from dataclasses import dataclass, field
 from typing import Any, Dict
 
 from core.pipeline_limits import (
+    DIRECTOR_TIMEOUT_SECONDS,
     IMAGE_TRIGGER_THRESHOLD,
     MAX_AGENTIC_IMAGES,
     MAX_AUTONOMOUS_TURNS,
     MAX_CONTINUATION_ATTEMPTS,
     UPDATER_GATE_THRESHOLD,
 )
+
+# The Director stages' wall-clock budget, in milliseconds, derived from the
+# constant `services.decision_service` passes to the request timeout. It used to
+# be a literal `15000` here and `15.0` there — the same fact in two places, and
+# the manifest is what the LLM Studio shows.
+_DIRECTOR_TIMEOUT_MS = int(DIRECTOR_TIMEOUT_SECONDS * 1000)
 
 
 @dataclass(frozen=True)
@@ -85,7 +92,7 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
         target_role="director",
         input_type="transcript_and_context",
         output_type="triage_decision",
-        limits={"timeout_ms": 15000},
+        limits={"timeout_ms": _DIRECTOR_TIMEOUT_MS},
         next_stages=("act",),
         executor="services.pipeline_stages:triage_stage",
     ),
@@ -114,7 +121,7 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
         output_type="audit_decision",
         limits={
             "max_continuation_attempts": MAX_CONTINUATION_ATTEMPTS,
-            "timeout_ms": 15000,
+            "timeout_ms": _DIRECTOR_TIMEOUT_MS,
             "gate_threshold": UPDATER_GATE_THRESHOLD,
         },
         next_stages=("illustrate", "update", "chain", "user"),

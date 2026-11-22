@@ -555,22 +555,30 @@ export default function Dashboard() {
 
     const handleSelectCollection = useCallback(async (collectionId) => {
         if (moveSelectionMode) {
-            setMoveSelectionMode(false);
             const images = Array.from(selectedFiles);
-            toast.promise(
-                moveImagesMutation.mutateAsync({
-                    fromCollectionId: activeCollection,
-                    toCollectionId: collectionId,
-                    images,
-                }),
-                {
-                    loading: `Moving ${images.length} image${images.length !== 1 ? 's' : ''}...`,
-                    success: (data) => `Moved ${data?.moved ?? images.length} image${images.length !== 1 ? 's' : ''}`,
-                    error: 'Move failed',
-                }
-            );
-            setSelectedFiles(new Set());
-            setSelectionMode(false);
+            setMoveSelectionMode(false);
+            try {
+                await toast.promise(
+                    moveImagesMutation.mutateAsync({
+                        fromCollectionId: activeCollection,
+                        toCollectionId: collectionId,
+                        images,
+                    }),
+                    {
+                        loading: `Moving ${images.length} image${images.length !== 1 ? 's' : ''}...`,
+                        success: (data) => `Moved ${data?.moved ?? images.length} image${images.length !== 1 ? 's' : ''}`,
+                        error: 'Move failed',
+                    }
+                );
+                // Only once the move lands, matching the add branch below. A
+                // failed move used to clear the selection anyway, so the user
+                // saw "Move failed" and had to re-select dozens of images to
+                // retry.
+                setSelectedFiles(new Set());
+                setSelectionMode(false);
+            } catch {
+                // `toast.promise` already showed the failure.
+            }
             return;
         }
         // Awaited, and the success toast only on success. `addToCollection` awaits

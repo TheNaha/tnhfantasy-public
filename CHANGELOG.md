@@ -4,6 +4,93 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-11-22
+
+Maintenance pass on the working tree. Detail lives in
+`docs/maintenance/audit-2026-11-22.md`; this is the summary.
+
+### Fixed
+- **Restored volumes lost `story_chapter_revisions.beats`**
+  (`infrastructure/migrations/steps.py`): migration `092` could be recorded as
+  applied while the column was absent (a volume restored from mixed snapshots,
+  or a hand-run `DROP COLUMN`), and every `SELECT` of `StoryChapterRevision`
+  then raised `UndefinedColumn`. New migration `115` re-adds the column,
+  idempotently, and asserts it with `_verify_required_columns`. New
+  `tests/test_schema_column_drift.py` asserts every model column against a real
+  migrated Postgres so the next drift fails in CI.
+- **Behaviour-changing fallbacks were silent**: six sites logged at `debug` or
+  swallowed the error while substituting a different value — the engine factory
+  (wrong engine cached for the TTL), role-model resolution (global model billed
+  instead), a non-JSON 200 from a model sweep (reported as clean), a dropped
+  World edge, an unreadable claim-lease timeout, an unresolvable default
+  provider. All now log at `warning` with the fallback named.
+- **A `200` with a non-JSON body reported a clean model sweep**
+  (`services/engines/remote_agent_files.py`): an HTML proxy page or truncated
+  body normalised to `total_invalid: 0`. It now returns an indeterminate result.
+- **`ImageUploader` rejected images the API accepts**: a hardcoded 20 MB check
+  contradicted `UPLOAD_LIMITS.input` (50 MB). It validates through
+  `filesApi.uploadInput` and renders the real limit.
+- **Deleting a model left other cached lists stale** (`InstalledTab`): the
+  whole `['models']` namespace is invalidated, not just the mounted query, so
+  the generator pickers stop offering a deleted model.
+- **Fire-and-forget outcomes reaped**: cancellation now awaits the task in
+  `RemoteTTSEngine` and its reconcile/targeted-download done-callbacks retrieve
+  exceptions instead of letting asyncio drop them.
+- **Director timeout single-sourced**: the pipeline manifest derives its
+  millisecond budget from `core.pipeline_limits.DIRECTOR_TIMEOUT_SECONDS`
+  instead of a parallel literal.
+
+### Tests
+- New `test_schema_column_drift.py` (Postgres-gated) and cases in
+  `test_database.py`, `test_remote_modal_parity.py`. The audit also removed two
+  unreachable service methods and their tests. Full suite 4,432 passed /
+  8 skipped; frontend 2,131 passed.
+
+## [Unreleased] — 2026-11-21
+
+Full-repo maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-21.md`;
+this is the summary.
+
+### Fixed
+- **`POST /api/v2/stories/image-to-story` failed on every call**
+  (`api/routes/world_vault/stories.py`): the workflow was built with keywords
+  `build_llm_workflow` does not accept (400 on every request), the image never
+  reached the model, and the completion was unclaimed. The story and its empty
+  first chapter are now written before the job is queued, the turn is
+  multimodal, and `world_integration_service._handle_image_to_story` is the
+  single writer of the opening. `POST /stories/batch-generate` had the same
+  workflow bug and waited for a `variants` response that never existed.
+- **Batch delete reported failures as deletions** (`api/routes/files.py`):
+  `deleted` now excludes entries whose unlink failed or that matched a
+  directory, and `status` is `"partial"` when anything did not happen. The same
+  honesty applies to `DELETE /api/files/{filename}` and `cleanup-inputs`.
+- **Provider logs reported a failed query as "no failures"**: the route returns
+  `query_error` and the tab says the lookup failed.
+- **`/api/v2/llm/available-models`** flags its fabricated `default` entry with
+  `is_placeholder` instead of presenting it as a real model.
+- **React Query cache gaps**: chapter illustrations/retries, model metadata
+  after a background resync, settings config after enabling TTS, and the story
+  list after image-to-story are invalidated.
+- **Two fire-and-forget tasks dropped their outcome** (reconcile progress
+  monitor, `external_worker_client`).
+
+### Changed
+- **World Vault collection lists accept optional `limit`/`offset`**
+  (`api/routes/world_vault/list_pagination.py`): nine lists return the whole
+  table by default and at most `MAX_PAGE_SIZE` (200) when a limit is passed,
+  advertising `X-Total-Count`/`X-Limit`/`X-Offset`/`X-Has-More`. `chats` and
+  `stories` now advertise their totals too. The array body shape is unchanged,
+  so no frontend change is required.
+- Two inert engine env knobs (`REMOTE_LLM_STREAM_TIMEOUT_SECONDS`,
+  `REMOTE_TTS_MAX_BODY_BYTES`) were removed; the example file says they do
+  nothing.
+
+### Tests
+- New: `test_image_to_story_route.py`, `test_provider_logs_query_error.py`,
+  `test_vault_list_pagination.py`, `test_frontend_endpoint_paths.py` (every
+  frontend call site resolved against `app.openapi()`, verb included). Full
+  suite 4,424 passed / 6 skipped; frontend 2,130 passed.
+
 ## [Unreleased] — 2026-11-20
 
 Full-repo maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-20.md`;

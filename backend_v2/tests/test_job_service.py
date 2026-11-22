@@ -526,16 +526,6 @@ class TestJobServiceStats:
         result = service.get_running_jobs()
         assert result == []
 
-    @pytest.mark.asyncio
-    async def test_get_job_stats_detailed(self, session: Session):
-        """get_job_stats_detailed returns structured stats dict."""
-        service = JobService(session)
-        stats = service.get_job_stats_detailed()
-        assert "by_status" in stats
-        assert "total" in stats
-        assert "avg_durations" in stats
-
-
 class TestJobServiceQueueItems:
     """Tests for optimized queue retrieval methods."""
 

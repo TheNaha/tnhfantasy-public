@@ -45,9 +45,9 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
-from sqlmodel import SQLModel
 
 from infrastructure.migrations import run_migrations
+from infrastructure.migrations.steps import _DUPLICATE_INDEX_TWINS
 
 STEPS = Path(__file__).resolve().parents[1] / "infrastructure" / "migrations" / "steps.py"
 SOURCE = STEPS.read_text()
@@ -69,7 +69,26 @@ RETIRED: dict[str, str] = {
     # migrated. Declaring it "missing" would be a false positive; recreating it
     # would be a 500 on every boot.
     "idx_campaigns_name": "campaigns table dropped by migration 077 (renamed to worlds)",
+    # 085 asked for `asset_tags(tag_id)`, but the table carries `tag`. The
+    # statement failed inside its savepoint and 085 was recorded applied anyway
+    # (the bug 086 documents); the intended index is
+    # `idx_asset_tags_tag_covering`, which 086 creates. This name can never exist
+    # on any schema, so declaring it missing is a permanent false positive.
+    "idx_asset_tags_tag_id": (
+        "085 targeted a column that does not exist; 086 creates "
+        "idx_asset_tags_tag_covering instead"
+    ),
 }
+
+# 083 drops indexes that duplicate an entity-declared one. Each name in that
+# migration's `_DUPLICATE_INDEX_TWINS` is therefore intentionally absent, and the
+# *kept* index covers the same columns. Derived from the migration rather than
+# repeated here, so the list cannot drift when it grows the next time.
+for _table, _dropped, _kept, _columns in _DUPLICATE_INDEX_TWINS:
+    RETIRED.setdefault(
+        _dropped,
+        f"dropped by 083_drop_duplicate_entity_indexes; {_kept} covers the same columns",
+    )
 
 # `CREATE INDEX [UNIQUE] [CONCURRENTLY] [IF NOT EXISTS] <name> [USING <method>]
 #  ON <table> <balanced parenthesised key list>` — assembled from parts because
@@ -226,7 +245,12 @@ def live_indexes() -> dict[str, tuple[str, str]] | None:
         # the throwaway SQLite, so it would run `CREATE EXTENSION` against SQLite.
         with engine.begin() as conn:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        SQLModel.metadata.create_all(engine)
+        # Serialised across xdist workers: the drift guard builds the same
+        # schema on the same database, and two concurrent `create_all` calls race
+        # on pg_type (see tests/pg_setup.py).
+        from pg_setup import create_all_locked
+
+        create_all_locked(engine)
         run_migrations(engine)
         with engine.connect() as conn:
             rows = conn.execute(

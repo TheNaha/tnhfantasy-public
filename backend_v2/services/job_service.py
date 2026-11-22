@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from collections.abc import Sequence
 
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from core.dtos import JobQueueItem
 from core.entities import ACTIVE_JOB_STATUSES, Job, JobStatus
@@ -1256,48 +1256,6 @@ class JobService:
         metrics.set_queue_size(stats.get("pending", 0))
         metrics.set_active_jobs(sum(stats.get(state.value, 0) for state in ACTIVE_JOB_STATUSES))
         return stats
-    
-    def get_job_stats_detailed(self, days: int = 7) -> dict[str, Any]:
-        """
-        Get comprehensive job statistics in a single optimized query.
-        More efficient than multiple separate count/average queries.
-        
-        Args:
-            days: Number of days to look back for statistics (default 7)
-            
-        Returns:
-            Dict with 'by_status', 'total', 'avg_durations' keys
-        """
-        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-        
-        rows = self.session.exec(
-            select(Job.status, Job.started_at, Job.completed_at)
-            .where(Job.created_at > cutoff)
-        ).all()
-        
-        by_status: dict[str, int] = {}
-        durations: dict[str, list[float]] = {}
-        
-        for status, started_at, completed_at in rows:
-            status_str = status.value if hasattr(status, 'value') else status
-            by_status[status_str] = by_status.get(status_str, 0) + 1
-            if started_at and completed_at:
-                durations.setdefault(status_str, []).append(
-                    (as_utc(completed_at) - as_utc(started_at)).total_seconds()
-                )
-        
-        avg_durations = {
-            status: round(sum(durs) / len(durs), 2)
-            for status, durs in durations.items()
-            if durs
-        }
-        
-        return {
-            'by_status': by_status,
-            'total': sum(by_status.values()),
-            'avg_durations': avg_durations,
-            'period_days': days
-        }
     
     #: Keys dropped from `metadata` in LIST payloads. `original_messages` holds
     #: the entire agentic conversation, and each chained hop stores the previous
