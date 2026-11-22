@@ -5,6 +5,7 @@ import { useWebSocket, EventTypes } from '../api/websocket';
 import { getStreamingJob, setStreamingJob, clearStreamingJob, getInFlightStreamingJobs } from './useStreamingJobs';
 import { jobMetadata, JOB_STATUS } from '../utils/jobStatus';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
+import { DIRECTOR_TRACES_KEY } from './usePipeline';
 
 export function useChatStreaming({
     activeChatId,
@@ -255,6 +256,12 @@ export function useChatStreaming({
                 // move when a job finishes.
                 queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, eventChatId), exact: true });
                 queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, eventChatId, 'jobs'), exact: true });
+                // The Director writes a trace per audited turn, and the
+                // `['llm','director-traces',id]` key was invalidated by nothing
+                // — not here, not by the evaluate mutation — so an open
+                // Decision Traces tab showed the traces from mount time until
+                // the manual Refresh button. `refetchOnWindowFocus` is off.
+                queryClient.invalidateQueries({ queryKey: DIRECTOR_TRACES_KEY(eventChatId) });
                 if (job.task_type === 'image') {
                     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, eventChatId, 'images'), exact: true });
                 }

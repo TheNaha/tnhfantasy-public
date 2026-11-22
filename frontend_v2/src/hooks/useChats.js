@@ -3,6 +3,7 @@ import toast from 'react-hot-toast';
 import { api } from '../api';
 import { reportError, useCreateResource, useDeleteResource, invalidateVaultAggregates } from './useWorldVaultResource';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
+import { DIRECTOR_TRACES_KEY } from './usePipeline';
 import { isActiveJobStatus } from '../utils/jobStatus';
 
 // Chat cache layout:
@@ -329,6 +330,10 @@ export const useEvaluateChatDirector = () => {
         onSuccess: (_, variables) => {
             queryClient.invalidateQueries({ queryKey: CHAT_DETAIL_KEY(variables.chatId) });
             queryClient.invalidateQueries({ queryKey: CHAT_LIST_KEY });
+            // An evaluate writes a DirectorTrace, which is what the Decision
+            // Traces tab reads. Nothing invalidated that key, so the tab the
+            // user just triggered a decision from did not show it.
+            queryClient.invalidateQueries({ queryKey: DIRECTOR_TRACES_KEY(variables.chatId) });
             invalidateVaultAggregates(queryClient);
         },
         onError: (err) => reportError('evaluate director', err),

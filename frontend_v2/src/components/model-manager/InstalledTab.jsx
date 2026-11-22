@@ -409,6 +409,13 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
                 toast.success("Deleted " + displayName);
             }
             refetch();
+            // `refetch()` only re-reads this mounted infinite query. Every other
+            // cached `modelListKey` variant — another tab's sort/filter, and the
+            // generator pickers' directories — keeps offering the deleted model
+            // for up to `staleTime` (5 min) with `refetchOnWindowFocus` off, and
+            // choosing it fails preflight. The orphan-cleanup button below
+            // already invalidates the whole namespace for exactly this reason.
+            queryClient?.invalidateQueries?.({ queryKey: [QUERY_KEYS.MODELS] });
             queryClient?.invalidateQueries?.({ queryKey: ['models', 'storage-breakdown'] });
         } catch {
             toast.error("Error deleting model");
@@ -462,6 +469,9 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
             }
             setSelectedFiles(remaining);
             refetch();
+            // Same reason as the single delete: the rest of the `['models']`
+            // namespace (other tabs, generator pickers) still lists these rows.
+            queryClient?.invalidateQueries?.({ queryKey: [QUERY_KEYS.MODELS] });
             queryClient?.invalidateQueries?.({ queryKey: ['models', 'storage-breakdown'] });
             if (remaining.length) {
                 toast.error(

@@ -32,6 +32,10 @@ const postMock = vi.hoisted(() => vi.fn());
 vi.mock('../api/client', () => ({
     api: { post: postMock },
     default: { post: postMock },
+    // The page now invalidates the vault aggregates through
+    // `useWorldVaultResource`, which imports the api index; every module there
+    // builds a path from this constant, so the mock has to provide it.
+    API_V2_BASE: '/api/v2',
 }));
 
 function renderPage() {
@@ -45,6 +49,7 @@ function renderPage() {
             </MemoryRouter>
         </QueryClientProvider>
     );
+    return { queryClient };
 }
 
 async function generate() {
@@ -117,6 +122,32 @@ describe('BatchStory page', () => {
             )
         );
         expect(screen.queryByText(/Generated Variants/i)).toBeNull();
+    });
+
+    it('invalidates the story list after continuing with a variant', async () => {
+        // The page writes a Story and a Chapter through the raw client; the
+        // vault caches that list them must be invalidated or the sidebar the
+        // user lands on does not contain the story they just created.
+        postMock
+            .mockResolvedValueOnce({ data: { job_id: 'job-1', status: 'queued', count: 1 } })
+            .mockResolvedValueOnce({ id: 'story-new' })
+            .mockResolvedValueOnce({ id: 'chapter-1' });
+        jobResult.text = '### VARIANT 1\nA single opening line.';
+
+        const { queryClient } = renderPage();
+        const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+        await generate();
+        await waitFor(() => expect(screen.getByText(/A single opening line/)).toBeTruthy());
+
+        // Select the only variant, then continue.
+        fireEvent.click(screen.getByRole('button', { name: /Select variant/i }));
+        fireEvent.click(screen.getByRole('button', { name: /Continue with Selected/i }));
+
+        await waitFor(() => expect(postMock).toHaveBeenCalledWith('/api/v2/stories', expect.anything()));
+        const invalidatedKeys = invalidateSpy.mock.calls.map(([arg]) => JSON.stringify(arg?.queryKey));
+        expect(invalidatedKeys.some((k) => k && k.includes('stories'))).toBe(true);
+        expect(invalidatedKeys.some((k) => k && k.includes('dashboard'))).toBe(true);
     });
 
     it('reports a rejected job rather than silently doing nothing', async () => {

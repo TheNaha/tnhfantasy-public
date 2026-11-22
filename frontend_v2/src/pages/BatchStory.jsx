@@ -6,6 +6,8 @@ import {
     Copy, Play, X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
+import { invalidateVaultAggregates } from '../hooks/useWorldVaultResource';
 import { awaitJobText } from '../hooks/useLLMJobResult';
 import toast from 'react-hot-toast';
 import FormInput from '../components/common/FormInput';
@@ -106,6 +108,13 @@ export default function BatchStory() {
                     sequence: 1,
                 });
             }
+            // This page wrote a Story and a Chapter through the raw client, so
+            // the vault caches that list them are stale the moment the writes
+            // land — and every other create path (ImageToStory, useStories)
+            // invalidates them. Without it the sidebar the user arrives at does
+            // not contain the story they just created, for up to `staleTime`.
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+            invalidateVaultAggregates(queryClient);
             toast.success('Story created from variant', { id: 'batch-story-continue' });
             navigate(`/story/${storyId}`);
         } catch (err) {
