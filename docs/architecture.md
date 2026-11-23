@@ -188,7 +188,15 @@ Dispatch crosses processes: the dispatcher writes a `worker_dispatch_outbox` row
 and `NOTIFY`s the `worker_dispatch` channel; the process holding the socket
 LISTENs, forwards the job, and writes the outcome to `worker_dispatch_result`.
 The listener hands each claimed row to a bounded pool, `COMFY_DISPATCH_POOL_SIZE`
-(default 8). WebSocket routes are not in the OpenAPI schema, so the generated
+(default 8). Claiming the row is what stops any other process from taking the
+job, so every failure after the claim must be reported, not skipped: a failed
+worker lookup, slot claim or job-future tracking marks that job failed
+(`worker_dispatch_result`), which the sender turns into a retryable
+`ProviderCallError` immediately, and the listener moves on to the next
+notification. A silent `continue` there used to leave the job claimed with
+nothing dispatched (the sender polled out its full timeout), and a future-tracking
+exception used to escape the per-job body and end the listener for every provider
+the process holds. WebSocket routes are not in the OpenAPI schema, so the generated
 index in `docs/api.md` cannot list this one.
 
 ---

@@ -51,7 +51,7 @@ React Query is used exclusively for fetching, caching, synchronising, and updati
 - HTTP data fetching (GET requests to API endpoints).
 - Server state caching with configurable stale times.
 - WebSocket state: realtime job updates bridged into React Query cache via `useJobsRealtime`.
-- Mutations: POST/PUT/DELETE with automatic cache invalidation.
+- Mutations: POST/PUT/DELETE, with invalidation written at the write path (React Query does not invalidate by itself; the rule and the shared invalidators are in `STATE_MANAGEMENT.md` → "Every write invalidates what reads it").
 - Canonical provider data: `useProvidersPageData` owns `/api/v2/providers` and load-balancer data, and shares one realtime bridge across `Layout` and `Providers`.
 
 **Rule:** do not store server data in Zustand. Persist World Vault relationships (a Story's `character_ids`, `lorebook_ids`, etc.) through mutations like `updateStory.mutate`, not through transient UI state.

@@ -19,10 +19,11 @@ import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
  * Invalidation is the only mechanism available, so every mutation that moves one
  * of these aggregates calls this.
  *
- * `TIMELINE_KEY` is imported lazily-by-value here rather than from
- * `useTimeline` to keep this module free of a query hook import; the string is
- * `buildQueryKey('timeline')` on both sides and
- * `useVaultAggregateInvalidation.test.js` asserts they are the same key.
+ * Both keys come from the shared `QUERY_KEYS` factory, so this module needs no
+ * import from `useTimeline`: `useTimeline` builds `TIMELINE_KEY` through the
+ * same `buildQueryKey(QUERY_KEYS.TIMELINE)`, and
+ * `src/hooks/useVaultAggregateInvalidation.test.js` asserts the two spellings
+ * are the same key.
  */
 export function invalidateVaultAggregates(queryClient) {
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.TIMELINE) });

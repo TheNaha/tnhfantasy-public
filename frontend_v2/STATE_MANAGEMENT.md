@@ -47,7 +47,7 @@ Use React Query for:
 - **HTTP Data Fetching**: GET requests to API endpoints
 - **Server State Caching**: Auto-cache with 5min stale time
 - **Background Refetching**: `refetchOnWindowFocus` is deliberately off globally (`App.jsx`); a query refreshes on its own interval, on invalidation, or on a visibility change where the hook opts in (`useJobsRealtime`)
-- **Mutations**: POST/PUT/DELETE with automatic cache invalidation
+- **Mutations**: POST/PUT/DELETE with cache invalidation written at the write path — React Query invalidates nothing on its own (see "Every write invalidates what reads it" below)
 - **Shared Provider Cache**: Provider records from `/api/v2/providers` via `useProvidersPageData`
 
 **Example Usage:**
@@ -138,6 +138,35 @@ const mutation = useMutation({
   },
 });
 ```
+
+### 5. Every write invalidates what reads it
+
+React Query does not invalidate on its own. A mutation that only awaits the
+request leaves every query that reads the result on its pre-write data, and the
+exposure is not bounded by time: the global `staleTime` is five minutes and
+`refetchOnWindowFocus` is off (`App.jsx`), so a missed invalidation lasts until
+the next mount or manual refetch. The 2026-11-23 pass found five write paths
+that never invalidated (model install, batch autopopulate, `WorldMap`
+location create/delete, `ImageToStory`, the default-version switch).
+
+Use the shared invalidators rather than a guessed key:
+
+- `invalidateVaultAggregates(queryClient)` (`src/hooks/useWorldVaultResource.js`)
+  refreshes the Activity feed (`timeline`, `useTimeline`) and the entity counts
+  (`dashboard`, `useWorldVaultDashboard` in `src/hooks/useWorldVaultSearch.js`)
+  — derived aggregates that no entity-scoped invalidation reaches. Call it after
+  any create/delete that a vault list or aggregate would notice. Every
+  `useWorldVaultResource` mutation already calls it; a raw `api.post`/`api.delete`
+  in a page does not.
+- Model writes invalidate `[QUERY_KEYS.MODELS]` (`[models]`) and
+  `['model-directory']`, plus `installedVersionsKey(modelId)` when the write
+  changes a version. Model Manager install/apply/resync paths and the generator
+  pickers read those keys.
+
+A write through `useWorldVaultResource` (or `useProvidersPageData` for
+providers) gets the invalidation for free; a raw `api.*` call in a component
+must add it, and a component test should assert the invalidation, not only the
+request (see `ModelImportCard.test.jsx`).
 
 ## Store Organization
 

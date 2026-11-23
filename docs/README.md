@@ -63,6 +63,7 @@ code. Know which is which:
 | Every literal/template frontend call site → a live route and verb | `tests/test_frontend_endpoint_paths.py` |
 | Every model column exists on the migrated schema | `tests/test_schema_column_drift.py` (needs `PGVECTOR_TEST_URL`) |
 | Event vocabulary (frontend mirror) | `frontend_v2/src/test/eventContractInvariants.test.js` |
+| Vault query-key shape and the aggregate-invalidation keys | `frontend_v2/src/test/vaultQueryKeyInvariants.test.js`, `frontend_v2/src/hooks/useVaultAggregateInvalidation.test.js` |
 
 Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**
 enforced. So:
