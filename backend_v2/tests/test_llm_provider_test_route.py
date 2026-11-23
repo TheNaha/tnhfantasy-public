@@ -45,3 +45,26 @@ async def test_llm_provider_test_reports_a_model_list_failure():
     assert result["models"] == []
     assert result["error"] is not None
     assert "Model list failed" in result["error"]
+
+
+async def test_provider_health_reports_a_model_list_failure():
+    """The aggregate health route polls the same listing; it must not differ."""
+    provider = SimpleNamespace(id="p2", type="llm", enabled=True)
+
+    with (
+        patch.object(
+            llm_config,
+            "resolve_provider_runtime_async",
+            return_value=_runtime("in_process"),
+        ),
+        patch(
+            "services.engines.engine_factory.get_engine",
+            return_value=_HealthyButUnlistableEngine(),
+        ),
+    ):
+        result = await llm_config._check_single_provider_health(provider)
+
+    assert result["healthy"] is True
+    assert result["models"] == []
+    assert result["error"] is not None
+    assert "Model list failed" in result["error"]

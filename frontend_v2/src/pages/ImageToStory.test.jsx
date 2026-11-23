@@ -25,11 +25,12 @@ vi.mock('../api/client', () => ({
 }));
 
 const jobResult = vi.hoisted(() => ({ text: '' }));
+const mockInvalidateAggregates = vi.hoisted(() => vi.fn());
 vi.mock('../hooks/useLLMJobResult', () => ({
     awaitJobText: vi.fn(async () => ({ jobId: 'job-1', text: jobResult.text })),
 }));
 vi.mock('../hooks/useWorldVaultResource', () => ({
-    invalidateVaultAggregates: vi.fn(),
+    invalidateVaultAggregates: mockInvalidateAggregates,
 }));
 
 function renderPage() {
@@ -75,6 +76,9 @@ describe('ImageToStory page', () => {
         await waitFor(() =>
             expect(screen.getByRole('button', { name: /Open Story/i })).toBeTruthy()
         );
+        // The story and its chapter feed the timeline and the dashboard counts,
+        // which only the vault-aggregate invalidation reaches.
+        expect(mockInvalidateAggregates).toHaveBeenCalled();
     });
 
     it('re-reads the chapters through the cache, without writing them', async () => {

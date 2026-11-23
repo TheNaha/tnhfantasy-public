@@ -522,7 +522,10 @@ async def _check_single_provider_health(provider: Provider) -> dict:
                 try:
                     models = _extract_model_ids(await engine.list_models(""))
                 except Exception as exc:
-                    logger.debug("llm_list_models_fetch_failed", provider_id=provider.id, error=str(exc))
+                    # Same honesty as the single-provider test route: a failed
+                    # listing must not read as "this provider serves no models".
+                    error = f"Model list failed: {exc}"
+                    logger.warning("llm_list_models_fetch_failed", provider_id=provider.id, error=str(exc))
                 return {
                     "provider_id": provider.id,
                     "provider_type": provider.type,
@@ -577,7 +580,8 @@ async def _check_single_provider_health(provider: Provider) -> dict:
             try:
                 models = _extract_model_ids(await _fetch_remote_list_models(base_url))
             except Exception as exc:
-                logger.debug("llm_list_models_fetch_failed", url=base_url, error=str(exc))
+                error = f"Model list failed: {exc}"
+                logger.warning("llm_list_models_fetch_failed", url=base_url, error=str(exc))
 
         return {
             "provider_id": provider.id,

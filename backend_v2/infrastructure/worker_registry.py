@@ -656,6 +656,25 @@ async def _dispatch_via_outbox(provider_id: str, job_data: dict, timeout: float)
 
     outbox_id = str(uuid.uuid4())
 
+    def _delete_outbox_row() -> None:
+        """Drop this dispatch's outbox row.
+
+        Nothing else did: the listener only marks it `claimed`, and the sender
+        deleted it solely on its own timeout, so every *successful*
+        cross-process dispatch left a claimed row (with its `job_data` JSON)
+        behind forever and the table grew without bound.
+        """
+        conn = psycopg2.connect(database_url)
+        try:
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM worker_dispatch_outbox WHERE id = %s",
+                    (outbox_id,),
+                )
+        finally:
+            conn.close()
+
     def _insert_outbox() -> None:
         conn = psycopg2.connect(database_url)
         try:
@@ -707,20 +726,8 @@ async def _dispatch_via_outbox(provider_id: str, job_data: dict, timeout: float)
         remaining = deadline - asyncio.get_event_loop().time()
         if remaining <= 0:
             # Clean up the outbox row.
-            def _delete_outbox() -> None:
-                conn = psycopg2.connect(database_url)
-                try:
-                    conn.autocommit = True
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "DELETE FROM worker_dispatch_outbox WHERE id = %s",
-                            (outbox_id,),
-                        )
-                finally:
-                    conn.close()
-
             try:
-                await asyncio.to_thread(_delete_outbox)
+                await asyncio.to_thread(_delete_outbox_row)
             except Exception:
                 pass
             raise asyncio.TimeoutError()
@@ -756,6 +763,12 @@ async def _dispatch_via_outbox(provider_id: str, job_data: dict, timeout: float)
             result = None
 
         if result is not None:
+            # Terminal result seen: this dispatch is finished, so drop the outbox
+            # row instead of leaving it claimed forever.
+            try:
+                await asyncio.to_thread(_delete_outbox_row)
+            except Exception:
+                pass
             if result["status"] == "done":
                 return result["result"] or {}
             else:
@@ -1080,6 +1093,17 @@ def _run_notify_listener(
 
                 provider_id = claimed["provider_id"]
                 job_data = claimed["job_data"]
+                if not isinstance(job_data, dict):
+                    # A malformed payload used to raise `AttributeError` on the
+                    # next line, which escapes this body and ends the listener for
+                    # every provider this process holds. Skip just this row.
+                    logger.warning(
+                        "cross_process_dispatch_bad_payload",
+                        outbox_id=outbox_id,
+                        provider_id=provider_id,
+                        payload_type=type(job_data).__name__,
+                    )
+                    continue
                 job_id = job_data.get("id")
 
                 try:
@@ -1165,6 +1189,9 @@ def _run_notify_listener(
                     )
                     try:
                         asyncio.run_coroutine_threadsafe(
+                            forget_job_future(job_id), loop
+                        ).result(timeout=5.0)
+                        asyncio.run_coroutine_threadsafe(
                             _release_worker_slot(worker, job_id), loop
                         ).result(timeout=5.0)
                         asyncio.run_coroutine_threadsafe(
@@ -1180,16 +1207,41 @@ def _run_notify_listener(
                 # socket this process holds. The outbox row is already claimed
                 # (`_claim_outbox_async`) and the worker slot is already taken,
                 # so returning to `select()` cannot double-dispatch it.
-                _get_dispatch_pool().submit(
-                    _dispatch_and_await,
-                    loop,
-                    worker,
-                    job_id,
-                    job_data,
-                    future,
-                    stop_event,
-                    outbox_id,
-                )
+                try:
+                    _get_dispatch_pool().submit(
+                        _dispatch_and_await,
+                        loop,
+                        worker,
+                        job_id,
+                        job_data,
+                        future,
+                        stop_event,
+                        outbox_id,
+                    )
+                except Exception as exc:
+                    # The pool raises `RuntimeError` once shutdown has begun. Fail
+                    # this job and give back the slot and future taken for it,
+                    # rather than leaving the worker reserved for a job nobody
+                    # will run.
+                    logger.warning(
+                        "cross_process_dispatch_submit_failed",
+                        job_id=job_id,
+                        provider_id=provider_id,
+                        error=str(exc),
+                    )
+                    try:
+                        asyncio.run_coroutine_threadsafe(
+                            forget_job_future(job_id), loop
+                        ).result(timeout=5.0)
+                        asyncio.run_coroutine_threadsafe(
+                            _release_worker_slot(worker, job_id), loop
+                        ).result(timeout=5.0)
+                        asyncio.run_coroutine_threadsafe(
+                            _mark_failed_async(job_id, f"Dispatch submit failed: {exc}"), loop
+                        ).result(timeout=5.0)
+                    except Exception:
+                        pass
+                    continue
 
     except asyncio.CancelledError:
         raise

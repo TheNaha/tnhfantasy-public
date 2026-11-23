@@ -1,13 +1,15 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import WorldMap from './WorldMap';
+import { api } from '../api/client';
 
 const mockMutateAsync = vi.fn();
 const mockRefetch = vi.fn();
+const mockInvalidateAggregates = vi.hoisted(() => vi.fn());
 
 vi.mock('../hooks/useWorldVaultResource', () => ({
-    invalidateVaultAggregates: vi.fn(),
+    invalidateVaultAggregates: mockInvalidateAggregates,
 }));
 
 vi.mock('../hooks/useLocations', () => ({
@@ -118,5 +120,28 @@ describe('WorldMap', () => {
                 map_y: 0.75,
             })
         );
+    });
+
+    it('invalidates the vault aggregates after creating a location', async () => {
+        api.post.mockResolvedValueOnce({ id: 'loc-2' });
+        const { container } = renderMap();
+
+        const mapSvg = container.querySelector('svg[width="1200"]');
+        vi.spyOn(mapSvg, 'getBoundingClientRect').mockReturnValue({
+            left: 0, top: 0, width: 1200, height: 800,
+        });
+        fireEvent.click(mapSvg, { clientX: 300, clientY: 300 });
+
+        const nameInput = screen.getByPlaceholderText('e.g. The Arcanium');
+        fireEvent.change(nameInput, { target: { value: 'The Docks' } });
+        fireEvent.click(screen.getByText('Add to Map'));
+
+        await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+            '/api/v2/locations',
+            expect.objectContaining({ name: 'The Docks' }),
+        ));
+        // The raw client call skipped the aggregate invalidation the
+        // useLocations hooks perform; the World Vault counts stayed stale.
+        expect(mockInvalidateAggregates).toHaveBeenCalled();
     });
 });
