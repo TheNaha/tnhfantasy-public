@@ -11,10 +11,11 @@ Maintenance pass on the working tree. Detail lives in
 
 ### Fixed
 - **A failed model listing read as "this provider serves no models"**
-  (`api/routes/world_vault/llm_config.py`): `POST /llm/providers/{id}/test`
-  swallowed the fetch error, returning `models: []` with `error: null` while
-  `healthy: true`. It now records `"Model list failed: …"` in the field that
-  exists for it, and logs at warning.
+  (`api/routes/world_vault/llm_config.py`): both `POST /llm/providers/{id}/test`
+  and the aggregate `GET /llm/providers/health` swallowed the fetch error,
+  returning `models: []` with `error: null` while `healthy: true`. They now
+  record `"Model list failed: …"` in the field that exists for it, and log at
+  warning.
 - **A directory failure in the discovered-models `all` scan was silent**
   (`api/routes/providers/crud.py`): one broken or unauthorised directory was
   indistinguishable from an empty one, so the route returned a partial catalogue
@@ -30,7 +31,12 @@ Maintenance pass on the working tree. Detail lives in
   (`infrastructure/worker_registry.py`): a failure creating the job's future
   escaped the per-notification body into the outer handler, which stops the
   listener for every provider this process holds. It now fails that one job,
-  releases its worker slot, and keeps listening.
+  releases its worker slot, and keeps listening; a malformed outbox payload or
+  a shut-down dispatch pool is handled the same way instead of raising.
+- **Every successful cross-process dispatch leaked its outbox row**
+  (`infrastructure/worker_registry.py`): the sender deleted `worker_dispatch_outbox`
+  only on its own timeout, so each dispatched job left a `claimed` row with its
+  `job_data` JSON behind forever. The row is now dropped on any terminal result.
 - **Five frontend write paths left server caches stale**: `ModelImportCard`
   (install), `BatchAutopopulateModal` (batch apply, all three completion paths),
   `WorldMap` (raw location create/delete), `ImageToStory` (story + chapter) and
