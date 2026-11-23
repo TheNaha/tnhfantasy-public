@@ -290,7 +290,7 @@ async def _handle_job_completed(websocket: WebSocket, worker, provider_id: str, 
                     # above, which is where a traceback belongs.
                     error=(
                         "Generation finished, but saving the result failed. "
-                        "The image may still be on disk; see the server log "
+                        "The output may still be on the provider; see the server log "
                         "(job_finalization_failed) for the cause."
                     ),
                 )

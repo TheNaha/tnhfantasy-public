@@ -558,6 +558,52 @@ async def test_finalize_successful_job_routes_by_task_type(session: Session, mon
     assert len(llm_calls) == 1, "image job must not reach _finalize_llm_job"
 
 
+@pytest.mark.asyncio
+async def test_tts_with_no_retrieved_audio_fails_the_job(session: Session, monkeypatch):
+    """A TTS job whose audio could not be retrieved must FAIL, not complete green.
+
+    Every failure mode in `_fetch_remote_tts_outputs` returns `[]` (it has no
+    other way to say "failed"), and finalizing on that marked a paid generation
+    COMPLETED with zero outputs — invisible to the user. The job must instead
+    fail with the reason, and must not reach `_finalize_image_job`.
+    """
+    from core.exceptions import TTSOutputUnavailableError
+    from services.job_processing import finalize_successful_job
+
+    image_calls = []
+
+    async def fake_fetch(**_kwargs):
+        return []
+
+    async def fake_finalize_image(**kwargs):
+        image_calls.append(kwargs)
+
+    monkeypatch.setattr("services.job_processing._fetch_remote_tts_outputs", fake_fetch)
+    monkeypatch.setattr("services.job_processing._finalize_image_job", fake_finalize_image)
+
+    job_service = JobService(session)
+    tts_job = await job_service.create_job(
+        workflow={"3": {"class_id": "node"}}, metadata={"chat_id": "c1"}, task_type="tts"
+    )
+
+    with pytest.raises(TTSOutputUnavailableError) as excinfo:
+        await finalize_successful_job(
+            job=tts_job,
+            job_id=tts_job.id,
+            job_service=job_service,
+            load_balancer=SimpleNamespace(report_success=AsyncMock(), release_job=AsyncMock()),
+            provider_id="tts-modal-hp196",
+            final_result={"outputs": [{"filename": "a.wav", "subfolder": "chat_tts/c1", "type": "output"}]},
+            process_image_background_fn=None,
+        )
+
+    assert "none of its 1 audio file" in str(excinfo.value)
+    assert image_calls == [], "a failed TTS fetch must not finalize as an image job"
+
+    refreshed = await job_service.get_job(tts_job.id)
+    assert refreshed.status != JobStatus.COMPLETED
+
+
 # ── _classify_llm_job_type ──────────────────────────────────────────────────
 
 def _llm_job(workflow=None, metadata=None):

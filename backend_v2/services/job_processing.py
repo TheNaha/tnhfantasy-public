@@ -7,7 +7,7 @@ from typing import Any
 from infrastructure.deps import get_session_context
 from config import settings
 from core.entities import JobStatus
-from core.exceptions import NotFoundError
+from core.exceptions import NotFoundError, TTSOutputUnavailableError
 from core.pipeline_limits import MAX_AUTONOMOUS_TURNS, UPDATER_GATE_THRESHOLD
 from infrastructure.background_tasks import start_background_task
 from infrastructure.logging import get_logger
@@ -1562,6 +1562,35 @@ async def finalize_successful_job(
             provider_id=provider_id,
             final_result=final_result,
         )
+        if not outputs:
+            # Every failure mode inside `_fetch_remote_tts_outputs` (no
+            # artefacts reported, engine unresolvable, every stream fetch
+            # failed) returns `[]`, and completing on that marked a paid
+            # generation green with no audio and no error the user could see.
+            # Fail the job instead, with a message that names the real cause.
+            expected = len(
+                [
+                    a
+                    for a in (
+                        (final_result.get("outputs") or [])
+                        + (final_result.get("images") or [])
+                    )
+                    if isinstance(a, dict)
+                ]
+            )
+            raise TTSOutputUnavailableError(
+                (
+                    f"Speech generation finished on {provider_id}, but none of its "
+                    f"{expected} audio file(s) could be retrieved. See the server log "
+                    "(tts_output_fetch_failed / tts_output_empty) for the cause."
+                )
+                if expected
+                else (
+                    f"Speech generation on {provider_id} reported success but "
+                    "returned no audio. See the server log for the cause."
+                ),
+                provider_id=provider_id,
+            )
         await _finalize_image_job(
             job=job,
             job_id=job_id,

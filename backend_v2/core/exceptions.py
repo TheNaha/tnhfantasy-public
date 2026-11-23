@@ -7,8 +7,10 @@
 #   ├── ProviderError       - Serverless provider failure (e.g., Modal timeout)
 #   ├── ContainerError      - Local Docker/Podman container issue
 #   ├── JobError            - Job processing failure
+#   ├── TTSOutputUnavailableError - Generation succeeded, its audio could not be saved
 #   ├── DownloadError       - File download failure
-#   └── ConfigurationError  - Bad application configuration
+#   ├── ConfigurationError  - Bad application configuration
+#   └── ServiceUnavailableError - A dependency is temporarily down (503)
 #
 # All exceptions carry a machine-readable `code` field so API error handlers
 # can produce consistent JSON responses without string matching.
@@ -132,6 +134,22 @@ class JobError(ComfyError):
             code="JOB_ERROR"
         )
         self.job_id = job_id
+
+
+class TTSOutputUnavailableError(ComfyError):
+    """A TTS generation finished but none of its audio artefacts could be saved.
+
+    Raised instead of completing the job with an empty output list: a
+    green COMPLETED job with no audio is indistinguishable from success to the
+    user, while the truth is that the paid audio is stranded on the provider's
+    volume. Deliberately NOT a `ProviderCallError`: the generation itself
+    succeeded, so retrying would re-bill and regenerate rather than fix the
+    transport failure.
+    """
+
+    def __init__(self, message: str, provider_id: str | None = None):
+        super().__init__(message=message, code="TTS_OUTPUT_UNAVAILABLE")
+        self.provider_id = provider_id
 
 
 class DownloadError(ComfyError):
