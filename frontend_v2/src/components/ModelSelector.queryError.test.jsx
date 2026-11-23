@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
 /**
@@ -47,10 +48,18 @@ const ONE_MODEL = {
 };
 
 function renderSelector() {
+    // TriggerBox (rendered on a selected model) invalidates model caches through
+    // React Query, so the tree needs a client even though the list query here is
+    // mocked.
+    const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
     return render(
-        <MemoryRouter>
-            <ModelSelector autoOpen value={null} onChange={() => {}} directory="loras" label="LoRAs" />
-        </MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+            <MemoryRouter>
+                <ModelSelector autoOpen value={null} onChange={() => {}} directory="loras" label="LoRAs" />
+            </MemoryRouter>
+        </QueryClientProvider>
     );
 }
 
@@ -105,9 +114,11 @@ describe('ModelSelector — a failed model fetch is not an empty model library',
         listState.pages = null;
 
         render(
-            <MemoryRouter>
-                <ModelSelector autoOpen value={null} onChange={() => {}} initialModels={[]} />
-            </MemoryRouter>
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+                <MemoryRouter>
+                    <ModelSelector autoOpen value={null} onChange={() => {}} initialModels={[]} />
+                </MemoryRouter>
+            </QueryClientProvider>
         );
 
         expect(screen.queryByRole('alert')).toBeNull();

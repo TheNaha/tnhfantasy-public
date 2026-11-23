@@ -4,6 +4,46 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-11-23
+
+Maintenance pass on the working tree. Detail lives in
+`docs/maintenance/audit-2026-11-23.md`; this is the summary.
+
+### Fixed
+- **A failed model listing read as "this provider serves no models"**
+  (`api/routes/world_vault/llm_config.py`): `POST /llm/providers/{id}/test`
+  swallowed the fetch error, returning `models: []` with `error: null` while
+  `healthy: true`. It now records `"Model list failed: …"` in the field that
+  exists for it, and logs at warning.
+- **A directory failure in the discovered-models `all` scan was silent**
+  (`api/routes/providers/crud.py`): one broken or unauthorised directory was
+  indistinguishable from an empty one, so the route returned a partial catalogue
+  with no signal. Each failure now logs at warning; the response shape is
+  unchanged.
+- **A claimed cross-process dispatch could strand a job for the full timeout**
+  (`infrastructure/worker_registry.py`): when the worker lookup or worker-slot
+  claim raised, the listener did a silent `continue` and left the outbox row
+  `claimed` with nothing dispatched, so the sender polled out its whole timeout.
+  Both paths now mark the job failed, which the sender turns into a retryable
+  `ProviderCallError` immediately.
+- **One bad job could end the whole cross-process dispatch listener**
+  (`infrastructure/worker_registry.py`): a failure creating the job's future
+  escaped the per-notification body into the outer handler, which stops the
+  listener for every provider this process holds. It now fails that one job,
+  releases its worker slot, and keeps listening.
+- **Five frontend write paths left server caches stale**: `ModelImportCard`
+  (install), `BatchAutopopulateModal` (batch apply, all three completion paths),
+  `WorldMap` (raw location create/delete), `ImageToStory` (story + chapter) and
+  the `TriggerBox` default-version switch each updated the server without
+  invalidating the queries that read it. They now invalidate `[models]`,
+  `['model-directory']`, `installedVersionsKey`, or `invalidateVaultAggregates`
+  as the sibling paths already did.
+
+### Removed
+- `services/world_ownership.detach_entity` — proven unused, and two docstrings
+  that claimed it runs on member delete are corrected (a member's `world_id`
+  goes away with its own row).
+
 ## [Unreleased] — 2026-11-22
 
 Maintenance pass on the working tree. Detail lives in
