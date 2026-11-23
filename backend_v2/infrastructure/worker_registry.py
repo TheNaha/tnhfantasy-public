@@ -1130,6 +1130,9 @@ def _run_notify_listener(
                     )
                     try:
                         asyncio.run_coroutine_threadsafe(
+                            _release_worker_slot(worker, job_id), loop
+                        ).result(timeout=5.0)
+                        asyncio.run_coroutine_threadsafe(
                             _mark_failed_async(job_id, f"Worker slot claim failed: {exc}"), loop
                         ).result(timeout=5.0)
                     except Exception:
