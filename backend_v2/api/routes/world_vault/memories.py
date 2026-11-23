@@ -210,7 +210,16 @@ def create_memory(memory_in: MemoryCreate, session: Session = Depends(get_sessio
         embedding = emb_svc.generate_embedding(memory_in.content)
         mem.embedding = embedding
     except Exception as exc:
-        logger.debug("memory_embedding_failed", memory_id=mem.id, error=str(exc))  # Embedding is optional; semantic search will skip it
+        # The memory is still created, but without a vector `search_memories`
+        # can never surface it — the character simply never remembers what the
+        # user just told it. That is a real fault (local encoder failed), not a
+        # configuration choice, so it must not hide at debug. `mem.id` is not
+        # assigned yet at this point, so identify the row by character.
+        logger.warning(
+            "memory_embedding_failed",
+            character_id=memory_in.character_id,
+            error=str(exc),
+        )
 
     session.add(mem)
     session.commit()

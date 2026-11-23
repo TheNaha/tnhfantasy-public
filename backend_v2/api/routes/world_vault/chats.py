@@ -1249,7 +1249,13 @@ def _resolve_actor_agent(
         if model_scopes is None:
             kind = "narrator" if chosen == "narrator" else "chat_reply"
             model_scopes = model_scopes_for_kind(kind, chat.llm_model, session)
-    except Exception:
+    except Exception as exc:
+        # The run path resolves these scopes without a guard, so swallowing
+        # here printed a preview prompt that could differ from the one that
+        # actually runs. Keep the preview working, but leave a trace.
+        logger.warning(
+            "agent_preview_model_scopes_failed", chat_id=chat.id, error=str(exc)
+        )
         model_scopes = None
 
     # A variant slug only applies to the agent it belongs to. When Laya
