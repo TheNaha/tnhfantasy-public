@@ -77,7 +77,7 @@ def build_llm_workflow(
     # separating a prose reply from an extraction.
     #
     # The registry's per-model samplers were never applied at all before this —
-    # `sampler_for` had no production caller — so the guard against Artemis's
+    # nothing read them in production — so the guard against Artemis's
     # reasoning eating `max_tokens` before any prose was inert, and the empty
     # reply it was written to prevent was avoided only by the accident of no
     # limit being sent at all.

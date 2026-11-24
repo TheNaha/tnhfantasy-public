@@ -226,17 +226,6 @@ async def run_worker(
             log("info", "worker_disconnected", provider_id=provider_id, current_job=current_job)
 
 
-def _progress_reporter(ws, job_id: str) -> Callable[[int], Awaitable[None]]:
-    async def report(percent: int) -> None:
-        await ws.send(json.dumps({
-            "type": "job_progress",
-            "job_id": job_id,
-            "data": {"event": "progress", "value": max(0, min(100, int(percent)))},
-        }))
-
-    return report
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--backend", default="ws://localhost:8002", help="Backend base URL")

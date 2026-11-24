@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Optional
 
 from infrastructure.logging import get_logger
 
@@ -169,19 +169,6 @@ class LLMRouter:
     # ------------------------------------------------------------------
     # What the job needs from the model beyond its id.
     # ------------------------------------------------------------------
-    def sampler_for(self, model_id: str) -> Dict[str, Any]:
-        """The model's suggested sampler.
-
-        Empty when the registry declares none, in which case the caller sends no
-        sampler keys and the provider's defaults apply. A model-card sampler is
-        a *suggestion* — per-chat overrides still win, which is why they are
-        applied after this.
-        """
-        try:
-            return dict(self.registry.get(model_id).sampler or {})
-        except KeyError:
-            return {}
-
     def describe(self) -> Dict[str, Any]:
         """For the settings UI: what each role currently resolves to."""
         try:
@@ -244,13 +231,3 @@ def refresh_router() -> LLMRouter:
     global _ROUTER
     _ROUTER = LLMRouter(load())
     return _ROUTER
-
-
-def unresolved_kinds(kinds: Iterable[str]) -> list[str]:
-    """Kind strings that would fall through to the default role.
-
-    A guard for tests and for a startup check: every kind the codebase emits
-    should be routed deliberately, because a mistake here is invisible — the
-    reply still arrives, just from the wrong model.
-    """
-    return [k for k in kinds if k and k not in ROLE_BY_KIND]

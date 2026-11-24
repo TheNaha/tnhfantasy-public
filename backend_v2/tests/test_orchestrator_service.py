@@ -11,7 +11,6 @@ from services.orchestrator_service import (
     execute_tool,
     filter_agentic_tools,
     get_agentic_depth,
-    has_tool_calls,
 )
 
 
@@ -38,13 +37,7 @@ def test_filter_agentic_tools_blocks_image_when_disallowed():
     assert names == ["other_tool"]
 
 
-# ── has_tool_calls / depth helpers ──────────────────────────────────────────
-
-def test_has_tool_calls_true_and_false():
-    assert has_tool_calls({"tool_calls": [{"id": "1"}]})
-    assert not has_tool_calls({"tool_calls": []})
-    assert not has_tool_calls({})
-
+# ── depth helpers ─────────────────────────────────────────────────────────
 
 def test_get_agentic_depth_reads_metadata():
     assert get_agentic_depth(None) == 0

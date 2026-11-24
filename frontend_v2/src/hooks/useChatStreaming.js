@@ -324,7 +324,15 @@ export function useChatStreaming({
                 queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, eventChatId) });
             }
             if (eventChatId === activeChatId) {
-                toast.error('AI response failed. Please try again.');
+                // A failed TTS job is not a failed reply: the assistant text is
+                // already in the thread. Telling the user "AI response failed"
+                // sent them to regenerate a reply that exists, and the reason the
+                // audio is missing was dropped.
+                if (job.type === 'chat_tts') {
+                    toast.error(`Speech generation failed: ${job.error || 'unknown error'}`);
+                } else {
+                    toast.error('AI response failed. Please try again.');
+                }
             }
 
             if (eventId === sceneJobIdRef.current) {

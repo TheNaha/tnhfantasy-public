@@ -21,7 +21,6 @@ from services.llm_router import (
     LLMRouter,
     get_router,
     refresh_router,
-    unresolved_kinds,
 )
 
 
@@ -87,11 +86,6 @@ class TestRoleByKind:
                                          "enabled_ids": lambda self: []})())
         with pytest.raises(LookupError):
             empty.primary_for_kind("chat_reply")
-
-    def test_unresolved_kinds_reports_what_falls_through(self):
-        assert unresolved_kinds(["chat_reply", "not_a_kind"]) == ["not_a_kind"]
-        assert unresolved_kinds(["chat_reply"]) == []
-
 
 class TestRegistryIsTheSourceOfTruth:
     def test_reordering_models_json_is_the_whole_interface(self, router):
@@ -434,8 +428,8 @@ class TestSharedModelRoles:
         """The empty-reply guard was inert until this wiring.
 
         Artemis spends `max_tokens` on reasoning before any prose, so a small
-        budget returns `""` with no error. `sampler_for` had no production
-        caller, so the floor in models.json was never sent.
+        budget returns `""` with no error. Nothing read the registry's sampler in
+        production, so the floor in models.json was never sent.
         """
         from services.llm_workflow import build_llm_workflow
 

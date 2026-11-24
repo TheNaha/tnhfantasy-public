@@ -1716,21 +1716,6 @@ async def build_chat_context_with_sections_async(
     return await asyncio.to_thread(_run)
 
 
-async def build_system_prompt_sections_async(
-    **kwargs: Any,
-) -> list[dict[str, Any]]:
-    """Run build_system_prompt_sections off the event loop with a dedicated session."""
-    import asyncio
-
-    from infrastructure.database import get_session_sync
-
-    def _run() -> list[dict[str, Any]]:
-        with get_session_sync() as ctx_session:
-            return build_system_prompt_sections(ctx_session, **kwargs)
-
-    return await asyncio.to_thread(_run)
-
-
 def _chat_story_character_ids(chat) -> list[str] | None:
     """Every character id a chat involves: the primary one plus any extras.
 
@@ -1823,7 +1808,7 @@ def _world_contribution(session, world) -> tuple[list[str], list[str], str | Non
 
 
 def chat_context_kwargs(chat, *, characters=None, session=None, **overrides) -> dict[str, Any]:
-    """Build common kwargs for build_chat_context_async / build_system_prompt_sections_async
+    """Build common kwargs for build_chat_context_async
     from a Chat entity.
 
     Centralising this mapping here means route handlers (chats.py, stories.py)

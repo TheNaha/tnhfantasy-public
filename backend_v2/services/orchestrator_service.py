@@ -150,11 +150,6 @@ def story_agentic_tools() -> list[dict[str, Any]]:
     return [t for t in AGENTIC_TOOLS if t.get("function", {}).get("name") == "generate_image"]
 
 
-def has_tool_calls(assistant_output: dict[str, Any]) -> bool:
-    """Check if an LLM output dict contains tool calls."""
-    return bool(assistant_output.get("tool_calls"))
-
-
 def get_agentic_depth(metadata: dict[str, Any] | None) -> int:
     """Read the current agentic loop depth from job metadata."""
     if not metadata:
