@@ -1254,7 +1254,9 @@ def _resolve_actor_agent(
         # here printed a preview prompt that could differ from the one that
         # actually runs. Keep the preview working, but leave a trace.
         logger.warning(
-            "agent_preview_model_scopes_failed", chat_id=chat.id, error=str(exc)
+            "agent_preview_model_scopes_failed",
+            chat_id=getattr(chat, "id", None),
+            error=str(exc),
         )
         model_scopes = None
 
