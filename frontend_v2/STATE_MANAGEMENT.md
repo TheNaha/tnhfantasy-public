@@ -158,15 +158,42 @@ Use the shared invalidators rather than a guessed key:
   any create/delete that a vault list or aggregate would notice. Every
   `useWorldVaultResource` mutation already calls it; a raw `api.post`/`api.delete`
   in a page does not.
-- Model writes invalidate `[QUERY_KEYS.MODELS]` (`[models]`) and
-  `['model-directory']`, plus `installedVersionsKey(modelId)` when the write
-  changes a version. Model Manager install/apply/resync paths and the generator
-  pickers read those keys.
+- Model writes go through `invalidateModelCaches(queryClient)`
+  (`src/utils/modelCacheInvalidation.js`), which refreshes the two caches that
+  describe the installed catalogue: `[QUERY_KEYS.MODELS]` (`[models]`, reaching
+  every `modelListKey(...)` filter/sort/page variant and
+  `['models','storage-breakdown']`) and `['model-directory']` (the
+  checkpoint/LoRA/VAE pickers in BatchGenerate, Scenarios, Inpaint, onboarding
+  and the default-checkpoint setting). Invalidate
+  `installedVersionsKey(modelId)` as well when the write changes a version.
+  Call the helper instead of the two keys directly. They were invalidated ad hoc
+  before, and the delete paths refreshed only the first while their comment
+  claimed the second was covered, so a deleted checkpoint stayed selectable and
+  failed preflight. A few older provider-model paths still name both keys
+  directly (`useProvidersPageData.js`, `useProviderModels.js`,
+  `BatchResyncModal.jsx`); new writes should use the helper.
+- Gallery writes go through `invalidateGalleryAggregates(queryClient)`
+  (`src/hooks/useGallery.js`), which stales the per-day rail
+  (`['gallery','dates']`, one-hour `staleTime` and no refetch-on-focus),
+  `['collections']` (counts and thumbnails), `['sessions']` and
+  `['statistics']`. Single delete, batch delete and job completion call it;
+  the realtime completion path passes `{ mountedOnly: true }` so a route with
+  no gallery open buys no background refetch. The listing itself is refreshed
+  separately by `refetchNewestGalleryPage`.
+- Provider actions go through `useProviderMutations`' `invalidateProviders`,
+  which covers `PROVIDERS_PAGE_QUERY_KEYS.providers`/`.loadBalancer`,
+  `['objectInfo']` (the `/advanced` node palette) and `['nodes','capabilities']`
+  (the Enhancements panel's FreeU/ControlNet controls). The capability key had
+  no invalidator at all, so a redeploy that changed the custom-node set left the
+  panel offering a control the provider lacked.
 
 A write through `useWorldVaultResource` (or `useProvidersPageData` for
 providers) gets the invalidation for free; a raw `api.*` call in a component
 must add it, and a component test should assert the invalidation, not only the
-request (see `ModelImportCard.test.jsx`).
+request (see `ModelImportCard.test.jsx`). A field a *different* resource derives
+from the one being written needs its own invalidation: a character edit also
+stales every chat's system-prompt preview, so `useUpdateCharacter` and
+`usePatchCharacter` invalidate the chat namespace as well (`useCharacters.js`).
 
 ## Store Organization
 

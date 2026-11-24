@@ -113,6 +113,21 @@ repository call inline.
 
 Image completion is tolerant of one bad panel: `services/image_processing.build_job_outputs` skips a base64 payload that does not decode (logging `image_data_undecodable`) instead of aborting the batch, so the other images in the same job still reach `assets`. When *no* payload decodes it raises instead, so the job fails honestly rather than completing with nothing in it.
 
+TTS completion has no tolerant path, and no "empty is success" path either. If
+the generation succeeded but none of its audio artefacts could be retrieved,
+`finalize_successful_job` raises `TTSOutputUnavailableError` (`code:
+TTS_OUTPUT_UNAVAILABLE`). The job ends `FAILED`: `job_runner` stores the
+exception's message (which names the provider and how many files were expected)
+with `error_type="unexpected"` (surfaced as diagnostics `error_type`); the
+external-worker finalisation path records it as `job_finalization_failed`.
+Completing `COMPLETED` with `outputs: []` looked like success while the paid
+audio sat on the provider's volume. The error is deliberately **not** a
+`ProviderCallError`, so `job_runner` does not retry it: the generation itself
+worked, and a retry would re-bill. The check is on the retrieved list because
+`_fetch_remote_tts_outputs` uses `[]` as its only failure signal — every cause
+(no artefacts reported, engine unresolvable, every stream fetch failed, empty
+body, oversize) logs its own `tts_output_*` line and contributes nothing.
+
 ## Security posture
 
 - **Bind the backend to loopback, never `0.0.0.0`.** The API has no authentication, so a wildcard bind exposes every route — including `DELETE /api/jobs` — to the LAN. Use `COMFY_BACKEND_BIND=<address>` to publish on one named address.
@@ -187,7 +202,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 
 ### Error handling
 
-All domain errors come from the `ComfyError` hierarchy in `core/exceptions.py` (`NotFoundError`, `ValidationError`, `ProviderError`, `JobError`, `DownloadError`, `ConfigurationError`, `ServiceUnavailableError`, …), never from ad hoc `HTTPException`. Registered exception handlers (`api/error_handlers.py`) normalize the shape:
+All domain errors come from the `ComfyError` hierarchy in `core/exceptions.py` (`NotFoundError`, `ValidationError`, `ProviderError`, `JobError`, `TTSOutputUnavailableError`, `DownloadError`, `ConfigurationError`, `ServiceUnavailableError`, …), never from ad hoc `HTTPException`. Not every class in the hierarchy is an HTTP error: `TTSOutputUnavailableError` is raised by job finalisation and reaches the job row's failure state, not a route response, so it has no entry in the HTTP mapping below. Registered exception handlers (`api/error_handlers.py`) normalize the shape:
 
 - `NotFoundError` → 404; domain `ValidationError` → 400; `UploadValidationError` → 400; `MissingModelsError` → 400; `ProviderError`/`ContainerError`/`DownloadError` → 502; `JobError`/`ConfigurationError` → 500; `ServiceUnavailableError` → 503; base `ComfyError` → 500. Bodies carry `{"error": "<message>", "code": "<CODE>"}` plus any exception-specific fields (e.g. `field`, `service`). A raised `StarletteHTTPException` (including FastAPI's own 404s) is normalized to `{"error": <detail>, "code": "HTTP_ERROR"}`.
 - Request validation failure (FastAPI's `RequestValidationError`, handled in `api/main.py`) → HTTP 422 with
@@ -208,8 +223,13 @@ The backend uses **structlog** (`infrastructure/logging.py`) for structured logg
   different value — the global LLM model standing in for a role's model, an
   engine resolved from empty provider fields after a DB failure, a "clean" model
   sweep fabricated from an unreadable body, a dropped World edge — the log line
-  is the only place the substitution is visible. Name the fallback in the message
-  (the 2026-11-22 pass promoted six such sites).
+  is the only place the substitution is visible. The same level applies when an
+  optional side artefact fails and quietly disables a feature: a character
+  memory created without its embedding is still a successful write, but
+  `search_memories` can never return it, so `memory_embedding_failed` logs at
+  warning. Name the fallback or the lost capability in the message (the
+  2026-11-22 pass promoted six fallback sites; the 2026-11-24 pass promoted the
+  memory embedding and agent-preview paths).
 - Retries, provider calls, and job lifecycle emit at `info`/`warning`; per-request noise stays at `debug`.
 - Every HTTP request is logged with `request_id`, method, path, status, and `duration_ms` by the `log_requests` middleware (`api/app_setup.py`); `/api/live`, `/api/ready`, and `/metrics` probes are skipped so orchestrator polling does not drown out real traffic. The same middleware emits Prometheus metrics via `infrastructure/metrics.py`.
 

@@ -64,6 +64,8 @@ code. Know which is which:
 | Every model column exists on the migrated schema | `tests/test_schema_column_drift.py` (needs `PGVECTOR_TEST_URL`) |
 | Event vocabulary (frontend mirror) | `frontend_v2/src/test/eventContractInvariants.test.js` |
 | Vault query-key shape and the aggregate-invalidation keys | `frontend_v2/src/test/vaultQueryKeyInvariants.test.js`, `frontend_v2/src/hooks/useVaultAggregateInvalidation.test.js` |
+| The model-catalogue invalidator covers both caches | `frontend_v2/src/utils/modelCacheInvalidation.test.js` |
+| The gallery aggregate invalidator covers the rail and the three counts | `frontend_v2/src/hooks/useGallery.test.jsx` |
 
 Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**
 enforced. So:

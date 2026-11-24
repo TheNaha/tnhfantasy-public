@@ -409,7 +409,7 @@ Laya, so it can only be used by naming it. The LLM Studio marks those.
 
 ### Voices (`/api/v2/voices`)
 
-TTS voices. Synthesis and voice design are `task_type="tts"` jobs routed to the `tts-*` provider; the CRUD here is the catalogue they are chosen from.
+TTS voices. Synthesis and voice design are `task_type="tts"` jobs routed to the `tts-*` provider; the CRUD here is the catalogue they are chosen from. A TTS job whose generation succeeded but whose audio could not be retrieved ends `FAILED` (its `error` names the provider and the expected file count; the job's diagnostics report `error_type: "unexpected"`), not `COMPLETED` with an empty `outputs` list — poll the job status and read `error`, not only the output count. The failure is not retried, because the generation itself succeeded and a retry would re-bill. See `backend.md`.
 
 - `GET /api/v2/voices` — List voices.
 - `POST /api/v2/voices` — Create a voice record.
