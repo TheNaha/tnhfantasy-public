@@ -45,7 +45,10 @@ vi.mock('../api/websocket', () => ({
 // Whole-module mock: the hook binds `refetchNewestGalleryPage` at import, so a
 // namespace spy would not be the call the hook makes.
 const refetchNewestGalleryPage = vi.fn();
-vi.mock('./useGallery', () => ({ refetchNewestGalleryPage }));
+vi.mock('./useGallery', () => ({
+    refetchNewestGalleryPage,
+    invalidateGalleryAggregates: vi.fn(),
+}));
 
 function makeWrapper() {
     const queryClient = new QueryClient({

@@ -27,7 +27,10 @@ vi.mock('react-hot-toast', () => ({
 // would not be the call the hook makes. `vi.hoisted` because `vi.mock` is
 // hoisted above the const it needs.
 const { refetchNewestGalleryPage } = vi.hoisted(() => ({ refetchNewestGalleryPage: vi.fn() }));
-vi.mock('./useGallery', () => ({ refetchNewestGalleryPage }));
+vi.mock('./useGallery', () => ({
+    refetchNewestGalleryPage,
+    invalidateGalleryAggregates: vi.fn(),
+}));
 
 function makeWrapper() {
     const queryClient = new QueryClient({

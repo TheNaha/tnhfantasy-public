@@ -17,7 +17,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useGalleryAutoRefresh } from './useGalleryAutoRefresh';
 
 const refreshMock = vi.hoisted(() => vi.fn());
-vi.mock('./useGallery', () => ({ refetchNewestGalleryPage: refreshMock }));
+vi.mock('./useGallery', () => ({
+    refetchNewestGalleryPage: refreshMock,
+    invalidateGalleryAggregates: vi.fn(),
+}));
 
 describe('useGalleryAutoRefresh', () => {
     let queryClient;

@@ -81,8 +81,10 @@ describe('a completed image job must refresh the library it appears in', () => {
         // mechanism that works, and `galleryNewestPageRefresh.test.jsx`
         // measures the request count it produces.
         expect(termination).toMatch(/refreshNewestGalleryPageIfMounted\(\)/);
-        // Counts move with every new asset too.
-        expect(termination).toMatch(/invalidateIfMounted\(\['collections'\]\)/);
+        // The aggregates that do not read the listing (date rail, collection
+        // counts, session membership, statistics) move with every new asset and
+        // are refreshed through one helper rather than a list of keys here.
+        expect(termination).toMatch(/invalidateGalleryAggregates\(queryClient, \{ mountedOnly: true \}\)/);
     });
 
     it('the job card is live, not polled', () => {
