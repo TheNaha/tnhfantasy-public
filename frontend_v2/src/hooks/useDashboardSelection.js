@@ -2,7 +2,7 @@ import { useState, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import { filesApi } from '../api';
 import { triggerFile } from '../utils/download';
-import { refetchNewestGalleryPage } from './useGallery';
+import { invalidateGalleryAggregates, refetchNewestGalleryPage } from './useGallery';
 
 export function useDashboardSelection({
     favorites,
@@ -126,6 +126,9 @@ export function useDashboardSelection({
             // other - and a deletion removes one item, usually from the
             // first page.
             await refetchNewestGalleryPage(queryClient);
+            // Deleted rows leave the date rail, collection counts and session
+            // strips stale; none of those read the listing.
+            invalidateGalleryAggregates(queryClient);
 
             // The backend reports `deleted` / `failed` / `skipped` separately,
             // and its `status` is "partial" when any entry did not go. Read it:

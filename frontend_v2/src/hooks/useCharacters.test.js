@@ -74,6 +74,10 @@ describe('useCharacters', () => {
         const patch = renderHook(() => usePatchCharacter(), { wrapper });
         await act(async () => patch.result.current.mutateAsync({ id: 'ch1', description: 'd' }));
         expect(apiMock.patch).toHaveBeenCalledWith('/api/v2/characters/ch1', { description: 'd' });
+        // Chat system prompts are assembled from the characters, so the
+        // SystemPromptPanel preview ("what will actually be sent") is stale
+        // after a character edit unless the chat namespace is invalidated too.
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats'] });
 
         const del = renderHook(() => useDeleteCharacter(), { wrapper });
         await act(async () => del.result.current.mutateAsync('ch1'));

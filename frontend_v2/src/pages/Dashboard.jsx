@@ -53,7 +53,7 @@ import {
     applyGeneratorStateFromMetadata,
 } from '../utils/reuseParameters';
 import { buildSessionGroupedEntries } from '../utils/dashboardItems';
-import { refetchNewestGalleryPage } from '../hooks/useGallery';
+import { refetchNewestGalleryPage, invalidateGalleryAggregates } from '../hooks/useGallery';
 
 export default function Dashboard() {
     const navigate = useNavigate();
@@ -390,6 +390,10 @@ export default function Dashboard() {
             // other - and a deletion removes one item, usually from the
             // first page.
             await refetchNewestGalleryPage(queryClient);
+            // The date rail, collection counts and session strips are aggregates
+            // over the deleted rows; the listing refetch above does not touch
+            // them, and the rail's staleTime is an hour.
+            invalidateGalleryAggregates(queryClient);
             // Compare IDENTITIES, not names.
             //
             // This was `if (selectedImage?.name === filename)`, and it never

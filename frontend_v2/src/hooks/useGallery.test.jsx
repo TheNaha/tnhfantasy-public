@@ -11,7 +11,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useGallery, useAssetDateHistogram } from './useGallery';
+import { useGallery, useAssetDateHistogram, invalidateGalleryAggregates } from './useGallery';
 import { assetsApi } from '../api';
 
 vi.mock('../api', () => ({
@@ -232,5 +232,37 @@ describe('useAssetDateHistogram', () => {
         await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
         expect(result.current.data).toMatchObject({ days: [], total: 0, firstDay: null, lastDay: null });
+    });
+});
+
+describe('invalidateGalleryAggregates', () => {
+    function clientWithObservers(observed = {}) {
+        const invalidateQueries = vi.fn();
+        return {
+            invalidateQueries,
+            getQueryCache: () => ({
+                findAll: ({ queryKey }) => [{ getObserversCount: () => (observed[queryKey[0]] ? 1 : 0) }],
+            }),
+        };
+    }
+
+    it('marks the date rail and the aggregates over the same rows stale', () => {
+        const client = clientWithObservers();
+        invalidateGalleryAggregates(client);
+
+        const keys = client.invalidateQueries.mock.calls.map(([arg]) => arg.queryKey[0]);
+        // The rail is the one nothing used to invalidate, despite a 1h staleTime.
+        expect(keys).toContain('gallery');
+        expect(keys).toContain('collections');
+        expect(keys).toContain('sessions');
+        expect(keys).toContain('statistics');
+    });
+
+    it('with mountedOnly, skips a namespace no component is observing', () => {
+        const client = clientWithObservers({ gallery: true });
+        invalidateGalleryAggregates(client, { mountedOnly: true });
+
+        const keys = client.invalidateQueries.mock.calls.map(([arg]) => arg.queryKey[0]);
+        expect(keys).toEqual(['gallery']);
     });
 });

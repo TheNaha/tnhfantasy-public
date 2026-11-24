@@ -1,7 +1,7 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import * as ws from '../api/websocket';
-import { refetchNewestGalleryPage } from './useGallery';
+import { invalidateGalleryAggregates, refetchNewestGalleryPage } from './useGallery';
 import { jobMetadata } from '../utils/jobStatus';
 import { isJobToastClaimed } from '../utils/jobToastOwnership';
 import toast from 'react-hot-toast';
@@ -236,14 +236,10 @@ export function useJobsRealtime() {
                 // so gating here costs nothing when it is on.
                 const autoRefreshEnabled = useSettingsStore.getState().settings.gallery.autoRefreshOnJobComplete;
                 if (!autoRefreshEnabled) {
-                    // Collection and world counts still change with a new asset.
-                    invalidateIfMounted(['collections']);
-                    invalidateIfMounted(['statistics']);
-                    // Session membership changes too, and `['sessions']` is only
-                    // invalidated by its own mutations (staleTime 5 min, focus
-                    // refetch off), so a finished image did not appear in the
-                    // session view until the window lapsed.
-                    invalidateIfMounted(['sessions']);
+                    // Collection counts, the date rail and session membership
+                    // all change with a new asset even when the user turned the
+                    // grid refresh off.
+                    invalidateGalleryAggregates(queryClient, { mountedOnly: true });
                     return;
                 }
 
@@ -263,11 +259,11 @@ export function useJobsRealtime() {
                    `invalidateIfMounted` so a route with no gallery mounted buys
                    no refetch at all. */
                 void refreshNewestGalleryPageIfMounted();
-                // Collection and world counts change with every new asset.
-                invalidateIfMounted(['collections']);
-                invalidateIfMounted(['statistics']);
-                // And the session view's membership — see the disabled branch above.
-                invalidateIfMounted(['sessions']);
+                // The date rail, collection counts and session membership are
+                // aggregates over the new asset. None of them read the listing,
+                // so the page refresh above does not reach them — and the rail's
+                // staleTime is an hour.
+                invalidateGalleryAggregates(queryClient, { mountedOnly: true });
 
                 // A page that submitted this job (useGeneratorJob) claims the toast while
                 // mounted — the invalidation above already happened, so skip only the

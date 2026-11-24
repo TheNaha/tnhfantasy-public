@@ -187,6 +187,36 @@ export async function refetchNewestGalleryPage(queryClient, { mountedOnly = fals
 }
 
 /**
+ * The aggregates a gallery write changes, and nothing else.
+ *
+ * `['gallery','dates']` is the date rail's per-day histogram: a whole-table
+ * aggregate with a one-hour `staleTime` and no refetch-on-focus. Nothing ever
+ * invalidated it, so a deleted image kept its day counted for the rest of the
+ * hour and a freshly generated one did not appear in today's count until the
+ * window lapsed or the user moved an image (the only two sites that refresh
+ * it). `['collections']` (`imageCount` and thumbnails), `['sessions']`
+ * (membership strips) and `['statistics']` move with the same write.
+ *
+ * `mountedOnly` is for the realtime completion handler, which fires for every
+ * route and must not buy background requests for a cache nobody is reading.
+ */
+export function invalidateGalleryAggregates(queryClient, { mountedOnly = false } = {}) {
+    const invalidate = (queryKey) => {
+        if (mountedOnly) {
+            const observed = queryClient.getQueryCache()
+                .findAll({ queryKey })
+                .some((query) => query.getObserversCount() > 0);
+            if (!observed) return;
+        }
+        queryClient.invalidateQueries({ queryKey });
+    };
+    invalidate(['gallery', 'dates']);
+    invalidate(['collections']);
+    invalidate(['sessions']);
+    invalidate(['statistics']);
+}
+
+/**
  * Per-day counts for the date rail.
  *
  * Scoped by exactly the filters the LISTING takes, and deliberately NOT by the

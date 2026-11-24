@@ -54,6 +54,11 @@ export const useUpdateCharacter = () => {
         onSuccess: (_, variables) => {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS, variables.id) });
+            // Every chat's system prompt is assembled from its characters, so the
+            // `['world_vault','chats',id,'system-prompt']` preview (and its token
+            // count) goes stale on any character edit. The lorebook delete path
+            // does the same for the same reason.
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
             invalidateVaultAggregates(queryClient);
         },
         onError: (error) => reportError('update character', error),
@@ -67,6 +72,10 @@ export const usePatchCharacter = () => {
         onSuccess: (_, variables) => {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS, variables.id) });
+            // `SystemPromptPanel` patches `append_system_prompt` from inside a
+            // chat; without this its own preview above the field kept showing the
+            // pre-edit prompt and read as "the edit didn't take".
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
             invalidateVaultAggregates(queryClient);
         },
         onError: (error) => reportError('patch character', error),
