@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { X, Search, Loader2, FolderDown, Link as LinkIcon, CheckSquare, Square } from 'lucide-react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { useAddModelToProviders } from '../../hooks/useProviderModels';
 import { providersApi } from '../../api';
@@ -11,6 +11,7 @@ import { useEscapeKey } from '../../hooks/useEscapeKey';
 
 export default function AddModelToProviderModal({ providers, onClose }) {
     useEscapeKey(onClose);
+    const queryClient = useQueryClient();
     const [mode, setMode] = useState('library'); // 'library' | 'custom'
     const [selectedProviders, setSelectedProviders] = useState([]);
     
@@ -125,6 +126,12 @@ export default function AddModelToProviderModal({ providers, onClose }) {
                 await providersApi.downloadModels(providerId, { file_ids: selectedLibraryFileIds });
             }
             toast.success(`Triggered download of ${selectedLibraryFileIds.length} model(s) to ${selectedProviders.length} provider(s)!`);
+            // The download request changes each provider's `active_downloads` and
+            // the per-file status this modal's manifest just rendered. Without
+            // these, the rows and the manifest disagreed until a websocket
+            // provider event happened to land.
+            queryClient.invalidateQueries({ queryKey: ['providers-page'] });
+            queryClient.invalidateQueries({ queryKey: ['global-sync-manifest'] });
             onClose();
         } catch (error) {
             toast.error('Failed to trigger downloads: ' + error.message);
