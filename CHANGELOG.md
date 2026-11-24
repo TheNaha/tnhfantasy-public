@@ -4,6 +4,58 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-11-24
+
+Maintenance pass on the working tree. Detail lives in
+`docs/maintenance/audit-2026-11-24.md`; this is the summary.
+
+### Fixed
+- **A TTS job whose audio could not be retrieved completed green with no output**
+  (`services/job_processing.py`): every failure mode of the remote-audio fetcher
+  returned `[]`, and finalization completed the job on that. The job now fails
+  with `TTSOutputUnavailableError` naming the provider and the expected count —
+  deliberately not a retryable provider error, since the generation succeeded and
+  a retry would re-bill rather than fix the transport.
+- **A memory created without a vector was silently unsearchable**
+  (`api/routes/world_vault/memories.py`): the embedding failure logged at debug
+  (and with a `None` id). It now logs at warning and identifies the row by
+  character.
+- **`remote_llm` never listed the agent's models**
+  (`services/engines/remote_agent_files.py`): `_directory_allowed("")` was False,
+  so `/llm/available-models`, `/test` and the health route always fell back to the
+  `"default"` placeholder. An empty directory now means the engine's own tree,
+  matching the Modal engine's rule.
+- **A remote agent that cannot serve the provider reported healthy**
+  (same file): `/health` answers `status: healthy` unconditionally. The check now
+  compares the agent's `worker_mode` / `ready_for` with the capability the engine
+  needs, so a storage-mode agent behind `remote_llm` is unhealthy instead of
+  green-until-the-job-fails.
+- **`BeamLLMEngine.delete_file` trusted only the HTTP status** — it now reads the
+  handler's envelope like every sibling transport. Beam's `/v1/voices` was also
+  the one HTTP route without the token dependency.
+- **Frontend model deletes left the directory pickers stale**
+  (`InstalledTab`): the comment claimed `[models]` covered "the generator
+  pickers' directories"; it does not, they read `['model-directory', <dir>]` with
+  a 5-minute staleTime. Deletes, autopopulate, tag edits, metadata resync and the
+  default-version PUT now share `invalidateModelCaches()`.
+- **The date rail never refreshed** (`hooks/useGallery.js`): a deleted image
+  stayed counted and a generated one was missing for up to an hour.
+  `invalidateGalleryAggregates()` now covers the rail, collection counts, session
+  membership and statistics on both deletes and completions.
+- **A character edit left the chat system-prompt preview stale** — the
+  character writes now invalidate the chat namespace, as lorebook deletes do.
+- **`['nodes','capabilities']` was invalidated by nothing** — after a redeploy
+  that changed the custom-node set, the Enhancements panel offered a control the
+  provider lacked until its cache lapsed.
+- **Two maintenance scripts targeted paths that do not exist**
+  (`backfill_download_urls.py`, `clean_preview_cache.py`), so each was a silent
+  no-op.
+
+### Changed
+- A failed chat TTS now toasts `Speech generation failed: <error>` instead of
+  `AI response failed`, which pointed at a reply that was already in the thread.
+- Five provably unreferenced helpers were deleted (see the audit, X1).
+
 ## [Unreleased] — 2026-11-23
 
 Maintenance pass on the working tree. Detail lives in
