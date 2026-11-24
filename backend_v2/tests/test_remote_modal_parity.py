@@ -331,6 +331,19 @@ class TestModelDirectoryNarrowing:
         assert engine._directory_allowed("models/hf") is True
         assert engine._narrow_dirs(["models/checkpoints"]) == ["models/checkpoints"]
 
+    @pytest.mark.asyncio
+    async def test_an_empty_directory_means_the_engine_own_tree(self):
+        """`list_models("")` is how the LLM routes ask for the worker's catalogue.
+
+        Rejecting "" made `remote_llm` answer `[]` to `/llm/available-models`,
+        which then always showed the "default" placeholder; Modal's engine allows
+        it (`if directory and …`). The narrowed set must still reject a real
+        image directory.
+        """
+        engine = RemoteLLMEngine("p", "http://x:8001", "tok")
+        assert engine._directory_allowed("") is True
+        assert engine._directory_allowed("checkpoints") is False
+
 
 class TestTopologyIsReported:
     """A `remote_llm` provider manages a tree AND proxies to an upstream.
@@ -378,6 +391,61 @@ class TestTopologyIsReported:
         assert health["topology"]["upstream_is_local"] is True
         paths = [r.url.path for r in transport.requests]
         assert "/info" in paths and "/health" in paths
+
+    @pytest.mark.asyncio
+    async def test_health_checks_the_worker_mode_the_engine_needs(self):
+        """A 200 from `/health` is not the same as "this agent can do the work".
+
+        `/health` answers `status: healthy` unconditionally while the inference
+        routes are only registered for the matching WORKER_MODE, so a
+        storage-mode agent reported `ready: true` for a `remote_llm` provider and
+        every dispatched job failed with a 404/503.
+        """
+        import httpx
+
+        from tests.test_remote_worker_engines import _MockTransport
+
+        engine = RemoteLLMEngine("p", "http://gpu-box:8003", "tok")
+        transport = _MockTransport(
+            [
+                (200, {"worker_mode": "storage", "storage_root": "/data"}, {}),
+                (200, {"status": "healthy", "worker_mode": "storage",
+                       "inference_enabled": False, "ready_for": []}, {}),
+            ]
+        )
+        engine._agent_http = httpx.AsyncClient(
+            base_url="http://gpu-box:8003", transport=transport
+        )
+
+        health = await engine.check_health()
+
+        assert health["ready"] is False
+        assert health["status"] == "unhealthy"
+        assert health["agent_reachable"] is True
+        assert "cannot serve 'llm'" in health["error"]
+
+    @pytest.mark.asyncio
+    async def test_health_accepts_a_hybrid_agent_for_an_llm_engine(self):
+        import httpx
+
+        from tests.test_remote_worker_engines import _MockTransport
+
+        engine = RemoteLLMEngine("p", "http://gpu-box:8003", "tok")
+        transport = _MockTransport(
+            [
+                (200, {"worker_mode": "hybrid", "storage_root": "/data"}, {}),
+                (200, {"status": "healthy", "worker_mode": "hybrid",
+                       "inference_enabled": True, "ready_for": ["image", "llm", "tts"]}, {}),
+            ]
+        )
+        engine._agent_http = httpx.AsyncClient(
+            base_url="http://gpu-box:8003", transport=transport
+        )
+
+        health = await engine.check_health()
+
+        assert health["ready"] is True
+        assert health["status"] == "healthy"
 
     @pytest.mark.asyncio
     async def test_the_reported_root_is_the_resolved_path_not_a_variable_name(self, monkeypatch):

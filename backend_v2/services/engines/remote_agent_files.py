@@ -121,9 +121,16 @@ class RemoteAgentFileMixin:
     def _directory_allowed(self, directory: str) -> bool:
         """Is `directory` a models tree this engine recognises?
 
-        The rule is ``ModalLlamaCPPEngine.list_models``'s, verbatim, so the two
-        engines answer the same way for the same input.
+        An empty ``directory`` means "this engine's own tree", not a narrower
+        claim, and must be allowed: the LLM routes ask ``list_models("")`` for
+        the worker's catalogue. Modal's rule (`ModalLlamaCPPEngine.list_models`)
+        is ``if directory and directory not in self._MODEL_DIRS …``; this copy
+        dropped the falsy-first test, so a `remote_llm` provider answered ``[]``
+        and `/llm/available-models` always fell back to the "default"
+        placeholder instead of the models the agent advertises.
         """
+        if not directory:
+            return True
         if self._MODEL_DIRS is None:
             return True
         return directory in self._MODEL_DIRS or directory.startswith("models/")
@@ -226,15 +233,46 @@ class RemoteAgentFileMixin:
                 "error": f"Remote agent unreachable: {type(exc).__name__}: {exc}",
                 "topology": topology,
             }
+        mismatch = None
+        if ok:
+            # `/health` answers `status: healthy` unconditionally; the only
+            # things that say whether this agent can do the work are
+            # `worker_mode` and `ready_for`. Reading just the status line
+            # reported a storage-mode agent (or an llm agent used as remote_tts)
+            # healthy for every remote_* provider, so the load balancer
+            # dispatched to it and every job failed with a 404/503 that nothing
+            # had predicted. Check the capability the engine actually needs.
+            required = getattr(self, "worker_mode", None)
+            try:
+                payload = resp.json()
+            except Exception:
+                payload = None
+            if required and isinstance(payload, dict):
+                mode = payload.get("worker_mode")
+                ready_for = payload.get("ready_for")
+                if isinstance(ready_for, list):
+                    capable = required in ready_for
+                elif isinstance(mode, str) and mode:
+                    capable = mode in (required, "hybrid")
+                else:
+                    capable = True
+                if not capable:
+                    ok = False
+                    mismatch = (
+                        f"Agent reports worker_mode={mode!r} "
+                        f"(ready_for={ready_for!r}); it cannot serve {required!r} jobs. "
+                        "Start the agent with a matching WORKER_MODE or point this "
+                        "provider at an agent that serves it."
+                    )
         return {
             "status": "healthy" if ok else "unhealthy",
             "provider_id": self.provider_id,
             "ready": ok,
             "agent_configured": True,
-            "agent_reachable": ok,
+            "agent_reachable": True,
             "latency_ms": round((time.monotonic() - t0) * 1000, 2),
             "topology": topology,
-            **({} if ok else {"error": f"Agent /health returned HTTP {resp.status_code}"}),
+            **({} if ok else {"error": mismatch or f"Agent /health returned HTTP {resp.status_code}"}),
         }
 
     async def topology(self) -> Dict[str, Any]:

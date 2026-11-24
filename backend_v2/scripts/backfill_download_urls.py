@@ -28,7 +28,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--database-url",
-        default=os.getenv("COMFY_DATABASE_URL", "sqlite:///./data/comfy.db"),
+        # Must match `config.py`'s default (`data/db/comfy.db`, not
+        # `data/comfy.db`): pointing at a path that does not exist makes this
+        # script create a fresh empty SQLite file, find zero rows and exit 0 —
+        # a silent no-op indistinguishable from "nothing to backfill".
+        default=os.getenv("COMFY_DATABASE_URL", "sqlite:///./data/db/comfy.db"),
     )
     args = parser.parse_args(argv)
     engine = create_engine(args.database_url)

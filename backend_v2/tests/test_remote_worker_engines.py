@@ -286,6 +286,24 @@ class TestBeamDialectEngines:
         assert health["gpu_url_configured"] is False
 
     @pytest.mark.asyncio
+    async def test_delete_file_reads_the_response_envelope(self):
+        """A 200 whose body says `status: error` is not a delete.
+
+        The handler reports refusals in the body; reading only the status line
+        made this engine the one transport that trusted it.
+        """
+        engine = BeamLLMEngine("beam-llm-7", api_key="k", gpu_url="http://beam.run")
+        engine._http = httpx.AsyncClient(
+            transport=_MockTransport([(200, {"status": "error", "message": "nope"}, {})])
+        )
+        assert await engine.delete_file("models/x.gguf") is False
+
+        engine._http = httpx.AsyncClient(
+            transport=_MockTransport([(200, {"status": "success", "deleted": True}, {})])
+        )
+        assert await engine.delete_file("models/x.gguf") is True
+
+    @pytest.mark.asyncio
     async def test_no_model_tree(self):
         """BeamTTSEngine does not own model files; BeamLLMEngine manages its weights."""
         tts_engine = BeamTTSEngine("b2", api_key="k", gpu_url="http://x")

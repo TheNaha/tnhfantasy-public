@@ -799,7 +799,7 @@ _DEFAULT_VOICES = [
 ]
 
 
-@tts_app.get("/v1/voices")
+@tts_app.get("/v1/voices", dependencies=[Depends(verify_beam_token)])
 async def tts_list_voices():
     """Available voice presets and custom voice models."""
     return {"voices": _DEFAULT_VOICES}

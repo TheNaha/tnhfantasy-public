@@ -69,6 +69,28 @@ from services.engines.remote_agent_files import (
 
 logger = get_logger("worker_transport_engines")
 
+
+def _beam_envelope_ok(resp) -> bool:
+    """Did a Beam HTTP handler accept the request, in its body as well as its status?
+
+    The deployment answers ``{"status": "success", ...}`` on the happy path and
+    reports failures in the body (``{"status": "error", ...}``) as well as with a
+    non-200. Reading only ``status_code == 200`` is how a refused delete or
+    download reads as done; the Beam image engine and the remote-agent mixin
+    both read the envelope, so this keeps the third transport in line.
+    """
+    if resp.status_code != 200:
+        return False
+    if not resp.content:
+        return True
+    try:
+        body = resp.json()
+    except Exception:
+        return True
+    if not isinstance(body, dict):
+        return True
+    return body.get("status") != "error"
+
 #: The remote container's ports, when the defaults are not overridden. The two
 #: workers are separate images with separate health contracts, so they listen on
 #: different ports rather than sharing one compose service.
@@ -479,7 +501,11 @@ class BeamLLMEngine(_BeamLLMEngineBase):
         try:
             client = self.get_http_client()
             resp = await client.post(self._http_url("/delete-model"), json={"path": path}, timeout=10.0)
-            return resp.status_code == 200
+            # Read the envelope, like the Beam image engine and the remote-agent
+            # mixin: the handler answers 200 with `status: success`. Reading only
+            # the status line drifts from both as soon as an error is reported in
+            # the body.
+            return _beam_envelope_ok(resp)
         except Exception:
             return False
 
