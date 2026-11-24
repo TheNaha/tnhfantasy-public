@@ -284,7 +284,10 @@ export function useChatStreaming({
 
             if (eventChatId === activeChatId) {
                 const jobType = meta.workspace || job.task_type;
-                if (job.type === 'chat_tts') {
+                // The event's job dict has no top-level `type` (it carries
+                // `metadata`); reading `job.type` made both chat-TTS toasts
+                // unreachable.
+                if (meta.type === 'chat_tts') {
                     toast.success('Speech generated!', { icon: '🎤' });
                 } else if (jobType === 'image' || meta.image_context) {
                     toast.success('Image generated!', { icon: '🖼️' });
@@ -328,7 +331,7 @@ export function useChatStreaming({
                 // already in the thread. Telling the user "AI response failed"
                 // sent them to regenerate a reply that exists, and the reason the
                 // audio is missing was dropped.
-                if (job.type === 'chat_tts') {
+                if (meta.type === 'chat_tts') {
                     toast.error(`Speech generation failed: ${job.error || 'unknown error'}`);
                 } else {
                     toast.error('AI response failed. Please try again.');

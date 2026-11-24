@@ -167,6 +167,55 @@ async def test_worker_websocket_finalization_uses_output_filenames():
 
 
 @pytest.mark.asyncio
+async def test_worker_websocket_surfaces_a_tts_output_failure():
+    """A TTS finalisation failure must reach the job row with its own reason.
+
+    The generic finalisation message ("saving the result failed … see the server
+    log") is deliberately vague for unknown exceptions, but a
+    `TTSOutputUnavailableError` carries our own text — the provider and the
+    expected file count — and it is the only explanation the user gets for a
+    paid narration that produced no audio.
+    """
+    from core.exceptions import TTSOutputUnavailableError
+
+    websocket = DummyWebSocket(
+        messages=[
+            {
+                "type": "job_completed",
+                "job_id": "job-tts",
+                "result": {"outputs": [{"filename": "a.wav", "path": "audio/a.wav"}]},
+            }
+        ]
+    )
+    provider = SimpleNamespace(config={"worker_token": "token-1"})
+    provider_service = AsyncMock()
+    provider_service.get_provider.return_value = provider
+    job_service = AsyncMock()
+    job_service.get_job.return_value = SimpleNamespace(
+        id="job-tts", metadata_={}, task_type="tts", status=JobStatus.GENERATING
+    )
+    reason = (
+        "Speech generation finished on tts-x, but none of its 1 audio file(s) "
+        "could be retrieved."
+    )
+    finalize = AsyncMock(
+        side_effect=TTSOutputUnavailableError(reason, provider_id="tts-x")
+    )
+
+    with patch("api.routes.worker_ws.get_session_context", side_effect=lambda *a, **k: _fake_session_context(_owned_session())), \
+         patch("api.deps.get_session_sync", return_value=_owned_session()), \
+         patch("api.routes.worker_ws.get_job_service", return_value=job_service), \
+         patch("services.provider_service.ProviderService", return_value=provider_service), \
+         patch("services.job_processing.finalize_successful_job", finalize):
+        await worker_websocket(websocket, "provider-a", "token-1")
+        await asyncio.sleep(0.05)
+
+    updates = [call.kwargs for call in job_service.update_job.await_args_list]
+    assert any(u.get("status") == JobStatus.FAILED for u in updates)
+    assert any(reason in (u.get("error") or "") for u in updates)
+
+
+@pytest.mark.asyncio
 async def test_worker_websocket_rejects_unpersisted_outputs():
     websocket = DummyWebSocket(
         messages=[

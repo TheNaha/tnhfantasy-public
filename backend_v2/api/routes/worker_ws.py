@@ -288,10 +288,20 @@ async def _handle_job_completed(websocket: WebSocket, worker, provider_id: str, 
                     # SQLAlchemy or httpx traceback — possibly a connection URL —
                     # in front of a browser. The full text is in the log line
                     # above, which is where a traceback belongs.
+                    #
+                    # The one exception is `TTSOutputUnavailableError`: its
+                    # message is ours (it names the provider and how many files
+                    # were expected, nothing from the environment), and it is the
+                    # only explanation the user gets for a paid narration that
+                    # produced no audio.
                     error=(
-                        "Generation finished, but saving the result failed. "
-                        "The output may still be on the provider; see the server log "
-                        "(job_finalization_failed) for the cause."
+                        str(finalize_exc)
+                        if getattr(finalize_exc, "code", None) == "TTS_OUTPUT_UNAVAILABLE"
+                        else (
+                            "Generation finished, but saving the result failed. "
+                            "The output may still be on the provider; see the server log "
+                            "(job_finalization_failed) for the cause."
+                        )
                     ),
                 )
         except Exception as mark_exc:

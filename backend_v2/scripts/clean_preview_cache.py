@@ -27,7 +27,11 @@ def _resolve_preview_cache_dir() -> str:
     output_dir = os.getenv("OUTPUT_DIR")
     if output_dir:
         return os.path.join(output_dir, "cache", "previews")
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cache", "previews")
+    # `services/model_preview_service.py` resolves `__file__/../../cache/previews`
+    # from the services directory, i.e. `<repo>/cache/previews`. This script sits
+    # one level deeper (scripts/), so it needs three parents to reach the repo.
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(repo_root, "cache", "previews")
 
 
 def validate_and_clean_cache(cache_dir: str) -> int:

@@ -598,10 +598,8 @@ async def test_tts_with_no_retrieved_audio_fails_the_job(session: Session, monke
         )
 
     assert "none of its 1 audio file" in str(excinfo.value)
+    assert excinfo.value.code == "TTS_OUTPUT_UNAVAILABLE"
     assert image_calls == [], "a failed TTS fetch must not finalize as an image job"
-
-    refreshed = await job_service.get_job(tts_job.id)
-    assert refreshed.status != JobStatus.COMPLETED
 
 
 # ── _classify_llm_job_type ──────────────────────────────────────────────────

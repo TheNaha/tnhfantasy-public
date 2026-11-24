@@ -1236,6 +1236,28 @@ _PRECOMPLETION_PERSISTED_TYPES = frozenset(
 )
 
 
+def _tts_artifact_location(artifact: dict[str, Any]) -> tuple[str, str]:
+    """Remote directory and filename for one TTS artefact.
+
+    Two dialects report an audio file: ``{filename, subfolder}`` (Modal TTS and
+    fresh ComfyUI `SaveAudio`) and ``{filename, path}`` (Beam TTS reports
+    ``tts/<name>.wav``, ``RemoteTTSEngine`` reports ``audio/<name>.wav``). This
+    used to read only ``subfolder``, so the ``path`` dialect asked the worker for
+    a bare filename under its storage root — a 404 every time, which the caller
+    then turned into a silent empty completion. Absolute ``path`` values are
+    ignored (they would write outside the output directory); those providers
+    report a subfolder instead.
+    """
+    filename = os.path.basename(str(artifact.get("filename") or "").replace("\\", "/"))
+    raw_path = str(artifact.get("path") or "")
+    if raw_path and not os.path.isabs(raw_path):
+        relative = _safe_output_subdir(raw_path)
+        if relative:
+            directory, _, name = relative.rpartition("/")
+            return directory, (name or filename)
+    return _safe_output_subdir(str(artifact.get("subfolder") or "")), filename
+
+
 def _safe_output_subdir(subfolder: str) -> str:
     """A provider-supplied subfolder, confined to the output directory.
 
@@ -1309,7 +1331,7 @@ async def _fetch_remote_tts_outputs(
         filename = os.path.basename(str(artifact.get("filename") or "").replace("\\", "/"))
         if not filename or filename in {".", ".."}:
             continue
-        subfolder = _safe_output_subdir(artifact.get("subfolder") or "")
+        subfolder, filename = _tts_artifact_location(artifact)
         remote_path = f"{subfolder}/{filename}" if subfolder else filename
 
         target_dir = (

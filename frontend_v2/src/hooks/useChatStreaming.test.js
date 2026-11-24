@@ -277,6 +277,31 @@ describe('useChatStreaming', () => {
         expect(toast.error).toHaveBeenCalledWith('AI response failed. Please try again.');
     });
 
+    it('names a failed chat TTS instead of blaming the reply', async () => {
+        const qc = createQueryClient();
+        renderChatStreaming(qc);
+
+        await act(async () => {
+            wsMock.emit('job.failed', {
+                data: {
+                    job: {
+                        id: 'job-2',
+                        task_type: 'tts',
+                        error: 'Speech generation finished on tts-x, but none of its 1 audio file(s) could be retrieved.',
+                        // The event's job dict has no top-level `type`; the kind
+                        // lives in metadata, which is why reading `job.type` made
+                        // this branch unreachable.
+                        metadata_: { chat_id: 'chat-1', type: 'chat_tts' },
+                    },
+                },
+            });
+        });
+
+        expect(toast.error).toHaveBeenCalledWith(
+            'Speech generation failed: Speech generation finished on tts-x, but none of its 1 audio file(s) could be retrieved.'
+        );
+    });
+
     it('shows a cancel toast for cancelled jobs in the active chat', async () => {
         const qc = createQueryClient();
         renderChatStreaming(qc);

@@ -1251,6 +1251,44 @@ class TestInProcessLLMAndTTSExecution:
             assert written_file.exists()
             assert written_file.read_bytes() == b"FAKE_AUDIO_BYTES"
 
+    @pytest.mark.asyncio
+    async def test_fetch_remote_tts_outputs_uses_the_path_dialect(self, tmp_path):
+        """Beam TTS and remote_tts report `{filename, path}` with no subfolder.
+
+        Reading only `subfolder` asked the worker for a bare filename under its
+        storage root, which it does not serve — a 404 for every clip, turned
+        into a silent empty completion before finalisation became strict.
+        """
+        from services.job_processing import _fetch_remote_tts_outputs
+
+        engine = MagicMock(spec=InProcessEngine)
+        requested = []
+
+        async def fake_audio_stream(path):
+            requested.append(path)
+            yield b"AUDIO"
+
+        engine.get_file_stream = fake_audio_stream
+        register_engine("tts-remote-1", engine)
+
+        job = SimpleNamespace(id="job-tts-456", task_type="tts", metadata_={})
+        final_result = {
+            "status": "completed",
+            "outputs": [{"filename": "clip.wav", "path": "audio/clip.wav", "type": "audio"}],
+        }
+
+        with patch("services.job_processing.settings.output_dir", str(tmp_path)):
+            outputs = await _fetch_remote_tts_outputs(
+                job=job,
+                provider_id="tts-remote-1",
+                final_result=final_result,
+            )
+
+        assert requested == ["audio/clip.wav"], "the worker's own path must be requested"
+        assert len(outputs) == 1
+        assert outputs[0]["relative_path"] == "audio/clip.wav"
+        assert (tmp_path / "audio" / "clip.wav").read_bytes() == b"AUDIO"
+
 
 # ---------------------------------------------------------------------------
 # 10. Beam Engine + DirectComfy Agent-Sidecar Parity Tests

@@ -15,24 +15,33 @@ Maintenance pass on the working tree. Detail lives in
   returned `[]`, and finalization completed the job on that. The job now fails
   with `TTSOutputUnavailableError` naming the provider and the expected count —
   deliberately not a retryable provider error, since the generation succeeded and
-  a retry would re-bill rather than fix the transport.
+  a retry would re-bill rather than fix the transport. The fetcher also honours a
+  worker-reported `path` (`remote_tts` and `beam_tts` report `audio/…` /
+  `tts/…` with no subfolder): reading only `subfolder` asked for a bare filename
+  the worker does not serve, which is why those two transports never produced a
+  playable clip.
 - **A memory created without a vector was silently unsearchable**
   (`api/routes/world_vault/memories.py`): the embedding failure logged at debug
   (and with a `None` id). It now logs at warning and identifies the row by
   character.
 - **`remote_llm` never listed the agent's models**
   (`services/engines/remote_agent_files.py`): `_directory_allowed("")` was False,
-  so `/llm/available-models`, `/test` and the health route always fell back to the
-  `"default"` placeholder. An empty directory now means the engine's own tree,
-  matching the Modal engine's rule.
+  so `/llm/available-models` always fell back to the `"default"` placeholder and
+  `/test` and the aggregate health route returned `models: []` with no error. An
+  empty directory now means the engine's own tree, matching the Modal engine's
+  rule. `GET /providers/{id}/models/discovered` also no longer calls
+  `list_models()` bare (a `TypeError` the remote-agent mixin could not absorb).
 - **A remote agent that cannot serve the provider reported healthy**
   (same file): `/health` answers `status: healthy` unconditionally. The check now
   compares the agent's `worker_mode` / `ready_for` with the capability the engine
   needs, so a storage-mode agent behind `remote_llm` is unhealthy instead of
-  green-until-the-job-fails.
+  green-until-the-job-fails. Such an agent still reports `agent_reachable: true`
+  — the node answers, it just cannot do inference; use a `remote_agent`
+  file-only provider for a storage node.
 - **`BeamLLMEngine.delete_file` trusted only the HTTP status** — it now reads the
   handler's envelope like every sibling transport. Beam's `/v1/voices` was also
-  the one HTTP route without the token dependency.
+  the one inference-adjacent HTTP route without the token dependency (`/health`
+  stays open by design, as on every app).
 - **Frontend model deletes left the directory pickers stale**
   (`InstalledTab`): the comment claimed `[models]` covered "the generator
   pickers' directories"; it does not, they read `['model-directory', <dir>]` with

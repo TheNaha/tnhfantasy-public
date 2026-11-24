@@ -795,8 +795,10 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
                                 const res = await api.post('/api/v2/models/maintenance/cleanup-orphans');
                                 toast.success(`Cleanup complete! Removed ${res.deleted_models?.length ?? 0} orphaned models.`);
                                 // The grid is query-driven, so without this the deleted rows stay
-                                // clickable until something unrelated invalidates the list.
-                                invalidateModelCaches(queryClient);
+                                // clickable until something unrelated invalidates the list. Await it,
+                                // as this path did before the helper existed, so the toast follows
+                                // the refreshed list.
+                                await invalidateModelCaches(queryClient);
                             } catch (err) {
                                 toast.error('Failed to cleanup orphans: ' + err.message);
                             }

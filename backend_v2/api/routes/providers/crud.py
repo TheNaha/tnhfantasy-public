@@ -484,7 +484,12 @@ async def get_provider_discovered_models(
             ]
             models = default_voices
         elif category == CATEGORY_LLM:
-            models = await asyncio.wait_for(engine.list_models(), timeout=12.0)
+            # "" means "this engine's own tree". Called bare, the remote-agent
+            # mixin's `list_models(self, directory)` raised TypeError, which the
+            # handler turned into `{models: [], error: …}` — so a remote_llm
+            # provider reported an empty catalogue with an error even once
+            # `_directory_allowed("")` was fixed.
+            models = await asyncio.wait_for(engine.list_models(""), timeout=12.0)
         else:
             target_dir = directory or "checkpoints"
             if target_dir == "all":
