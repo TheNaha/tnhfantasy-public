@@ -410,9 +410,8 @@ export function useProviderMutations() {
         // query, so after any provider action (setup, sync, delete) the
         // installed-model list stayed stale. The list's real keys are
         // `modelListKey(...)` under `['models']` and `['model-directory', …]`;
-        // the shared helper covers both and is not a promise, so it sits
-        // outside the Promise.all.
-        invalidateModelCaches(queryClient);
+        // the shared helper awaits both, as this function used to.
+        await invalidateModelCaches(queryClient);
         await Promise.all([
             queryClient.invalidateQueries({ queryKey: PROVIDERS_PAGE_QUERY_KEYS.providers }),
             queryClient.invalidateQueries({ queryKey: PROVIDERS_PAGE_QUERY_KEYS.loadBalancer }),

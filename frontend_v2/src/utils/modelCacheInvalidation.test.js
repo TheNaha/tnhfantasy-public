@@ -17,4 +17,12 @@ describe('invalidateModelCaches', () => {
         expect(() => invalidateModelCaches(undefined)).not.toThrow();
         expect(() => invalidateModelCaches({})).not.toThrow();
     });
+
+    it('returns the invalidations so a caller can await them', async () => {
+        const invalidateQueries = vi.fn().mockResolvedValue();
+        const pending = invalidateModelCaches({ invalidateQueries });
+        expect(pending).toBeInstanceOf(Promise);
+        await pending;
+        expect(invalidateQueries).toHaveBeenCalledTimes(2);
+    });
 });

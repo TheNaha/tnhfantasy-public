@@ -23,9 +23,12 @@ import { QUERY_KEYS } from '../constants/queryKeys';
 export const MODEL_DIRECTORY_QUERY_KEY = 'model-directory';
 
 export function invalidateModelCaches(queryClient) {
-    if (!queryClient?.invalidateQueries) return;
-    queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
-    queryClient.invalidateQueries({ queryKey: [MODEL_DIRECTORY_QUERY_KEY] });
+    if (!queryClient?.invalidateQueries) return undefined;
+    // Returned so a caller that used to await its invalidations still can.
+    return Promise.all([
+        queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] }),
+        queryClient.invalidateQueries({ queryKey: [MODEL_DIRECTORY_QUERY_KEY] }),
+    ]);
 }
 
 export default invalidateModelCaches;
