@@ -21,7 +21,7 @@ import { settingsApi } from '../api/settingsApi';
 import { api } from '../api';
 import * as ws from '../api/websocket';
 import { QueryErrorState } from '../components/common/QueryState';
-import { QUERY_KEYS } from '../constants/queryKeys';
+import { invalidateModelCaches } from '../utils/modelCacheInvalidation';
 
 const INTERVAL_PRESETS = [
     { label: '1m', seconds: 60 },
@@ -154,7 +154,7 @@ export default function BackgroundTasks() {
                 // this on the same event; starting the resync from here did not,
                 // so the Model Manager kept showing pre-resync data until a
                 // manual reload.
-                queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
+                invalidateModelCaches(queryClient);
                 toast.success('Metadata resync completed!');
             }
         };
@@ -171,7 +171,7 @@ export default function BackgroundTasks() {
             // The scheduler rows that mutate model metadata
             // (`civitai_resync_full`, `civitai_resync_random`) leave every model
             // cache stale for the same reason the resync button does.
-            queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
+            invalidateModelCaches(queryClient);
         },
         onError: (err, jobId) => {
             toast.error(`Failed to run "${jobId}": ${err.message}`);

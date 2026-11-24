@@ -5,8 +5,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { sanitizeHtml } from '../../utils/sanitize';
 import { api } from '../../api';
-import { QUERY_KEYS } from '../../constants/queryKeys';
 import { installedVersionsKey, useCheckInstalledVersions } from '../../hooks/useCivitaiSearch';
+import { invalidateModelCaches } from '../../utils/modelCacheInvalidation';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { formatBytes, KB } from '../../utils/bytes';
 import StatCard from '../ui/StatCard';
@@ -78,8 +78,7 @@ export default function ModelImportCard({ model, onCancel }) {
             // generator pickers kept the pre-install catalogue for the 5-minute
             // global staleTime, and this card's own version checkmarks stayed
             // wrong on reopen. Every sibling write path invalidates these.
-            queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
-            queryClient.invalidateQueries({ queryKey: ['model-directory'] });
+            invalidateModelCaches(queryClient);
             if (model.id) {
                 queryClient.invalidateQueries({ queryKey: installedVersionsKey(model.id) });
             }

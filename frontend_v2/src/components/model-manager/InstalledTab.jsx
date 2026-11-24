@@ -2,8 +2,9 @@ import { useState, useEffect, useMemo, useCallback, memo } from 'react';
 import { Search, Loader2, RotateCw, Trash2, HardDrive, Globe, Wand2, Check, CheckSquare, Download, X, Database, Images, ChevronDown, ChevronUp, PieChart } from 'lucide-react';
 import ProgressiveImage from '../ProgressiveImage';
 import { getOptimizedImageUrl } from '../../utils/imageOptimization';
-import { modelListKey, QUERY_KEYS } from '../../constants/queryKeys';
+import { modelListKey } from '../../constants/queryKeys';
 import { formatBytes } from '../../utils/bytes';
+import { invalidateModelCaches } from '../../utils/modelCacheInvalidation';
 import { nextOffsetPageParam } from '../../utils/pagination';
 import toast from 'react-hot-toast';
 import { filesApi, api, modelsApi, providersApi } from '../../api';
@@ -413,10 +414,10 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
             // cached `modelListKey` variant — another tab's sort/filter, and the
             // generator pickers' directories — keeps offering the deleted model
             // for up to `staleTime` (5 min) with `refetchOnWindowFocus` off, and
-            // choosing it fails preflight. The orphan-cleanup button below
-            // already invalidates the whole namespace for exactly this reason.
-            queryClient?.invalidateQueries?.({ queryKey: [QUERY_KEYS.MODELS] });
-            queryClient?.invalidateQueries?.({ queryKey: ['models', 'storage-breakdown'] });
+            // choosing it fails preflight. `invalidateModelCaches` covers both
+            // caches; the earlier `[QUERY_KEYS.MODELS]`-only call did not reach
+            // the directory pickers despite this comment claiming it did.
+            invalidateModelCaches(queryClient);
         } catch {
             toast.error("Error deleting model");
         }
@@ -471,8 +472,7 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
             refetch();
             // Same reason as the single delete: the rest of the `['models']`
             // namespace (other tabs, generator pickers) still lists these rows.
-            queryClient?.invalidateQueries?.({ queryKey: [QUERY_KEYS.MODELS] });
-            queryClient?.invalidateQueries?.({ queryKey: ['models', 'storage-breakdown'] });
+            invalidateModelCaches(queryClient);
             if (remaining.length) {
                 toast.error(
                     `${remaining.length} of ${selectedFiles.length} could not be deleted: ` +
@@ -796,7 +796,7 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
                                 toast.success(`Cleanup complete! Removed ${res.deleted_models?.length ?? 0} orphaned models.`);
                                 // The grid is query-driven, so without this the deleted rows stay
                                 // clickable until something unrelated invalidates the list.
-                                await queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
+                                invalidateModelCaches(queryClient);
                             } catch (err) {
                                 toast.error('Failed to cleanup orphans: ' + err.message);
                             }

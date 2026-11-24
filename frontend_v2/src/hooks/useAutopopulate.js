@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
-import { QUERY_KEYS } from '../constants/queryKeys';
+import { invalidateModelCaches } from '../utils/modelCacheInvalidation';
 import { installedVersionsKey } from './useCivitaiSearch';
 
 /**
@@ -50,7 +50,9 @@ export function useAutopopulateModel() {
             return res?.data ?? res;
         },
         onSuccess: (_result, variables) => {
-            queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
+            // Autopopulate rewrites name/tags/preview/stats: both the model list
+            // and the directory pickers read those.
+            invalidateModelCaches(queryClient);
             // The id the write matched against is the id space this key uses.
             if (variables?.civitaiId) {
                 queryClient.invalidateQueries({ queryKey: installedVersionsKey(variables.civitaiId) });

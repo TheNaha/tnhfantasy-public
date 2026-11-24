@@ -4,6 +4,7 @@ import { providersApi } from '../api';
 import * as ws from '../api/websocket';
 import toast from 'react-hot-toast';
 import { QUERY_KEYS } from '../constants/queryKeys';
+import { invalidateModelCaches } from '../utils/modelCacheInvalidation';
 import { extractProviderId, unwrapPayload as unwrapEventData } from '../utils/providerUtils';
 import { mergeProviderSyncStatus, normalizeProviderSyncStatus } from './useProviderModels';
 
@@ -405,13 +406,16 @@ export function useProviderMutations() {
     };
 
     const invalidateProviders = async () => {
+        // `['installed-models']` used to be invalidated here and matched no
+        // query, so after any provider action (setup, sync, delete) the
+        // installed-model list stayed stale. The list's real keys are
+        // `modelListKey(...)` under `['models']` and `['model-directory', …]`;
+        // the shared helper covers both and is not a promise, so it sits
+        // outside the Promise.all.
+        invalidateModelCaches(queryClient);
         await Promise.all([
             queryClient.invalidateQueries({ queryKey: PROVIDERS_PAGE_QUERY_KEYS.providers }),
             queryClient.invalidateQueries({ queryKey: PROVIDERS_PAGE_QUERY_KEYS.loadBalancer }),
-            // `['installed-models']` here matched no query, so after any provider
-            // action (setup, sync, delete) the installed-model list stayed
-            // stale. The list's real key is `modelListKey(...)` under `['models']`.
-            queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] }),
             // `objectInfo`, keyed `['objectInfo', providerId]`. Repo-wide before
             // this there were 5 references to `objectInfo` and ZERO
             // `invalidateQueries` matching it, so `/advanced`'s node palette was
@@ -423,6 +427,13 @@ export function useProviderMutations() {
             // refetch happen at the moment the provider's capabilities changed
             // rather than on the user's next visit.
             queryClient.invalidateQueries({ queryKey: ['objectInfo'] }),
+            // `['nodes','capabilities',providerId]` (`useProviderCapabilities`,
+            // 5-minute staleTime). Same failure as `objectInfo`: after a
+            // redeploy or reconcile that adds or drops a custom-node pack, the
+            // Enhancements panel kept offering (or hiding) a FreeU/ControlNet
+            // control until the window lapsed, and the offered one failed at
+            // dispatch with "node type not found".
+            queryClient.invalidateQueries({ queryKey: ['nodes', 'capabilities'] }),
         ]);
     };
 

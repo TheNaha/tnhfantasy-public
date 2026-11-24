@@ -10,7 +10,7 @@ import AutopopulateSelector from './AutopopulateSelector';
 import StatCard from '../ui/StatCard';
 import { copyToClipboard } from '../../utils/clipboard';
 import { formatBytes } from '../../utils/bytes';
-import { QUERY_KEYS } from '../../constants/queryKeys';
+import { invalidateModelCaches } from '../../utils/modelCacheInvalidation';
 import { installedVersionsKey } from '../../hooks/useCivitaiSearch';
 import { useAutopopulateModel } from '../../hooks/useAutopopulate';
 
@@ -28,7 +28,9 @@ import { useAutopopulateModel } from '../../hooks/useAutopopulate';
  * had the shape moved again.
  */
 const invalidateModelLists = (queryClient) => {
-    queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
+    // Name kept for the call sites; the body is the shared helper so a tag edit
+    // refreshes the directory pickers as well as the model list.
+    invalidateModelCaches(queryClient);
 };
 
 const tagQueryKey = (modelId) => ['model-tags', modelId];
@@ -387,7 +389,7 @@ export default function ModelDetailsModal({ file, providers = [], onClose }) {
         try {
             await api.post(`/api/v2/models/maintenance/${file.model_id}/resync`);
             toast.success("Model metadata refreshed from CivitAI!");
-            queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
+            invalidateModelLists(queryClient);
             // A resync re-derives this model's versions, so the installed-versions
             // query for the civitai model it belongs to is the one that moved.
             if (civitaiId) {

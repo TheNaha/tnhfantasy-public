@@ -4,8 +4,8 @@ import toast from 'react-hot-toast';
 import ModalOverlay from '../common/ModalOverlay';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api';
-import { QUERY_KEYS } from '../../constants/queryKeys';
 import * as ws from '../../api/websocket';
+import { invalidateModelCaches } from '../../utils/modelCacheInvalidation';
 import { useAutopopulatePending, useBatchAutopopulateCandidates } from '../../hooks/useCivitaiSearch';
 import { useAutopopulateModel, useAutopopulateStatus } from '../../hooks/useAutopopulate';
 
@@ -141,18 +141,16 @@ export default function BatchAutopopulateModal({ onClose }) {
     // pending model. Its completion paths used to close the modal with nothing
     // invalidated, so the installed grid and the generator lists showed the old
     // metadata until the 5-minute staleTime lapsed. The single-model path and
-    // BatchResyncModal both invalidate these on completion.
-    const invalidateModelCaches = () => {
-        queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
-        queryClient.invalidateQueries({ queryKey: ['model-directory'] });
-    };
+    // BatchResyncModal both invalidate these on completion, through the shared
+    // helper so the two caches cannot drift apart again.
+    const invalidateModelCachesOnComplete = () => invalidateModelCaches(queryClient);
 
     useEffect(() => {
         let timer = null;
         if (isAutoPopulatingAll && statusData && statusData.needs_population === 0) {
             toast.success('Batch autopopulation complete!');
             setIsAutoPopulatingAll(false);
-            invalidateModelCaches();
+            invalidateModelCachesOnComplete();
             timer = setTimeout(() => {
                 onClose();
             }, 1500);
@@ -160,7 +158,7 @@ export default function BatchAutopopulateModal({ onClose }) {
         return () => {
             clearTimeout(timer);
         };
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- invalidateModelCaches is recreated per render but only reads stable queryClient
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- invalidateModelCachesOnComplete is recreated per render but only reads stable queryClient
     }, [isAutoPopulatingAll, statusData, onClose]);
 
     useEffect(() => {
@@ -170,7 +168,7 @@ export default function BatchAutopopulateModal({ onClose }) {
             if (payload.status === 'completed') {
                 toast.success('Batch autopopulation complete!');
                 setIsAutoPopulatingAll(false);
-                invalidateModelCaches();
+                invalidateModelCachesOnComplete();
                 clearTimeout(timer);
                 timer = setTimeout(() => {
                     onClose(); // close modal when done
@@ -182,7 +180,7 @@ export default function BatchAutopopulateModal({ onClose }) {
             ws.off('AUTOPOPULATE_PROGRESS', handleProgress);
             clearTimeout(timer);
         };
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- invalidateModelCaches only reads stable queryClient
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- invalidateModelCachesOnComplete only reads stable queryClient
     }, [onClose]);
 
     const handleDecision = async (modelId, civitaiId, action) => {
@@ -216,7 +214,7 @@ export default function BatchAutopopulateModal({ onClose }) {
             if (res.status === 'completed') {
                 toast.success('Batch autopopulation complete!');
                 setIsAutoPopulatingAll(false);
-                invalidateModelCaches();
+                invalidateModelCachesOnComplete();
                 onClose();
             } else if (res.status === 'processing') {
                 setAutoProgress({ status: 'processing', processed: 0, total: pendingModels.length, current_model: 'Starting...' });

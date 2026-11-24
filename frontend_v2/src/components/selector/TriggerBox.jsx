@@ -3,8 +3,8 @@ import { Check, ChevronDown, Layers, Info, Star, ImageIcon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../../api';
-import { QUERY_KEYS } from '../../constants/queryKeys';
 import { formatBytes, KB } from '../../utils/bytes';
+import { invalidateModelCaches } from '../../utils/modelCacheInvalidation';
 import ModelPreviewImage from './ModelPreviewImage';
 
 const TriggerBox = memo(function TriggerBox({
@@ -185,8 +185,7 @@ const TriggerBox = memo(function TriggerBox({
                                   // Refetching only this selector left the others
                                   // showing the old default until the staleTime
                                   // lapsed.
-                                  queryClient.invalidateQueries({ queryKey: [QUERY_KEYS.MODELS] });
-                                  queryClient.invalidateQueries({ queryKey: ['model-directory'] });
+                                  invalidateModelCaches(queryClient);
                                   if (directory) {
                                     if (refetch) await refetch();
                                     // If we need the updated model, we fetch it locally or just pass the current version
