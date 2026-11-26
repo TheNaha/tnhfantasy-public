@@ -1408,3 +1408,30 @@ def test_a_merged_continuation_is_not_reported_as_lost(session, wired_engine):
     session.commit()
 
     assert wis.find_unpersisted_chat_replies(session) == []
+
+
+def test_lorebook_reindex_does_not_count_a_rolled_back_batch(session, monkeypatch):
+    """`reindexed: N` must describe what is actually persisted.
+
+    The counter was incremented before the commit, so a failed commit was
+    rolled back, the handler continued, and the route still answered
+    `reindexed: N` — leaving the embeddings NULL while telling the user they
+    had been rebuilt.
+    """
+    service = _RecordingEmbeddingService()
+    monkeypatch.setattr(
+        "services.embedding_service.get_embedding_service", lambda: service
+    )
+    _seed_lorebook(session, 3)
+
+    real_commit = Session.commit
+
+    def _commit_then_die(self):
+        raise RuntimeError("FAKE db gone")
+
+    monkeypatch.setattr(Session, "commit", _commit_then_die)
+    embedded = rag_pipeline.backfill_lorebook_embeddings(session)
+    monkeypatch.setattr(Session, "commit", real_commit)
+
+    assert embedded == 0
+    assert len(service.batch_calls) == 1, "the model was asked; the write was not counted"

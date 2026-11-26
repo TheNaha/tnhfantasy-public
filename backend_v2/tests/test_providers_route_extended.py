@@ -512,3 +512,32 @@ class TestProviderSchemasAndTestBench:
             assert data["healthy"] is True
             assert data["engine_name"] == "DirectComfyEngine"
             assert data["runtime_mode"] == "in_process"
+
+
+class TestFreeVramHonesty:
+    def test_the_message_reflects_a_purge_the_engine_did_not_confirm(self, monkeypatch):
+        """`free_vram` reports failure by returning False, not by raising.
+
+        The route answered "successfully purged" anyway, and the UI toasted it,
+        so an operator ran the next job against a still-resident model.
+        """
+        import asyncio
+
+        from api.routes.providers import lifecycle as lifecycle_route
+        import services.engines.engine_factory as engine_factory
+
+        class _Service:
+            async def get_provider(self, provider_id):
+                return object()
+
+        class _Engine:
+            async def free_vram(self):
+                return False
+
+        monkeypatch.setattr(engine_factory, "can_create_engine", lambda provider: True)
+        monkeypatch.setattr(engine_factory, "get_engine", lambda *a, **k: _Engine())
+
+        result = asyncio.run(lifecycle_route.free_provider_vram("p1", service=_Service()))
+
+        assert result["freed"] is False
+        assert "did not confirm" in result["message"]

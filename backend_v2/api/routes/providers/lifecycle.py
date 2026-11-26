@@ -829,11 +829,20 @@ async def free_provider_vram(
     try:
         success = await engine.free_vram()
         _invalidate_provider_runtime_caches(provider_id)
+        # `free_vram` reports failure by returning False (a non-200 `/free` or a
+        # transport error), not by raising. The route used to answer "success"
+        # plus "successfully purged" regardless, so an operator who read the
+        # toast ran the next job against a still-resident model. `freed` was
+        # already honest; the message now agrees with it.
         return {
             "status": "success",
             "provider_id": provider_id,
             "freed": bool(success),
-            "message": "GPU VRAM successfully purged and models unloaded",
+            "message": (
+                "GPU VRAM successfully purged and models unloaded"
+                if success
+                else "Provider did not confirm the VRAM purge; models may still be resident"
+            ),
         }
     except Exception as exc:
         logger.warning("provider_free_vram_failed", provider_id=provider_id, error=str(exc))

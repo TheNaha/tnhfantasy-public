@@ -245,7 +245,14 @@ export default function RuntimeTab({
     const handleFreeVram = async () => {
         setFreeingVram(true);
         try {
-            await providersApi.freeVram(provider.id);
+            const result = await providersApi.freeVram(provider.id);
+            // The engine reports an unsuccessful purge by returning `freed:
+            // false`, not by failing the request — toasting success here was a
+            // lie the operator acted on.
+            if (result?.freed === false) {
+                toast.error(result?.message || 'Provider did not confirm the VRAM purge');
+                return;
+            }
             toast.success('GPU VRAM purged and model weights unloaded');
             setLiveTelemetry((prev) => ({
                 ...(prev || activeTelemetry),

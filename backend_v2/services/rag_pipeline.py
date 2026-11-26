@@ -575,6 +575,11 @@ def backfill_lorebook_embeddings(
             f"{' '.join(entry.keys or [])} {entry.content or ''}".strip()
             for entry in chunk
         ]
+        # Counted per batch and added to `updated` only once the commit lands.
+        # The counter used to be incremented before the write, so a batch whose
+        # commit failed still counted — the route answered `reindexed: N` for
+        # embeddings that were rolled back and are still NULL.
+        batch_updated = 0
         vectors: list[list[float]] | None = None
         try:
             candidates = emb_svc.generate_embeddings(texts)
@@ -594,7 +599,7 @@ def backfill_lorebook_embeddings(
                 try:
                     entry.embedding = emb_svc.generate_embedding(text)
                     session.add(entry)
-                    updated += 1
+                    batch_updated += 1
                 except Exception as exc:
                     logger.warning(
                         "lorebook_entry_embedding_failed", entry_id=entry.id, error=str(exc)
@@ -603,7 +608,7 @@ def backfill_lorebook_embeddings(
             for entry, vector in zip(chunk, vectors, strict=True):
                 entry.embedding = vector
                 session.add(entry)
-                updated += 1
+                batch_updated += 1
 
         try:
             session.commit()
@@ -613,6 +618,7 @@ def backfill_lorebook_embeddings(
                 "lorebook_reindex_commit_failed", batch_size=len(chunk), error=str(exc)
             )
             continue
+        updated += batch_updated
 
     if len(entries) >= limit:
         logger.info(
