@@ -1296,9 +1296,13 @@ class Character(SQLModel, table=True):
         except ValueError as exc:
             raise ValidationError(str(exc), field="lorebook_ids") from exc
 
+    # Deliberately NOT "delete-orphan": deleting a character must not destroy
+    # the albums curated around it. `scrub_entity_references()` nulls
+    # `collection.character_id` so the album survives as an unscoped one, the
+    # same policy the `chats` relationship below documents.
     collections: list["Collection"] = Relationship(
         back_populates="character",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        sa_relationship_kwargs={"cascade": "save-update, merge"}
     )
     # Deliberately NOT "delete-orphan": deleting a character must orphan its
     # chats, not destroy them.  scrub_entity_references() nulls

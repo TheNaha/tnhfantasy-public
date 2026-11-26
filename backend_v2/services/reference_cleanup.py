@@ -23,6 +23,7 @@ from core.entities import (
     Asset,
     Character,
     Chat,
+    Collection,
     GraphLayout,
     Lorebook,
     Location,
@@ -134,6 +135,20 @@ def scrub_entity_references(session: Session, kind: str, entity_id: str) -> None
             chat.character_id = None
         for msg in session.exec(select(Message).where(Message.character_id == entity_id)).all():
             msg.character_id = None
+        # Generated images are attributed to a character in the gallery, the
+        # statistics rollups and the scoped file listings. `Asset.character_id`
+        # is a bare column with no FK, so nothing rejects the delete — the id
+        # just survived and kept counting for a character that no longer exists.
+        # The story branch already does this for `Asset.story_id`.
+        for asset in session.exec(select(Asset).where(Asset.character_id == entity_id)).all():
+            asset.character_id = None
+        # `Character.collections` used to carry `cascade="all, delete-orphan"`,
+        # so the ORM hard-deleted every album scoped to the character (and its
+        # CollectionImage rows) while the images survived — the same data-loss
+        # shape the `chats` relationship was explicitly fixed for. The album is
+        # kept as an unscoped one.
+        for collection in session.exec(select(Collection).where(Collection.character_id == entity_id)).all():
+            collection.character_id = None
         # voice_models.character_id is a NOT-NULL-blocking FK with no ON DELETE
         # clause, so leaving it set made delete_character fail with an
         # IntegrityError.  Detach the voice models instead of deleting them.

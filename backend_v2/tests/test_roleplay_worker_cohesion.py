@@ -12,12 +12,16 @@ Covers:
 
 from unittest.mock import MagicMock
 
+from sqlmodel import select
+
 
 from core.entities import (
     Asset,
     Character,
     CharacterMemory,
     Chat,
+    Collection,
+    CollectionImage,
     GraphLayout,
     Lorebook,
     LorebookEntry,
@@ -151,6 +155,52 @@ class TestReferenceCleanup:
         scrub_entity_references(session, "persona", persona.id)
         session.refresh(story)
         assert story.persona_id is None
+
+    def test_deleting_character_untags_its_assets(self, session):
+        """`Asset.character_id` is a bare column, so nothing else clears it.
+
+        The story branch already nulls `Asset.story_id`; leaving the character
+        id behind kept deleted characters in the gallery filter and the
+        per-character statistics rollup.
+        """
+        char = _seed(session, _cls=Character, name="Ghost")
+        asset = _seed(
+            session,
+            _cls=Asset,
+            filename="portrait.png",
+            relative_path="default_user/main/2026/01/01/portrait.png",
+            character_id=char.id,
+        )
+
+        scrub_entity_references(session, "character", char.id)
+
+        session.refresh(asset)
+        assert asset.character_id is None
+
+    def test_deleting_character_keeps_its_album_but_unscopes_it(self, session):
+        """Albums are user-curated data; deleting a character must not erase them.
+
+        `Character.collections` carried `cascade="all, delete-orphan"`, so the
+        ORM deleted the album and its members while the images stayed on disk —
+        the same data-loss shape the `chats` relationship was fixed for.
+        """
+        char = _seed(session, _cls=Character, name="Curator")
+        album = _seed(session, _cls=Collection, name="Favourites", character_id=char.id)
+        session.add(
+            CollectionImage(collection_id=album.id, image_filename="one.png")
+        )
+        session.commit()
+
+        scrub_entity_references(session, "character", char.id)
+        session.delete(char)
+        session.commit()
+        session.expire_all()
+
+        assert session.get(Collection, album.id) is not None
+        assert session.get(Collection, album.id).character_id is None
+        assert session.exec(
+            select(CollectionImage).where(CollectionImage.collection_id == album.id)
+        ).first() is not None
 
     def test_deleting_entity_removes_from_graph_layout(self, session):
         char = _seed(session, _cls=Character, name="Drifter")
