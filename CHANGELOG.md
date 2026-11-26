@@ -4,6 +4,55 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-11-27
+
+Maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-27.md`.
+
+### Fixed
+- **Every comic export failed at its last step, after paying for every panel image**
+  (`services/comic_exporter.py`): `_register_comic_assets` awaited a synchronous
+  `reconcile_asset` and passed a `chapter_id` it does not take, so the job was
+  marked FAILED after all panels had been generated. It also indexed the pages
+  relative to the chapter folder, so every page's gallery URL resolved inside
+  `pages/`. Both are fixed; the export now indexes against `OUTPUT_DIR` in a
+  worker thread.
+- **The comic download link was the gallery listing, and ignored the format**
+  (`api/routes/world_vault/stories.py`): it pointed at
+  `/api/files?directory=output&file=…` (a route with no `file` parameter) and
+  always named `story.cbz`. It now links `/api/view/output/<relative path>` for
+  the requested `cbz`/`html` artifact.
+- **Deleting a story chapter left its beats behind**
+  (`api/routes/world_vault/stories.py`): `story_beats.chapter_id` is a real FK, so
+  the delete raised `IntegrityError` (a 500 on every generated chapter) — or, on a
+  migrated volume without the FK, orphaned the rows. The route now deletes them,
+  as the story-delete path already did.
+- **Deleting a character left its images tagged to it, and hard-deleted its albums**
+  (`services/reference_cleanup.py`, `core/entities.py`): `Asset.character_id` is now
+  nulled like `Asset.story_id`, and `Character.collections` no longer cascades
+  `delete-orphan` — albums survive as unscoped, the same policy chats already had.
+- **An autonomous chained turn was prompted from 8 messages while a direct reply
+  gets 200** (`services/pipeline_stages.py`): the Director's short decision window
+  was also used as the model transcript, and the same list fed reply continuations
+  (where the truncated reply was then appended twice). Both now load the full
+  context window; the decision services keep the short one.
+- **A lorebook reindex counted embeddings whose commit was rolled back**
+  (`services/rag_pipeline.py`): the route answered `reindexed: N` while the rows
+  were still `NULL`. The counter now advances only after the commit.
+- **Freeing VRAM reported "successfully purged" when the engine returned False**
+  (`api/routes/providers/lifecycle.py`, `RuntimeTab.jsx`): the message and the
+  toast now agree with `freed`, so an operator is not told a model was unloaded
+  when it was not.
+- **The asset index skipped a rebuilt database** (`services/asset_reconciler.py`):
+  the fast path now requires one indexed row, so a restored empty index over the
+  same output volume re-indexes instead of showing an empty gallery forever.
+
+### Changed (frontend cache invalidation)
+- Character delete, lorebook-entry writes, global system-prompt saves, location
+  and scenario writes now refresh the chat readers they change; `useApplyScenario`
+  no longer uses `exact: true` (it never reached the prompt preview); and
+  `invalidateVaultAggregates` also refreshes the vault search and mention-card
+  queries, which had no invalidator at all.
+
 ## [Unreleased] — 2026-11-24
 
 Maintenance pass on the working tree. Detail lives in
