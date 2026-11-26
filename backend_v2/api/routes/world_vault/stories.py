@@ -2927,7 +2927,6 @@ async def export_chapter_comic(
 
     job_id = job.id
     initial_metadata = dict(job.metadata_ or {})
-    chapter_number = chapter.chapter_number
 
     # Run the export in a background task with its own session (the request
     # session will be closed before the task finishes).
@@ -2943,6 +2942,18 @@ async def export_chapter_comic(
                 chapter_id=chapter_id,
                 user_id=(get_config() or {}).get("default_user_id", "default_user"),
             )
+            # The artifact the caller asked for. `fmt` is `cbz` or `html`, and
+            # the exporter writes both; the link has to name the chosen one.
+            # The old URL was `/api/files?directory=output&file=…`, a route that
+            # has no `file` parameter (it is the gallery listing), and it
+            # omitted the `{user_id}` and date segments of the real path.
+            chosen_relative = (
+                result.get("html_relative_path") if fmt == "html"
+                else result.get("cbz_relative_path")
+            )
+            download_url = (
+                f"/api/view/output/{chosen_relative}" if chosen_relative else None
+            )
             # Mark the job complete with the download info.
             updated_job = await task_job_service.update_job(
                 job_id,
@@ -2952,9 +2963,11 @@ async def export_chapter_comic(
                     **initial_metadata,
                     "cbz_path": result["cbz_path"],
                     "html_path": result["html_path"],
+                    "cbz_relative_path": result.get("cbz_relative_path"),
+                    "html_relative_path": result.get("html_relative_path"),
                     "output_dir": result["output_dir"],
                     "page_count": result["page_count"],
-                    "download_url": f"/api/files?directory=output&file=comics/{story_id}/chapter_{chapter_number}/story.cbz",
+                    "download_url": download_url,
                 },
             )
             await asyncio.to_thread(task_session.commit)

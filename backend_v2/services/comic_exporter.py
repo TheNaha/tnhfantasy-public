@@ -603,26 +603,32 @@ render();
     return html_path
 
 
-async def _register_comic_assets(
+def _register_comic_assets(
     session,
     output_dir: str,
     page_paths: list[str],
     user_id: str,
     story_id: str | None,
-    chapter: StoryChapter,
 ) -> None:
-    """Register every comic page image in the assets index."""
-    for i, p in enumerate(page_paths):
+    """Register every comic page image in the assets index.
+
+    `reconcile_asset` is a synchronous `def`, and it has no `chapter_id`
+    parameter (`Asset` has no such column). This used to `await` it with that
+    keyword, so the export generated every panel, wrote the archive, and then
+    failed at the last step with a `TypeError` — after every image job had been
+    billed. The caller runs this through `asyncio.to_thread`.
+    """
+    for p in page_paths:
         if not os.path.exists(p):
             continue
-        await reconcile_asset(
+        reconcile_asset(
             session,
             p,
             user_id=user_id,
             workspace=COMICS_WORKSPACE,
             story_id=story_id,
-            chapter_id=chapter.id,
             job_id=None,
+            job_metadata={"workspace": COMICS_WORKSPACE, "source": "comic_panel"},
             output_dir=output_dir,
         )
 
@@ -703,7 +709,13 @@ async def export_comic_chapter(
 
         checkpoint = resolve_default_checkpoint()
 
-    # Resolve output directory.
+    # Resolve output directory. `out` is the chapter folder; `output_root` is
+    # the tree the asset index and the `/api/view/output/...` route are relative
+    # to. They are not the same directory, and indexing against `out` made every
+    # comic page's gallery URL a `pages/page_0001.png` that resolves nowhere.
+    from config import settings as _settings
+
+    output_root = output_dir or _settings.output_dir
     out = output_dir or get_output_path(
         subdir=os.path.join(COMICS_WORKSPACE, str(story_id), f"chapter_{chapter.chapter_number}"),
         user_id=user_id,
@@ -746,14 +758,15 @@ async def export_comic_chapter(
         user_id,
     )
 
-    # Step 6: Register page images as assets.
-    await _register_comic_assets(
+    # Step 6: Register page images as assets. `reconcile_asset` is synchronous
+    # (it writes the `assets` row itself), so it runs in a worker thread.
+    await asyncio.to_thread(
+        _register_comic_assets,
         session,
-        out,
+        output_root,
         page_paths,
-        user_id=user_id,
-        story_id=story_id,
-        chapter=chapter,
+        user_id,
+        story_id,
     )
 
     await asyncio.to_thread(session.commit)
@@ -767,9 +780,28 @@ async def export_comic_chapter(
         page_count=len(page_paths),
     )
 
+    # The download URLs the API hands out are `/api/view/output/<relative path>`,
+    # which resolves against OUTPUT_DIR — so the path the client needs is
+    # relative to that root, not to `out` and not the absolute path.
+    cbz_relative_path = html_relative_path = None
+    try:
+        root = os.path.realpath(output_root)
+        for name, path in (("cbz", cbz_path), ("html", html_path)):
+            rel = os.path.relpath(os.path.realpath(path), root).replace("\\", "/")
+            if rel.startswith("../"):
+                rel = None
+            if name == "cbz":
+                cbz_relative_path = rel
+            else:
+                html_relative_path = rel
+    except Exception as exc:  # relative paths are a convenience, never fatal
+        logger.warning("comic_output_relative_path_failed", error=str(exc))
+
     return {
         "cbz_path": cbz_path,
         "html_path": html_path,
+        "cbz_relative_path": cbz_relative_path,
+        "html_relative_path": html_relative_path,
         "output_dir": out,
         "page_count": len(page_paths),
         "manifest": manifest,

@@ -197,3 +197,93 @@ def test_cancellation_propagates_out_of_the_panel_gather(monkeypatch):
                 user_id="u",
             )
         )
+
+
+def test_register_comic_assets_uses_the_sync_reconciler(tmp_path, monkeypatch):
+    """`reconcile_asset` is a plain `def` with no `chapter_id` parameter.
+
+    The export used to `await` it with that keyword, so every comic export
+    generated all of its panels and then failed at the last step with a
+    `TypeError`, after the image jobs had been billed.
+    """
+    from services import comic_exporter
+
+    page = tmp_path / "page_0001.png"
+    page.write_bytes(b"not a real png, only existence is checked")
+
+    calls = []
+
+    def _reconcile(session, path, **kwargs):
+        calls.append((session, path, kwargs))
+
+    monkeypatch.setattr(comic_exporter, "reconcile_asset", _reconcile)
+
+    comic_exporter._register_comic_assets("sess", str(tmp_path), [str(page)], "u1", "st1")
+
+    assert len(calls) == 1
+    session, path, kwargs = calls[0]
+    assert session == "sess"
+    assert path == str(page)
+    assert "chapter_id" not in kwargs, "Asset has no chapter_id; the call must not carry one"
+    assert kwargs["story_id"] == "st1"
+    assert kwargs["workspace"] == comic_exporter.COMICS_WORKSPACE
+    assert kwargs["output_dir"] == str(tmp_path)
+
+
+def test_export_comic_chapter_registers_assets_and_reports_relative_paths(
+    session, tmp_path, monkeypatch
+):
+    """The whole export must survive its last step and index against OUTPUT_DIR.
+
+    Regression for two defects: the `await reconcile_asset(...)` TypeError that
+    failed every export after all panels were generated, and the asset index
+    being written relative to the chapter folder (so every page's gallery URL
+    pointed inside `pages/` instead of the output tree).
+    """
+    import asyncio
+
+    import config as app_config
+    from sqlmodel import select
+
+    from core.entities import Asset, Story, StoryChapter
+    from services import comic_exporter
+
+    monkeypatch.setattr(app_config.settings, "output_dir", str(tmp_path))
+
+    story = Story(title="Comic Source")
+    session.add(story)
+    session.commit()
+    session.refresh(story)
+
+    chapter = StoryChapter(
+        story_id=story.id,
+        chapter_number=1,
+        title="Chapter One",
+        content="The gate opens.\n\nA rider waits beyond it.",
+    )
+    session.add(chapter)
+    session.commit()
+    session.refresh(chapter)
+
+    async def _fake_panels(session, job_service, panels, characters_by_id, **kwargs):
+        return panels
+
+    monkeypatch.setattr(comic_exporter, "_generate_panel_images", _fake_panels)
+
+    result = asyncio.run(
+        comic_exporter.export_comic_chapter(
+            session, story_id=story.id, chapter_id=chapter.id, user_id="u1"
+        )
+    )
+
+    assert result["page_count"] >= 1
+    assert result["cbz_relative_path"].startswith("u1/comics/")
+    assert result["cbz_relative_path"].endswith("/story.cbz")
+    assert result["html_relative_path"].endswith("/reader.html")
+
+    assets = session.exec(select(Asset)).all()
+    assert assets, "the comic pages were never indexed"
+    assert all(a.relative_path.startswith("u1/comics/") for a in assets), (
+        "assets were indexed relative to the chapter folder, not the output root"
+    )
+    assert all(a.story_id == story.id for a in assets)
