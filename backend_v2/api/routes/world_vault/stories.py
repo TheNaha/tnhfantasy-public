@@ -33,6 +33,7 @@ from core.entities import (
     Message,
     MessageRole,
     Story,
+    StoryBeat,
     StoryBeatRole,
     StoryChapter,
     StoryChapterRevision,
@@ -1089,7 +1090,15 @@ def delete_chapter(story_id: str, chapter_id: str, session: Session = Depends(ge
     chapter = story_chapter_repo.get(chapter_id, story_id)
     if not chapter or chapter.story_id != story_id:
         raise NotFoundError("StoryChapter", chapter_id)
-        
+
+    # `story_beats.chapter_id` is a real FK with no ON DELETE clause (the
+    # model's `create_all` schema and every CI Postgres build enforce it), so
+    # deleting a chapter that has beats raised IntegrityError — a 500 on every
+    # chapter with generated prose. On a volume where the table came from
+    # migration 092 the rows were instead orphaned under a chapter id that a
+    # later chapter could reuse. The story-delete path already removes beats
+    # (`reference_cleanup.py`); this route did not.
+    session.exec(delete(StoryBeat).where(StoryBeat.chapter_id == chapter_id))
     session.exec(
         delete(StoryChapterRevision)
         .where(StoryChapterRevision.chapter_id == chapter_id)

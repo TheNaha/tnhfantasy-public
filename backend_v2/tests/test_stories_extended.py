@@ -746,3 +746,28 @@ class TestStoryContextBudget:
 
         monkeypatch.setattr(app_config, "get_config", lambda: {"ai": {}})
         assert _resolve_context_tokens() == 4096
+
+
+def test_delete_chapter_removes_its_beats(client, session, story_with_character):
+    """A chapter with beats must delete cleanly.
+
+    `story_beats.chapter_id` is a real FK with no ON DELETE clause, so the route
+    (which only deleted revisions) raised `IntegrityError` — a 500 on every
+    generated chapter — or, on a migrated volume without the FK, left the beats
+    orphaned under a chapter id that could be reused.
+    """
+    from core.entities import StoryBeat
+
+    story, chapter = story_with_character
+    session.add(StoryBeat(chapter_id=chapter.id, position=0, role="narrator", content="A beat"))
+    session.add(StoryBeat(chapter_id=chapter.id, position=1, role="narrator", content="Another"))
+    session.commit()
+
+    response = client.delete(f"/api/v2/stories/{story.id}/chapters/{chapter.id}")
+
+    assert response.status_code == 200
+    session.expire_all()
+    assert session.exec(
+        select(StoryBeat).where(StoryBeat.chapter_id == chapter.id)
+    ).all() == []
+    assert session.get(StoryChapter, chapter.id) is None
