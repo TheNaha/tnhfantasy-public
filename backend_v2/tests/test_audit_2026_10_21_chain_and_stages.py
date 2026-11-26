@@ -778,3 +778,56 @@ class TestTheContinuationAuditDoesNotRepeatTheBeat:
 
         assert captured["generated_text"] == ""
         assert captured["recent_messages"][-1]["content"] == reply
+
+
+class TestTheChainSeesTheWholeConversation:
+    async def test_the_follow_up_prompt_uses_the_context_window(
+        self, session, no_enqueue, monkeypatch
+    ):
+        """A chained turn is the same conversation as a direct reply.
+
+        The chain built its prompt from the Director's 8-row decision window, so
+        turns 2-4 of an exchange saw four turns of history while turn 1 saw up to
+        200 — the character lost earlier canon exactly when it spoke on its own.
+        """
+        from services.pipeline_stages import chain_stage
+
+        _seed_agent(session, "character", "sharper", "CHAR VARIANT for {{char}}")
+        chat, char = _seed_chat(session)
+        for i in range(12):
+            session.add(
+                Message(
+                    id=str(uuid.uuid4()),
+                    chat_id=chat.id,
+                    role=MessageRole.USER,
+                    kind=MessageKind.USER,
+                    content=f"Earlier line {i}",
+                )
+            )
+        session.commit()
+        _chain_the_turn(monkeypatch, speaker="character", variant=None)
+
+        seen = {}
+
+        def _build_context(session_, mode, chat_, messages, **kwargs):
+            seen["count"] = len(messages)
+            return "system", [{"role": "user", "content": "transcript"}], []
+
+        monkeypatch.setattr("services.context_builder.build_context", _build_context)
+
+        await chain_stage(
+            {
+                "session": session,
+                "job_service": JobService(session),
+                "chat_id": chat.id,
+                "character_id": char.id,
+                "last_speaker": "character",
+                "current_turns": 1,
+                "max_turns": 4,
+                "autonomy_level": "balanced",
+            }
+        )
+
+        assert seen.get("count", 0) > 8, (
+            "the chained turn was prompted from the 8-row decision window"
+        )

@@ -255,11 +255,25 @@ async def _enqueue_continuation(ctx: dict[str, Any], *, finish_reason: str) -> s
     job_meta = ctx.get("job_meta") or {}
     job_service = ctx["job_service"]
     assistant_content = ctx.get("assistant_content") or ""
-    recent_msgs_objs = ctx.get("recent_msgs_objs") or []
     continuation_count = int(ctx.get("continuation_count", 0))
 
+    # The continuation is the same reply being finished, so it must see the same
+    # transcript the original job was built from. `ctx["recent_msgs_objs"]` is
+    # the Director's 8-row decision window; using it here cut a long roleplay
+    # down to four exchanges the moment a reply hit the token limit.
+    from infrastructure.repositories.message_repo import MessageRepository
+
+    all_msgs_objs = await asyncio.to_thread(
+        MessageRepository(session).list_by_chat,
+        chat_id,
+        MessageRepository.DEFAULT_LIMIT,
+        None,
+        newest_first=True,
+        branch_id=job_meta.get("branch_id"),
+    )
+
     system_prompt, context, _sections = await asyncio.to_thread(
-        build_context, session, "chat", chat_obj, recent_msgs_objs,
+        build_context, session, "chat", chat_obj, all_msgs_objs,
     )
 
     resolved_cont_agent = resolve_agent(session, "continuation", require_enabled=False)
@@ -284,12 +298,19 @@ async def _enqueue_continuation(ctx: dict[str, Any], *, finish_reason: str) -> s
     if cont_instruction is None:
         cont_instruction = fallback_prompt
 
+    # `_finalize_llm_job` writes the truncated reply with `await_completion=True`
+    # before this hook runs, so the transcript loaded above usually already ends
+    # with it. Appending it again asked the model to continue a bubble it had
+    # just seen twice. Keep the explicit append only when the tail is not that
+    # reply (a swiped-away bubble, or a job that was never persisted).
+    continuation_messages = list(context)
+    tail = (continuation_messages[-1].get("content") or "") if continuation_messages else ""
+    if not (assistant_content and assistant_content in tail):
+        continuation_messages.append({"role": "assistant", "content": assistant_content or ""})
+    continuation_messages.append({"role": "user", "content": cont_instruction})
+
     cont_workflow, cont_metadata = build_chat_llm_workflow(
-        messages=[
-            *context,
-            {"role": "assistant", "content": assistant_content or ""},
-            {"role": "user", "content": cont_instruction},
-        ],
+        messages=continuation_messages,
         chat_id=chat_id,
         character_id=char_obj.id if char_obj else None,
         # The character card is the first system message in `messages`.
@@ -564,9 +585,20 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
 
 
     msg_repo = MessageRepository(session)
-    recent_msgs_objs = msg_repo.list_by_chat(
-        chat_id, limit=8, newest_first=True, branch_id=branch_id
+    # Two windows, on purpose. The decision services take a SHORT recent
+    # exchange (they only need the last beat or two); the model transcript must
+    # be the same window a direct reply gets — `MessageRepository.DEFAULT_LIMIT`,
+    # which is the `MAX_CONTEXT_MESSAGES` the chat route passes. Using the
+    # 8-row decision window for `build_context` meant turns 2-4 of an exchange
+    # saw four turns of history while turn 1 saw up to two hundred, and lost
+    # every earlier canon exactly when the character spoke on its own.
+    context_msgs_objs = msg_repo.list_by_chat(
+        chat_id,
+        limit=MessageRepository.DEFAULT_LIMIT,
+        newest_first=True,
+        branch_id=branch_id,
     )
+    recent_msgs_objs = context_msgs_objs[-8:]
     recent_msgs = [
         {
             "role": m.role.value if hasattr(m.role, "value") else str(m.role),
@@ -616,8 +648,11 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
     # column, so the guard always fell through to "character" and the chain
     # happened to ask the right question. The explicit constant says what it
     # means, so a Character that grows a slug field cannot silently change
-    # which agent's variants are offered.
+    # which agent's variants are offered. Resolved once: each call selects the
+    # Provider rows for both model roles, and the second call used to recompute
+    # exactly what the first produced one statement earlier.
     primary_slug = "character"
+    model_scopes = _agent_model_scopes(session, chat_obj)
     triage_decision = await DecisionService(session).evaluate_pre_generation_triage(
         character_name=char_obj.name if char_obj else "Character",
         user_name=chat_obj.persona_name or "User",
@@ -629,7 +664,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         has_secondary_character=bool(chat_obj.additional_character_ids),
         allow_narration=bool(chat_obj.allow_narration),
         primary_character_slug=primary_slug,
-        model_scopes=_agent_model_scopes(session, chat_obj),
+        model_scopes=model_scopes,
         chat_id=chat_id,
         turn=current_turns,
     )
@@ -642,7 +677,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         session,
         target_speaker,
         variant_slug=triage_decision.selected_variant,
-        model_scopes=_agent_model_scopes(session, chat_obj).get(target_speaker),
+        model_scopes=model_scopes.get(target_speaker),
     )
 
     # Build directive text combining pacing, fate directive, and custom directives
@@ -672,7 +707,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         else:
             narrator_prompt = (get_system_prompt_blocks() or {}).get("narrator") or NARRATOR_SYSTEM_PROMPT
         system_prompt, context, _sections = await asyncio.to_thread(
-            build_context, session, "chat", chat_obj, recent_msgs_objs,
+            build_context, session, "chat", chat_obj, context_msgs_objs,
         )
         instruction_content = (
             f"[Scene Direction] {directive_str}: describe the scene consequences, environment, or passage of time."
@@ -731,7 +766,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         if variant_overlay:
             build_kwargs["agent_variant_prompt"] = variant_overlay
         system_prompt, context, _sections = await asyncio.to_thread(
-            build_context, session, "chat", chat_obj, recent_msgs_objs, **build_kwargs,
+            build_context, session, "chat", chat_obj, context_msgs_objs, **build_kwargs,
         )
         instruction_content = (
             f"[Scene Direction] {directive_str}: react to the situation."
@@ -778,7 +813,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             )
         build_kwargs = {"agent_variant_prompt": variant_overlay} if variant_overlay else {}
         system_prompt, context, _sections = await asyncio.to_thread(
-            build_context, session, "chat", chat_obj, recent_msgs_objs, **build_kwargs,
+            build_context, session, "chat", chat_obj, context_msgs_objs, **build_kwargs,
         )
         instruction_content = (
             f"[Scene Direction] {directive_str}: continue the scene as {char_obj.name}."
@@ -820,7 +855,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             story_time=chat_obj.story_time or "",
         )
         system_prompt, context, _sections = await asyncio.to_thread(
-            build_context, session, "chat", chat_obj, recent_msgs_objs,
+            build_context, session, "chat", chat_obj, context_msgs_objs,
         )
         instruction_content = (
             f"[Agent Directive: {custom_agent.name}] {directive_str}: Continue the scene according to your persona and expertise."

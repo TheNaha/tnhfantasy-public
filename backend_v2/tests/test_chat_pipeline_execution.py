@@ -649,6 +649,72 @@ class TestContinuation:
         assert continuations[0].metadata_["continuation_count"] == 1
         assert continuations[0].metadata_["continuation_of_job_id"] == job.id
 
+    async def test_a_persisted_partial_reply_is_not_duplicated_in_the_prompt(
+        self, session, no_enqueue, monkeypatch
+    ):
+        """The truncated reply is already in the transcript by the time the
+        continuation is built (`await_completion=True`), so appending it again
+        showed the model the same bubble twice.
+        """
+        from services import job_processing
+
+        chat, char = _seed_chat(session)
+        truncated = "I was about to say—"
+        session.add(
+            Message(
+                id=str(uuid.uuid4()),
+                chat_id=chat.id,
+                role=MessageRole.CHAR,
+                kind=MessageKind.CHAR,
+                content=truncated,
+            )
+        )
+        session.commit()
+
+        audit = _audit_decision(is_complete=False)
+        triage = _audit_decision(workflow_stage="triage", next_speaker="character")
+        monkeypatch.setattr(
+            "services.decision_service.DecisionService.evaluate_post_generation_audit",
+            AsyncMock(return_value=audit),
+        )
+        monkeypatch.setattr(
+            "services.decision_service.DecisionService.evaluate_pre_generation_triage",
+            AsyncMock(return_value=triage),
+        )
+        monkeypatch.setattr(
+            "services.job_processing.finalize_persisted_job_outputs",
+            AsyncMock(return_value=None),
+        )
+
+        job_service = JobService(session)
+        job = await job_service.create_job(
+            task_type="llm",
+            workflow={"messages": [], "type": "chat_reply"},
+            metadata={
+                "chat_id": chat.id,
+                "character_id": char.id,
+                "type": "chat_reply",
+                "source": "chat_reply",
+                "workspace": "chat",
+            },
+        )
+
+        await job_processing._finalize_llm_job(
+            job=job,
+            job_id=job.id,
+            job_service=job_service,
+            load_balancer=None,
+            provider_id="test-provider",
+            final_result={"status": "success", "outputs": [{"role": "assistant", "content": truncated}]},
+            outputs=[{"role": "assistant", "content": truncated}],
+        )
+
+        jobs = session.exec(select(Job).where(Job.task_type == "llm")).all()
+        continuation = next(j for j in jobs if j.metadata_.get("source") == "continuation")
+        messages = continuation.workflow["messages"]
+        assert sum(truncated in (m.get("content") or "") for m in messages) == 1
+        assert messages[-1]["role"] == "user"
+
     async def test_a_complete_reply_is_not_continued(self, session, no_enqueue, monkeypatch):
         from services import job_processing
 
