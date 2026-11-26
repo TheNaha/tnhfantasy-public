@@ -6,6 +6,7 @@ import { motion } from 'framer-motion';
 import toast from 'react-hot-toast';
 import { settingsApi } from '../api/settingsApi';
 import { useConfirmation } from '../store/confirmationStore';
+import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { useSettings, useUpdateSettings, GALLERY_VIEW_MODES } from '../store/settingsStore';
 import { useGeneratorStore } from '../store/generatorStore';
 import { useBranding, useSaveBranding } from '../hooks/useBranding';
@@ -46,6 +47,10 @@ function SystemPromptsEditor() {
             }
             toast.success('System prompts updated in config.json');
             queryClient.invalidateQueries({ queryKey: ['system_prompts_blocks'] });
+            // These blocks are appended to every chat's prompt as
+            // `source: "config"` (services/context_builder.py), so every cached
+            // system-prompt preview and its token count goes stale here.
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
         } catch {
             toast.error('Failed to save system prompts');
         } finally {

@@ -28,6 +28,13 @@ import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 export function invalidateVaultAggregates(queryClient) {
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.TIMELINE) });
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.DASHBOARD) });
+    // Two more read models with readers and, before this, no writer at all:
+    // the vault search results and the deep-linked mention card
+    // (`hooks/useWorldVaultSearch.js`). Nothing else ever named either key, and
+    // their `staleTime` (30s/60s) plus the global `refetchOnWindowFocus: false`
+    // meant an edit could leave them stale indefinitely.
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.SEARCH) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.ENTITY) });
 }
 
 /**

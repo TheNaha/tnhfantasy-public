@@ -98,6 +98,7 @@ describe('useLorebooks entries key', () => {
         const mod = await import('./useLorebooks.js');
         const queryClient = makeClient();
         const wrapper = makeWrapper(queryClient);
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
 
         const mutations = [
             ['useCreateEntry', { lorebookId: 'lb-1', name: 'x' }],
@@ -115,6 +116,11 @@ describe('useLorebooks entries key', () => {
             });
         }
         expect(true).toBe(true); // reaching here without a RangeError is the point
+
+        // Entry content is the "World information" section of every chat's
+        // prompt, so editing an entry must refresh the chat namespace exactly
+        // like deleting the lorebook already did.
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats'] });
     });
 });
 

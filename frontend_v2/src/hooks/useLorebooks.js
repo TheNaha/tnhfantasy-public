@@ -21,6 +21,17 @@ const LOREBOOK_DETAIL_KEY = (id) => buildQueryKey(QUERY_KEYS.LOREBOOKS, id);
 // `useLorebooks.test.js`, which imports the real module.
 const LOREBOOK_ENTRIES_KEY = (lorebookId) => buildQueryKey(QUERY_KEYS.LOREBOOKS, lorebookId, 'entries');
 
+// Entry content is the "World information" section of every chat's prompt
+// (`services/context_builder.py`), so a write to an entry leaves the
+// `['world_vault','chats',id,'system-prompt']` preview (and its token count)
+// stale exactly like a lorebook delete does. The container delete already
+// invalidated CHATS; the five entry mutations did not.
+function invalidateEntryReaders(queryClient, lorebookId) {
+    queryClient.invalidateQueries({ queryKey: LOREBOOK_ENTRIES_KEY(lorebookId) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+    invalidateVaultAggregates(queryClient);
+}
+
 export const useLorebooks = () => {
     return useQuery({
         queryKey: LOREBOOKS_KEY,
@@ -61,8 +72,7 @@ export const useCreateEntry = () => {
     return useMutation({
         mutationFn: ({ lorebookId, ...data }) => api.post(`/api/v2/lorebooks/${lorebookId}/entries`, data),
         onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: LOREBOOK_ENTRIES_KEY(variables.lorebookId) });
-            invalidateVaultAggregates(queryClient);
+            invalidateEntryReaders(queryClient, variables.lorebookId);
         }
     });
 };
@@ -72,8 +82,7 @@ export const useUpdateEntry = () => {
     return useMutation({
         mutationFn: ({ lorebookId, id, ...data }) => api.put(`/api/v2/lorebooks/${lorebookId}/entries/${id}`, data),
         onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: LOREBOOK_ENTRIES_KEY(variables.lorebookId) });
-            invalidateVaultAggregates(queryClient);
+            invalidateEntryReaders(queryClient, variables.lorebookId);
         }
     });
 };
@@ -83,8 +92,7 @@ export const useDeleteEntry = () => {
     return useMutation({
         mutationFn: ({ lorebookId, id }) => api.delete(`/api/v2/lorebooks/${lorebookId}/entries/${id}`),
         onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: LOREBOOK_ENTRIES_KEY(variables.lorebookId) });
-            invalidateVaultAggregates(queryClient);
+            invalidateEntryReaders(queryClient, variables.lorebookId);
         }
     });
 };
@@ -117,8 +125,7 @@ export const useImportLorebookEntries = () => {
     return useMutation({
         mutationFn: ({ lorebookId, payload }) => api.post(`/api/v2/lorebooks/${lorebookId}/import`, payload),
         onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: LOREBOOK_ENTRIES_KEY(variables.lorebookId) });
-            invalidateVaultAggregates(queryClient);
+            invalidateEntryReaders(queryClient, variables.lorebookId);
             queryClient.invalidateQueries({ queryKey: LOREBOOKS_KEY });
         }
     });
@@ -129,8 +136,7 @@ export const useBulkDeleteEntries = () => {
     return useMutation({
         mutationFn: ({ lorebookId, entryIds }) => api.post(`/api/v2/lorebooks/${lorebookId}/entries/bulk-delete`, { entry_ids: entryIds }),
         onSuccess: (_, variables) => {
-            queryClient.invalidateQueries({ queryKey: LOREBOOK_ENTRIES_KEY(variables.lorebookId) });
-            invalidateVaultAggregates(queryClient);
+            invalidateEntryReaders(queryClient, variables.lorebookId);
         }
     });
 };

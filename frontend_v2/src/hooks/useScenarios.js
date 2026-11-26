@@ -14,14 +14,28 @@ export const useScenarios = () => {
 
 export const useCreateScenario = () => useCreateResource({ basePath: '/api/v2/scenarios', listQueryKey: SCENARIOS_KEY });
 
+// The delete nulls `chat.scenario_id` and `story.scenario_id` and the update
+// rewrites the scenario text a chat's prompt is assembled from
+// (`services/reference_cleanup.py`, `context_builder.py`), so both readers have
+// to be refreshed.
+const invalidateScenarioReaders = (queryClient) => {
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+};
+
 // No `detailQueryKey`: `useScenarios` declares only the list, so a key of
 // `['world_vault','scenarios',id]` prefix-matched nothing.
 export const useUpdateScenario = () => useUpdateResource({
     basePath: '/api/v2/scenarios',
     listQueryKey: SCENARIOS_KEY,
+    onDone: invalidateScenarioReaders,
 });
 
-export const useDeleteScenario = () => useDeleteResource({ basePath: '/api/v2/scenarios', listQueryKey: SCENARIOS_KEY });
+export const useDeleteScenario = () => useDeleteResource({
+    basePath: '/api/v2/scenarios',
+    listQueryKey: SCENARIOS_KEY,
+    onDone: invalidateScenarioReaders,
+});
 
 export const useApplyScenario = () => {
     const queryClient = useQueryClient();
@@ -33,11 +47,13 @@ export const useApplyScenario = () => {
         onSuccess: (_, variables) => {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.SCENARIOS) });
             if (variables?.targetType === 'chat') {
-                // Applying rewrites one chat's system-prompt override, so only
-                // that chat's detail query has to be rebuilt.
+                // Applying rewrites one chat's system-prompt override. No
+                // `exact: true`: that matched only the 2-element detail key and
+                // never the `…,'system-prompt'` key the Preview tab reads, so
+                // the panel looked applied while the preview disagreed.
+                // `useUpdateChat` drops `exact` for the same reason.
                 queryClient.invalidateQueries({
                     queryKey: buildQueryKey(QUERY_KEYS.CHATS, variables.targetId),
-                    exact: true,
                 });
             }
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });

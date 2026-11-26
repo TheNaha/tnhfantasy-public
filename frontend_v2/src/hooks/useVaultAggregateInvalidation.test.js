@@ -125,6 +125,30 @@ describe('vault aggregate invalidation', () => {
         expectAggregatesStale(queryClient);
     });
 
+    it('a vault write also refreshes the search results and the mention card', async () => {
+        // `useWorldVaultSearch` (search) and `useWorldVaultEntity` (the
+        // deep-linked mention card) had readers but no invalidator anywhere —
+        // this suite's invariants test only catches keys with zero READERS, so
+        // that class was invisible. Their staleTime (30s/60s) plus the global
+        // `refetchOnWindowFocus: false` left them stale for the whole session.
+        const queryClient = makeClient();
+        const searchKey = ['world_vault', 'search', 'aria', 'character'];
+        const entityKey = ['world_vault', 'entity', 'character', 'c1'];
+        queryClient.setQueryData(searchKey, []);
+        queryClient.setQueryData(entityKey, {});
+
+        const { useCreateCharacter } = await import('../hooks/useCharacters');
+        const { result } = renderHook(() => useCreateCharacter(), {
+            wrapper: wrapperFor(queryClient),
+        });
+        await act(async () => {
+            await result.current.mutateAsync({ name: 'Aria' });
+        });
+
+        expect(queryClient.getQueryState(searchKey)?.isInvalidated).toBe(true);
+        expect(queryClient.getQueryState(entityKey)?.isInvalidated).toBe(true);
+    });
+
     it('the aggregate keys are the ones the two queries actually register', async () => {
         // If `useTimeline`'s key or `useWorldVaultDashboard`'s key drifts from
         // what the invalidation targets, every test above would still pass while

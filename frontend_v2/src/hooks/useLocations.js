@@ -23,13 +23,27 @@ export const useLocation = (locationId) => {
 
 export const useCreateLocation = () => useCreateResource({ basePath: '/api/v2/locations', listQueryKey: LOCATIONS_KEY });
 
+// A location's description/atmosphere is a section of every chat's prompt
+// (`context_builder.py`), and the delete nulls `chat.location_id` and scrubs
+// `story.location_ids` (`services/reference_cleanup.py`) — the same reach the
+// lorebook delete already accounts for.
+const invalidateLocationReaders = (queryClient) => {
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+};
+
 export const useUpdateLocation = () => useUpdateResource({
     basePath: '/api/v2/locations',
     listQueryKey: LOCATIONS_KEY,
     detailQueryKey: LOCATION_DETAIL_KEY,
+    onDone: invalidateLocationReaders,
 });
 
-export const useDeleteLocation = () => useDeleteResource({ basePath: '/api/v2/locations', listQueryKey: LOCATIONS_KEY });
+export const useDeleteLocation = () => useDeleteResource({
+    basePath: '/api/v2/locations',
+    listQueryKey: LOCATIONS_KEY,
+    onDone: invalidateLocationReaders,
+});
 
 export const useSearchLocations = (query) => {
     return useQuery({

@@ -82,6 +82,9 @@ describe('useCharacters', () => {
         const del = renderHook(() => useDeleteCharacter(), { wrapper });
         await act(async () => del.result.current.mutateAsync('ch1'));
         expect(apiMock.delete).toHaveBeenCalledWith('/api/v2/characters/ch1');
+        // The delete nulls chat.character_id and scrubs the id arrays, so the
+        // chat readers are as stale as they are after an edit.
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats'] });
     });
 
     it('getAvatarUrl returns null without an id', () => {

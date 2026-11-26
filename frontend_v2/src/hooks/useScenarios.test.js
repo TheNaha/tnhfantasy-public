@@ -72,6 +72,9 @@ describe('useScenarios', () => {
         const del = renderHook(() => useDeleteScenario(), { wrapper });
         await act(async () => del.result.current.mutateAsync('sc1'));
         expect(apiMock.delete).toHaveBeenCalledWith('/api/v2/scenarios/sc1');
+        // The delete nulls chat.scenario_id and story.scenario_id.
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats'] });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'stories'] });
     });
 
     it('useApplyScenario posts target type/id and invalidates scenarios, the target chat and stories', async () => {
@@ -87,7 +90,13 @@ describe('useScenarios', () => {
             target_id: 'c1',
         });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'scenarios'] });
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats', 'c1'], exact: true });
+        // No `exact`: the Preview tab reads `['world_vault','chats',id,
+        // 'system-prompt']`, which an exact 2-element match never reaches.
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats', 'c1'] });
+        expect(invalidate).not.toHaveBeenCalledWith({
+            queryKey: ['world_vault', 'chats', 'c1'],
+            exact: true,
+        });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'stories'] });
     });
 

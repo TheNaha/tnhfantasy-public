@@ -122,6 +122,12 @@ export const useDeleteCharacter = () => {
         mutationFn: (id) => api.delete(`/api/v2/characters/${id}`),
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
+            // The delete rewrites chats: `scrub_entity_references` nulls
+            // `chat.character_id`, scrubs `additional_character_ids` and
+            // `message.character_id` (services/reference_cleanup.py). The edit
+            // hooks above invalidate CHATS for a smaller change, and the
+            // lorebook/persona deletes do too — this one was missed.
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
             invalidateVaultAggregates(queryClient);
         },
         onError: (error) => reportError('delete character', error),
