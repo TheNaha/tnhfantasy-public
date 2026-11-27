@@ -74,6 +74,11 @@ except (TypeError, ValueError):
     WS_BROADCAST_QUEUE_SIZE = 500
 
 
+#: Cross-process NOTIFY relay reconnect backoff.
+NOTIFY_RECONNECT_INITIAL_SECONDS = 1.0
+NOTIFY_RECONNECT_MAX_SECONDS = 30.0
+
+
 class WebSocketManager:
     """
     Manages WebSocket connections and broadcasts events from EventBus.
@@ -172,8 +177,35 @@ class WebSocketManager:
         The blocking psycopg2/select loop runs in asyncio.to_thread so it never
         stalls the event loop that serves HTTP requests. sio.emit() calls are
         marshalled back to the event loop via run_coroutine_threadsafe.
+
+        Reconnects with exponential backoff. It used to run once: a Postgres
+        restart (or a connect that failed because Postgres was not up yet)
+        ended the thread, the task completed, and nothing restarted it — so
+        with UVICORN_WORKERS > 1 the events emitted by the other workers never
+        reached this process's clients again for the life of the process, while
+        HTTP kept answering normally.
         """
-        await asyncio.to_thread(self._run_notify_listener_sync, loop)
+        delay = NOTIFY_RECONNECT_INITIAL_SECONDS
+        while self._running:
+            try:
+                await asyncio.to_thread(self._run_notify_listener_sync, loop)
+                if not self._running:
+                    break
+                logger.warning(
+                    "[WebSocket] NOTIFY listener exited while running; reconnecting channel=%s",
+                    CROSS_PROCESS_EVENT_CHANNEL,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "[WebSocket] NOTIFY listener failed; retrying in %.0fs channel=%s error=%s",
+                    delay,
+                    CROSS_PROCESS_EVENT_CHANNEL,
+                    str(exc),
+                )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2.0, NOTIFY_RECONNECT_MAX_SECONDS)
 
     def _run_notify_listener_sync(self, loop: asyncio.AbstractEventLoop) -> None:
         """Blocking psycopg2 LISTEN loop for the cross-process event relay.
@@ -184,6 +216,8 @@ class WebSocketManager:
         """
         import select as _select
 
+        # A failed connect propagates to `_notify_listener`, which retries with
+        # backoff; nothing is left open here on that path.
         conn = psycopg2.connect(database_url)
         conn.autocommit = True
         try:
