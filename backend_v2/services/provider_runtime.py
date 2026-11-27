@@ -131,32 +131,39 @@ async def monitor_provider_changes():
                 try:
                     logger.info("provider_status_changed", data=event.data)
 
-                    def count_enabled_providers():
+                    def size_enabled_providers() -> dict[str, int]:
+                        from config import get_config
+                        from services.worker_pool_sizing import compute_pool_sizing
+
                         session = get_session_sync()
                         try:
                             repo = ProviderRepository(session)
-                            providers = repo.get_enabled()
-                            counts: dict[str, int] = {}
-                            for provider in providers:
-                                category = getattr(provider, "worker_type", "") or "image"
-                                if category not in counts:
-                                    counts[category] = 0
-                                counts[category] += 1
-                            return counts
+                            configured_llm = (
+                                (get_config() or {}).get("llm", {}).get("max_workers", 2)
+                            )
+                            return compute_pool_sizing(
+                                repo.get_enabled(), llm_max_workers=configured_llm
+                            )
                         finally:
                             session.close()
 
-                    counts = await asyncio.to_thread(count_enabled_providers)
+                    sizing = await asyncio.to_thread(size_enabled_providers)
 
+                    # The SAME rule as startup, from `services/worker_pool_sizing`.
+                    # This used to count a hybrid provider under `"hybrid"` (not a
+                    # pool, so it sized nothing) and size the LLM pool as one
+                    # worker per enabled provider — so toggling any provider
+                    # silently collapsed the LLM pool from `llm.max_workers` to 1
+                    # and a memory extraction blocked the next reply.
+                    #
                     # Only the pools whose size actually changed, so a TTS
-                    # provider toggling does not spawn resize tasks for the
-                    # image and llm pools. The old code resized both positions on
-                    # every event, and the tts pool was not one of them at all.
+                    # provider toggling does not spawn resize tasks for the image
+                    # and llm pools.
                     changed = {
-                        category: max(1, count)
-                        for category, count in counts.items()
+                        category: count
+                        for category, count in sizing.items()
                         if category in queue_manager.pools
-                        and queue_manager.pools[category].max_workers != max(1, count)
+                        and queue_manager.pools[category].max_workers != count
                     }
                     if changed:
                         queue_manager.resize(**changed)

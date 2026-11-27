@@ -13,73 +13,31 @@ def configure_worker_pool() -> None:
     One worker per enabled provider in that category, floored at one so a
     category with no provider still has a pool to log and to recover into.
 
-    The old rule was `worker_type != "llm" counts as image`, which is why a
-    `tts` provider silently grew image capacity and its own category stayed
-    permanently sized at the floor of one — no matter how many TTS workers you
-    enabled.
+    The rule itself lives in `services/worker_pool_sizing` so the live resize on
+    a provider toggle (`provider_runtime.monitor_provider_changes`) cannot drift
+    from it again — it had, in two ways: hybrid providers sized no pool, and the
+    LLM pool was sized by provider count instead of `llm.max_workers`.
     """
     try:
-        from core.entities import (
-            CATEGORY_IMAGE,
-            CATEGORY_LLM,
-            CATEGORY_TTS,
-            VALID_CATEGORIES,
-        )
+        from config import get_config
         from infrastructure.repositories import ProviderRepository
         from services.job_queue import queue_manager
+        from services.worker_pool_sizing import compute_pool_sizing
 
         session = get_session_sync()
         try:
             provider_repo = ProviderRepository(session)
             enabled_providers = provider_repo.get_enabled()
 
-            counts = {category: 0 for category in sorted(VALID_CATEGORIES)}
-            for provider in enabled_providers:
-                # `category` is the `worker_type` column read through its proper
-                # name. Hybrid providers provide both image and LLM capability.
-                category = getattr(provider, "worker_type", "") or CATEGORY_IMAGE
-                if category == "hybrid":
-                    counts[CATEGORY_IMAGE] += 1
-                    counts[CATEGORY_LLM] += 1
-                elif category in counts:
-                    counts[category] += 1
-                else:
-                    counts[CATEGORY_IMAGE] += 1
-
-            sizing = {category: max(1, count) for category, count in counts.items()}
-
-            # LLM is sized by the WORK, not by the provider count.
-            #
-            # It used to be one worker per enabled LLM provider, which was right
-            # when one provider meant one model meant one request at a time. It
-            # is not right now: `rp` and `util` can share one set of weights, so
-            # a deployment with one provider still has two kinds of work
-            # contending for one coroutine — chat replies, agentic follow-ups,
-            # narrator jobs, suggest jobs, memory extractions and story
-            # continuations all in a single lane. A memory extraction blocked
-            # the next reply.
-            #
-            # Per-provider sizing became a proxy for concurrency, and the
-            # provider count stopped being a proxy for the number of things a
-            # provider is asked to do at once. `llm.max_workers` is the real
-            # answer; it defaults to 2 (reply + one background job), which is
-            # what a single user generates.
-            from config import get_config
-
             configured_llm = (get_config() or {}).get("llm", {}).get("max_workers", 2)
-            try:
-                sizing[CATEGORY_LLM] = max(1, int(configured_llm))
-            except (TypeError, ValueError):
-                sizing[CATEGORY_LLM] = 2
-
-            counts.setdefault(CATEGORY_IMAGE, sizing.get(CATEGORY_IMAGE, 1))
-            counts.setdefault(CATEGORY_LLM, sizing.get(CATEGORY_LLM, 1))
-            counts.setdefault(CATEGORY_TTS, sizing.get(CATEGORY_TTS, 1))
+            sizing = compute_pool_sizing(
+                enabled_providers, llm_max_workers=configured_llm
+            )
             # "hybrid" is not a job pool — hybrid providers are already counted
-            # toward both image and llm above. Drop it before resizing.
+            # toward both image and llm by the sizing rule.
             sizing = {k: v for k, v in sizing.items() if k in queue_manager.pools}
             queue_manager.resize(**sizing)
-            logger.info("worker_pool_configured", providers_per_category=counts, **sizing)
+            logger.info("worker_pool_configured", **sizing)
         finally:
             session.close()
     except Exception as exc:
