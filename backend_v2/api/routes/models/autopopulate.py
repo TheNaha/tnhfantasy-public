@@ -12,7 +12,7 @@ from api.deps import (
     get_session_context,
 )
 from api.routes.websocket import broadcast_to_all
-from core.exceptions import ComfyError, NotFoundError, ValidationError
+from core.exceptions import ComfyError, NotFoundError
 from core.upload_validation import require_batch_size
 from infrastructure.background_tasks import start_background_task
 from infrastructure.repositories.model_repo_v2 import ModelRepositoryV2
@@ -64,7 +64,11 @@ async def get_autopopulate_candidates(
     except ValueError:
         raise NotFoundError("Model", model_id)
     except Exception as e:
-        raise ValidationError(str(e))
+        # An outage, a CivitAI 5xx, a timeout or a DB error is not "your request
+        # was invalid". Wrapping it as ValidationError answered 400 with the
+        # upstream text, so the UI showed a client error for an outage and could
+        # not tell it from a bad model_id.
+        raise ComfyError(str(e))
 
 
 @router.post("/autopopulate-candidates/batch")
@@ -133,7 +137,7 @@ async def search_autopopulate_candidates(
             "source": "civitai",
         }
     except Exception as e:
-        raise ValidationError(str(e))
+        raise ComfyError(str(e))
 
 
 @router.post("/{model_id}/autopopulate")
@@ -148,7 +152,11 @@ async def autopopulate_model_details(
     except ValueError:
         raise NotFoundError("Model", model_id)
     except Exception as e:
-        raise ValidationError(str(e))
+        # An outage, a CivitAI 5xx, a timeout or a DB error is not "your request
+        # was invalid". Wrapping it as ValidationError answered 400 with the
+        # upstream text, so the UI showed a client error for an outage and could
+        # not tell it from a bad model_id.
+        raise ComfyError(str(e))
 
 
 @router.post("/autopopulate-all")
