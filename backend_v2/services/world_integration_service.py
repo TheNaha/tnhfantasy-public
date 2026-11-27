@@ -1528,11 +1528,12 @@ async def _handle_voice_design(job_data: dict[str, Any]):
             for idx, spec in enumerate(specs):
                 if not isinstance(spec, dict) or not spec.get("name"):
                     continue
-                audio_path = (
-                    output_paths[idx]
-                    if idx < len(output_paths)
-                    else (output_paths[0] if output_paths else None)
-                )
+                # The provider may return fewer files than requested (a partial
+                # failure, or one mixed file). Falling back to outputs[0] gave
+                # EVERY extra voice the first voice's audio: the user previewed
+                # "Voice B" and heard voice A, permanently, because preview_path
+                # is stored. No file for this spec means no preview.
+                audio_path = output_paths[idx] if idx < len(output_paths) else None
                 char_id = spec.get("character_id")
                 char = session.get(Character, char_id) if char_id else None
                 world_id = char.world_id if char else metadata.get("world_id")

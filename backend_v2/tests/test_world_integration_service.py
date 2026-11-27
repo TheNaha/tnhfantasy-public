@@ -1176,3 +1176,38 @@ def test_an_expression_job_resolves_to_the_expression_event():
     assert artifact_event_type(
         {"source": "character_expression_generate", "character_id": "char-1"}, "x.png"
     ) is None
+
+
+# ── _handle_voice_design ────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_partial_voice_design_result_does_not_copy_voice_a_to_voice_b(
+    session, wired_engine
+):
+    """Fewer audio files than requested specs must leave the rest preview-less.
+
+    The fallback used to give specs 2..N `output_paths[0]`, so previewing "Voice
+    B" played voice A and the VoiceModel row stored that wrong path for good.
+    """
+    from core.entities import VoiceModel
+
+    await wis._handle_voice_design({
+        "id": "design-1",
+        "metadata": {
+            "voices": [
+                {"name": "Narrator A"},
+                {"name": "Narrator B"},
+            ]
+        },
+        "outputs": [{"relative_path": "audio/voice_a.wav"}],
+    })
+
+    with Session(wired_engine) as check:
+        rows = {
+            row.name: row
+            for row in check.exec(select(VoiceModel).where(VoiceModel.source == "design")).all()
+        }
+
+    assert rows["Narrator A"].preview_path == "audio/voice_a.wav"
+    assert rows["Narrator B"].preview_path is None
