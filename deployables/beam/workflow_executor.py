@@ -509,4 +509,21 @@ async def execute_comfy_workflow(
             logger=logger,
         )
 
+    if not images_output:
+        # ComfyUI reported a completed prompt but nothing could be collected:
+        # every `/view` fetch failed, or the graph's outputs live under a key
+        # this collector does not read. Reporting success here is how a job
+        # finalises GREEN with no image, no retry, and a provider health score
+        # that improves for having produced nothing (the beam TTS twin already
+        # refuses this). The per-file failures are logged above.
+        yield {
+            "status": "error",
+            "message": (
+                "ComfyUI completed the workflow but no output image could be "
+                "collected; see the worker log for the per-file failures"
+            ),
+            "retryable": True,
+        }
+        return
+
     yield {"status": "success", "images": images_output}

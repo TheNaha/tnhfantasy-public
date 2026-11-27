@@ -429,6 +429,17 @@ class TTSWorker:
                     yield {"status": "error", "prompt_id": prompt_id, "message": str(err_msg), "retryable": False}
                     return
                 outputs = self._collect_outputs(entry)
+                if not outputs:
+                    # The prompt completed but no audio could be collected from
+                    # it, and success-with-nothing marked the job green with no
+                    # clip on it. The beam TTS twin already refuses this.
+                    yield {
+                        "status": "error",
+                        "prompt_id": prompt_id,
+                        "message": "TTS completed but no audio output could be collected",
+                        "retryable": True,
+                    }
+                    return
                 yield {"status": "success", "prompt_id": prompt_id, "outputs": outputs}
                 return
             yield {"status": "running", "prompt_id": prompt_id}

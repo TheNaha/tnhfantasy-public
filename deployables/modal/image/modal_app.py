@@ -306,7 +306,25 @@ async def execute_comfy_workflow(workflow_json: Dict[str, Any], port: int = 8188
     if history_error:
         yield {"status": "error", "message": history_error}; return
         
-    yield {"status": "success", "images": _collect_images_from_filesystem(history_data, output_dir=output_dir, temp_dir=temp_dir, logger_obj=logger)}
+    images_output = _collect_images_from_filesystem(
+        history_data, output_dir=output_dir, temp_dir=temp_dir, logger_obj=logger
+    )
+    if not images_output:
+        # A completed prompt with nothing collectable reported success, so the
+        # backend marked the job COMPLETED at 100% with no image, retried
+        # nothing, and improved the provider's health score for having produced
+        # nothing. The per-file read failures are logged by the collector.
+        yield {
+            "status": "error",
+            "message": (
+                "ComfyUI completed the workflow but no output image could be "
+                "collected; see the worker log for the per-file failures"
+            ),
+            "retryable": True,
+        }
+        return
+
+    yield {"status": "success", "images": images_output}
 
 def _start_comfy_server(port: int, extra_args: list[str] = None):
     fast_save_node = "/root/comfy/ComfyUI/custom_nodes/tnh_fast_save.py"

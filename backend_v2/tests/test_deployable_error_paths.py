@@ -30,6 +30,7 @@ BEAM_LLM_TTS = ROOT / "deployables/beam/llm_tts_app.py"
 MODAL_TTS = ROOT / "deployables/modal/tts/modal_app.py"
 MODAL_IMAGE = ROOT / "deployables/modal/image/modal_app.py"
 BEAM_APP = ROOT / "deployables/beam/beam_app.py"
+BEAM_WORKFLOW = ROOT / "deployables/beam/workflow_executor.py"
 
 
 def _parse(path: Path) -> ast.AST:
@@ -176,3 +177,78 @@ class TestStorageRootDeleteGuards:
         tree = _parse(BEAM_APP)
         func = _function(tree, "_safe_storage_path")
         assert self._realpath_guard_lines(func)
+
+
+class TestWorkersDoNotReportEmptySuccess:
+    """A completed workflow with nothing collectable must not be a success.
+
+    It used to be: `yield {"status": "success", "images": []}` (image worker) or
+    `"outputs": []` (Modal TTS) reached the backend reducer, which marked the job
+    COMPLETED at 100%, retried nothing, and called
+    `load_balancer.report_success` — a paid job green with no artefact and a
+    provider health score improved for producing nothing.
+    """
+
+    def _function_source(self, path, name: str, *, qualified: str | None = None) -> str:
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        targets = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if qualified is not None:
+                    # method: check the enclosing class name
+                    pass
+                if node.name == name:
+                    targets.append(node)
+        assert targets, f"{name} not found in {path.name}"
+        # An async generator with several same-named methods is not expected;
+        # the first match is the one that yields the terminal success.
+        return ast.get_source_segment(source, targets[0]) or ""
+
+    def test_beam_workflow_executor_guards_the_success_frame(self):
+        source = BEAM_WORKFLOW.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        target = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "execute_comfy_workflow":
+                target = node
+        assert target is not None, "execute_comfy_workflow not found"
+        segment = ast.get_source_segment(source, target) or ""
+        success_at = segment.index('"status": "success"')
+        assert "if not images_output" in segment[:success_at], (
+            "the terminal success frame is not guarded by a non-empty image "
+            "check; an empty collection reads as a completed job"
+        )
+
+    def test_modal_image_guards_the_success_frame(self):
+        source = MODAL_IMAGE.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        target = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AsyncFunctionDef) and "images_output" in ast.unparse(node):
+                target = node
+                break
+        assert target is not None
+        segment = ast.get_source_segment(source, target) or ""
+        success_at = segment.index('"status": "success"')
+        assert "if not images_output" in segment[:success_at], (
+            "modal image worker still yields success with an empty image list"
+        )
+
+    def test_modal_tts_guards_the_success_frame(self):
+        source = MODAL_TTS.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        target = None
+        segment = ""
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                candidate = ast.get_source_segment(source, node) or ""
+                if '"outputs": outputs' in candidate:
+                    target = node
+                    segment = candidate
+                    break
+        assert target is not None, "TTS progress generator not found"
+        success_at = segment.index('"status": "success"')
+        assert "if not outputs" in segment[:success_at], (
+            "modal TTS worker still yields success with an empty output list"
+        )
