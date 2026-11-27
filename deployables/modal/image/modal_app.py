@@ -1597,9 +1597,26 @@ class FileStorage:
         full_path = Path(get_safe_path("/mnt/data", path))
         full_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with open(full_path, "wb") as f:
-            f.write(content)
-        
+        # Atomic publish: a write at the destination truncates it first, so an
+        # interrupted upload (request timeout, container stop, FUSE error) left
+        # a short file where a checkpoint used to be, and magic-byte validation
+        # accepted the truncation.
+        import uuid
+
+        tmp_path = full_path.with_name(f"{full_path.name}.{uuid.uuid4().hex[:8]}.uploading")
+        try:
+            with open(tmp_path, "wb") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, full_path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
         vol.commit()  # Persist to volume
         logger.info(f"[FileStorage] Saved {len(content)} bytes to {full_path}")
         return True

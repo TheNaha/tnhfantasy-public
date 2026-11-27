@@ -252,3 +252,36 @@ class TestWorkersDoNotReportEmptySuccess:
         assert "if not outputs" in segment[:success_at], (
             "modal TTS worker still yields success with an empty output list"
         )
+
+
+class TestWorkerUploadsPublishAtomically:
+    """An interrupted upload may not truncate the file it is replacing.
+
+    Writing at the destination path truncates it first; a request timeout or
+    eviction mid-write left a short file with a valid magic-byte header, which
+    validation then accepted and the model failed at load. The remote agent's
+    /upload-file already writes `<path>.<hex>.uploading`, fsyncs and renames.
+    """
+
+    def _assert_atomic(self, path, name: str) -> None:
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        target = None
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+                target = node
+                break
+        assert target is not None, f"{name} not found in {path.name}"
+        segment = ast.get_source_segment(source, target) or ""
+        assert ".uploading" in segment, f"{path.name}:{name} writes in place"
+        assert "os.replace" in segment, f"{path.name}:{name} has no atomic rename"
+        assert "fsync" in segment, f"{path.name}:{name} does not fsync before publish"
+
+    def test_beam_storage_upload_is_atomic(self):
+        self._assert_atomic(BEAM_APP, "upload_file")
+
+    def test_modal_image_put_file_is_atomic(self):
+        self._assert_atomic(MODAL_IMAGE, "put_file")
+
+    def test_modal_tts_put_file_is_atomic(self):
+        self._assert_atomic(MODAL_TTS, "put_file")

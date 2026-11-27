@@ -652,9 +652,28 @@ async def upload_file(request: Request):
         )
 
     def _write() -> None:
+        # Publish atomically. Writing at the destination truncates it first, so
+        # an upload that dies mid-write (request timeout, eviction, a FUSE
+        # error) leaves a SHORT file where a model used to be — and
+        # validate_downloaded_file only checks magic bytes, so the truncation
+        # then validates as good. The remote agent's /upload-file was fixed
+        # this way; the cloud twins were not.
+        import uuid
+
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
-        with open(full_path, "wb") as f:
-            f.write(content)
+        tmp_path = f"{full_path}.{uuid.uuid4().hex[:8]}.uploading"
+        try:
+            with open(tmp_path, "wb") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, full_path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
     await asyncio.to_thread(_write)
     rel_path = os.path.relpath(full_path, "/mnt/data").replace("\\", "/")

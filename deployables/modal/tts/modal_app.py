@@ -568,8 +568,23 @@ class TTSFileStorage:
             raise ValueError(f"file exceeds the {cap}-byte upload limit")
         full_path = self._resolve(path)
         os.makedirs(os.path.dirname(full_path) or "/mnt/data", exist_ok=True)
-        with open(full_path, "wb") as handle:
-            handle.write(content)
+        # Atomic publish; see the image twin's put_file for why an in-place
+        # write is not safe on a volume.
+        import uuid
+
+        tmp_path = f"{full_path}.{uuid.uuid4().hex[:8]}.uploading"
+        try:
+            with open(tmp_path, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, full_path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
         vol.commit()
         return len(content)
 
