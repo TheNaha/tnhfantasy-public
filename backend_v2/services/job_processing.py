@@ -1442,6 +1442,16 @@ def artifact_event_type(
     if metadata.get("source") == "character_avatar_animate" and metadata.get("character_id"):
         return "character_avatar_animate"
 
+    # A comic panel is a gallery image that the exporter collects itself. It
+    # carries the story and chapter ids so the asset index can attribute it, but
+    # it is NOT a chapter illustration: classifying it as `story_image` appended
+    # every panel to `chapter.image_paths` (the chapter's illustration tab grew
+    # by one entry per panel on EVERY export), and left the reconciler reporting
+    # each panel as a lost artefact forever, because a panel never stamps
+    # `source_job_id` on a message.
+    if metadata.get("source") == "comic_panel":
+        return None
+
     chat_id = metadata.get("chat_id")
     story_id = metadata.get("story_id")
     chapter_id = metadata.get("chapter_id")

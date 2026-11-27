@@ -1,0 +1,126 @@
+/**
+ * A comic panel is gallery art, not a user-facing generation.
+ *
+ * `submit_image_job`-style panel jobs ride `task_type: "image"`, so the
+ * realtime handler treated each one as a job the user started: the gallery
+ * refresh is right (the panels are real assets) but "Image generated!" fired
+ * once per panel — eight toasts for one export, whose own completion is
+ * announced by its own job.
+ *
+ * The export itself (`source: "comic_export"`) already skipped both the refresh
+ * and the toast; the panel kind is the one that was missed.
+ */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderHook, act } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const handlers = new Map();
+
+vi.mock('../api/websocket', () => ({
+    EventTypes: {
+        JOB_CREATED: 'job.created',
+        JOB_PROGRESS: 'job.progress',
+        JOB_UPDATED: 'job.updated',
+        JOB_POST_PROCESSING: 'job.post_processing',
+        JOB_COMPLETED: 'job.completed',
+        JOB_FAILED: 'job.failed',
+        JOB_CANCELLED: 'job.cancelled',
+    },
+    connect: vi.fn(() => Promise.resolve()),
+    subscribe: vi.fn(() => Promise.resolve()),
+    unsubscribe: vi.fn(),
+    on: vi.fn((event, cb) => {
+        handlers.set(event, cb);
+        return () => handlers.delete(event);
+    }),
+    getConnectionStatus: () => true,
+    requestReplay: vi.fn(async () => []),
+    dispatchReplayEvents: vi.fn(),
+}));
+
+vi.mock('react-hot-toast', () => ({
+    default: { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() },
+}));
+
+vi.mock('../store/settingsStore', () => {
+    const state = { settings: { gallery: { autoRefreshOnJobComplete: true } } };
+    const store = (selector) => selector(state);
+    store.getState = () => state;
+    return { default: store };
+});
+
+const refetchNewestGalleryPage = vi.fn();
+const invalidateGalleryAggregates = vi.fn();
+vi.mock('../hooks/useGallery', () => ({
+    refetchNewestGalleryPage: (...args) => refetchNewestGalleryPage(...args),
+    invalidateGalleryAggregates: (...args) => invalidateGalleryAggregates(...args),
+}));
+
+const { default: toast } = await import('react-hot-toast');
+const { useJobsRealtime } = await import('../hooks/useJobsRealtime');
+const { useQuery } = await import('@tanstack/react-query');
+
+let queryClient;
+
+function wrapper({ children }) {
+    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+}
+
+function mountWithGallery() {
+    renderHook(() => useJobsRealtime(), { wrapper });
+    // The gallery refresh is gated on a mounted `['gallery']` observer.
+    renderHook(
+        () =>
+            useQuery({
+                queryKey: ['gallery'],
+                queryFn: async () => ({ items: [] }),
+                enabled: false,
+            }),
+        { wrapper }
+    );
+}
+
+function completeImageJob(metadata) {
+    act(() => {
+        handlers.get('job.completed')({
+            data: { job: { id: 'job-1', task_type: 'image', metadata } },
+            sequence_number: 1,
+        });
+    });
+}
+
+beforeEach(() => {
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    handlers.clear();
+    refetchNewestGalleryPage.mockClear();
+    invalidateGalleryAggregates.mockClear();
+    toast.success.mockClear();
+});
+
+describe('comic panel completion', () => {
+    it('refreshes the gallery but does not announce the image', () => {
+        mountWithGallery();
+
+        completeImageJob({ source: 'comic_panel' });
+
+        expect(refetchNewestGalleryPage).toHaveBeenCalled();
+        expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('still announces an ordinary image job', () => {
+        mountWithGallery();
+
+        completeImageJob({ prompt: 'a knight' });
+
+        expect(toast.success).toHaveBeenCalled();
+    });
+
+    it('does not refresh for the export job itself', () => {
+        mountWithGallery();
+
+        completeImageJob({ source: 'comic_export' });
+
+        expect(refetchNewestGalleryPage).not.toHaveBeenCalled();
+        expect(toast.success).not.toHaveBeenCalled();
+    });
+});

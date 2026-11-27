@@ -1435,3 +1435,30 @@ def test_lorebook_reindex_does_not_count_a_rolled_back_batch(session, monkeypatc
 
     assert embedded == 0
     assert len(service.batch_calls) == 1, "the model was asked; the write was not counted"
+
+
+def test_comic_panel_outputs_are_not_chapter_illustrations():
+    """A comic panel is a gallery image, not an entry in the chapter's art list.
+
+    Panels carry `story_id`/`chapter_id` so the asset index can attribute them,
+    and `artifact_event_type` classified them `story_image`. Every completed
+    panel was then appended to `chapter.image_paths` (the illustration tab grew
+    on every export) and reported by the reconciler as a lost artefact. A real
+    chapter illustration must keep resolving to `story_image`.
+    """
+    from services.job_processing import artifact_event_type
+
+    comic_meta = {
+        "source": "comic_panel",
+        "story_id": "story-1",
+        "chapter_id": "chapter-1",
+        "workspace": "comics",
+    }
+    assert artifact_event_type(
+        comic_meta, "u1/comics/comics/story-1/chapter_1/pages/page_0001.png"
+    ) is None
+
+    illustration_meta = {"story_id": "story-1", "chapter_id": "chapter-1"}
+    assert artifact_event_type(
+        illustration_meta, "u1/story/2026/11/28/beat_0001.png"
+    ) == "story_image"
