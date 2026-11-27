@@ -82,33 +82,46 @@ def delete_files(files: list, dry_run: bool = False) -> tuple:
 
 
 def embed_metadata_in_png(image_path: Path, json_path: Path) -> bool:
-    """Embed JSON metadata into PNG file."""
+    """Embed JSON metadata into PNG file. True only if the file was replaced.
+
+    Writes a sibling temp file and renames it into place: `img.save()` on the
+    source path truncates it first, so an out-of-space or interrupted save left
+    the ORIGINAL image destroyed as well as un-embedded. Callers decide whether
+    to delete the sidecar from this return value — the sidecar is the only
+    remaining copy of the workflow metadata.
+    """
+    tmp_path = image_path.with_name(f"{image_path.name}.embedding")
     try:
         # Read existing metadata
         with open(json_path, 'r') as f:
             metadata = json.load(f)
-        
-        # Read image
+
         with Image.open(image_path) as img:
-            # Create new PngInfo
+            img.load()
             pnginfo = PngInfo()
-            
+
             # Embed individual fields for compatibility
             if "workflow" in metadata:
                 pnginfo.add_text("workflow", json.dumps(metadata["workflow"]))
             if "prompt" in metadata:
                 pnginfo.add_text("prompt", json.dumps(metadata["prompt"]))
-            
+
             # Embed full metadata
             pnginfo.add_text("comfy_metadata", json.dumps(metadata))
-            
-            # Save back with embedded metadata
-            img.save(image_path, pnginfo=pnginfo)
-        
+
+            img.save(tmp_path, format="PNG", pnginfo=pnginfo)
+
+        os.replace(tmp_path, image_path)
         return True
     except Exception as e:
         print(f"  Error embedding metadata in {image_path.name}: {e}")
         return False
+    finally:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
 
 
 def find_images_without_webp_thumbnail(output_dir: Path, thumb_dir: Path) -> list:
@@ -400,22 +413,36 @@ def main():
         print(f"Found {len(pairs)} image+JSON pairs")
         
         embedded = 0
+        # Only the sidecars whose metadata actually reached the PNG may be
+        # deleted. This list used to be every pair: `embed_metadata_in_png`
+        # returns False on a corrupt/unreadable image, the pair stayed in
+        # `pairs`, and one success out of N was enough to delete ALL sidecars —
+        # including the only copy of the workflow for the images that failed.
+        embedded_sidecars: list[Path] = []
         for image_path, json_path in pairs:
             if args.dry_run:
                 print(f"  [DRY RUN] Would embed: {json_path.name} -> {image_path.name}")
                 embedded += 1
+                embedded_sidecars.append(json_path)
             else:
                 if embed_metadata_in_png(image_path, json_path):
                     print(f"  Embedded: {json_path.name} -> {image_path.name}")
                     embedded += 1
-        
+                    embedded_sidecars.append(json_path)
+                else:
+                    print(f"  Skipped (sidecar kept): {json_path.name}")
+
         print(f"{'Would embed' if args.dry_run else 'Embedded'} metadata into {embedded} images")
-        
-        # Delete sidecar files if requested
-        if args.delete_sidecar and embedded > 0:
+
+        # Delete sidecar files if requested — and only those embedded above.
+        if args.delete_sidecar and embedded_sidecars:
             print("\n=== Deleting sidecar .json files ===")
-            json_files = [p[1] for p in pairs]
-            deleted, size = delete_files([Path(f) for f in json_files], args.dry_run)
+            if not args.dry_run and len(embedded_sidecars) < len(pairs):
+                print(
+                    f"  Keeping {len(pairs) - len(embedded_sidecars)} sidecar(s) whose "
+                    "image could not be written"
+                )
+            deleted, size = delete_files(embedded_sidecars, args.dry_run)
             total_deleted += deleted
             total_size_saved += size
             print(f"{'Would delete' if args.dry_run else 'Deleted'} {deleted} sidecar files, {size / 1024 / 1024:.2f}MB saved")
