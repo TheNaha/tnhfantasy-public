@@ -1713,16 +1713,23 @@ async def _handle_character_expression(job_data: dict[str, Any], session: Any = 
     if not character_id or not emotion or not image_path:
         return
 
-    if not os.path.isabs(image_path):
-        image_path = os.path.join(settings.output_dir, image_path)
-    if not os.path.exists(image_path):
+    try:
+        if not os.path.isabs(image_path):
+            image_path = os.path.join(settings.output_dir, image_path)
+        base_dir = f"{settings.character_avatar_dir}/{character_id}/expressions"
+        # The copy is inside the guard because this kind runs PRE-completion: an
+        # OSError raised here (ENOSPC, permissions, the source relocated by the
+        # asset migration between the check and the copy) would propagate into
+        # `finalize_persisted_job_outputs` and mark a paid job FAILED with its
+        # image already in the gallery.
+        destination = await asyncio.to_thread(
+            _install_expression, image_path, base_dir, emotion
+        )
+    except Exception as e:
         logger.warning(
-            "character_expression_missing", job_id=job_data.get("id"), path=image_path
+            "character_expression_failed", job_id=job_data.get("id"), error=str(e)
         )
         return
-
-    base_dir = f"{settings.character_avatar_dir}/{character_id}/expressions"
-    destination = await asyncio.to_thread(_install_expression, image_path, base_dir, emotion)
 
     async with get_session_context() as session:
         try:

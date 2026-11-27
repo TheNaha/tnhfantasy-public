@@ -1273,3 +1273,48 @@ def test_every_precompletion_type_accepts_the_caller_session():
         assert handler is not None, f"{kind} is pre-completion persisted but has no handler"
         params = list(inspect.signature(handler).parameters)
         assert len(params) >= 2, f"{kind} handler cannot receive the caller's session: {params}"
+
+
+@pytest.mark.asyncio
+async def test_character_expression_copy_failure_does_not_fail_the_job(
+    session, wired_engine, tmp_path, monkeypatch
+):
+    """The copy runs PRE-completion, so an OSError must not escape the handler.
+
+    `finalize_persisted_job_outputs` calls this handler before marking the job
+    COMPLETED; an exception there is turned into `mark_failed`, i.e. a paid job
+    marked FAILED with its image already in the gallery.
+    """
+    import config as app_config
+    import services.world_integration_service as wis_module
+
+    monkeypatch.setattr(app_config.settings, "output_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(
+        app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False
+    )
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "x.png").write_bytes(b"png")
+
+    char = Character(name="Mira")
+    session.add(char)
+    session.commit()
+    session.refresh(char)
+
+    def _explode(*args, **kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(wis_module, "_install_expression", _explode)
+
+    # Must return, not raise.
+    await wis._handle_character_expression({
+        "id": "expr-job-4",
+        "metadata": {
+            "source": "character_expression_generate",
+            "character_id": char.id,
+            "emotion": "happy",
+        },
+        "outputs": [{"relative_path": "out/x.png"}],
+    })
+
+    with Session(wired_engine) as check:
+        assert not (check.get(Character, char.id).expressions or {})
