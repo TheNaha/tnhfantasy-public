@@ -108,10 +108,6 @@ def test_one_failing_panel_does_not_fail_the_export(monkeypatch):
     monkeypatch.setattr(comic_exporter, "validate_scene_spec", lambda s: [])
     monkeypatch.setattr(comic_exporter, "apply_scene_spec_limits", lambda s: s)
 
-    class _Queue:
-        async def enqueue(self, job_id, task_type=None):
-            return None
-
     created = []
 
     async def _submit(session, **kwargs):
@@ -126,7 +122,6 @@ def test_one_failing_panel_does_not_fail_the_export(monkeypatch):
         # `relative_path` under OUTPUT_DIR; the page path has to be the file.
         return [{"filename": f"{job_id}.png", "relative_path": f"u/main/{job_id}.png"}]
 
-    monkeypatch.setattr(comic_exporter, "queue_manager", _Queue())
     monkeypatch.setattr(comic_exporter, "submit_image_job", _submit)
     monkeypatch.setattr(comic_exporter, "_wait_for_image_job", _wait)
 
@@ -174,17 +169,12 @@ def test_cancellation_propagates_out_of_the_panel_gather(monkeypatch):
     monkeypatch.setattr(comic_exporter, "validate_scene_spec", lambda s: [])
     monkeypatch.setattr(comic_exporter, "apply_scene_spec_limits", lambda s: s)
 
-    class _Queue:
-        async def enqueue(self, job_id, task_type=None):
-            return None
-
     async def _submit(session, **kwargs):
         return SimpleNamespace(id="job-0")
 
     async def _cancelled(job_service, job_id, timeout_seconds=0):
         raise asyncio.CancelledError()
 
-    monkeypatch.setattr(comic_exporter, "queue_manager", _Queue())
     monkeypatch.setattr(comic_exporter, "submit_image_job", _submit)
     monkeypatch.setattr(comic_exporter, "_wait_for_image_job", _cancelled)
 
@@ -335,3 +325,17 @@ class TestPanelImagePath:
         from services.comic_exporter import _panel_image_path
 
         assert _panel_image_path({}, "/out") is None
+
+
+def test_panels_are_not_enqueued_twice():
+    """`submit_image_job` already enqueues; a second enqueue duplicated the job.
+
+    In SQLite/in-process mode the queue payload is the job id, so two workers
+    could claim the same panel and both pass the PENDING guard.
+    """
+    from services import comic_exporter
+
+    assert not hasattr(comic_exporter, "queue_manager"), (
+        "comic panels are enqueued a second time after submit_image_job already "
+        "created and enqueued the job"
+    )

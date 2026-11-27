@@ -53,7 +53,6 @@ from infrastructure.image_processor import get_output_path
 from infrastructure.logging import get_logger
 from services.asset_reconciler import reconcile_asset
 from services.image_submission import submit_image_job
-from services.job_queue import queue_manager
 from services.job_service import JobService
 
 logger = get_logger("comic_exporter")
@@ -343,7 +342,12 @@ async def _generate_panel_images(
             },
             spec=spec,
         )
-        await queue_manager.enqueue(job.id, task_type="image")
+        # `submit_image_job` creates AND enqueues (JobSubmissionService); this
+        # used to enqueue a second time. Harmless in Postgres claim mode, where
+        # the queue carries wakeups, but in SQLite/in-process mode the payload
+        # IS the job id, so two workers could claim the same panel and both pass
+        # `job.status != PENDING` before either moved the row — a duplicated,
+        # paid generation.
         panel_jobs.append((panel, job.id))
 
     # Step 2: Wait for all panel jobs concurrently behind a semaphore so a
