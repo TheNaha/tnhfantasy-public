@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { invalidateVaultAggregates, reportError } from './useWorldVaultResource';
+import { invalidateGalleryAggregates } from './useGallery';
 import { getApiUrl } from '../api/config';
 import {
     DEFAULT_CARD_EXPORT_FORMAT,
@@ -122,12 +123,16 @@ export const useDeleteCharacter = () => {
         mutationFn: (id) => api.delete(`/api/v2/characters/${id}`),
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
-            // The delete rewrites chats: `scrub_entity_references` nulls
-            // `chat.character_id`, scrubs `additional_character_ids` and
-            // `message.character_id` (services/reference_cleanup.py). The edit
-            // hooks above invalidate CHATS for a smaller change, and the
-            // lorebook/persona deletes do too — this one was missed.
+            // The delete rewrites chats and stories (`scrub_entity_references`
+            // nulls `chat.character_id`, scrubs `additional_character_ids`,
+            // `message.character_id` and `story.character_ids`) and untags the
+            // character's images (`Asset.character_id`), which the gallery
+            // counts and date rail read. The edit hooks above invalidate CHATS
+            // for a smaller change, and `useDeleteLorebook` invalidates CHATS +
+            // STORIES for this same reason.
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+            invalidateGalleryAggregates(queryClient, { mountedOnly: true });
             invalidateVaultAggregates(queryClient);
         },
         onError: (error) => reportError('delete character', error),
