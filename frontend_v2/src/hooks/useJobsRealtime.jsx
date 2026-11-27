@@ -251,15 +251,9 @@ export function useJobsRealtime() {
                 // `refetchNewestGalleryPage` coalesces the two callers itself,
                 // so gating here costs nothing when it is on.
                 const autoRefreshEnabled = useSettingsStore.getState().settings.gallery.autoRefreshOnJobComplete;
-                if (!autoRefreshEnabled) {
-                    // Collection counts, the date rail and session membership
-                    // all change with a new asset even when the user turned the
-                    // grid refresh off.
-                    invalidateGalleryAggregates(queryClient, { mountedOnly: true });
-                    return;
-                }
 
-                /* Refetch ONLY the newest page.
+                /* Refetch ONLY the newest page, and only when the user asked for
+                   that refresh.
 
                    `useGallery` is a `useInfiniteQuery`, so a bare
                    `invalidateQueries({ queryKey: ['gallery'] })` refetches
@@ -273,12 +267,20 @@ export function useJobsRealtime() {
                    refetching only that page keeps the original fix — the grid
                    shows the new image — without the tail churn. Guarded by
                    `invalidateIfMounted` so a route with no gallery mounted buys
-                   no refetch at all. */
-                void refreshNewestGalleryPageIfMounted();
+                   no refetch at all.
+
+                   This used to `return` when the setting was off, which skipped
+                   the completion toast below too: the job vanished from the
+                   queue with no notification anywhere (the generator's own toast
+                   is mounted-only). The setting only governs the grid. */
+                if (autoRefreshEnabled) {
+                    void refreshNewestGalleryPageIfMounted();
+                }
                 // The date rail, collection counts and session membership are
                 // aggregates over the new asset. None of them read the listing,
                 // so the page refresh above does not reach them — and the rail's
-                // staleTime is an hour.
+                // staleTime is an hour. These change even with the grid refresh
+                // switched off.
                 invalidateGalleryAggregates(queryClient, { mountedOnly: true });
 
                 // A page that submitted this job (useGeneratorJob) claims the toast while

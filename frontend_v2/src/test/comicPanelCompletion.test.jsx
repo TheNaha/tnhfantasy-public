@@ -42,10 +42,13 @@ vi.mock('react-hot-toast', () => ({
     default: { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() },
 }));
 
+const settingsState = vi.hoisted(() => ({
+    settings: { gallery: { autoRefreshOnJobComplete: true } },
+}));
+
 vi.mock('../store/settingsStore', () => {
-    const state = { settings: { gallery: { autoRefreshOnJobComplete: true } } };
-    const store = (selector) => selector(state);
-    store.getState = () => state;
+    const store = (selector) => selector(settingsState);
+    store.getState = () => settingsState;
     return { default: store };
 });
 
@@ -90,6 +93,7 @@ function completeImageJob(metadata) {
 }
 
 beforeEach(() => {
+    settingsState.settings.gallery.autoRefreshOnJobComplete = true;
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     handlers.clear();
     refetchNewestGalleryPage.mockClear();
@@ -112,6 +116,18 @@ describe('comic panel completion', () => {
 
         completeImageJob({ prompt: 'a knight' });
 
+        expect(toast.success).toHaveBeenCalled();
+    });
+
+    it('still announces the completion when the gallery auto-refresh is off', () => {
+        settingsState.settings.gallery.autoRefreshOnJobComplete = false;
+        mountWithGallery();
+
+        completeImageJob({ prompt: 'a knight' });
+
+        expect(refetchNewestGalleryPage).not.toHaveBeenCalled();
+        // The setting governs the grid, not the notification. The handler used
+        // to `return` here, so the job disappeared with no toast anywhere.
         expect(toast.success).toHaveBeenCalled();
     });
 
