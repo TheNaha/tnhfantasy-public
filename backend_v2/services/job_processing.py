@@ -1231,6 +1231,10 @@ _PRECOMPLETION_PERSISTED_TYPES = frozenset(
         # insert, but it is now stamped, so it is as safe to write early as the
         # rest: the event bus redelivery finds the stamp and no-ops.
         "chat_tts",
+        # An expression image is copied to a deterministic path
+        # (`expressions/<emotion>.png`) and its key is set on the character, so
+        # running it twice writes the same bytes and the same key.
+        "character_expression",
     }
 )
 
@@ -1441,6 +1445,16 @@ def artifact_event_type(
         return "voice_design"
     if metadata.get("source") == "character_avatar_animate" and metadata.get("character_id"):
         return "character_avatar_animate"
+    # Expression Studio. The endpoint enqueued one image job per emotion and
+    # NOTHING consumed the result: the picture landed in the gallery and
+    # `Character.expressions` (what the avatar/expression picker renders) stayed
+    # empty, so the feature announced N generations and delivered none of them.
+    if (
+        metadata.get("source") == "character_expression_generate"
+        and metadata.get("character_id")
+        and metadata.get("emotion")
+    ):
+        return "character_expression"
 
     # A comic panel is a gallery image that the exporter collects itself. It
     # carries the story and chapter ids so the asset index can attribute it, but
@@ -1504,6 +1518,14 @@ async def _finalize_image_job(
             event_extra = {
                 "type": "character_avatar_animate",
                 "character_id": metadata.get("character_id"),
+                "image_path": image_path,
+                "metadata": metadata,
+            }
+        elif event_type == "character_expression":
+            event_extra = {
+                "type": "character_expression",
+                "character_id": metadata.get("character_id"),
+                "emotion": metadata.get("emotion"),
                 "image_path": image_path,
                 "metadata": metadata,
             }

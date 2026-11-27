@@ -6,6 +6,7 @@ import { jobMetadata } from '../utils/jobStatus';
 import { isJobToastClaimed } from '../utils/jobToastOwnership';
 import toast from 'react-hot-toast';
 import useSettingsStore from '../store/settingsStore';
+import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 
 export function useJobsRealtime() {
     const queryClient = useQueryClient();
@@ -213,6 +214,15 @@ export function useJobsRealtime() {
             // Failures still announce: those are real.
             const jobSource = jobMetadata(job).source;
             const isComicExport = jobSource === 'comic_export';
+
+            // Expression Studio writes the finished image into the character's
+            // expression map (`Character.expressions`). Nothing refreshed the
+            // character readers, so the avatar strip and the expression picker
+            // kept rendering the old set for the global 5-minute staleTime.
+            if (jobSource === 'character_expression_generate') {
+                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
+            }
+
             // A comic panel IS a gallery image (the export's own art), so the
             // grid refresh below is wanted — but each panel is internal work of
             // an export the user started once, so "Image generated!" eight times

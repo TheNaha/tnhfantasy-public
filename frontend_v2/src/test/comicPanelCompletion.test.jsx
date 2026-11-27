@@ -124,3 +124,33 @@ describe('comic panel completion', () => {
         expect(toast.success).not.toHaveBeenCalled();
     });
 });
+
+
+describe('expression generation completion', () => {
+    it('invalidates the character readers so the new expression appears', () => {
+        mountWithGallery();
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+
+        act(() => {
+            handlers.get('job.completed')({
+                data: {
+                    job: {
+                        id: 'expr-1',
+                        task_type: 'image',
+                        metadata: {
+                            source: 'character_expression_generate',
+                            character_id: 'char-1',
+                            emotion: 'happy',
+                        },
+                    },
+                },
+                sequence_number: 2,
+            });
+        });
+
+        const keys = invalidate.mock.calls
+            .map(([arg]) => arg?.queryKey)
+            .filter(Boolean);
+        expect(keys).toContainEqual(['world_vault', 'characters']);
+    });
+});

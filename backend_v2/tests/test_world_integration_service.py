@@ -1076,3 +1076,103 @@ async def test_continuation_extends_the_active_swipe_alternate(session, wired_en
         assert row.content == "second take, cut off."
         assert row.message_metadata["alternates"][1] == "second take, cut off."
         assert row.message_metadata["alternates"][0] == "first take."
+
+
+# ── _handle_character_expression ────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_character_expression_is_stored_from_a_completed_panel_job(
+    session, wired_engine, tmp_path, monkeypatch
+):
+    """Expression Studio's images became gallery pictures and nothing else.
+
+    The generate endpoint enqueues one image job per emotion with
+    `source: character_expression_generate`; no handler read the result, so
+    `Character.expressions` — the map the avatar strip and the expression picker
+    render — stayed empty and the feature delivered nothing it advertised.
+    """
+    import config as app_config
+
+    monkeypatch.setattr(app_config.settings, "output_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(
+        app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False
+    )
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "happy.png").write_bytes(b"png-bytes")
+
+    char = Character(name="Mira")
+    session.add(char)
+    session.commit()
+    session.refresh(char)
+
+    await wis._handle_character_expression({
+        "id": "expr-job-1",
+        "metadata": {
+            "source": "character_expression_generate",
+            "character_id": char.id,
+            "emotion": "happy",
+        },
+        "outputs": [{"relative_path": "out/happy.png"}],
+    })
+
+    with Session(wired_engine) as check:
+        updated = check.get(Character, char.id)
+        assert updated.expressions["happy"] == (
+            f"{tmp_path / 'avatars'}/{char.id}/expressions/happy.png"
+        )
+        assert (tmp_path / "avatars" / char.id / "expressions" / "happy.png").read_bytes() == b"png-bytes"
+
+
+@pytest.mark.asyncio
+async def test_character_expression_replay_is_idempotent(
+    session, wired_engine, tmp_path, monkeypatch
+):
+    import config as app_config
+
+    monkeypatch.setattr(app_config.settings, "output_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(
+        app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False
+    )
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "sad.png").write_bytes(b"one")
+
+    char = Character(name="Mira")
+    session.add(char)
+    session.commit()
+    session.refresh(char)
+
+    payload = {
+        "id": "expr-job-2",
+        "metadata": {
+            "source": "character_expression_generate",
+            "character_id": char.id,
+            "emotion": "sad",
+        },
+        "outputs": [{"relative_path": "out/sad.png"}],
+    }
+    await wis._handle_character_expression(payload)
+    (tmp_path / "out" / "sad.png").write_bytes(b"two")
+    await wis._handle_character_expression(payload)
+
+    with Session(wired_engine) as check:
+        updated = check.get(Character, char.id)
+        assert list(updated.expressions) == ["sad"]
+    assert (
+        tmp_path / "avatars" / char.id / "expressions" / "sad.png"
+    ).read_bytes() == b"two"
+
+
+def test_an_expression_job_resolves_to_the_expression_event():
+    from services.job_processing import artifact_event_type
+
+    metadata = {
+        "source": "character_expression_generate",
+        "character_id": "char-1",
+        "emotion": "angry",
+    }
+    assert artifact_event_type(metadata, "u1/main/2026/11/28/x.png") == "character_expression"
+    # Without the emotion there is nothing to set, so it stays unclassified.
+    assert artifact_event_type(
+        {"source": "character_expression_generate", "character_id": "char-1"}, "x.png"
+    ) is None

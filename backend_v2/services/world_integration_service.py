@@ -1664,6 +1664,80 @@ async def _handle_avatar_animate(job_data: dict[str, Any]):
         session.commit()
 
 
+def _install_expression(image_path: str, base_dir: str, emotion: str) -> str:
+    """Copy a generated image into the character's expressions slot. BLOCKING.
+
+    Deterministic destination, so a replay of the same job overwrites the same
+    file instead of accumulating one per delivery.
+    """
+    import os
+    import re
+    import shutil
+
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", emotion).strip("_") or "expression"
+    os.makedirs(base_dir, exist_ok=True)
+    destination = os.path.join(base_dir, f"{safe}.png")
+    shutil.copy2(image_path, destination)
+    return destination
+
+
+async def _handle_character_expression(job_data: dict[str, Any]):
+    """Store a generated expression image as one of the character's expressions.
+
+    The Expression Studio endpoint (`POST /characters/{id}/expressions/generate`)
+    enqueues one image job per emotion with `source:
+    character_expression_generate` and the emotion in its metadata, and nothing
+    read them back: the images appeared in the gallery while
+    `Character.expressions` — the map the avatar strip and the expression picker
+    render — stayed empty. The modal announced "Enqueued N expression
+    generations" and the feature delivered N gallery pictures and no
+    expressions.
+    """
+    import os
+
+    from config import settings
+    from core.entities import Character
+
+    from infrastructure.deps import get_session_context
+
+    metadata = _job_metadata(job_data)
+    character_id = metadata.get("character_id")
+    emotion = (metadata.get("emotion") or "").strip()
+    image_path = _first_output_path(job_data)
+    if not character_id or not emotion or not image_path:
+        return
+
+    if not os.path.isabs(image_path):
+        image_path = os.path.join(settings.output_dir, image_path)
+    if not os.path.exists(image_path):
+        logger.warning(
+            "character_expression_missing", job_id=job_data.get("id"), path=image_path
+        )
+        return
+
+    base_dir = f"{settings.character_avatar_dir}/{character_id}/expressions"
+    destination = await asyncio.to_thread(_install_expression, image_path, base_dir, emotion)
+
+    async with get_session_context() as session:
+        try:
+            character = session.get(Character, character_id)
+            if not character:
+                return
+            # A dict column on a MutableList-style model must be REASSIGNED;
+            # an in-place update does not persist.
+            expressions = dict(character.expressions or {})
+            expressions[emotion] = destination
+            character.expressions = expressions
+            character.updated_at = datetime.now(timezone.utc)
+            session.add(character)
+            session.commit()
+        except Exception as e:
+            session.rollback()
+            logger.warning(
+                "character_expression_failed", job_id=job_data.get("id"), error=str(e)
+            )
+
+
 # ---------------------------------------------------------------------------
 # Lost-artefact reconciliation
 # ---------------------------------------------------------------------------
@@ -1728,6 +1802,7 @@ _EVENT_DISPATCH: dict[str, Any] = {
     "story_parse": _handle_story_parse,
     "image_to_story": _handle_image_to_story,
     "character_avatar_animate": _handle_avatar_animate,
+    "character_expression": _handle_character_expression,
 }
 
 # Job kinds whose completed output is recoverable by replaying the handler.
