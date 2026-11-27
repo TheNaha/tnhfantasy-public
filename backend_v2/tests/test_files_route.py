@@ -445,3 +445,24 @@ def test_list_files_rejects_an_unknown_directory(client):
     assert response.status_code == 400, response.text
     body = response.json()
     assert "output" in body.get("detail", body.get("error", "")) or "output" in response.text
+
+
+def test_delete_treats_a_glob_metacharacter_as_a_name(client, tmp_path, monkeypatch):
+    """`DELETE /api/files/*` must not delete whatever the glob matches first.
+
+    `get_safe_path` rejects traversal but treats `*`, `?` and `[...]` as ordinary
+    characters, so `*` passed validation, failed the literal existence check and
+    reached the recursive `glob.glob` fallback — which removed the first image
+    anywhere under OUTPUT_DIR and answered `deleted: true` for a name that does
+    not exist.
+    """
+    import api.routes.files as files
+
+    victim = tmp_path / "victim.png"
+    victim.write_bytes(b"do not delete me")
+    monkeypatch.setattr(files, "OUTPUT_DIR", str(tmp_path))
+
+    response = client.delete("/api/files/*")
+
+    assert response.status_code == 404
+    assert victim.exists()

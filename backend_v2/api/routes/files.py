@@ -2133,7 +2133,12 @@ async def delete_single_file(filename: str):
             logger.info("delete_file_removed", path=indexed_path)
             return {"status": "success", "deleted": True}
 
-        pattern = os.path.join(OUTPUT_DIR, "**", safe_filename)
+        # `glob.escape`: the filename is client input and `get_safe_path` treats
+        # `*`, `?` and `[...]` as ordinary characters, so `DELETE /api/files/*`
+        # passed validation, failed the literal existence check and then this
+        # recursive glob removed the first image anywhere under OUTPUT_DIR while
+        # answering `deleted: true` for a name that does not exist.
+        pattern = os.path.join(OUTPUT_DIR, "**", glob.escape(safe_filename))
         matches = glob.glob(pattern, recursive=True)
         matches = [m for m in matches if "/thumb/" not in m]
         if matches:
@@ -2248,7 +2253,9 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                     if indexed_path and os.path.exists(indexed_path):
                         local_path = indexed_path
                     elif "/" in filename:
-                        pattern = os.path.join(OUTPUT_DIR, "**", filename)
+                        # Escaped for the same reason as the single-file route:
+                        # `*/x.png` reached the recursive glob as a pattern.
+                        pattern = os.path.join(OUTPUT_DIR, "**", glob.escape(filename))
                         matches = glob.glob(pattern, recursive=True)
                         matches = [m for m in matches if "/thumb/" not in m]
                         if matches:
