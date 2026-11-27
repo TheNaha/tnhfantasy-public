@@ -216,7 +216,13 @@ def generate_thumbnails(image_path: str, sizes: dict = None, output_base_dir: st
 
             img.thumbnail((max_size, max_size), THUMBNAIL_RESAMPLE)
 
-            thumb_filename = f"{original_filename}.{thumb_format}"
+            # One file per size. The suffix used to be dropped from the name, so
+            # every size wrote `<stem>.webp` and the last one won: a config with
+            # `{"small": 256, "medium": 512}` returned two keys pointing at the
+            # 512 file. The single-size default keeps the old name (the asset
+            # reconciler looks for `<stem>.webp` to reuse an existing thumbnail).
+            stem = original_filename if len(sizes) == 1 else f"{original_filename}_{suffix}"
+            thumb_filename = f"{stem}.{thumb_format}"
             thumb_path = os.path.join(thumb_output_dir, thumb_filename)
 
             if thumb_format == 'webp':

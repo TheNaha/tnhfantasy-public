@@ -346,3 +346,45 @@ def test_thumbnail_partition_matches_the_full_size_partition(tmp_dir):
 
     # image_dir ends .../<y>/<m>/<d>; thumb_dir ends .../thumb/<y>/<m>/<d>.
     assert image_dir.split(os.sep)[-3:] == thumb_dir.split(os.sep)[-3:]
+
+
+class TestMultipleThumbnailSizes:
+    """Every configured size must get its own file.
+
+    The suffix was left out of the filename, so each size overwrote
+    `<stem>.webp` and the returned dict had two keys pointing at one file —
+    `thumbnail_sizes: {"small": 256, "medium": 512}` silently served 512 for
+    "small". The single-size default still uses the old name, which the asset
+    reconciler looks for when reusing an existing thumbnail.
+    """
+
+    def test_each_size_writes_a_distinct_file(self, tmp_dir, sample_image):
+        from PIL import Image
+
+        with patch("config.get_thumbnail_format", return_value="webp"), \
+             patch("config.get_thumbnail_directory", return_value="thumb"), \
+             patch("config.get_thumbnail_quality", return_value=85), \
+             patch("config.get_output_date_hierarchy", return_value=False):
+            result = generate_thumbnails(
+                sample_image,
+                sizes={"small": 20, "medium": 60},
+                output_base_dir=tmp_dir,
+            )
+
+        assert set(result) == {"small", "medium"}
+        assert result["small"] != result["medium"]
+        assert os.path.exists(result["small"]) and os.path.exists(result["medium"])
+        with Image.open(result["small"]) as small, Image.open(result["medium"]) as medium:
+            assert max(small.size) == 20
+            assert max(medium.size) == 60
+
+    def test_the_single_size_default_keeps_the_plain_name(self, tmp_dir, sample_image):
+        with patch("config.get_thumbnail_sizes", return_value={"medium": 50}), \
+             patch("config.get_thumbnail_format", return_value="webp"), \
+             patch("config.get_thumbnail_directory", return_value="thumb"), \
+             patch("config.get_thumbnail_quality", return_value=85), \
+             patch("config.get_output_date_hierarchy", return_value=False):
+            result = generate_thumbnails(sample_image, output_base_dir=tmp_dir)
+
+        stem = os.path.splitext(os.path.basename(sample_image))[0]
+        assert os.path.basename(result["medium"]) == f"{stem}.webp"
