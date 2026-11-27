@@ -271,6 +271,7 @@ async def _generate_panel_images(
     story_id: str | None,
     chapter_id: str | None,
     user_id: str,
+    output_root: str | None = None,
 ) -> list[dict[str, Any]]:
     """Generate one image per panel, waiting for each to complete.
 
@@ -282,6 +283,11 @@ async def _generate_panel_images(
     behind a concurrency semaphore so wall-clock time is not additive per
     panel.
     """
+    if not output_root:
+        from config import settings as _settings
+
+        output_root = _settings.output_dir
+
     # Step 1: Submit every panel image job upfront. Each is a fast DB row
     # + enqueue; the actual generation happens on the provider.
     panel_jobs: list[tuple[dict[str, Any], str]] = []  # (panel, job_id)
@@ -358,7 +364,7 @@ async def _generate_panel_images(
                 )
                 outputs = None
             if outputs:
-                panel["image_path"] = outputs[0].get("filename") or outputs[0].get("data")
+                panel["image_path"] = _panel_image_path(outputs[0], output_root)
                 panel["image_outputs"] = outputs
                 logger.info(
                     "comic_panel_image_ready",
@@ -381,6 +387,24 @@ async def _generate_panel_images(
     await asyncio.gather(*[_wait_one(panel, job_id) for panel, job_id in panel_jobs])
 
     return panels
+
+
+def _panel_image_path(output: dict[str, Any], output_root: str) -> str | None:
+    """The on-disk path of a completed panel image, or None.
+
+    `filename` is a BARE BASENAME (`image_processing.build_job_outputs` strips
+    the directory), and using it as the page path made every consumer's
+    `os.path.exists` fail: the CBZ held only comic.yaml, the reader had no page
+    file to embed, and the asset index skipped every page. The canonical field
+    order in this tree is `relative_path or filename`, and `relative_path` is
+    relative to OUTPUT_DIR — which is what `output_root` is.
+    """
+    path = output.get("relative_path") or output.get("path") or output.get("filename")
+    if not path:
+        return None
+    if not os.path.isabs(path):
+        path = os.path.join(output_root, path)
+    return path
 
 
 def _assemble_pages(

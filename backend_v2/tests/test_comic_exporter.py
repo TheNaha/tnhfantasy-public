@@ -95,6 +95,7 @@ def test_one_failing_panel_does_not_fail_the_export(monkeypatch):
     import asyncio
     from types import SimpleNamespace
 
+    import config as app_config
     from services import comic_exporter
 
     spec = SimpleNamespace(
@@ -121,7 +122,9 @@ def test_one_failing_panel_does_not_fail_the_export(monkeypatch):
     async def _wait(job_service, job_id, timeout_seconds=0):
         if job_id == "job-0":
             raise RuntimeError("provider exploded")
-        return [{"filename": f"{job_id}.png"}]
+        # `build_job_outputs` keeps `filename` bare and pairs it with a
+        # `relative_path` under OUTPUT_DIR; the page path has to be the file.
+        return [{"filename": f"{job_id}.png", "relative_path": f"u/main/{job_id}.png"}]
 
     monkeypatch.setattr(comic_exporter, "queue_manager", _Queue())
     monkeypatch.setattr(comic_exporter, "submit_image_job", _submit)
@@ -145,7 +148,9 @@ def test_one_failing_panel_does_not_fail_the_export(monkeypatch):
     )
 
     assert result[0].get("image_path") is None
-    assert result[1]["image_path"] == "job-1.png"
+    assert result[1]["image_path"] == os.path.join(
+        str(app_config.settings.output_dir), "u/main/job-1.png"
+    )
 
 
 def test_cancellation_propagates_out_of_the_panel_gather(monkeypatch):
@@ -288,3 +293,45 @@ def test_export_comic_chapter_registers_assets_and_reports_relative_paths(
         "assets were indexed relative to the chapter folder, not the output root"
     )
     assert all(a.story_id == story.id for a in assets)
+
+
+class TestPanelImagePath:
+    """A completed panel must resolve to a real file under OUTPUT_DIR.
+
+    `build_job_outputs` stores `filename` as a bare basename, so using it as the
+    page path made the CBZ contain only comic.yaml, the reader embed nothing and
+    the asset index skip every page.
+    """
+
+    def test_relative_path_is_resolved_against_the_output_root(self, tmp_path):
+        from services.comic_exporter import _panel_image_path
+
+        output = {
+            "type": "image",
+            "filename": "panel_0001.png",
+            "subfolder": "u1/main/2026/11/28",
+            "relative_path": "u1/main/2026/11/28/panel_0001.png",
+            "path": "/somewhere/else/panel_0001.png",
+        }
+        resolved = _panel_image_path(output, str(tmp_path))
+
+        assert resolved == os.path.join(str(tmp_path), "u1/main/2026/11/28/panel_0001.png")
+        assert os.path.isabs(resolved)
+
+    def test_absolute_path_is_kept(self, tmp_path):
+        from services.comic_exporter import _panel_image_path
+
+        absolute = str(tmp_path / "a.png")
+        assert _panel_image_path({"filename": "a.png", "path": absolute}, "/out") == absolute
+
+    def test_bare_filename_still_resolves_under_the_root(self, tmp_path):
+        from services.comic_exporter import _panel_image_path
+
+        assert _panel_image_path({"filename": "a.png"}, str(tmp_path)) == os.path.join(
+            str(tmp_path), "a.png"
+        )
+
+    def test_missing_path_is_none(self):
+        from services.comic_exporter import _panel_image_path
+
+        assert _panel_image_path({}, "/out") is None
