@@ -20,6 +20,7 @@ from core.upload_validation import (
     inspect_image,
     read_upload_bounded,
     require_declared_size,
+    resolve_path_within,
 )
 from services.chat_utils import resolve_scenario_defaults, substitute_tavern_vars
 from services.world_onboarding_service import (
@@ -552,10 +553,31 @@ async def reverse_vision_endpoint(
 ):
     """Sync a Chat's Statekeeper outfit, mood, and location from a generated or uploaded image."""
     req = request or ReverseVisionRequest()
+    image_path = req.image_path
+    if image_path:
+        # A path from the body is a read-any-file primitive unless it is pinned
+        # to the trees the feature is for: generated images live under
+        # OUTPUT_DIR, character avatars under the avatar dir. Everything else
+        # (`/proc/...`, a device node, another user's tree) is refused.
+        #
+        # The UI never sends this field — it asks the backend to use the chat's
+        # latest image or the character's avatar — so the guard cannot break a
+        # live caller.
+        from config import settings as _settings
+
+        image_path = None
+        for root in (_settings.output_dir, _settings.character_avatar_dir):
+            try:
+                image_path = resolve_path_within(root, req.image_path, field="image")
+                break
+            except ValidationError:
+                continue
+        if not image_path:
+            raise ValidationError("Image path is outside the allowed directories")
     return await analyze_image_to_state(
         session,
         chat_id=chat_id,
-        image_path=req.image_path,
+        image_path=image_path,
         image_base64=req.image_base64,
     )
 

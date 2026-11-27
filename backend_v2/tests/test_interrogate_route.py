@@ -1,4 +1,5 @@
 import io
+import os
 from fastapi.testclient import TestClient
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
@@ -53,3 +54,38 @@ def test_interrogate_fallback_heuristics():
     data = response.json()
     assert "landscape" in data["prompt"]
     assert data["source"] == "heuristics"
+
+
+def test_interrogate_refuses_an_image_path_outside_the_output_dir():
+    """`image_path` is a request-body path, so it may not name any host file.
+
+    Before the guard this route read whatever path it was given and returned the
+    image's embedded prompt, i.e. a read-any-file oracle.
+    """
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/generate/interrogate",
+        data={"image_path": "/etc/passwd"},
+    )
+
+    assert response.status_code == 400
+    assert "outside" in response.text.lower()
+
+
+def test_interrogate_refuses_a_device_path_inside_the_output_dir(monkeypatch, tmp_path):
+    """Containment alone is not enough: the read must be a bounded regular file."""
+    from config import settings
+
+    monkeypatch.setattr(settings, "output_dir", str(tmp_path), raising=False)
+    fifo = tmp_path / "pipe.png"
+    os.mkfifo(fifo)
+
+    client = TestClient(app)
+    response = client.post(
+        "/api/generate/interrogate",
+        data={"image_path": "pipe.png"},
+    )
+
+    assert response.status_code == 400
+    assert "regular file" in response.text.lower()

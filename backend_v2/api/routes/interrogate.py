@@ -8,9 +8,8 @@ back to heuristics or vision model interrogation when available.
 import asyncio
 import io
 import json
-import os
 import re
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, File, Form, UploadFile
 from PIL import Image
@@ -21,18 +20,14 @@ from core.upload_validation import (
     MAX_INPUT_SIZE_MB,
     MB,
     decode_base64_bounded,
+    read_regular_file_bounded,
     read_upload_bounded,
+    resolve_path_within,
 )
 from infrastructure.logging import api_logger
 logger = api_logger()
 
 router = APIRouter(prefix="/api/generate", tags=["generation"])
-
-
-class InterrogateRequest(BaseModel):
-    image_path: str | None = None
-    image_data: str | None = None
-    mode: Literal["danbooru", "natural", "both"] = "both"
 
 
 class InterrogateResponse(BaseModel):
@@ -110,34 +105,46 @@ def _extract_embedded_png_info(img: Image.Image) -> dict[str, Any]:
 
 @router.post("/interrogate", response_model=InterrogateResponse)
 async def interrogate_image(
-    request: InterrogateRequest | None = None,
     file: UploadFile | None = File(None),
     image_path: str | None = Form(None),
+    image_data: str | None = Form(None),
 ):
-    """Interrogate an image to extract its prompt, negative prompt, and tags."""
+    """Interrogate an image to extract its prompt, negative prompt, and tags.
+
+    Input is form-encoded. It used to declare a Pydantic body model beside the
+    `File`/`Form` parameters, and FastAPI did not populate it: `image_data` and
+    `mode` were unreachable on every request, and a JSON client got "No image
+    provided" while its body was silently ignored. `image_data` is now a real
+    form field, and the dead `mode` field is gone (nothing read it).
+    """
     img_bytes = None
 
     if file is not None:
         img_bytes = await read_upload_bounded(
             file, max_bytes=MAX_INPUT_SIZE_MB * MB, field="file"
         )
-    elif request and request.image_data:
+    elif image_data:
         img_bytes = decode_base64_bounded(
-            request.image_data,
+            image_data,
             max_bytes=MAX_INPUT_SIZE_MB * MB,
             field="image_data",
         )
-    elif (request and request.image_path) or image_path:
-        path = (request.image_path if request else None) or image_path
+    elif image_path:
+        path = image_path
+        # A path from the body used to be read verbatim: `{"image_path":
+        # "/dev/zero"}` pinned a worker thread and RAM forever (no size cap, no
+        # regular-file check), and any PNG on the host was readable through the
+        # endpoint's embedded-prompt extraction. Both are bounded here, and the
+        # path must resolve inside OUTPUT_DIR like the gallery images it is for.
+        from config import settings as _settings
 
-        def _read_image(path: str) -> bytes:
-            # Blocking filesystem work off the event loop.
-            if not os.path.exists(path):
-                raise ValidationError(f"Image file not found: {path}")
-            with open(path, "rb") as f:
-                return f.read()
-
-        img_bytes = await asyncio.to_thread(_read_image, path)
+        candidate = resolve_path_within(_settings.output_dir, path, field="image")
+        img_bytes = await asyncio.to_thread(
+            read_regular_file_bounded,
+            candidate,
+            max_bytes=MAX_INPUT_SIZE_MB * MB,
+            field="image",
+        )
 
     if not img_bytes:
         raise ValidationError("No image provided. Provide a file upload, image_path, or image_data.")

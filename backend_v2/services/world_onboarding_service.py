@@ -20,6 +20,7 @@ Powers:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -80,19 +81,30 @@ logger = get_logger("world_onboarding_service")
 def _read_file_bytes(path: str | None) -> Optional[bytes]:
     """Read a file's bytes, or None when it is missing or unreadable.
 
-    Blocking, and called from `async def` — but every call site is an avatar or
-    a small card image whose bytes are then handed to a vision model, so the
-    read is bounded by the file the user just chose. Kept in a helper because
-    the same "exists, open, read, swallow OSError" quartet was open-coded at
-    each site, and one of them had no `try` at all.
+    Blocking, so callers that run on the event loop hand it to
+    `asyncio.to_thread`. The read is BOUNDED and refuses a non-regular file:
+    `image_path` can arrive from a request body, and `open()` on a FIFO blocks
+    forever while `/dev/zero` reads without end — either one pins the loop (or
+    a worker thread and RAM) for the life of the process.
     """
-    if not path or not os.path.exists(path):
+    if not path:
         return None
+    import stat as _stat
+
+    from core.upload_validation import MAX_INPUT_SIZE_MB, MB
+
     try:
+        if not _stat.S_ISREG(os.stat(path).st_mode):
+            logger.warning("reverse_vision_path_not_regular_file", path=path)
+            return None
         with open(path, "rb") as handle:
-            return handle.read()
-    except OSError:
+            data = handle.read(MAX_INPUT_SIZE_MB * MB + 1)
+    except (OSError, ValueError):
         return None
+    if len(data) > MAX_INPUT_SIZE_MB * MB:
+        logger.warning("reverse_vision_image_too_large", path=path)
+        return None
+    return data
 
 
 
@@ -3116,7 +3128,13 @@ async def analyze_image_to_state(
         if not target_path and character and character.avatar_path:
             target_path = character.avatar_path
 
-        raw_bytes = _read_file_bytes(target_path)
+        raw_bytes = await asyncio.to_thread(_read_file_bytes, target_path)
+        if image_path and not raw_bytes:
+            # The caller asked for a specific image and it could not be read
+            # (missing, too large, not a regular file). Falling through to the
+            # heuristic inference answered 200 with fabricated outfit/mood
+            # values and told the UI the sync had happened.
+            raise ValidationError("Could not read the requested image")
 
     vision_res, vision_used = await _analyze_avatar_with_vision(
         session,

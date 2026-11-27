@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable
 
 from starlette.datastructures import UploadFile
 
-from core.exceptions import UploadValidationError
+from core.exceptions import UploadValidationError, ValidationError
 
 try:  # starlette raises this from the request stream when a client disconnects
     from starlette.requests import ClientDisconnect as ClientDisconnectError
@@ -99,6 +99,70 @@ PIL_FORMAT_EXTENSIONS = {
 }
 
 _DATA_URL_PREFIX = "data:"
+
+
+def resolve_path_within(
+    root: str,
+    candidate: str,
+    *,
+    field: str = "image",
+) -> str:
+    """Resolve a client-supplied path and prove it stays inside `root`.
+
+    An absolute path is taken as-is, a relative one is joined under `root`.
+    Both are `realpath`-ed (so `..` and symlinks cannot escape) before the
+    containment test. Raises `ValidationError` when it is outside.
+
+    Routes that accept a path instead of bytes need this: `image_path` from a
+    request body is otherwise a read-any-file primitive, and a vision or
+    interrogate route turns it into a disclosure of whatever the file
+    contained.
+    """
+    root_real = os.path.realpath(root)
+    candidate_real = os.path.realpath(
+        candidate if os.path.isabs(candidate) else os.path.join(root_real, candidate.lstrip("/\\"))
+    )
+    try:
+        inside = os.path.commonpath([candidate_real, root_real]) == root_real
+    except ValueError:  # different drives on Windows
+        inside = False
+    if not inside:
+        raise ValidationError(f"{field} path is outside the allowed directory")
+    return candidate_real
+
+
+def read_regular_file_bounded(
+    path: str,
+    *,
+    max_bytes: int,
+    field: str = "image",
+) -> bytes:
+    """Read a regular file with a size cap. Blocking, for `to_thread`.
+
+    A path from a request body may name a device, a FIFO or `/proc` — `open()`
+    on a FIFO blocks forever and `/dev/zero` reads without end. `os.stat` first
+    rejects anything that is not a regular file, then the size check and the
+    capped read bound the bytes actually pulled into memory.
+    """
+    import stat as _stat
+
+    try:
+        info = os.stat(path)
+    except OSError as exc:
+        raise ValidationError(f"{field} file not found: {path}") from exc
+    if not _stat.S_ISREG(info.st_mode):
+        raise ValidationError(f"{field} path is not a regular file")
+    if info.st_size > max_bytes:
+        raise ValidationError(
+            f"{field} file exceeds the {human_size(max_bytes)} limit"
+        )
+    with open(path, "rb") as handle:
+        data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        # The file grew between the stat and the read.
+        raise ValidationError(f"{field} file exceeds the {human_size(max_bytes)} limit")
+    return data
+
 
 
 def human_size(num_bytes: float) -> str:
