@@ -369,3 +369,46 @@ def test_legacy_path_with_a_real_date_keeps_it_whatever_the_host_clock_says(sess
     assert ar.move_existing_assets(str(root), lambda: session) == 1
 
     assert (root / ar.DEFAULT_USER_ID / "main" / "2019" / "03" / "07" / "old.png").exists()
+
+
+class TestReconcileAssetFailureDoesNotPoisonTheSession:
+    """A failed commit must not leave the shared session in "pending rollback".
+
+    `upsert_asset` commits. The old handler logged and returned, so every later
+    statement on the same session raised `PendingRollbackError`:
+    `move_existing_assets` walks the whole tree on ONE session (so every
+    remaining file failed while still being counted), and the finalisation
+    session failed too, marking a paid job FAILED with its images on disk.
+    """
+
+    def test_returns_false_and_rolls_back(self, session, tmp_path, monkeypatch):
+        import services.asset_reconciler as reconciler
+
+        image = tmp_path / "a.png"
+        image.write_bytes(_png_bytes())
+
+        def _explode(*args, **kwargs):
+            raise RuntimeError("commit failed")
+
+        monkeypatch.setattr(reconciler, "upsert_asset", _explode)
+
+        assert reconciler.reconcile_asset(session, str(image), output_dir=str(tmp_path)) is False
+
+        # The session is usable again: this would raise PendingRollbackError.
+        rows = session.exec(select(Asset)).all()
+        assert rows == []
+
+    def test_returns_true_on_success(self, session, tmp_path):
+        image = tmp_path / "b.png"
+        image.write_bytes(_png_bytes())
+
+        ok = reconcile_asset(
+            session,
+            str(image),
+            user_id="u1",
+            output_dir=str(tmp_path),
+            job_metadata={"workspace": "main"},
+        )
+
+        assert ok is True
+        assert session.exec(select(Asset)).all()

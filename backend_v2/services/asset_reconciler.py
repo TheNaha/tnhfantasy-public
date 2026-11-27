@@ -475,17 +475,26 @@ def reconcile_asset(
     job_id: str | None = None,
     job_metadata: dict | None = None,
     output_dir: str | None = None,
-) -> None:
-    """Upsert a single image file into the assets index.
+) -> bool:
+    """Upsert a single image file into the assets index. True when indexed.
 
     Newly saved images already live in the partitioned layout, so this only
     (re)computes thumbnails/blurhash if missing and writes the DB row.
+
+    A failure returns False instead of raising, so a caller that needs to know
+    whether the row exists can ask. It also ROLLS BACK: `upsert_asset` commits,
+    and a failed commit leaves a session in "pending rollback", so every later
+    statement on it raised `PendingRollbackError`. Callers share one session —
+    `move_existing_assets` walks 13k files on one, `job_processing` uses the
+    finalisation session — so without this a single bad image failed the whole
+    walk (while still counting it) or failed the job's finalisation, which then
+    marked a paid job FAILED with its images already on disk.
     """
     try:
         output_dir = output_dir or os.environ.get("OUTPUT_DIR", "")
         filename = os.path.basename(full_path)
         if not full_path.lower().endswith(".png"):
-            return
+            return False
 
         png_meta = _extract_meta(full_path)
         ws = workspace or _derived_workspace(job_metadata, png_meta)
@@ -563,8 +572,14 @@ def reconcile_asset(
             metadata=meta or None,
         )
         logger.debug("asset_reconciled", path=relative_path, workspace=ws)
+        return True
     except Exception as e:
+        try:
+            session.rollback()
+        except Exception:  # a closed/broken session cannot roll back either
+            logger.debug("asset_reconcile_rollback_failed", path=full_path)
         logger.error("asset_reconcile_failed", path=full_path, error=str(e), tb=traceback.format_exc())
+        return False
 
 
 def move_existing_assets(output_dir: str, db_session_factory, *, user_id: str = DEFAULT_USER_ID) -> int:
@@ -689,7 +704,7 @@ def move_existing_assets(output_dir: str, db_session_factory, *, user_id: str = 
                         os.makedirs(os.path.dirname(thumb_target), exist_ok=True)
                         os.rename(flat_thumb, thumb_target)
 
-                reconcile_asset(
+                indexed = reconcile_asset(
                     session,
                     full_path,
                     user_id=user_id,
@@ -700,7 +715,8 @@ def move_existing_assets(output_dir: str, db_session_factory, *, user_id: str = 
                     job_metadata={"workspace": ws, "source": png_meta.get("source")},
                     output_dir=root,
                 )
-                reconciled += 1
+                if indexed:
+                    reconciled += 1
             except Exception as e:
                 logger.error("asset_migration_file_failed", path=full_path, error=str(e))
     finally:
