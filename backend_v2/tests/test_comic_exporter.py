@@ -32,7 +32,8 @@ def test_write_html_reader_with_pages(tmp_path):
     assert os.path.exists(html_path)
     with open(html_path, "r", encoding="utf-8") as f:
         content = f.read()
-    assert "page_001.png" in content
+    # The page is embedded, so the file renders after being saved on its own.
+    assert "data:image/png;base64," in content
     assert "<span id=\"pageTotal\">1</span>" in content
 
 

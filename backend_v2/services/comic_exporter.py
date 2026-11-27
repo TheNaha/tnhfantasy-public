@@ -23,6 +23,7 @@ Output layout (under OUTPUT_DIR):
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -462,17 +463,33 @@ def _write_cbz(
     return cbz_path
 
 
+def _page_data_uri(path: str) -> str | None:
+    """A page image as a `data:` URI, so reader.html stands alone when saved."""
+    try:
+        with open(path, "rb") as fh:
+            return "data:image/png;base64," + base64.b64encode(fh.read()).decode("ascii")
+    except OSError as exc:
+        logger.warning("comic_page_embed_failed", path=path, error=str(exc))
+        return None
+
+
 def _write_html_reader(
     output_dir: str,
     page_paths: list[str],
     manifest: dict[str, Any],
 ) -> str:
-    """Write a self-contained HTML comic reader."""
+    """Write a self-contained HTML comic reader.
+
+    The pages are embedded as `data:` URIs. They used to be `pages/<file>.png`
+    beside the HTML, which worked on the chapter's directory listing but not for
+    the thing this file is handed out as: a single downloaded attachment with no
+    `pages/` next to it, which rendered an empty reader.
+    """
     manifest_pages = manifest.get("pages") or []
     pages_json = json.dumps(
         [
             {
-                "image": os.path.basename(p),
+                "image": _page_data_uri(p) or f"pages/{os.path.basename(p)}",
                 "panel_index": manifest_pages[i].get("panel_index") if i < len(manifest_pages) else i,
                 "panel_content": manifest_pages[i].get("panel_content", "") if i < len(manifest_pages) else "",
                 "panel_type": manifest_pages[i].get("panel_type") if i < len(manifest_pages) else None,
@@ -559,7 +576,7 @@ def _write_html_reader(
 <div id="progress"><span id="pageNum">1</span> / <span id="pageTotal">{len(page_paths)}</span></div>
 <div id="reader">
   <div id="page-container">
-    <img id="page-img" src="{('pages/' + os.path.basename(page_paths[0])) if page_paths else ''}" alt="Page 1">
+    <img id="page-img" src="" alt="Page 1">
   </div>
   <div id="caption"></div>
   <div id="controls">
@@ -578,7 +595,7 @@ const nextBtn = document.getElementById('nextBtn');
 
 function render() {{
   const p = pages[current];
-  img.src = 'pages/' + p.image;
+  img.src = p.image;
   img.alt = 'Page ' + (current + 1);
   pageNum.textContent = current + 1;
   caption.textContent = p.panel_content || '';

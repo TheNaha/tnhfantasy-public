@@ -259,6 +259,11 @@ export default function ExportModal({ story, storyId, chapterId, token, isOpen, 
                                     {(comicStatus === 'failed') && (
                                         <p className="text-xs text-red-400">{comicJob?.error || 'Unknown error'}</p>
                                     )}
+                                    {comicStatus === 'completed' && !comicDownloadUrl && (
+                                        <p className="text-xs text-gray-400">
+                                            Export finished, but no download link was recorded for this job.
+                                        </p>
+                                    )}
                                     {comicStatus === 'completed' && comicDownloadUrl && (
                                         <a
                                             href={comicDownloadUrl}
