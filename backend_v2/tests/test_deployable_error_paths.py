@@ -28,6 +28,8 @@ from repo_paths import require_repo_root
 ROOT = require_repo_root("deployables/beam/llm_tts_app.py")
 BEAM_LLM_TTS = ROOT / "deployables/beam/llm_tts_app.py"
 MODAL_TTS = ROOT / "deployables/modal/tts/modal_app.py"
+MODAL_IMAGE = ROOT / "deployables/modal/image/modal_app.py"
+BEAM_APP = ROOT / "deployables/beam/beam_app.py"
 
 
 def _parse(path: Path) -> ast.AST:
@@ -119,3 +121,58 @@ class TestModalTtsLaunchArgv:
             "the malformed conditional argv is back: --cpu is a flag, so "
             "`--cpu 0.0.0.0` errors and ComfyUI never starts"
         )
+
+class TestStorageRootDeleteGuards:
+    """No delete handler may rmtree the storage root.
+
+    `get_safe_path` only proves containment, and the root contains itself: `.`,
+    `./` and `models/..` all resolve to the base directory and pass the check.
+    `/delete-model` then rmtree()s whatever it was given, so one authenticated
+    call could delete every checkpoint and output on the volume. Beam's storage
+    app already refused this in `_safe_storage_path`; the Modal image twin and
+    the Beam LLM/TTS twin did not.
+    """
+
+    def _realpath_guard_lines(self, func: ast.AST) -> list[int]:
+        """Line numbers of `realpath(x) == realpath(<...>)` comparisons."""
+        lines = []
+        for node in ast.walk(func):
+            if not isinstance(node, ast.Compare):
+                continue
+            calls = [
+                part
+                for part in [node.left, *node.comparators]
+                if isinstance(part, ast.Call)
+                and (
+                    (isinstance(part.func, ast.Name) and part.func.id == "realpath")
+                    or (
+                        isinstance(part.func, ast.Attribute)
+                        and part.func.attr == "realpath"
+                    )
+                )
+            ]
+            if len(calls) >= 2:
+                lines.append(node.lineno)
+        return lines
+
+    def test_modal_image_delete_file_refuses_the_data_root(self):
+        tree = _parse(MODAL_IMAGE)
+        func = _function(tree, "delete_file")
+        assert self._realpath_guard_lines(func), (
+            "modal image FileStorage.delete_file has no realpath guard against "
+            "/mnt/data; `path: '.'` reaches shutil.rmtree on the whole volume"
+        )
+
+    def test_beam_llm_tts_delete_model_refuses_the_models_root(self):
+        tree = _parse(BEAM_LLM_TTS)
+        func = _function(tree, "delete_model")
+        assert self._realpath_guard_lines(func), (
+            "beam llm_tts delete_model has no realpath guard against "
+            "MODELS_ROOT; `path: '.'` reaches shutil.rmtree on every GGUF"
+        )
+
+    def test_beam_storage_reference_guard_still_present(self):
+        # The reference implementation the other two were brought up to.
+        tree = _parse(BEAM_APP)
+        func = _function(tree, "_safe_storage_path")
+        assert self._realpath_guard_lines(func)

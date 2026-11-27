@@ -178,3 +178,53 @@ def test_warn_insecure_bind_logs_warning(monkeypatch, caplog):
     assert "binding '127.0.0.1'" in joined, (
         f"insecure-bind warning does not report loopback binding: {joined!r}"
     )
+
+
+def test_delete_model_refuses_the_storage_root(storage_agent_client):
+    """`path: "."` normalises to DATA_ROOT and used to rmtree the whole volume.
+
+    `get_safe_path` only proves containment, and the root contains itself, so
+    `.`, `./` and `models/..` all passed. The guard must answer an error and
+    leave the tree alone.
+    """
+    client, data_dir = storage_agent_client
+    headers = {"Authorization": "Bearer test-token"}
+    (data_dir / "keep-me.ckpt").write_bytes(b"weights")
+
+    for path in (".", "./", "models/.."):
+        resp = client.post("/delete-model", json={"path": path}, headers=headers)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "error", (path, body)
+        assert "root" in body["message"].lower()
+        assert (data_dir / "keep-me.ckpt").exists()
+    assert data_dir.exists()
+
+
+def test_delete_file_refuses_a_directory(storage_agent_client):
+    """A directory is not a file, and the route may not report it deleted.
+
+    `_do_remove` returned on a directory and the route answered
+    "Deleted <path>", so a model folder could be "deleted" with every weight
+    still on the volume.
+    """
+    client, data_dir = storage_agent_client
+    headers = {"Authorization": "Bearer test-token"}
+    folder = data_dir / "models" / "loras" / "pack"
+    folder.mkdir(parents=True)
+    (folder / "w.safetensors").write_bytes(b"weights")
+
+    resp = client.post("/delete-file", json={"path": "models/loras/pack"}, headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "error", body
+    assert "directory" in body["message"].lower()
+    assert (folder / "w.safetensors").exists()
+
+    # A regular file still deletes, so the guard is narrow rather than a
+    # blanket refusal.
+    target = data_dir / "models" / "loras" / "one.safetensors"
+    target.write_bytes(b"weights")
+    resp = client.post("/delete-file", json={"path": "models/loras/one.safetensors"}, headers=headers)
+    assert resp.json()["status"] == "success"
+    assert not target.exists()

@@ -1487,6 +1487,13 @@ class FileStorage:
         
         safe_vol_reload()
         full_path = get_safe_path("/mnt/data", path)
+        # `get_safe_path` only proves containment, and the storage root contains
+        # itself: `.`, `./` and `models/..` all resolve to /mnt/data and pass.
+        # The rmtree below then deleted every model and input on the volume.
+        # Beam refuses this exact case in `_safe_storage_path`
+        # (deployables/beam/beam_app.py); this twin did not.
+        if os.path.realpath(full_path) == os.path.realpath("/mnt/data"):
+            raise ValueError("Refusing to delete the storage root")
         logger.info(f"[FileStorage] Deleting file: {full_path}")
         
         if not os.path.exists(full_path) and not list(pending_download_paths(full_path)):

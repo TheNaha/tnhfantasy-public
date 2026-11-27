@@ -1080,6 +1080,15 @@ async def list_models(req: ListModelsRequest):
 @app.post("/delete-model", dependencies=[Depends(verify_token)])
 async def delete_model(req: DeleteModelRequest):
     full_path = _data_path(req.path)
+    # `get_safe_path` accepts anything that resolves INSIDE the data root,
+    # including the root itself: `"."`, `"./"` and `"models/.."` all normalise
+    # to DATA_ROOT and pass the containment check, because containment is all it
+    # tests. This handler then rmtree()s the result, so one authenticated call
+    # with `path: "."` deleted every checkpoint, LoRA, input and generated
+    # output on the volume. Beam's `_safe_storage_path` already refuses this
+    # (deployables/beam/beam_app.py); the agent never did.
+    if os.path.realpath(full_path) == os.path.realpath(DATA_ROOT):
+        return failed("Refusing to delete the storage root", code=400)
     if not os.path.exists(full_path) and not list(pending_download_paths(full_path)):
         return failed("File not found", code=404)
 
@@ -1147,10 +1156,18 @@ async def delete_file(req: DeleteModelRequest):
     full_path = _data_path(req.path)
     if not os.path.exists(full_path) and not list(pending_download_paths(full_path)):
         return failed("File not found", code=404)
+    # `_do_remove` used to `return` on a directory and the route answered
+    # "Deleted <path>" regardless, so a model folder (or a typo'd prefix) was
+    # reported deleted while every weight in it stayed on the volume — and the
+    # caller had a success result to believe. Directories belong to
+    # `/delete-model`, which rmtrees them and sweeps the sidecars with them.
+    if os.path.isdir(full_path):
+        return failed(
+            "Refusing to delete a directory over /delete-file; use /delete-model",
+            code=400,
+        )
 
     def _do_remove(path: str):
-        if os.path.isdir(path):
-            return
         os.remove(path)
 
     try:

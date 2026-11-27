@@ -734,6 +734,15 @@ async def delete_model(req: DeleteModelRequest):
         full_path = get_safe_path(MODELS_ROOT, req.path)
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+    # Containment is not enough: `get_safe_path` resolves `.`, `./` and
+    # `models/..` to MODELS_ROOT itself, and `_delete` rmtrees what it is given.
+    # The image/Beam storage app refuses this in `_safe_storage_path`; this twin
+    # had no equivalent, so one call could wipe every installed GGUF.
+    if os.path.realpath(full_path) == os.path.realpath(MODELS_ROOT):
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": "Refusing to delete the models root"},
+        )
 
     def _delete() -> bool:
         """Remove the model, its pipeline artifacts and its sidecars.
