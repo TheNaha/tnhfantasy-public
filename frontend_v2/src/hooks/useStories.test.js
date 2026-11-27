@@ -123,6 +123,10 @@ describe('useStories mutations', () => {
         await act(async () => result.current.mutateAsync('s1'));
         expect(apiMock.delete).toHaveBeenCalledWith('/api/v2/stories/s1');
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'stories'] });
+        // The delete nulls Chat.story_id and Asset.story_id, so chats and the
+        // gallery aggregates are stale too.
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats'] });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['gallery'] });
     });
 
     it('useCreateChapter posts and invalidates the chapters key', async () => {

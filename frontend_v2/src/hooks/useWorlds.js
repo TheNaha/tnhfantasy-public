@@ -48,4 +48,25 @@ export const useUpdateWorld = () => useUpdateResource({
     detailQueryKey: WORLD_DETAIL_KEY,
 });
 
-export const useDeleteWorld = () => useDeleteResource({ basePath: '/api/v2/worlds', listQueryKey: WORLDS_KEY });
+export const useDeleteWorld = () => useDeleteResource({
+    basePath: '/api/v2/worlds',
+    listQueryKey: WORLDS_KEY,
+    // `detach_world` nulls `world_id` on every member table — Character,
+    // Lorebook, Location, Scenario, VoiceModel, Story and Chat — so deleting a
+    // world rewrites seven lists. Only the world list was refreshed, leaving a
+    // deleted world id selected in each entity's world picker and a chat's
+    // cached prompt preview built from a world that no longer exists.
+    onDone: (queryClient) => {
+        for (const key of [
+            QUERY_KEYS.CHARACTERS,
+            QUERY_KEYS.CHATS,
+            QUERY_KEYS.STORIES,
+            QUERY_KEYS.LOCATIONS,
+            QUERY_KEYS.LOREBOOKS,
+            QUERY_KEYS.SCENARIOS,
+            QUERY_KEYS.VOICES,
+        ]) {
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(key) });
+        }
+    },
+});

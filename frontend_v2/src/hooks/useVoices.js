@@ -25,7 +25,20 @@ export const useUpdateVoice = () => useUpdateResource({
     listQueryKey: VOICES_KEY,
 });
 
-export const useDeleteVoice = () => useDeleteResource({ basePath: '/api/v2/voices', listQueryKey: VOICES_KEY });
+export const useDeleteVoice = () => useDeleteResource({
+    basePath: '/api/v2/voices',
+    listQueryKey: VOICES_KEY,
+    // DELETE scrubs references: `Character.voice_model_id` and
+    // `Chat.tts_voice_id` are nulled (reference_cleanup). Every sibling delete
+    // that rewrites chats invalidates their readers; this one only invalidated
+    // the voice list, so the character editor and the chat TTS selector kept a
+    // dead id selected for the global 5-minute staleTime — narrate then failed
+    // against a voice that no longer exists.
+    onDone: (queryClient) => {
+        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
+        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+    },
+});
 
 export const useVoicePreview = () => {
     const queryClient = useQueryClient();

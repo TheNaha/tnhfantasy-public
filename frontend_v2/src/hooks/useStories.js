@@ -383,6 +383,12 @@ export const useIllustrateChapter = () => {
 export const useDeleteStory = () => useDeleteResource({
     basePath: '/api/v2/stories',
     listQueryKey: STORY_LIST_KEY,
+    // The delete scrubs `Chat.story_id` and `Asset.story_id`
+    // (reference_cleanup). Chats and the gallery's aggregates read both.
+    onDone: (queryClient) => {
+        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+        queryClient.invalidateQueries({ queryKey: ['gallery'] });
+    },
 });
 
 export const useUpdateStory = () => useUpdateResource({
