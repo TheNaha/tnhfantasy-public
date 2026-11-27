@@ -168,5 +168,8 @@ describe('expression generation completion', () => {
             .map(([arg]) => arg?.queryKey)
             .filter(Boolean);
         expect(keys).toContainEqual(['world_vault', 'characters']);
+        // The modal already toasted on enqueue; one job per emotion must not
+        // add an "Image generated!" toast each.
+        expect(toast.success).not.toHaveBeenCalled();
     });
 });

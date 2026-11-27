@@ -228,6 +228,11 @@ export function useJobsRealtime() {
             // an export the user started once, so "Image generated!" eight times
             // is noise. The export's completion is announced by its own job.
             const isComicPanel = jobSource === 'comic_panel';
+            // Expression Studio enqueues one job per emotion from a single
+            // click, and the modal already toasted "Enqueued N expression
+            // generations". Eight more "Image generated!" toasts for that one
+            // action is the same noise removed for comic panels above.
+            const isExpressionJob = jobSource === 'character_expression_generate';
 
             if (type === 'completed' && isImageJob && !isComicExport) {
                 // The asset list is what the user is looking at when a job
@@ -286,7 +291,7 @@ export function useJobsRealtime() {
                 // A page that submitted this job (useGeneratorJob) claims the toast while
                 // mounted — the invalidation above already happened, so skip only the
                 // notification to avoid two toasts for one completion.
-                if (!isComicPanel && !isJobToastClaimed(job.id)) {
+                if (!isComicPanel && !isExpressionJob && !isJobToastClaimed(job.id)) {
                     toast.success(
                         <div>
                             <strong>Image generated!</strong>
