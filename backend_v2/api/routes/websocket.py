@@ -191,6 +191,10 @@ class WebSocketManager:
                 await asyncio.to_thread(self._run_notify_listener_sync, loop)
                 if not self._running:
                     break
+                # The loop only returns normally once it CONNECTED and then
+                # ended, so the next reconnect starts from the initial delay
+                # rather than whatever ceiling an earlier outage reached.
+                delay = NOTIFY_RECONNECT_INITIAL_SECONDS
                 logger.warning(
                     "[WebSocket] NOTIFY listener exited while running; reconnecting channel=%s",
                     CROSS_PROCESS_EVENT_CHANNEL,
