@@ -1682,8 +1682,13 @@ def _install_expression(image_path: str, base_dir: str, emotion: str) -> str:
     return destination
 
 
-async def _handle_character_expression(job_data: dict[str, Any]):
+async def _handle_character_expression(job_data: dict[str, Any], session: Any = None):
     """Store a generated expression image as one of the character's expressions.
+
+    `session` is accepted because this kind is in `_PRECOMPLETION_PERSISTED_TYPES`
+    and the pre-completion caller passes its session positionally; the write
+    still runs on its own session, which is what makes the copy-then-assign
+    pair idempotent for the event-bus redelivery.
 
     The Expression Studio endpoint (`POST /characters/{id}/expressions/generate`)
     enqueues one image job per emotion with `source:

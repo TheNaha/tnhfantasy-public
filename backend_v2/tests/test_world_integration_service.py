@@ -1211,3 +1211,65 @@ async def test_a_partial_voice_design_result_does_not_copy_voice_a_to_voice_b(
 
     assert rows["Narrator A"].preview_path == "audio/voice_a.wav"
     assert rows["Narrator B"].preview_path is None
+
+
+@pytest.mark.asyncio
+async def test_character_expression_is_dispatchable_with_the_precompletion_session(
+    session, wired_engine, tmp_path, monkeypatch
+):
+    """The pre-completion path calls handlers with (job_data, session).
+
+    A handler registered in `_PRECOMPLETION_PERSISTED_TYPES` that takes only
+    `job_data` raises TypeError on that call, and the caller turns it into a
+    FAILED job — green unit tests, broken production path.
+    """
+    import config as app_config
+    from services.world_integration_service import _EVENT_DISPATCH
+
+    monkeypatch.setattr(app_config.settings, "output_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(
+        app_config.settings, "character_avatar_dir", str(tmp_path / "avatars"), raising=False
+    )
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "calm.png").write_bytes(b"png")
+
+    char = Character(name="Mira")
+    session.add(char)
+    session.commit()
+    session.refresh(char)
+
+    handler = _EVENT_DISPATCH["character_expression"]
+    await handler(
+        {
+            "id": "expr-job-3",
+            "metadata": {
+                "source": "character_expression_generate",
+                "character_id": char.id,
+                "emotion": "calm",
+            },
+            "outputs": [{"relative_path": "out/calm.png"}],
+        },
+        session,
+    )
+
+    with Session(wired_engine) as check:
+        assert "calm" in (check.get(Character, char.id).expressions or {})
+
+
+def test_every_precompletion_type_accepts_the_caller_session():
+    """A pre-completion handler is called as `(job_data, session)`.
+
+    `finalize_persisted_job_outputs` dispatches with both arguments. A handler
+    that takes only `job_data` raises TypeError there, and the caller marks the
+    paid job FAILED — invisible to a unit test that calls the handler directly.
+    """
+    import inspect
+
+    from services.job_processing import _PRECOMPLETION_PERSISTED_TYPES
+    from services.world_integration_service import _EVENT_DISPATCH
+
+    for kind in sorted(_PRECOMPLETION_PERSISTED_TYPES):
+        handler = _EVENT_DISPATCH.get(kind)
+        assert handler is not None, f"{kind} is pre-completion persisted but has no handler"
+        params = list(inspect.signature(handler).parameters)
+        assert len(params) >= 2, f"{kind} handler cannot receive the caller's session: {params}"
