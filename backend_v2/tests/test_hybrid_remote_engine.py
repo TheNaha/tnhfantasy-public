@@ -135,9 +135,16 @@ async def test_image_workflow_detection_and_free_vram_in_exclusive_mode():
 
     async def mock_prepare(workload, model=None):
         prepare_calls.append((workload, model))
+        return True
+
+    release_calls = []
+
+    async def mock_release(workload):
+        release_calls.append(workload)
 
     engine._free_comfy_vram = mock_free
     engine._prepare_agent_vram = mock_prepare
+    engine._release_agent_vram = mock_release
 
     image_workflow = {
         "3": {"class_type": "KSampler", "inputs": {}},
@@ -151,12 +158,20 @@ async def test_image_workflow_detection_and_free_vram_in_exclusive_mode():
     assert free_call_count == 0
     assert ("image", None) in prepare_calls
 
+    # That job took a lease and released exactly one.
+    assert release_calls == ["image"]
+
     # 2. Second image generation runs: models still remain warm
     prepare_calls.clear()
+    release_calls.clear()
     events2 = [e async for e in engine.inference(image_workflow, job_id="job-2")]
     assert len(events2) == 2
     assert free_call_count == 0
     assert len(prepare_calls) == 0
+    # No acquire, so no release. The arbiter's release decrements a GLOBAL
+    # in-flight counter, so a release here freed whichever lease another
+    # workload held (the agent's own LLM route takes one).
+    assert release_calls == []
 
     # 3. Workload switch to LLM: ComfyUI VRAM is freed to yield GPU to LLM, agent vram arbiter notified
     llm_workflow = {"messages": [{"role": "user", "content": "hi"}]}
@@ -305,6 +320,8 @@ async def test_semi_concurrent_util_locking_and_vram_preparation():
 
     async def mock_prepare(workload, model=None):
         prepare_calls.append((workload, model))
+        # The arbiter took a lease; the engine releases only what it acquired.
+        return True
 
     async def mock_release(workload):
         release_calls.append(workload)

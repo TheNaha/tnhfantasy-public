@@ -239,8 +239,15 @@ class HybridRemoteEngine(InProcessEngine):
         model: Optional[str] = None,
         kv_cache_type: Optional[str] = None,
         context_tokens: Optional[int] = None,
-    ) -> None:
-        """Notify remote agent's VRAM Arbiter to prepare GPU memory for workload."""
+    ) -> bool:
+        """Notify remote agent's VRAM Arbiter to prepare GPU memory for workload.
+
+        Returns whether the agent took a lease for this workload. The arbiter's
+        contract is "exactly one acquire, exactly one release", and release
+        decrements a GLOBAL in-flight counter without checking which workload
+        owns it — so a release sent for a job that never acquired frees a lease
+        another workload holds. The caller releases only when this is True.
+        """
         try:
             client = self.image_engine.get_agent_client()
             payload: Dict[str, Any] = {"workload": workload, "model": model}
@@ -248,14 +255,25 @@ class HybridRemoteEngine(InProcessEngine):
                 payload["kv_cache_type"] = kv_cache_type
             if context_tokens:
                 payload["context_tokens"] = context_tokens
-            await client.post(
+            response = await client.post(
                 "/vram/prepare",
                 json=payload,
                 timeout=70.0,
             )
             logger.debug("hybrid_vram_prepare_notified", provider_id=self.provider_id, workload=workload)
+            # `lease_acquired` is present on the constrained-GPU responses; the
+            # multi-GPU / large-GPU early returns take the lease but omit the
+            # key, so a missing field means "acquired".
+            try:
+                body = response.json()
+            except Exception:
+                return True
+            if isinstance(body, dict):
+                return bool(body.get("lease_acquired", True))
+            return True
         except Exception as exc:
             logger.debug("hybrid_vram_prepare_ignored", provider_id=self.provider_id, error=str(exc))
+            return False
 
     async def _release_agent_vram(self, workload: str) -> None:
         """Notify remote agent's VRAM Arbiter that workload execution has completed."""
@@ -338,8 +356,9 @@ class HybridRemoteEngine(InProcessEngine):
             # Strict mutual exclusion for single-GPU budget nodes (e.g. L4, T4)
             async with self._gpu_lock:
                 if is_tts:
+                    prepared = False
                     if self._last_workload != "tts":
-                        await self._prepare_agent_vram("tts")
+                        prepared = await self._prepare_agent_vram("tts")
                     self._last_workload = "tts"
                     try:
                         async for event in self._stream_child(
@@ -347,10 +366,12 @@ class HybridRemoteEngine(InProcessEngine):
                         ):
                             yield event
                     finally:
-                        await self._release_agent_vram("tts")
+                        if prepared:
+                            await self._release_agent_vram("tts")
                 elif is_image:
+                    prepared = False
                     if self._last_workload != "image":
-                        await self._prepare_agent_vram("image")
+                        prepared = await self._prepare_agent_vram("image")
                     self._last_workload = "image"
                     try:
                         async for event in self._stream_child(
@@ -358,12 +379,14 @@ class HybridRemoteEngine(InProcessEngine):
                         ):
                             yield event
                     finally:
-                        await self._release_agent_vram("image")
+                        if prepared:
+                            await self._release_agent_vram("image")
                 else:
+                    prepared = False
                     if self._last_workload != "llm":
                         # Yield VRAM from ComfyUI to system/LLM before running LLM on budget GPU
                         await self._free_comfy_vram()
-                        await self._prepare_agent_vram(
+                        prepared = await self._prepare_agent_vram(
                             "llm",
                             model=workflow.get("model") if isinstance(workflow, dict) else None,
                         )
@@ -374,14 +397,15 @@ class HybridRemoteEngine(InProcessEngine):
                         ):
                             yield event
                     finally:
-                        await self._release_agent_vram("llm")
+                        if prepared:
+                            await self._release_agent_vram("llm")
 
         elif policy == "semi_concurrent":
             # A100-40GB profile: RP and ComfyUI co-exist, but Util or heavy swaps lock
             is_util = self._is_util_workload(workflow)
             if is_util:
                 async with self._gpu_lock:
-                    await self._prepare_agent_vram(
+                    prepared = await self._prepare_agent_vram(
                         "llm",
                         model=workflow.get("model") if isinstance(workflow, dict) else None,
                     )
@@ -391,7 +415,8 @@ class HybridRemoteEngine(InProcessEngine):
                         ):
                             yield event
                     finally:
-                        await self._release_agent_vram("llm")
+                        if prepared:
+                            await self._release_agent_vram("llm")
             else:
                 if is_tts:
                     async for event in self._stream_child(
