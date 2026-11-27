@@ -24,7 +24,7 @@ from api.deps import (
     get_session,
 )
 from core.events import Event, EventType, emit_provider_stats
-from core.exceptions import ComfyError, ProviderError, ValidationError
+from core.exceptions import ProviderError, ValidationError
 from infrastructure.logging import api_logger
 from services.provider_service import ProviderService
 
@@ -129,8 +129,14 @@ async def download_provider_models(
 
     try:
         result = await lifecycle.trigger_model_downloads(provider_id, file_ids)
-    except ProviderError as exc:
-        raise ComfyError(str(exc)) from exc
+    except ProviderError:
+        # `trigger_model_downloads` raises ProviderError for ordinary conditions
+        # ("only providers with a reachable in-process engine support
+        # downloads"). Re-wrapping it as ComfyError — which is what the sibling
+        # `/{id}/reconcile` route above was already fixed for — downgraded that
+        # to a 500 with no `code`, so clicking "Download to provider" on a
+        # direct/remote provider read as a server bug.
+        raise
     return result
 
 

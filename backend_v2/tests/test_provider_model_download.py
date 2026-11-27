@@ -110,3 +110,32 @@ def test_download_provider_models_by_model_id(client: TestClient, test_model_dat
         assert data["status"] == "started"
         assert data["queued_count"] == 1
         assert data["files"][0]["file_id"] == file_id
+
+
+def test_download_to_a_provider_without_an_engine_is_a_502_not_a_500(
+    client: TestClient, test_model_data: dict
+):
+    """A direct/remote provider cannot take downloads; that is not a server bug.
+
+    `trigger_model_downloads` raises ProviderError for this ordinary condition.
+    The route re-wrapped it as ComfyError, which maps to 500 with no `code` —
+    while the sibling `/{id}/reconcile` route already returns 502 for the same
+    failure and the client retries on that code.
+    """
+    provider_id = test_model_data["provider"].id
+    file_id = test_model_data["file"].id
+
+    mock_runtime = MagicMock()
+    mock_runtime.mode = "external_worker"
+
+    with patch(
+        "services.provider_lifecycle_service.resolve_provider_runtime_async",
+        return_value=mock_runtime,
+    ):
+        resp = client.post(
+            f"/api/v2/providers/{provider_id}/models/download",
+            json={"file_ids": [file_id]},
+        )
+
+    assert resp.status_code == 502, resp.text
+    assert resp.json().get("code") == "PROVIDER_ERROR"
