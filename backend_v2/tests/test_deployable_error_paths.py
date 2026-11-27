@@ -269,3 +269,24 @@ class TestWorkerUploadsPublishAtomically:
 
     def test_modal_tts_put_file_is_atomic(self):
         self._assert_atomic(MODAL_TTS, "put_file")
+
+
+class TestImageCollectorsReadVideoOutputs:
+    """`VHS_VideoCombine` reports under `gifs`, not `images`.
+
+    The avatar-animation graph's result is a .webp video under `gifs` (and some
+    nodes use `videos`). The collectors read `images` only, so a completed
+    avatar animation looked like a workflow that produced nothing — and once the
+    empty-success guard above landed, it would have been a paid retry loop
+    instead.
+    """
+
+    def test_beam_collectors_read_gifs_and_videos(self):
+        source = BEAM_WORKFLOW.read_text(encoding="utf-8")
+        assert source.count('("images", "gifs", "videos")') >= 2, (
+            "both beam collectors must read images, gifs and videos"
+        )
+
+    def test_modal_image_collector_reads_gifs_and_videos(self):
+        source = MODAL_IMAGE.read_text(encoding="utf-8")
+        assert '("images", "gifs", "videos")' in source

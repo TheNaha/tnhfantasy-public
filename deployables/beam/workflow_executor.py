@@ -162,40 +162,45 @@ def _collect_images_from_filesystem(
 ) -> List[Dict[str, Any]]:
     images_output: List[Dict[str, Any]] = []
 
+    # `images` is not the only output key: `VHS_VideoCombine` (the avatar
+    # animation graph) reports its result under `gifs` (a .webp video) and some
+    # nodes use `videos`. Reading only `images` made a completed avatar
+    # animation look like a workflow that produced nothing at all.
     for node_output in history_data.get("outputs", {}).values():
-        for image in node_output.get("images", []):
-            filename = image.get("filename")
-            if not filename:
-                continue
+        for kind in ("images", "gifs", "videos"):
+            for image in node_output.get(kind, []) or []:
+                filename = image.get("filename")
+                if not filename:
+                    continue
 
-            subfolder = image.get("subfolder") or ""
-            folder_type = image.get("type", "output")
-            base_dir = output_dir if folder_type == "output" else temp_dir
-            
-            try:
-                if subfolder:
-                    filepath = get_safe_path(base_dir, os.path.join(subfolder, filename))
-                else:
-                    filepath = get_safe_path(base_dir, filename)
-            except ValueError as error:
-                _log(logger, logging.ERROR, f"Invalid path for output image {filename}: {error}")
-                continue
+                subfolder = image.get("subfolder") or ""
+                folder_type = image.get("type", "output")
+                base_dir = output_dir if folder_type == "output" else temp_dir
 
-            try:
-                with open(filepath, "rb") as file_obj:
-                    data = file_obj.read()
-                    b64_data = base64.b64encode(data).decode('utf-8')
-                    images_output.append(
-                        {
-                            "filename": filename,
-                            "data": b64_data,
-                            "_base64_encoded": True,
-                            "type": folder_type,
-                            "subfolder": subfolder,
-                        }
-                    )
-            except Exception as error:
-                _log(logger, logging.ERROR, f"Failed to read output image {filepath}: {error}")
+                try:
+                    if subfolder:
+                        filepath = get_safe_path(base_dir, os.path.join(subfolder, filename))
+                    else:
+                        filepath = get_safe_path(base_dir, filename)
+                except ValueError as error:
+                    _log(logger, logging.ERROR, f"Invalid path for output image {filename}: {error}")
+                    continue
+
+                try:
+                    with open(filepath, "rb") as file_obj:
+                        data = file_obj.read()
+                        b64_data = base64.b64encode(data).decode('utf-8')
+                        images_output.append(
+                            {
+                                "filename": filename,
+                                "data": b64_data,
+                                "_base64_encoded": True,
+                                "type": folder_type,
+                                "subfolder": subfolder,
+                            }
+                        )
+                except Exception as error:
+                    _log(logger, logging.ERROR, f"Failed to read output image {filepath}: {error}")
 
     return images_output
 
@@ -222,16 +227,19 @@ async def _collect_images_via_view_api(
     # artifact order and the existing tests depend on.
     requested: List[Dict[str, Any]] = []
     for node_output in history_data.get("outputs", {}).values():
-        for image in node_output.get("images", []):
-            filename = image.get("filename")
-            if not filename:
-                continue
-            subfolder = image.get("subfolder") or ""
-            requested.append({
-                "filename": filename,
-                "subfolder": subfolder,
-                "type": image.get("type", "output"),
-            })
+        # Same output keys as the filesystem collector: a video node reports
+        # under `gifs`/`videos`, not `images`.
+        for kind in ("images", "gifs", "videos"):
+            for image in node_output.get(kind, []) or []:
+                filename = image.get("filename")
+                if not filename:
+                    continue
+                subfolder = image.get("subfolder") or ""
+                requested.append({
+                    "filename": filename,
+                    "subfolder": subfolder,
+                    "type": image.get("type", "output"),
+                })
 
     if not requested:
         return []

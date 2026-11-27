@@ -180,19 +180,24 @@ async def _get_history(server_address: str, prompt_id: str) -> tuple[Dict[str, A
 def _collect_images_from_filesystem(history_data: Dict[str, Any], *, output_dir: str, temp_dir: str, logger_obj: logging.Logger | None) -> list[Dict[str, Any]]:
     import base64
     images_output = []
+    # `images` is not the only output key: `VHS_VideoCombine` (the avatar
+    # animation graph) reports under `gifs` (a .webp video), some nodes under
+    # `videos`. Reading only `images` made a completed avatar animation look
+    # like a workflow that produced nothing.
     for node_output in history_data.get("outputs", {}).values():
-        for image in node_output.get("images", []):
-            filename = image.get("filename")
-            if not filename: continue
-            subfolder = image.get("subfolder") or ""
-            folder_type = image.get("type", "output")
-            base_dir = output_dir if folder_type == "output" else temp_dir
-            try:
-                filepath = get_safe_path(base_dir, os.path.join(subfolder, filename) if subfolder else filename)
-                with open(filepath, "rb") as file_obj:
-                    images_output.append({"filename": filename, "data": base64.b64encode(file_obj.read()).decode('utf-8'), "_base64_encoded": True, "type": folder_type, "subfolder": subfolder})
-            except Exception as error:
-                _log(logger_obj, logging.ERROR, f"Failed to read image {filename}: {error}")
+        for kind in ("images", "gifs", "videos"):
+            for image in node_output.get(kind, []) or []:
+                filename = image.get("filename")
+                if not filename: continue
+                subfolder = image.get("subfolder") or ""
+                folder_type = image.get("type", "output")
+                base_dir = output_dir if folder_type == "output" else temp_dir
+                try:
+                    filepath = get_safe_path(base_dir, os.path.join(subfolder, filename) if subfolder else filename)
+                    with open(filepath, "rb") as file_obj:
+                        images_output.append({"filename": filename, "data": base64.b64encode(file_obj.read()).decode('utf-8'), "_base64_encoded": True, "type": folder_type, "subfolder": subfolder})
+                except Exception as error:
+                    _log(logger_obj, logging.ERROR, f"Failed to read image {filename}: {error}")
     return images_output
 
 async def execute_comfy_workflow(workflow_json: Dict[str, Any], port: int = 8188, *, image_fetch_mode: str = IMAGE_FETCH_FILESYSTEM, output_dir: str = "/root/comfy/ComfyUI/output", temp_dir: str = "/root/comfy/ComfyUI/temp", stall_timeout_seconds: float = 300.0, logger: logging.Logger | None = None) -> AsyncGenerator[Dict[str, Any], None]:
