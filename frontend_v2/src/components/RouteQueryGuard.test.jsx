@@ -8,8 +8,8 @@ import NotFound from '../pages/NotFound';
 
 const mockNavigate = vi.hoisted(() => vi.fn());
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
-const mockChatQuery = vi.hoisted(() => ({ isError: false }));
-const mockStoryQuery = vi.hoisted(() => ({ isError: false }));
+const mockChatQuery = vi.hoisted(() => ({ isError: false, error: null, refetch: vi.fn() }));
+const mockStoryQuery = vi.hoisted(() => ({ isError: false, error: null, refetch: vi.fn() }));
 
 vi.mock('react-router-dom', async (importOriginal) => {
     const actual = await importOriginal();
@@ -45,7 +45,9 @@ describe('RouteQueryGuard', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mockChatQuery.isError = false;
+        mockChatQuery.error = null;
         mockStoryQuery.isError = false;
+        mockStoryQuery.error = null;
     });
 
     it('renders children while the query is healthy', () => {
@@ -60,6 +62,7 @@ describe('RouteQueryGuard', () => {
 
     it('toasts and redirects to the fallback when the chat is missing', async () => {
         mockChatQuery.isError = true;
+        mockChatQuery.error = { status: 404 };
         renderGuard(
             <ChatRouteGuard chatId="abc">
                 <div>protected content</div>
@@ -73,6 +76,7 @@ describe('RouteQueryGuard', () => {
 
     it('hides children once the story query errors', async () => {
         mockStoryQuery.isError = true;
+        mockStoryQuery.error = { status: 404 };
         render(
             <QueryClientProvider client={queryClient}>
                 <MemoryRouter initialEntries={['/story/xyz']}>
@@ -88,6 +92,35 @@ describe('RouteQueryGuard', () => {
         });
         expect(mockNavigate).toHaveBeenCalledWith('/story', { replace: true });
         expect(screen.queryByText('story content')).not.toBeInTheDocument();
+    });
+});
+
+describe('transient failures', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mockChatQuery.isError = false;
+        mockChatQuery.error = null;
+    });
+
+    it('keeps the user on the page with a retry instead of calling it not found', async () => {
+        mockChatQuery.isError = true;
+        mockChatQuery.error = { status: 503 };
+        renderGuard(
+            <ChatRouteGuard chatId="abc">
+                <div>protected content</div>
+            </ChatRouteGuard>
+        );
+
+        await waitFor(() => {
+            expect(mockToast.error).toHaveBeenCalledWith(
+                'Could not load this chat. The server may be temporarily unavailable.'
+            );
+        });
+        expect(mockNavigate).not.toHaveBeenCalled();
+        expect(screen.queryByText('protected content')).not.toBeInTheDocument();
+
+        screen.getByRole('button', { name: 'Retry' }).click();
+        expect(mockChatQuery.refetch).toHaveBeenCalled();
     });
 });
 

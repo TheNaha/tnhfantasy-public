@@ -8,6 +8,8 @@ import { useChatWorkspaceData } from '../hooks/useChatWorkspaceData';
 import { useChatWorkspaceMutations } from '../hooks/useChatWorkspaceMutations';
 import { useLLMJobResult } from '../hooks/useLLMJobResult';
 import { filesApi } from '../api/files';
+import { UPLOAD_LIMITS } from '../api/upload';
+import { formatBytes } from '../utils/bytes';
 import { useAddImagesToCollection } from '../hooks/useCollections';
 import { useWorldVaultStore } from '../store/worldVaultStore';
 import { useConfirmation } from '../store/confirmationStore';
@@ -886,7 +888,14 @@ export function ChatWorkspaceProvider({ children }) {
         const file = e.target.files?.[0];
         if (!file) return;
         e.target.value = '';
-        if (file.size > 20 * 1024 * 1024) { toast.error('File too large (max 20MB)'); return; }
+        // The route is /api/upload (500 MB), and `assertUploadAllowed` in the
+        // API layer checks that same budget. A second hardcoded 20 MB limit here
+        // rejected files the layer and the backend accept — the same defect
+        // ImageUploader.jsx already had fixed.
+        if (file.size > UPLOAD_LIMITS.file.maxBytes) {
+            toast.error(`File too large (max ${formatBytes(UPLOAD_LIMITS.file.maxBytes)})`);
+            return;
+        }
         setIsUploading(true);
         try {
             const formData = new FormData();
