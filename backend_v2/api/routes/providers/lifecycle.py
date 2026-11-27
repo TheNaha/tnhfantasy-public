@@ -543,8 +543,8 @@ async def cleanup_provider_state(
 # DEPLOY
 # ============================================================================
 #
-# This is the route `scripts/deploy.sh`'s header says does not exist. It does
-# now, deliberately, and the reasoning that argued against it is preserved in
+# This route was originally argued against in `scripts/deploy.sh`'s header; it
+# now exists deliberately. The reasoning that argued against it is preserved in
 # `services/provider_deploy.py` rather than deleted: it still does not stream a
 # build, it still runs the same script, and the output is capped.
 #

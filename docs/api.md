@@ -294,12 +294,13 @@ DB-backed gallery index (replaces the old in-memory `GalleryIndexer`). The asset
 - `POST /api/v2/stories/{story_id}/chapters` — Create a chapter (server-side context assembled by `context_builder` → LLM task).
 - `GET /api/v2/stories/{story_id}/chapters/{chapter_id}` — Fetch a chapter.
 - `PUT /api/v2/stories/{story_id}/chapters/{chapter_id}` — Update a chapter.
-- `DELETE /api/v2/stories/{story_id}/chapters/{chapter_id}` — Delete a chapter.
+- `DELETE /api/v2/stories/{story_id}/chapters/{chapter_id}` — Delete a chapter, its revisions and its beats (the route deletes the beats itself; on a schema where `story_beats.chapter_id` carries a real foreign key the delete used to raise 500).
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/continue` — Continue the story (enqueues LLM continuation; `metadata_["workspace"] == "story"`).
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/beats` — Add a story beat.
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/branch` — Branch the chapter from a message index (returns the new `StoryChapter`).
 - `GET /api/v2/stories/{story_id}/images` — Gallery of images across the story's chapters (workspace-scoped).
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/illustrate` — Generate a chapter illustration (queues an image-generation task).
+- `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/export-comic` — Start a comic/webtoon export (`services/comic_exporter.py`). Body `{format}`: `cbz` (default) or `html`; `page_size` is accepted but reserved — there is no multi-panel layout yet. Returns `{job_id, status: "queued", format}` at once; the export then splits the prose into panels and submits one image job per panel (same seed + `visual_tags` per character, so a character looks the same in every panel), with a 30-minute background budget. On completion the job's metadata and the `JOB_COMPLETED` payload carry `cbz_path`, `html_path`, `cbz_relative_path`, `html_relative_path`, `page_count` and `download_url` = `/api/view/{path}` (the same-origin file route, with the artefact's path relative to `OUTPUT_DIR`), naming the format the caller asked for. `reader.html` embeds its pages as `data:` URIs so the single downloaded file renders without a `pages/` directory beside it, and the pages are registered as `Asset` rows so they appear in the gallery. A panel whose image generation fails becomes a placeholder page instead of failing the export. The panel generations are paid even if the export later fails.
 
 ### Lorebooks (`/api/v2/lorebooks`)
 

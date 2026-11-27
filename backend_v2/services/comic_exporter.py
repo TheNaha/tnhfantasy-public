@@ -9,15 +9,23 @@ Triggered manually from the story chapter view. The route runs the pipeline
 synchronously within a background task and returns a job id immediately; a
 WebSocket event announces completion with the download URL.
 
-Output layout (under OUTPUT_DIR):
-    data/output/{user_id}/comics/{story_id}/chapter_{chapter_number}/
+Output layout (under OUTPUT_DIR; `get_output_path` adds the user partition and,
+while `image_processing.output_date_hierarchy` is on — the default — the date
+hierarchy):
+
+    data/output/{user_id}/comics/comics/{story_id}/chapter_{chapter_number}/YYYY/MM/DD/
         pages/
             page_0001.png
             page_0002.png
             ...
         comic.yaml          (manifest)
-        reader.html         (self-contained web reader)
+        reader.html         (self-contained web reader; pages are embedded as
+                             `data:` URIs so the file renders on its own)
         story.cbz           (CBZ archive: pages + manifest)
+
+The doubled `comics/` segment is real: `get_output_path` is called with
+`workspace="comics"` *and* a `comics/…` subdir. Downloads are built from
+`os.path.relpath`, so the extra segment does not break them.
 """
 
 from __future__ import annotations

@@ -152,12 +152,15 @@ location create/delete, `ImageToStory`, the default-version switch).
 Use the shared invalidators rather than a guessed key:
 
 - `invalidateVaultAggregates(queryClient)` (`src/hooks/useWorldVaultResource.js`)
-  refreshes the Activity feed (`timeline`, `useTimeline`) and the entity counts
-  (`dashboard`, `useWorldVaultDashboard` in `src/hooks/useWorldVaultSearch.js`)
-  — derived aggregates that no entity-scoped invalidation reaches. Call it after
-  any create/delete that a vault list or aggregate would notice. Every
-  `useWorldVaultResource` mutation already calls it; a raw `api.post`/`api.delete`
-  in a page does not.
+  refreshes four read models that no entity-scoped invalidation reaches: the
+  Activity feed (`timeline`, `useTimeline`), the entity counts (`dashboard`,
+  `useWorldVaultDashboard` in `src/hooks/useWorldVaultSearch.js`), the vault
+  search results (`search`) and the deep-linked mention card (`entity`) — both
+  read by `useWorldVaultSearch.js` and, before the 2026-11-27 pass, written by
+  nothing, so they survived every edit for their 30 s/60 s `staleTime` (focus
+  refetch is off). Call it after any create/delete that a vault list or
+  aggregate would notice. Every `useWorldVaultResource` mutation already calls
+  it; a raw `api.post`/`api.delete` in a page does not.
 - Model writes go through `invalidateModelCaches(queryClient)`
   (`src/utils/modelCacheInvalidation.js`), which refreshes the two caches that
   describe the installed catalogue: `[QUERY_KEYS.MODELS]` (`[models]`, reaching
@@ -190,10 +193,30 @@ Use the shared invalidators rather than a guessed key:
 A write through `useWorldVaultResource` (or `useProvidersPageData` for
 providers) gets the invalidation for free; a raw `api.*` call in a component
 must add it, and a component test should assert the invalidation, not only the
-request (see `ModelImportCard.test.jsx`). A field a *different* resource derives
-from the one being written needs its own invalidation: a character edit also
-stales every chat's system-prompt preview, so `useUpdateCharacter` and
-`usePatchCharacter` invalidate the chat namespace as well (`useCharacters.js`).
+request (see `ModelImportCard.test.jsx`). The list key alone is never enough: a
+field a *different* resource derives from the one being written needs its own
+invalidation. The 2026-11-27 pass found six such readers unwritten and fixed
+them, and they define the pattern:
+
+- a character **edit** stales every chat's system-prompt preview →
+  `useUpdateCharacter` / `usePatchCharacter` invalidate the chat namespace;
+  a character **delete** rewrites chats and stories and untags the character's
+  images → `useDeleteCharacter` invalidates chats, stories and the gallery
+  aggregates as well (`useCharacters.js`);
+- a lorebook **entry** write changes the "World information" prompt section →
+  every entry mutation invalidates `QUERY_KEYS.CHATS` (`useLorebooks.js`);
+- a location or scenario **update/delete** rewrites the section a chat prompt is
+  assembled from and nulls `chat.location_id` / `chat.scenario_id` and the story
+  columns → both invalidate chats and stories (`useLocations.js`,
+  `useScenarios.js`);
+- the global **system-prompt** save appends `source: "config"` blocks to every
+  prompt → `Settings.jsx` invalidates chats on save.
+
+The general rule: ask which *other* query would render differently after this
+write, and invalidate that key. `QUERY_KEYS.CHATS` (prefix match) covers both the
+chat list and every `['world_vault','chats',id,'system-prompt']` preview, so do
+not add `exact: true` to a key that is meant to reach the preview —
+`useApplyScenario` dropped it for exactly that reason.
 
 ## Store Organization
 

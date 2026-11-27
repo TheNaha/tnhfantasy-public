@@ -8,11 +8,11 @@
 # function could not be written. See `deployables/README.md` for the name
 # contract and for what is *not* here and why.
 #
-# This is a HOST operator tool, not a backend feature. There is deliberately no
-# `POST /providers/{id}/deploy`: `InProcessEngine.deploy()` returns
-# `{"status": "not_applicable"}` with no production caller, and shelling out to
-# a vendor CLI from a request handler would put a network round-trip, a
-# credential lookup and a multi-minute build inside an HTTP timeout.
+# This is a HOST operator tool. `POST /api/v2/providers/deploy` runs this same
+# script when the backend serves on a host with the vendor CLI — a remote
+# trigger, not a second path. `InProcessEngine.deploy()` returns
+# `{"status": "not_applicable"}`; the route allowlists the target, uses argv
+# with no shell, rebuilds the child env, and runs one deploy at a time.
 #
 # Usage:
 #   bash scripts/deploy.sh list                 # what can be deployed from here

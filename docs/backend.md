@@ -160,7 +160,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 
 ## Testing
 
-- `pytest.ini` sets `addopts = -n auto` (xdist). The full suite (~4,430 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`, and never run vitest at the same time as backend pytest.
+- `pytest.ini` sets `addopts = -n auto` (xdist). The full suite (~4,450 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`, and never run vitest at the same time as backend pytest.
 - Postgres/pgvector tests run only when `PGVECTOR_TEST_URL` is set (as it is in CI). That set includes `test_migration_indexes_exist.py` (every recorded migration created its index) and `test_schema_column_drift.py` (every column a `table=True` model declares exists on the schema the app's own `create_all` + `run_migrations` produces).
 - Tests that create DB sessions must override both `api.deps.get_session` and `infrastructure.database.get_session` — use the `session` fixture and never open your own session.
 - `docs/api.md` is generated; after changing any router, run `scripts/generate_api_docs.py` or `test_api_docs_contract.py` fails.
@@ -271,7 +271,7 @@ backend test command:
 cd backend_v2 && .venv/bin/python -m pytest -q
 ```
 
-The full suite (~4,430 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`
+The full suite (~4,450 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`
 (`docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py`)
 and never run vitest at the same time as backend pytest.
 

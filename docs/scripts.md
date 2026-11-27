@@ -77,7 +77,7 @@ the host; it `cd`s to the repo root itself, so it works from anywhere.
 ```bash
 bash scripts/deploy.sh                      # no arguments is the same as `list`
 bash scripts/deploy.sh list                 # what can be deployed
-bash scripts/deploy.sh --help               # usage — the header comment (source lines 2–28)
+bash scripts/deploy.sh --help               # usage — the header comment (source lines 2–30)
 bash scripts/deploy.sh check [target]       # preconditions only; no target checks image, tts, llm and beam
 bash scripts/deploy.sh image [--dry-run]    # Modal app comfy-modal-stack
 bash scripts/deploy.sh tts [--dry-run]      # Modal app comfy-modal-tts
