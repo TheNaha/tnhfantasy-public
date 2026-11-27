@@ -258,9 +258,9 @@ async def _enqueue_continuation(ctx: dict[str, Any], *, finish_reason: str) -> s
     continuation_count = int(ctx.get("continuation_count", 0))
 
     # The continuation is the same reply being finished, so it must see the same
-    # transcript the original job was built from. `ctx["recent_msgs_objs"]` is
-    # the Director's 8-row decision window; using it here cut a long roleplay
-    # down to four exchanges the moment a reply hit the token limit.
+    # transcript the original job was built from. `ctx["recent_msgs"]` is the
+    # Director's 8-row decision window; using it here cut a long roleplay down to
+    # four exchanges the moment a reply hit the token limit.
     from infrastructure.repositories.message_repo import MessageRepository
 
     all_msgs_objs = await asyncio.to_thread(
@@ -305,7 +305,14 @@ async def _enqueue_continuation(ctx: dict[str, Any], *, finish_reason: str) -> s
     # reply (a swiped-away bubble, or a job that was never persisted).
     continuation_messages = list(context)
     tail = (continuation_messages[-1].get("content") or "") if continuation_messages else ""
-    if not (assistant_content and assistant_content in tail):
+    # Compare a prefix with whitespace flattened, not the whole string: the
+    # transcript tail can carry `prune_context`'s "[...truncated …]" marker, and
+    # an exact containment test would then append the same bubble again — in the
+    # one case (an over-budget prompt) where duplication hurts most.
+    tail_norm = " ".join(tail.split())
+    content_norm = " ".join((assistant_content or "").split())
+    already_in_tail = bool(content_norm) and content_norm[:160] in tail_norm
+    if not already_in_tail:
         continuation_messages.append({"role": "assistant", "content": assistant_content or ""})
     continuation_messages.append({"role": "user", "content": cont_instruction})
 

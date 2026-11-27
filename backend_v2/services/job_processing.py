@@ -1081,7 +1081,6 @@ async def _finalize_llm_job(
                             "final_result": final_result,
                             "outputs": outputs,
                             "recent_msgs": recent_msgs,
-                            "recent_msgs_objs": recent_msgs_objs,
                             "last_speaker": last_speaker,
                             "current_turns": current_turns,
                             "continuation_count": continuation_count,
