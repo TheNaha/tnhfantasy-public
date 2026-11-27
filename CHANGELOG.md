@@ -20,7 +20,8 @@ Maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-27.md`.
   (`api/routes/world_vault/stories.py`): it pointed at
   `/api/files?directory=output&file=…` (a route with no `file` parameter) and
   always named `story.cbz`. It now links `/api/view/output/<relative path>` for
-  the requested `cbz`/`html` artifact.
+  the requested `cbz`/`html` artifact. The HTML reader embeds its pages as
+  `data:` URIs, so the file it downloads actually renders on its own.
 - **Deleting a story chapter left its beats behind**
   (`api/routes/world_vault/stories.py`): `story_beats.chapter_id` is a real FK, so
   the delete raised `IntegrityError` (a 500 on every generated chapter) — or, on a
@@ -42,9 +43,6 @@ Maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-27.md`.
   (`api/routes/providers/lifecycle.py`, `RuntimeTab.jsx`): the message and the
   toast now agree with `freed`, so an operator is not told a model was unloaded
   when it was not.
-- **The asset index skipped a rebuilt database** (`services/asset_reconciler.py`):
-  the fast path now requires one indexed row, so a restored empty index over the
-  same output volume re-indexes instead of showing an empty gallery forever.
 
 ### Changed (frontend cache invalidation)
 - Character delete, lorebook-entry writes, global system-prompt saves, location

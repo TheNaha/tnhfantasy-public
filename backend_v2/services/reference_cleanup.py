@@ -235,12 +235,13 @@ def scrub_entity_references(session: Session, kind: str, entity_id: str) -> None
         _drop_graph_node(session, entity_id)
         _drop_edges_for_entity(session, entity_id)
     elif kind == "story":
-        # Everything here cascades by hand because the schema does not:
-        # `story_beats.chapter_id` and `story_chapter_revisions.story_id` are
-        # bare VARCHAR columns with no foreign key and no ON DELETE, so
-        # deleting chapters leaves their rows behind with nothing to complain.
-        # Beats were the worse of the two — invisible, unbounded, and a chapter
-        # id that could later be regenerated onto unrelated content.
+        # Everything here cascades by hand because the schema cannot be relied
+        # on: `story_beats.chapter_id` has a foreign key only where
+        # `create_all` built the table (migration 092 wrote a bare column), and
+        # neither table has an ON DELETE rule; revisions carry CASCADE only where
+        # migration 059 added it. Deleting the rows explicitly makes a fresh and
+        # a migrated volume behave the same, and stops a legacy volume from
+        # orphaning beats under a chapter id that can be reused.
         chapter_ids = list(
             session.exec(select(StoryChapter.id).where(StoryChapter.story_id == entity_id)).all()
         )
