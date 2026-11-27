@@ -743,6 +743,12 @@ def _query_gallery_files(
 
     from services.asset_reconciler import _asset_as_file_data
 
+    # Same page budget as the asset listing below: every item carries its whole
+    # `metadata_` jsonb blob, so a page is a payload budget. The route's Query
+    # bound allows 1,000, which is ~4 MB of workflow blobs for one request on
+    # the busiest listing route in the app.
+    limit = max(1, min(limit, MAX_ASSETS_PAGE_SIZE))
+
     order_col = func.coalesce(Asset.generated_at, Asset.created_at)
     with _sync_session() as session:
         q = select(Asset).where(Asset.deleted_at.is_(None))

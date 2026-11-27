@@ -114,3 +114,19 @@ class TestNameSortPagesInSql:
         assert not unbounded or all(
             ".limit(limit)" in branch[: branch.index(line)] for line in unbounded
         ), f"an un-paged fetch remains: {unbounded}"
+
+def test_gallery_page_size_is_clamped_to_the_payload_budget(session):
+    """An over-limit `limit` is clamped, not honoured.
+
+    Every gallery item carries its whole `metadata_` jsonb blob, so 1,000 rows
+    is ~4 MB of workflow JSON on the busiest listing route. The asset listing
+    beside this one already clamps to MAX_ASSETS_PAGE_SIZE.
+    """
+    import api.routes.files as files
+
+    _seed(session, files.MAX_ASSETS_PAGE_SIZE + 20)
+
+    result = files._query_gallery_files(limit=1000, search=None)
+
+    assert len(result["files"]) == files.MAX_ASSETS_PAGE_SIZE
+    assert result["total"] == files.MAX_ASSETS_PAGE_SIZE + 20
