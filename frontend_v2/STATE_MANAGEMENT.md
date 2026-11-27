@@ -196,7 +196,7 @@ must add it, and a component test should assert the invalidation, not only the
 request (see `ModelImportCard.test.jsx`). The list key alone is never enough: a
 field a *different* resource derives from the one being written needs its own
 invalidation. The 2026-11-27 pass found six such readers unwritten and fixed
-them, and they define the pattern:
+them, the 2026-11-28 pass found four more (below), and they define the pattern:
 
 - a character **edit** stales every chat's system-prompt preview →
   `useUpdateCharacter` / `usePatchCharacter` invalidate the chat namespace;
@@ -211,6 +211,17 @@ them, and they define the pattern:
   `useScenarios.js`);
 - the global **system-prompt** save appends `source: "config"` blocks to every
   prompt → `Settings.jsx` invalidates chats on save.
+- a **voice** delete nulls `Character.voice_model_id` and `Chat.tts_voice_id` →
+  `useDeleteVoice` invalidates characters and chats (`useVoices.js`);
+- a **world** delete nulls `world_id` on Character, Lorebook, Location,
+  Scenario, VoiceModel, Story and Chat → `useDeleteWorld` invalidates all seven
+  lists (`useWorlds.js`);
+- a **story** delete nulls `Chat.story_id` and `Asset.story_id` →
+  `useDeleteStory` invalidates chats and `['gallery']` (`useStories.js`);
+- an Expression Studio **generation** completes by writing the image into
+  `Character.expressions` → the realtime completion handler invalidates the
+  character namespace for `source: "character_expression_generate"`
+  (`useJobsRealtime.jsx`).
 
 The general rule: ask which *other* query would render differently after this
 write, and invalidate that key. `QUERY_KEYS.CHATS` (prefix match) covers both the

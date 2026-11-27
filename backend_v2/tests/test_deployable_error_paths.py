@@ -189,22 +189,6 @@ class TestWorkersDoNotReportEmptySuccess:
     provider health score improved for producing nothing.
     """
 
-    def _function_source(self, path, name: str, *, qualified: str | None = None) -> str:
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        targets = []
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if qualified is not None:
-                    # method: check the enclosing class name
-                    pass
-                if node.name == name:
-                    targets.append(node)
-        assert targets, f"{name} not found in {path.name}"
-        # An async generator with several same-named methods is not expected;
-        # the first match is the one that yields the terminal success.
-        return ast.get_source_segment(source, targets[0]) or ""
-
     def test_beam_workflow_executor_guards_the_success_frame(self):
         source = BEAM_WORKFLOW.read_text(encoding="utf-8")
         tree = ast.parse(source)
