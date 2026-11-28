@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
-import { useCreateResource, useDeleteResource, useUpdateResource } from './useWorldVaultResource';
+import { useCreateResource, useDeleteResource, useUpdateResource, invalidateWorldMembership } from './useWorldVaultResource';
 
 const SCENARIOS_KEY = buildQueryKey(QUERY_KEYS.SCENARIOS);
 
@@ -21,6 +21,8 @@ export const useCreateScenario = () => useCreateResource({ basePath: '/api/v2/sc
 const invalidateScenarioReaders = (queryClient) => {
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+    // `Scenario.world_id` may have changed (or been detached on delete).
+    invalidateWorldMembership(queryClient);
 };
 
 // No `detailQueryKey`: `useScenarios` declares only the list, so a key of

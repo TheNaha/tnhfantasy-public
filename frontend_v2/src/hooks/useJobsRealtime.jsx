@@ -236,8 +236,21 @@ export function useJobsRealtime() {
             // handler, and a preview writes `preview_path` onto an existing row.
             // The mutations invalidate at enqueue, so a designed voice was
             // absent from the Voices page until a manual reload.
-            if (jobSource === 'voice_design' || jobSource === 'voice_preview') {
+            //
+            // These two carry the kind in `metadata.type`, NOT `metadata.source`
+            // (`voices.py` / `tts_workflow_builder.py`), which is also the key
+            // the backend dispatch table matches on. Testing only `source` made
+            // the branch fire for no real job.
+            const jobKind = jobSource || jobMetadata(job).type;
+            if (jobKind === 'voice_design' || jobKind === 'voice_preview') {
                 queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.VOICES) });
+            }
+            if (jobKind === 'voice_design') {
+                // Designing a voice for a character also attaches it
+                // (`Character.voice_model_id` / `tts_voice_profile`) and links it
+                // into its world, so the character and world readers move too.
+                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
+                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS) });
             }
 
             // A comic panel IS a gallery image (the export's own art), so the

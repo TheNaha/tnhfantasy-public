@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from sqlmodel import Session
 
 from api.deps import get_collection_repo, get_session
-from api.routes.world_vault.list_pagination import MAX_PAGE_SIZE
+from api.routes.world_vault.list_pagination import MAX_PAGE_SIZE, set_page_headers
 from core.entities import Collection, CollectionImage
 from core.exceptions import NotFoundError
 from core.upload_validation import require_batch_size
@@ -89,20 +89,22 @@ def list_collections(
     """Collections with image counts, optionally filtered by workspace.
 
     This route returns an envelope (`{"collections": [...]}`), not a bare array,
-    so it does not use `list_pagination` — but it takes the same `limit`/`offset`
-    and advertises the same headers, so a caller paging one vault list can page
-    them all.
+    so it does not use `list_pagination`'s `paginate` — but it takes the same
+    `limit`/`offset` and writes the same headers through
+    `set_page_headers`, so a caller paging one vault list can page them all
+    (and the four header names have one writer).
     """
     collections = repo.list_collections_with_counts(
         workspace=workspace, limit=limit, offset=offset
     )
     if limit is not None:
         total = repo.count_collections(workspace=workspace)
-        response.headers["X-Total-Count"] = str(total)
-        response.headers["X-Limit"] = str(limit)
-        response.headers["X-Offset"] = str(offset)
-        response.headers["X-Has-More"] = (
-            "true" if offset + len(collections) < total else "false"
+        set_page_headers(
+            response,
+            total=total,
+            limit=limit,
+            offset=offset,
+            returned=len(collections),
         )
     elif offset:
         # Same rule as `set_page_headers`: an offset with no limit is a caller

@@ -4016,3 +4016,45 @@ class TestGoogleLLMEngineCaching:
             assert e1 is e2
         finally:
             invalidate_engine("google-cache-test")
+
+    @pytest.mark.asyncio
+    async def test_google_inference_skips_a_malformed_candidate_frame(self):
+        """`{"candidates":[null]}` is a bad frame, not the end of the reply."""
+        from unittest.mock import MagicMock
+
+        from services.engines.llm_engine import GoogleLLMEngine
+
+        engine = GoogleLLMEngine("google-malformed", api_key="k")
+
+        class _Resp:
+            status_code = 200
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def aiter_lines(self):
+                yield 'data: {"candidates": [{"content": {"parts": [{"text": "Hello"}]}}]}'
+                yield ""
+                yield 'data: {"candidates": [null]}'
+                yield ""
+                yield 'data: {"candidates": [{"content": {"parts": [{"text": " world"}]}}]}'
+                yield ""
+
+        client = MagicMock()
+        client.stream = MagicMock(return_value=_Resp())
+
+        with patch.object(engine, "get_http_client", return_value=client):
+            events = [
+                event
+                async for event in engine.inference(
+                    {"messages": [{"role": "user", "content": "hi"}]}, job_id="j-google-malformed"
+                )
+            ]
+
+        assert not [e for e in events if e.get("event") == "failed"], events
+        completed = [e for e in events if e.get("event") == "completed"]
+        assert len(completed) == 1
+        assert completed[0]["outputs"][0]["content"] == "Hello world"

@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
-import { reportError, useCreateResource, useDeleteResource, useUpdateResource, invalidateVaultAggregates } from './useWorldVaultResource';
+import { reportError, useCreateResource, useDeleteResource, useUpdateResource, invalidateVaultAggregates, invalidateWorldMembership } from './useWorldVaultResource';
 
 const LOREBOOKS_KEY = buildQueryKey(QUERY_KEYS.LOREBOOKS);
 // There is no lorebook *detail* query. This key is nevertheless not a no-op:
@@ -45,6 +45,10 @@ export const useUpdateLorebook = () => useUpdateResource({
     basePath: '/api/v2/lorebooks',
     listQueryKey: LOREBOOKS_KEY,
     detailQueryKey: LOREBOOK_DETAIL_KEY,
+    onDone: (queryClient) => {
+        // `Lorebook.world_id` may have changed.
+        invalidateWorldMembership(queryClient);
+    },
 });
 
 export const useDeleteLorebook = () => useDeleteResource({

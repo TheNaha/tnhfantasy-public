@@ -1065,7 +1065,10 @@ async def list_models(req: ListModelsRequest):
     def _walk():
         files = []
         if os.path.exists(target_dir):
-            for root, _, filenames in os.walk(target_dir, followlinks=True):
+            # No `followlinks`, matching `_validate_dir` above: a symlinked
+            # subdirectory (or a loop) would otherwise list files the validator
+            # never sees — and recurse forever on a cycle.
+            for root, _, filenames in os.walk(target_dir):
                 for filename in filenames:
                     if filename.startswith(".") or _is_sidecar(filename) or is_transient_artifact(filename):
                         continue

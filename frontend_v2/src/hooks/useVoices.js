@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
-import { useCreateResource, useDeleteResource, useUpdateResource, reportError } from './useWorldVaultResource';
+import { useCreateResource, useDeleteResource, useUpdateResource, invalidateWorldMembership, reportError } from './useWorldVaultResource';
 
 const VOICES_KEY = buildQueryKey(QUERY_KEYS.VOICES);
 
@@ -23,6 +23,10 @@ export const useCreateVoice = () => useCreateResource({ basePath: '/api/v2/voice
 export const useUpdateVoice = () => useUpdateResource({
     basePath: '/api/v2/voices',
     listQueryKey: VOICES_KEY,
+    onDone: (queryClient) => {
+        // `VoiceModel.world_id` may have changed.
+        invalidateWorldMembership(queryClient);
+    },
 });
 
 export const useDeleteVoice = () => useDeleteResource({

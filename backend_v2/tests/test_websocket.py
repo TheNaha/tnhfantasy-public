@@ -148,7 +148,7 @@ import asyncio
 @pytest.mark.asyncio
 @patch("api.routes.websocket.queue_manager")
 @patch("api.routes.websocket.get_job_service")
-@patch("infrastructure.database.get_session_context")
+@patch("api.routes.websocket.get_session_context")
 async def test_cancel_job_that_does_not_exist(mock_get_session, mock_get_job_service, mock_queue_manager, mock_sio):
     """`get_job` raises NotFoundError, so `if not job` was unreachable.
 

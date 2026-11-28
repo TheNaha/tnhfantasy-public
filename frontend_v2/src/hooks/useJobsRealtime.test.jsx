@@ -96,7 +96,9 @@ describe('useJobsRealtime failure cache invalidation', () => {
                     id: 'job-voice',
                     task_type: 'tts',
                     status: 'completed',
-                    metadata: { source: 'voice_design' },
+                    // Voice jobs carry the kind in `metadata.type`, not `source`
+                    // — the shape the backend actually emits.
+                    metadata: { type: 'voice_design' },
                 },
             },
         });

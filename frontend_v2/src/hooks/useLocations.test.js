@@ -51,6 +51,9 @@ describe('useLocations invalidation', () => {
         });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats'] });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'stories'] });
+        // `Location.world_id` may have changed: a world's dashboard resolves its
+        // membership from the member tables.
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'worlds'] });
 
         const del = renderHook(() => useDeleteLocation(), { wrapper });
         await act(async () => del.result.current.mutateAsync('loc1'));

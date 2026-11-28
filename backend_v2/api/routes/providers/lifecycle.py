@@ -909,27 +909,37 @@ async def shutdown_provider(
     load-balancer routing but keeps it registered. Shutdown actually
     powers down the worker's services.
     """
-    provider = session.get(Provider, provider_id)
+    from infrastructure.db_executor import run_db
+
+    provider = await run_db(lambda: session.get(Provider, provider_id))
     if not provider:
         raise NotFoundError("Provider", provider_id)
 
     # Wait for active jobs to complete before shutting down.
     from core.entities import ACTIVE_JOB_STATUSES, Job
-    from infrastructure.db_executor import run_db
     from sqlmodel import select
 
     def _active_jobs() -> list:
-        # The request-scoped `session` is a SYNC SQLModel session. Driving it
-        # from this `async def` put every poll's SELECT on the event loop, so an
-        # operator shutdown of a busy provider (up to the 300 s default drain)
-        # stalled every other HTTP/SSE/WebSocket request for the whole wait.
-        # Only `expire_all` was offloaded, which was the smaller half.
-        return session.exec(
-            select(Job).where(
-                Job.provider_id == provider_id,
-                Job.status.in_(ACTIVE_JOB_STATUSES),
-            )
-        ).all()
+        # Each poll opens its OWN short-lived session. The request-scoped
+        # `session` is a SYNC SQLModel session: driving it from this `async def`
+        # put every poll's SELECT on the event loop, so an operator shutdown of a
+        # busy provider (up to the 300 s default drain) stalled every other
+        # HTTP/SSE/WebSocket request for the whole wait. Handing that same
+        # session to `run_db`'s pool threads would instead cross threads with a
+        # unit of work the request still owns — a fresh session per poll keeps
+        # the work off the loop without that hazard.
+        from infrastructure.database import get_session_sync
+
+        poll_session = get_session_sync()
+        try:
+            return poll_session.exec(
+                select(Job).where(
+                    Job.provider_id == provider_id,
+                    Job.status.in_(ACTIVE_JOB_STATUSES),
+                )
+            ).all()
+        finally:
+            poll_session.close()
 
     waited = 0
     while waited < SHUTDOWN_MAX_WAIT_SECONDS:
@@ -937,7 +947,6 @@ async def shutdown_provider(
         if not active:
             break
         await asyncio.sleep(SHUTDOWN_POLL_INTERVAL_SECONDS)
-        await asyncio.to_thread(session.expire_all)
         waited += SHUTDOWN_POLL_INTERVAL_SECONDS
 
     active = await run_db(_active_jobs)

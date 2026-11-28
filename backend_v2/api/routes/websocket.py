@@ -397,6 +397,9 @@ async def cancel_job(sid, data):
     
     Client sends: { "job_id": "xxx" }
     """
+    if not isinstance(data, dict):
+        await sio.emit('error', {'message': 'job_id required'}, room=sid)
+        return
     job_id = data.get('job_id')
     if not job_id:
         await sio.emit('error', {'message': 'job_id required'}, room=sid)

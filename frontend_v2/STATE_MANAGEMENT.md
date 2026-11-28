@@ -229,9 +229,12 @@ them, the 2026-11-28 pass found four more (below), and they define the pattern:
   mutation invalidates at enqueue, before anything changed) → the realtime
   handler invalidates the character namespace for
   `source: "character_avatar_animate"`;
-- a **voice design** creates its `VoiceModel` rows on completion and a **voice
-  preview** writes `preview_path` → the realtime handler invalidates
-  `QUERY_KEYS.VOICES` for `source: "voice_design"` / `"voice_preview"`;
+- a **voice design** creates its `VoiceModel` rows on completion (and attaches
+  one to a character: `Character.voice_model_id` / `tts_voice_profile`, plus a
+  world link), and a **voice preview** writes `preview_path` → the realtime
+  handler invalidates `QUERY_KEYS.VOICES`, and for a design also characters and
+  worlds. These jobs carry the kind in `metadata.type`, not `metadata.source`
+  (`voices.py`, `tts_workflow_builder.py`), which is what the handler reads;
 - a **persona** update stales every chat's user-persona prompt section, and a
   persona delete also nulls `Story.persona_id` → `useUpdatePersona` and
   `useDeletePersona` invalidate chats and stories (`usePersonas.js`);

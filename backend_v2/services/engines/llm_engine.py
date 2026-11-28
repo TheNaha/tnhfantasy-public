@@ -679,6 +679,10 @@ class OpenAICompatLLMEngine(InProcessEngine):
 
                     if delta_tool_calls:
                         for tc in delta_tool_calls:
+                            # Same rule as the frame guard above: a malformed
+                            # element is skipped, not fatal to a streaming reply.
+                            if not isinstance(tc, dict):
+                                continue
                             index = tc.get("index", 0)
                             while len(tool_calls) <= index:
                                 tool_calls.append({
@@ -690,7 +694,7 @@ class OpenAICompatLLMEngine(InProcessEngine):
                                 tool_calls[index]["id"] = tc["id"]
                             if tc.get("type"):
                                 tool_calls[index]["type"] = tc["type"]
-                            if tc.get("function"):
+                            if isinstance(tc.get("function"), dict):
                                 if tc["function"].get("name"):
                                     tool_calls[index]["function"]["name"] = tc["function"]["name"]
                                 if tc["function"].get("arguments"):

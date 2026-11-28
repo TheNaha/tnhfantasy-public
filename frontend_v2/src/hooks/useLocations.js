@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
-import { useCreateResource, useDeleteResource, useUpdateResource } from './useWorldVaultResource';
+import { useCreateResource, useDeleteResource, useUpdateResource, invalidateWorldMembership } from './useWorldVaultResource';
 
 const LOCATIONS_KEY = buildQueryKey(QUERY_KEYS.LOCATIONS);
 const LOCATION_DETAIL_KEY = (id) => buildQueryKey(QUERY_KEYS.LOCATIONS, id);
@@ -30,6 +30,9 @@ export const useCreateLocation = () => useCreateResource({ basePath: '/api/v2/lo
 const invalidateLocationReaders = (queryClient) => {
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+    // `Location.world_id` may have changed (or been detached on delete), which a
+    // world's dashboard resolves from the member tables.
+    invalidateWorldMembership(queryClient);
 };
 
 export const useUpdateLocation = () => useUpdateResource({
