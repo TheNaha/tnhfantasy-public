@@ -173,8 +173,10 @@ Use the shared invalidators rather than a guessed key:
   before, and the delete paths refreshed only the first while their comment
   claimed the second was covered, so a deleted checkpoint stayed selectable and
   failed preflight. A few older provider-model paths still name both keys
-  directly (`useProvidersPageData.js`, `useProviderModels.js`,
-  `BatchResyncModal.jsx`); new writes should use the helper.
+  directly (`useProvidersPageData.js`, `useProviderModels.js`); new writes
+  should use the helper. `BatchResyncModal.jsx` invalidates only `[models]`,
+  because a resync rewrites metadata keyed by model id and cannot change the
+  filename the `['model-directory']` pickers are keyed by.
 - Gallery writes go through `invalidateGalleryAggregates(queryClient)`
   (`src/hooks/useGallery.js`), which stales the per-day rail
   (`['gallery','dates']`, one-hour `staleTime` and no refetch-on-focus),

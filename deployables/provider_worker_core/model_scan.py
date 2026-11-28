@@ -60,8 +60,18 @@ def scan_model_directory(target_dir: str) -> Tuple[List[Tuple[str, int]], Set[st
     """
     file_entries: List[Tuple[str, int]] = []
     entry_set: Set[str] = set()
+    # `entry.is_dir()` follows symlinks, so a directory link pointing at an
+    # ancestor recursed until RecursionError. Visiting each real directory once
+    # breaks a link loop while still descending into a legitimately linked
+    # models directory (the layout `models/checkpoints -> /data/checkpoints`
+    # some installs use).
+    visited_dirs: Set[str] = set()
 
     def _scan_dir(current_dir: str, rel_prefix: str = "") -> None:
+        real_dir = os.path.realpath(current_dir)
+        if real_dir in visited_dirs:
+            return
+        visited_dirs.add(real_dir)
         with os.scandir(current_dir) as it:
             for entry in it:
                 rel_name = os.path.join(rel_prefix, entry.name).replace("\\", "/") if rel_prefix else entry.name

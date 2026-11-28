@@ -940,8 +940,7 @@ def _validate_dir(target_dir: str, delete_invalid: bool, fast: bool = True) -> D
     # storage root — reconciliation runs this with `delete_invalid=True` on a
     # timer. `os.walk` also has no cycle detection, so a symlink loop recursed
     # forever. The Beam validator never followed links; this now matches it.
-    entries = list(os.walk(target_dir))
-    for root, _, filenames in entries:
+    for root, _, filenames in os.walk(target_dir):
         for name in filenames:
             if name.startswith("."):
                 continue
