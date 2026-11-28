@@ -520,5 +520,31 @@ describe('LLMStudio Page', () => {
         expect(screen.getByText(/Magic Prompt Expander/i)).toBeInTheDocument();
         expect(screen.queryByText(/Roleplay Default Block/i)).not.toBeInTheDocument();
     });
+
+    it('saving prompts invalidates the chat previews they are appended to', async () => {
+        // The same write from Settings also invalidates CHATS, because these
+        // blocks are appended to every prompt as `source: "config"`. LLM Studio
+        // is a second writer of the same server data and must refresh the same
+        // readers, or a cached system-prompt preview and its token count stay
+        // stale for the 5-minute window.
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+        });
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+        render(
+            <QueryClientProvider client={queryClient}>
+                <LLMStudio />
+            </QueryClientProvider>
+        );
+        fireEvent.click(screen.getByRole('button', { name: /Inference & Runtime/i }));
+        expect(await screen.findByText(/27 Prompts/i)).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: /Save Prompts/i }));
+
+        await waitFor(() => {
+            expect(invalidate).toHaveBeenCalledWith({ queryKey: ['system_prompts_blocks'] });
+            expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats'] });
+        });
+    });
 });
 

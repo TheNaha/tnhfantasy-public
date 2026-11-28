@@ -124,9 +124,12 @@ describe('useStories mutations', () => {
         expect(apiMock.delete).toHaveBeenCalledWith('/api/v2/stories/s1');
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'stories'] });
         // The delete nulls Chat.story_id and Asset.story_id, so chats and the
-        // gallery aggregates are stale too.
+        // gallery aggregates are stale too. Not a bare `['gallery']`: the
+        // listing is an infinite query and that refetched every loaded page.
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats'] });
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['gallery'] });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['gallery', 'dates'] });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['collections'] });
+        expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ['gallery'] });
     });
 
     it('useCreateChapter posts and invalidates the chapters key', async () => {

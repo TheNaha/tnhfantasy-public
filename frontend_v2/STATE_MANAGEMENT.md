@@ -209,19 +209,39 @@ them, the 2026-11-28 pass found four more (below), and they define the pattern:
   assembled from and nulls `chat.location_id` / `chat.scenario_id` and the story
   columns → both invalidate chats and stories (`useLocations.js`,
   `useScenarios.js`);
-- the global **system-prompt** save appends `source: "config"` blocks to every
-  prompt → `Settings.jsx` invalidates chats on save.
 - a **voice** delete nulls `Character.voice_model_id` and `Chat.tts_voice_id` →
   `useDeleteVoice` invalidates characters and chats (`useVoices.js`);
 - a **world** delete nulls `world_id` on Character, Lorebook, Location,
   Scenario, VoiceModel, Story and Chat → `useDeleteWorld` invalidates all seven
   lists (`useWorlds.js`);
 - a **story** delete nulls `Chat.story_id` and `Asset.story_id` →
-  `useDeleteStory` invalidates chats and `['gallery']` (`useStories.js`);
+  `useDeleteStory` invalidates chats and calls
+  `invalidateGalleryAggregates` — not a bare `['gallery']`, which would refetch
+  every loaded infinite-scroll page (`useStories.js`); a story **update** may
+  move it between worlds → `invalidateWorldMembership`;
 - an Expression Studio **generation** completes by writing the image into
   `Character.expressions` → the realtime completion handler invalidates the
   character namespace for `source: "character_expression_generate"`
-  (`useJobsRealtime.jsx`).
+  (`useJobsRealtime.jsx`);
+- an **avatar animation** completes by writing `Character.avatar_path` (the
+  mutation invalidates at enqueue, before anything changed) → the realtime
+  handler invalidates the character namespace for
+  `source: "character_avatar_animate"`;
+- a **voice design** creates its `VoiceModel` rows on completion and a **voice
+  preview** writes `preview_path` → the realtime handler invalidates
+  `QUERY_KEYS.VOICES` for `source: "voice_design"` / `"voice_preview"`;
+- a **persona** update stales every chat's user-persona prompt section, and a
+  persona delete also nulls `Story.persona_id` → `useUpdatePersona` and
+  `useDeletePersona` invalidate chats and stories (`usePersonas.js`);
+- a **chat** delete nulls `Story.chat_id` (the story header's origin-chat link)
+  → `useDeleteChat` invalidates stories (`useChats.js`);
+- a character/story/chat write may change `world_id`, which
+  `GET /worlds/{id}/dashboard` resolves against the member tables →
+  `invalidateWorldMembership(queryClient)` (`useWorldVaultResource.js`)
+  invalidates the `worlds` namespace.
+- the global **system-prompt** save appends `source: "config"` blocks to every
+  prompt → **both** writers invalidate chats on save: `Settings.jsx` and
+  `LLMStudio.jsx`.
 
 The general rule: ask which *other* query would render differently after this
 write, and invalidate that key. `QUERY_KEYS.CHATS` (prefix match) covers both the

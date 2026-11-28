@@ -30,6 +30,7 @@ import {
     useChatImages,
     useSearchChats,
     useExportChatToStory,
+    useDeleteChat,
 } from './useChats';
 
 function createWrapper() {
@@ -122,6 +123,18 @@ describe('useChats', () => {
         expect(apiMock.patch).toHaveBeenCalledWith('/api/v2/chats/c1', { name: 'Renamed' });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: CHAT_LIST_KEY });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats', 'c1'] });
+    });
+
+    it('useDeleteChat invalidates the stories whose chat_id it nulls', async () => {
+        // `scrub_entity_references(..., "chat", ...)` sets Story.chat_id = None,
+        // and the story header renders an origin-chat link from it.
+        apiMock.delete.mockResolvedValue({ message: 'Chat deleted' });
+        const { wrapper, queryClient } = createWrapper();
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+        const { result } = renderHook(() => useDeleteChat(), { wrapper });
+
+        await act(async () => result.current.mutateAsync('c1'));
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'stories'] });
     });
 
     useUpdateChatTest(useUpdateChat);

@@ -2,7 +2,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { downloadJson, downloadText, triggerFile } from '../utils/download';
-import { useCreateResource, useDeleteResource, useUpdateResource, invalidateVaultAggregates, reportError } from './useWorldVaultResource';
+import { useCreateResource, useDeleteResource, useUpdateResource, invalidateVaultAggregates, invalidateWorldMembership, reportError } from './useWorldVaultResource';
+import { invalidateGalleryAggregates } from './useGallery';
 
 const STORY_LIST_KEY = buildQueryKey(QUERY_KEYS.STORIES);
 const STORY_DETAIL_KEY = (storyId) => buildQueryKey(QUERY_KEYS.STORIES, storyId);
@@ -387,7 +388,13 @@ export const useDeleteStory = () => useDeleteResource({
     // (reference_cleanup). Chats and the gallery's aggregates read both.
     onDone: (queryClient) => {
         queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
-        queryClient.invalidateQueries({ queryKey: ['gallery'] });
+        // NOT a bare `['gallery']`: the gallery listing is a `useInfiniteQuery`,
+        // so invalidating it refetches EVERY loaded page, sequentially — the
+        // exact amplification `refetchNewestGalleryPage` and
+        // `invalidateGalleryAggregates` exist to avoid (see `useGallery.js`).
+        // This was the last bare gallery write in the app. The change is the
+        // aggregates over the assets whose `story_id` was just cleared.
+        invalidateGalleryAggregates(queryClient);
     },
 });
 
@@ -395,6 +402,11 @@ export const useUpdateStory = () => useUpdateResource({
     basePath: '/api/v2/stories',
     listQueryKey: STORY_LIST_KEY,
     detailQueryKey: STORY_DETAIL_KEY,
+    onDone: (queryClient) => {
+        // `world_id` may have changed: a world's dashboard resolves its
+        // membership from the member tables.
+        invalidateWorldMembership(queryClient);
+    },
 });
 
 export const useDeleteChapter = () => {

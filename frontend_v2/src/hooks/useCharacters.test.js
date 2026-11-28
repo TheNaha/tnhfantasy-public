@@ -70,6 +70,9 @@ describe('useCharacters', () => {
         await act(async () => update.result.current.mutateAsync({ id: 'ch1', name: 'C' }));
         expect(apiMock.put).toHaveBeenCalledWith('/api/v2/characters/ch1', { name: 'C' });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'characters', 'ch1'] });
+        // `world_id` may have changed: a world's dashboard resolves its
+        // membership from the member tables.
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'worlds'] });
 
         const patch = renderHook(() => usePatchCharacter(), { wrapper });
         await act(async () => patch.result.current.mutateAsync({ id: 'ch1', description: 'd' }));

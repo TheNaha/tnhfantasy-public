@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
-import { invalidateVaultAggregates, reportError } from './useWorldVaultResource';
+import { invalidateVaultAggregates, invalidateWorldMembership, reportError } from './useWorldVaultResource';
 import { invalidateGalleryAggregates } from './useGallery';
 import { getApiUrl } from '../api/config';
 import {
@@ -60,6 +60,9 @@ export const useUpdateCharacter = () => {
             // count) goes stale on any character edit. The lorebook delete path
             // does the same for the same reason.
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+            // `world_id` may have changed: a world's dashboard resolves its
+            // membership from the member tables.
+            invalidateWorldMembership(queryClient);
             invalidateVaultAggregates(queryClient);
         },
         onError: (error) => reportError('update character', error),
@@ -77,6 +80,7 @@ export const usePatchCharacter = () => {
             // chat; without this its own preview above the field kept showing the
             // pre-edit prompt and read as "the edit didn't take".
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+            invalidateWorldMembership(queryClient);
             invalidateVaultAggregates(queryClient);
         },
         onError: (error) => reportError('patch character', error),

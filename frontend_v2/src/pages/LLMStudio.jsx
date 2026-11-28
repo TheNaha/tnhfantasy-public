@@ -39,6 +39,7 @@ import {
 } from '../hooks/useLLMProviderStatus';
 import useProvidersPageData from '../hooks/useProvidersPageData';
 import { useSettings, useUpdateSettings } from '../store/settingsStore';
+import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { settingsApi } from '../api/settingsApi';
 import { useConfirmation } from '../store/confirmationStore';
 import { QueryErrorState } from '../components/common/QueryState';
@@ -636,6 +637,12 @@ export default function LLMStudio() {
             await settingsApi.updateSystemPrompts({ blocks: promptDraft });
             toast.success('System prompts updated in config.json');
             queryClient.invalidateQueries({ queryKey: ['system_prompts_blocks'] });
+            // The same write from the Settings page also invalidates CHATS:
+            // these blocks are appended to every prompt as `source: "config"`,
+            // so every cached system-prompt preview and its token count goes
+            // stale here. Saving from LLM Studio is a second writer of the same
+            // server data and must invalidate the same readers.
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
         } catch {
             toast.error('Failed to save system prompts');
         } finally {

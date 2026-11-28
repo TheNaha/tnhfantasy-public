@@ -79,6 +79,53 @@ describe('useJobsRealtime failure cache invalidation', () => {
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['jobs', 'failed'] });
     });
 
+    it('invalidates the voice list when a voice design or preview completes', async () => {
+        // The design route only ENQUEUES; the VoiceModel rows are created on
+        // completion, and the mutation invalidated at enqueue. A designed voice
+        // was absent from the page until a reload.
+        const { queryClient: client, wrapper } = makeWrapper();
+        const invalidate = vi.spyOn(client, 'invalidateQueries');
+
+        renderHook(() => useJobsRealtime(), { wrapper });
+        await waitFor(() => expect(handlers.has('job.completed')).toBe(true));
+
+        invalidate.mockClear();
+        handlers.get('job.completed')({
+            data: {
+                job: {
+                    id: 'job-voice',
+                    task_type: 'tts',
+                    status: 'completed',
+                    metadata: { source: 'voice_design' },
+                },
+            },
+        });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'voices'] });
+    });
+
+    it('invalidates the characters list when an avatar animation completes', async () => {
+        // `_handle_avatar_animate` writes Character.avatar_path on completion;
+        // the mutation invalidated at enqueue, when nothing had changed.
+        const { queryClient: client, wrapper } = makeWrapper();
+        const invalidate = vi.spyOn(client, 'invalidateQueries');
+
+        renderHook(() => useJobsRealtime(), { wrapper });
+        await waitFor(() => expect(handlers.has('job.completed')).toBe(true));
+
+        invalidate.mockClear();
+        handlers.get('job.completed')({
+            data: {
+                job: {
+                    id: 'job-avatar',
+                    task_type: 'image',
+                    status: 'completed',
+                    metadata: { source: 'character_avatar_animate' },
+                },
+            },
+        });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'characters'] });
+    });
+
     it('invalidates the failed-jobs query when a job is cancelled', async () => {
         const { queryClient: client, wrapper } = makeWrapper();
         const invalidate = vi.spyOn(client, 'invalidateQueries');

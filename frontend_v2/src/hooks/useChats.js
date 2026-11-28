@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../api';
-import { reportError, useCreateResource, useDeleteResource, invalidateVaultAggregates } from './useWorldVaultResource';
+import { reportError, useCreateResource, useDeleteResource, invalidateVaultAggregates, invalidateWorldMembership } from './useWorldVaultResource';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { DIRECTOR_TRACES_KEY } from './usePipeline';
 import { isActiveJobStatus } from '../utils/jobStatus';
@@ -250,6 +250,9 @@ export const useUpdateChat = () => {
             // sub-queries, which is intended after a chat-level edit.
             queryClient.invalidateQueries({ queryKey: CHAT_LIST_KEY });
             queryClient.invalidateQueries({ queryKey: CHAT_DETAIL_KEY(variables.chatId) });
+            // `world_id` may have changed: a world's dashboard resolves its
+            // membership from the member tables.
+            invalidateWorldMembership(queryClient);
             invalidateVaultAggregates(queryClient);
         }
     });
@@ -258,6 +261,13 @@ export const useUpdateChat = () => {
 export const useDeleteChat = () => useDeleteResource({
     basePath: '/api/v2/chats',
     listQueryKey: CHAT_LIST_KEY,
+    onDone: (queryClient) => {
+        // `scrub_entity_references(..., "chat", ...)` nulls `Story.chat_id`, and
+        // the story header renders an "origin chat" link from it. Nothing
+        // refreshed the stories list, so the story kept offering a link to a
+        // chat that no longer existed.
+        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+    },
 });
 
 export const useSendMessage = () => {

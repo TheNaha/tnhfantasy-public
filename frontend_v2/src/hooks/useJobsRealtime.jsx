@@ -223,6 +223,23 @@ export function useJobsRealtime() {
                 queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
             }
 
+            // Avatar animation writes `Character.avatar_path` on COMPLETION, but
+            // the mutation invalidates at ENQUEUE — before anything changed — and
+            // this handler only knew about the expression source. The header and
+            // the context panel kept rendering the old avatar for the 5-minute
+            // stale window.
+            if (jobSource === 'character_avatar_animate') {
+                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
+            }
+
+            // Voice *design* creates the `VoiceModel` rows in the completion
+            // handler, and a preview writes `preview_path` onto an existing row.
+            // The mutations invalidate at enqueue, so a designed voice was
+            // absent from the Voices page until a manual reload.
+            if (jobSource === 'voice_design' || jobSource === 'voice_preview') {
+                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.VOICES) });
+            }
+
             // A comic panel IS a gallery image (the export's own art), so the
             // grid refresh below is wanted — but each panel is internal work of
             // an export the user started once, so "Image generated!" eight times

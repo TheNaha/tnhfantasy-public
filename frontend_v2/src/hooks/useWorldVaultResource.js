@@ -38,6 +38,25 @@ export function invalidateVaultAggregates(queryClient) {
 }
 
 /**
+ * The world dashboards a membership change rewrites.
+ *
+ * `World.character_ids` / `story_ids` / `chat_ids` / `location_ids` are a
+ * denormalised index; `GET /worlds/{id}/dashboard` resolves them against the
+ * member tables. So the writers that change what a dashboard shows are the
+ * MEMBER mutations (a character/story/chat/location moving into or out of a
+ * world), and none of them invalidated `['world_vault','worlds',…]` — only
+ * `useDeleteWorld` did. A dashboard reopened inside the 5-minute stale window
+ * listed the previous membership.
+ *
+ * Invalidates the whole `worlds` namespace (list + detail + dashboard) rather
+ * than one id, because the mutation does not know which worlds it moved the row
+ * between. The worlds list is tiny, and only ACTIVE queries refetch.
+ */
+export function invalidateWorldMembership(queryClient) {
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS) });
+}
+
+/**
  * `onDone` is the caller's extra work after the invalidation this helper
  * already does; it is not the mutation's own `onSuccess` (which is the
  * `onSuccess:` key below). Same name, two different things.
