@@ -194,6 +194,33 @@ def _replace_or_move(src: str, dst: str) -> None:
             raise
 
 
+def _atomic_write_bytes(path: str, payload: bytes) -> None:
+    """Publish `payload` at `path` atomically.
+
+    A sidecar written in place is observable half-written by every reader, and
+    these have readers: `/list-models` parses `<stem>.json` (its `except: pass`
+    turned a truncated document into "no metadata") and `<stem>.preview.png` is
+    streamed through `/get-file`. The model itself is published with
+    `_replace_or_move`; the sidecars that describe it were not, and were written
+    AFTER it became visible — so a listed, downloadable model also had a window
+    with no metadata at all.
+    """
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp_path = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.publishing"
+    try:
+        with open(tmp_path, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+
+
 def _unique_temp_path(full_path: str) -> str:
     """Per-attempt temp path.
 
@@ -1174,8 +1201,10 @@ def _download_model_to_path_unlocked(
         metadata_saved = False
         if metadata:
             metadata_path = os.path.splitext(full_path)[0] + ".json"
-            with open(metadata_path, "w", encoding="utf-8") as metadata_handle:
-                json.dump(metadata, metadata_handle)
+            _atomic_write_bytes(
+                metadata_path,
+                json.dumps(metadata).encode("utf-8"),
+            )
             metadata_saved = True
 
         preview_saved = False
@@ -1184,8 +1213,7 @@ def _download_model_to_path_unlocked(
                 preview_response = requests.get(preview_url, timeout=preview_timeout_seconds)
                 if preview_response.status_code == 200:
                     preview_path = os.path.splitext(full_path)[0] + ".preview.png"
-                    with open(preview_path, "wb") as preview_handle:
-                        preview_handle.write(preview_response.content)
+                    _atomic_write_bytes(preview_path, preview_response.content)
                     preview_saved = True
                     logger(f"[{log_prefix}] Preview saved")
             except Exception as preview_exc:

@@ -934,7 +934,13 @@ def _validate_dir(target_dir: str, delete_invalid: bool, fast: bool = True) -> D
         return empty
 
     valid, invalid, partial, indeterminate = [], [], [], []
-    entries = list(os.walk(target_dir, followlinks=True))
+    # `followlinks=False` (the default) on purpose. This respected symlinks until
+    # 2026-11-29: a directory symlink anywhere under DATA_ROOT made every file
+    # beneath it validate, and then `os.remove` below unlinked files OUTSIDE the
+    # storage root — reconciliation runs this with `delete_invalid=True` on a
+    # timer. `os.walk` also has no cycle detection, so a symlink loop recursed
+    # forever. The Beam validator never followed links; this now matches it.
+    entries = list(os.walk(target_dir))
     for root, _, filenames in entries:
         for name in filenames:
             if name.startswith("."):
@@ -2333,6 +2339,18 @@ if WORKER_MODE in ("tts", "hybrid"):
         if not os.path.exists(output_path):
             return failed(
                 "TTS command exited 0 but wrote no file at the expected path",
+                code=502,
+            )
+
+        # Existence alone was the whole test, so a command that created the
+        # output handle and then produced nothing was answered `ok` with a
+        # zero-byte clip, and the job finalised green. The image, TTS and
+        # workflow workers are all hardened against empty-as-success; this
+        # path was the remaining one.
+        if os.path.getsize(output_path) == 0:
+            await _bounded_to_thread(_discard_partial)
+            return failed(
+                "TTS command exited 0 but produced an empty audio file",
                 code=502,
             )
 

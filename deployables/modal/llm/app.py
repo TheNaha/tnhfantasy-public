@@ -1025,14 +1025,44 @@ class FileStorage:
 
     @modal.method()
     def put_file(self, path: str, content: bytes) -> bool:
-        """Write bytes, creating parents. Used for GGUF uploads."""
+        """Write bytes, creating parents. Used for GGUF uploads.
+
+        Atomic publish, and the container-side half of the
+        `PROVIDER_UPLOAD_MAX_BYTES` contract. Writing at the destination with
+        `open(..., "wb")` truncates it first, so an interrupted upload (request
+        timeout, container stop, volume error) left a short file where a model
+        used to be — and magic-byte validation accepts a truncated GGUF as
+        valid, so reconciliation kept it. The image and TTS apps were hardened
+        this way; this one was missed.
+        """
         import os
+        import uuid
+
+        # Container-side half of the PROVIDER_UPLOAD_MAX_BYTES contract (see
+        # backend services/engines/base.get_upload_size_cap). Cap 0 = disabled.
+        from provider_core.http_client import get_upload_size_cap
+
+        cap = get_upload_size_cap()
+        if cap and len(content) > cap:
+            raise ValueError(f"file exceeds the {cap}-byte upload limit")
 
         safe_vol_reload()
         full_path = get_safe_path(STORAGE_ROOT, path)
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
-        with open(full_path, "wb") as handle:
-            handle.write(content)
+
+        tmp_path = f"{full_path}.{uuid.uuid4().hex[:8]}.uploading"
+        try:
+            with open(tmp_path, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, full_path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
         vol.commit()
         return True
 

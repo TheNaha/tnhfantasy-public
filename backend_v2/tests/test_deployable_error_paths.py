@@ -29,8 +29,10 @@ ROOT = require_repo_root("deployables/beam/llm_tts_app.py")
 BEAM_LLM_TTS = ROOT / "deployables/beam/llm_tts_app.py"
 MODAL_TTS = ROOT / "deployables/modal/tts/modal_app.py"
 MODAL_IMAGE = ROOT / "deployables/modal/image/modal_app.py"
+MODAL_LLM = ROOT / "deployables/modal/llm/app.py"
 BEAM_APP = ROOT / "deployables/beam/beam_app.py"
 BEAM_WORKFLOW = ROOT / "deployables/beam/workflow_executor.py"
+REMOTE_AGENT = ROOT / "remote_agent/server.py"
 
 
 def _parse(path: Path) -> ast.AST:
@@ -237,6 +239,51 @@ class TestWorkersDoNotReportEmptySuccess:
             "modal TTS worker still yields success with an empty output list"
         )
 
+    def test_beam_tts_rejects_an_empty_clip(self):
+        # The file existing is not the file having audio in it. A `TTS_COMMAND`
+        # that creates the output handle and then produces nothing was answered
+        # `completed` with a zero-byte clip.
+        source = BEAM_LLM_TTS.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        target = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_synthesise":
+                target = node
+        assert target is not None, "_synthesise not found"
+        segment = ast.get_source_segment(source, target) or ""
+        assert "if not payload" in segment, (
+            "beam TTS checks only that the file exists, not that it has bytes"
+        )
+
+    def test_remote_agent_tts_rejects_an_empty_clip(self):
+        source = REMOTE_AGENT.read_text(encoding="utf-8")
+        assert "os.path.getsize(output_path) == 0" in source, (
+            "remote agent TTS checks only existence, not size"
+        )
+
+
+class TestRemoteAgentModelValidationDoesNotFollowSymlinks:
+    """A symlink under DATA_ROOT must not be walked into, let alone deleted.
+
+    `_validate_dir` runs on a timer with `delete_invalid=True`. Following links
+    made every file beneath a directory symlink validate, and then `os.remove`
+    unlinked files outside the storage root; `os.walk` also has no cycle
+    detection, so a loop recursed forever.
+    """
+
+    def test_validate_dir_walks_without_following_links(self):
+        source = REMOTE_AGENT.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        target = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "_validate_dir":
+                target = node
+        assert target is not None, "_validate_dir not found"
+        segment = ast.get_source_segment(source, target) or ""
+        assert "followlinks=True" not in segment, (
+            "the model validator follows symlinks and can delete outside DATA_ROOT"
+        )
+
 
 class TestWorkerUploadsPublishAtomically:
     """An interrupted upload may not truncate the file it is replacing.
@@ -269,6 +316,12 @@ class TestWorkerUploadsPublishAtomically:
 
     def test_modal_tts_put_file_is_atomic(self):
         self._assert_atomic(MODAL_TTS, "put_file")
+
+    def test_modal_llm_put_file_is_atomic(self):
+        # The LLM app was the one upload path missed by the pass that hardened
+        # the image and TTS twins, so an interrupted GGUF upload could still
+        # truncate a model in place.
+        self._assert_atomic(MODAL_LLM, "put_file")
 
 
 class TestImageCollectorsReadVideoOutputs:

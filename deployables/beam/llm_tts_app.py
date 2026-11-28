@@ -919,6 +919,14 @@ async def _synthesise(command: str, text: str, voice: str, language: str) -> Dic
         # is how a job finalises green with no clip on it.
         raise RuntimeError(f"TTS command wrote no audio to {out_path}: {exc}")
 
+    if not payload:
+        # The file EXISTS but is empty. Existence alone was the whole test, so a
+        # command that created the output handle and then produced nothing
+        # (`touch`, a CLI that dies after opening it) was reported `completed`
+        # with a zero-byte clip. The image, TTS and workflow workers were all
+        # hardened against empty-as-success; this path was missed.
+        raise RuntimeError(f"TTS command produced an empty file at {out_path}")
+
     return {
         "path": f"{TTS_DIR}/{filename}",
         "filename": filename,
