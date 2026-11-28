@@ -4,6 +4,66 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-11-28
+
+Maintenance and documentation pass. Detail lives in
+`docs/maintenance/audit-2026-11-28.md` and `docs/.audit/docs-audit-2026-11-28.md`.
+
+### Security
+- **`POST /delete-model {"path": "."}` wiped the storage volume** on the remote
+  agent and both Modal apps (Beam's storage app already refused it). Containment
+  accepts the root because the root contains itself; all four now also
+  `realpath`-compare against it.
+- **`/delete-file` reported success while deleting nothing** on the remote agent
+  when the path was a directory. It refuses a directory now.
+- **A request-body `image_path` was a read-any-file, unbounded primitive** in
+  interrogate and reverse vision. Paths must resolve inside `OUTPUT_DIR` (or the
+  avatar dir for reverse vision) and name a regular file, and reads are capped.
+
+### Fixed
+- **A completed workflow with nothing collectable finalised green** in the Beam
+  and Modal image workers and Modal TTS. Empty collection is a retryable error
+  now, and collectors read `images`, `gifs` and `videos` (VHS writes under
+  `gifs`).
+- **Cloud uploads truncated their destination before writing.** Every storage
+  twin publishes via a `.uploading` temp file, fsync and `os.replace`.
+- **Every comic export discarded its panels**: the bare `filename` was used as a
+  page path, so the CBZ held only `comic.yaml` and no page reached the gallery.
+  Panels also no longer classify as chapter illustrations, and are enqueued
+  once, not twice.
+- **Expression Studio stored nothing**: generated images landed in the gallery
+  while `Character.expressions` stayed empty. A `character_expression` artefact
+  now copies each emotion to a deterministic path and writes the map.
+- **A voice delete left chats and characters on a dead voice; a world or story
+  delete refreshed none of the rewritten readers.** All are invalidated.
+- **The cross-process NOTIFY relay died once and never reconnected**; it now
+  retries with 1 s→30 s backoff.
+- **Live provider resize disagreed with startup sizing** (hybrid fan-out, LLM
+  pool size). One `compute_pool_sizing` implements both.
+- **A failed asset commit poisoned the shared session** on the migration path;
+  it rolls back and reports failure.
+- **The hybrid engine released VRAM leases it never acquired.**
+- **Model download on an engine-less provider was an uncoded 500** (now 502
+  `PROVIDER_ERROR`), an autopopulate upstream failure was a 400 (now 500), and
+  the gallery listing had no page clamp (now 200).
+- **`migrate_output --delete-sidecar` deleted unembedded sidecars**, including
+  the only copy of the workflow for images whose embed failed.
+- **A partial voice-design result copied voice A's preview to every later
+  voice**, and multiple thumbnail sizes overwrote each other.
+- **Frontend:** an image completion is still announced when gallery auto-refresh
+  is off; a transient load failure is no longer reported as a deleted chat; chat
+  attachments use `UPLOAD_LIMITS.file`.
+
+### Documentation
+- `docs/api.md`: expression endpoints, avatar animation, the interrogate
+  contract, the comic `download_url`'s `output/` segment, the gallery page clamp,
+  and the model download/autopopulate status codes.
+- `docs/backend.md`: job artefact dispatch and pre-completion idempotency.
+  `docs/events.md`: the NOTIFY relay's reconnect. `docs/scripts.md`:
+  `--delete-sidecar` scope. `docs/frontend.md`: attachment limits.
+  `deployables/README.md` and `remote_agent/README.md`: the worker runtime and
+  delete guards.
+
 ## [Unreleased] — 2026-11-27
 
 Maintenance pass. Detail lives in `docs/maintenance/audit-2026-11-27.md`.

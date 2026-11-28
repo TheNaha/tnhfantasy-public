@@ -136,6 +136,16 @@ need more detail re-read the job row from the DB. Notify failures are logged at
 `debug` and never break the local event path. This only matters on Postgres;
 SQLite ignores it silently.
 
+The LISTEN side reconnects. It used to run once: a Postgres restart, or a
+connect attempted before Postgres was up, ended the relay thread and its task,
+and with `UVICORN_WORKERS` > 1 the events emitted by the other workers never
+reached this process's clients again for the life of the process (HTTP kept
+answering). `_notify_listener` (`api/routes/websocket.py`) now retries with
+exponential backoff — `NOTIFY_RECONNECT_INITIAL_SECONDS` 1 s doubling to
+`NOTIFY_RECONNECT_MAX_SECONDS` 30 s — stops on shutdown, and resets the delay
+after a connection that ran normally, so a single later blip does not pay the
+30 s ceiling.
+
 Boot-time side effects (migrations, scheduler, asset migration, job recovery)
 run N times under multiple workers but are advisory-locked and idempotent; job
 dispatch is safe under `FOR UPDATE SKIP LOCKED` (the claim query requires

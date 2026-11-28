@@ -96,6 +96,36 @@ runtime. What must not drift is the semantics both copies share, which
 `get_file_size_cap()` had already disagreed between the two about what `0`
 means, and the Beam guard read the wrong one as "reject everything".
 
+## Worker runtime contract
+
+Beyond names, the apps share a runtime contract that the engines rely on:
+
+- **Output collection reads `images`, `gifs` and `videos`.** `VHS_VideoCombine`
+  (the avatar-animation graph) reports its `.webp` result under `gifs`, and some
+  nodes use `videos`. Reading only `images` made a completed animation look like
+  a job that produced nothing.
+- **A completed workflow with nothing collectable is a retryable error.** When
+  ComfyUI reports the prompt complete but every `/view` fetch failed, the file
+  moved, or the graph writes an output key the collector does not read, the
+  image workers and Modal TTS answer `{"status": "error", "retryable": true}`.
+  Answering `success` with an empty list marked the job COMPLETED at 100%,
+  retried nothing and improved the provider's health score for producing
+  nothing; the Beam TTS twin already refused it.
+- **Uploads publish atomically.** Each app that accepts uploads (Beam's storage
+  app and both Modal apps) writes `<path>.<hex>.uploading`, fsyncs and
+  `os.replace`s. Writing at the destination truncates it first, and
+  `validate_downloaded_file` only checks magic bytes, so an interrupted upload
+  would leave a short file that still validated as good.
+- **`/delete-model` refuses the storage root.** Containment alone accepts `"."`,
+  `"./"` and `"models/.."` because the root contains itself, so the handler also
+  `realpath`-compares the target against the root. Beam's storage app already
+  did; the Modal image app, Modal TTS app and the Beam LLM/TTS deployment now
+  do too.
+
+The guards are pinned by the AST tests in
+`backend_v2/tests/test_deployable_error_paths.py`, next to the name contract
+above.
+
 ## Deploying
 
 Use `scripts/deploy.sh`. It checks the preconditions for each target (CLI

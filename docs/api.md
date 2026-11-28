@@ -112,7 +112,11 @@ query validation, so they are recorded once here.
 - **Upstream failure vs bad request** — `POST /api/prompts/magic` answers **502**
   (`ProviderError`) when the LLM job fails upstream (timeout, provider gone) and
   **422** on a malformed body. A bare `ComfyError` here used to answer 500, which
-  claims the request was wrong when the provider was.
+  claims the request was wrong when the provider was. The same rule applies to
+  `GET /api/v2/models/{model_id}/autopopulate-candidates`: a CivitAI outage, a
+  timeout or a DB error is **500** (`ComfyError`) and only an unknown model id is
+  **404**; wrapping the upstream failure as `ValidationError` made an outage read
+  as "your request was invalid".
 - **Unknown parent** — `GET /api/v2/stories/{story_id}/chapters` and
   `GET /api/v2/lorebooks/{lorebook_id}/entries` answer **404** for a missing
   story/book, not an empty list, so a client can tell "deleted" from "empty".
@@ -195,6 +199,16 @@ alternates) can straddle a page boundary and appear in more than one page;
 
 - `POST /api/generate`: Submit a single generation workflow.
 - `POST /api/generate/batch`: Submit multiple workflows in one request.
+- `POST /api/generate/interrogate`: Read the prompt/tags an image carries.
+  Form-encoded, one of `file` (upload), `image_path` or base64 `image_data`;
+  returns `{prompt, negative_prompt, tags, source, metadata}` where `source` is
+  `embedded_metadata` (an A1111 `parameters` chunk or a ComfyUI `prompt` chunk)
+  or `heuristics` (aspect/format fallback). Input is bounded at
+  `COMFY_MAX_INPUT_SIZE_MB` (50 MB default), and a client-supplied `image_path`
+  must resolve inside `OUTPUT_DIR` and name a regular file — an oversized,
+  non-regular or unreadable path is **400**, not a silent heuristic answer.
+  There is no `mode` field; the old Pydantic body beside the form parameters was
+  never populated by FastAPI and was erased.
 
 ### Models V2 (`/api/v2/models`)
 
@@ -300,7 +314,7 @@ DB-backed gallery index (replaces the old in-memory `GalleryIndexer`). The asset
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/branch` — Branch the chapter from a message index (returns the new `StoryChapter`).
 - `GET /api/v2/stories/{story_id}/images` — Gallery of images across the story's chapters (workspace-scoped).
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/illustrate` — Generate a chapter illustration (queues an image-generation task).
-- `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/export-comic` — Start a comic/webtoon export (`services/comic_exporter.py`). Body `{format}`: `cbz` (default) or `html`; `page_size` is accepted but reserved — there is no multi-panel layout yet. Returns `{job_id, status: "queued", format}` at once; the export then splits the prose into panels and submits one image job per panel (same seed + `visual_tags` per character, so a character looks the same in every panel), with a 30-minute background budget. On completion the job's metadata and the `JOB_COMPLETED` payload carry `cbz_path`, `html_path`, `cbz_relative_path`, `html_relative_path`, `page_count` and `download_url` = `/api/view/{path}` (the same-origin file route, with the artefact's path relative to `OUTPUT_DIR`), naming the format the caller asked for. `reader.html` embeds its pages as `data:` URIs so the single downloaded file renders without a `pages/` directory beside it, and the pages are registered as `Asset` rows so they appear in the gallery. A panel whose image generation fails becomes a placeholder page instead of failing the export. The panel generations are paid even if the export later fails.
+- `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/export-comic` — Start a comic/webtoon export (`services/comic_exporter.py`). Body `{format}`: `cbz` (default) or `html`; `page_size` is accepted but reserved — there is no multi-panel layout yet. Returns `{job_id, status: "queued", story_id, chapter_id, format, message}` at once; the export then splits the prose into panels and submits one image job per panel (same seed + `visual_tags` per character, so a character looks the same in every panel), with a 30-minute background budget (`start_background_task(..., timeout=1800)`). On completion the job's metadata and the `JOB_COMPLETED` payload carry `cbz_path`, `html_path`, `cbz_relative_path`, `html_relative_path`, `page_count` and `download_url`, naming the format the caller asked for. `download_url` is the `/api/view/{path}` file route with an `output/` segment followed by the artefact's path relative to `OUTPUT_DIR`; that segment is what selects the output tree (a bare relative path is looked up in the preview cache and 404s). `reader.html` embeds its pages as `data:` URIs so the single downloaded file renders without a `pages/` directory beside it, and the pages are registered as `Asset` rows under the `comics` workspace so they appear in the gallery. Panels are deliberately **not** chapter illustrations: `artifact_event_type` returns no event for `source: comic_panel`, so `chapter.image_paths` is untouched (and the reconciler does not report each panel as a lost artefact). A panel whose image generation fails becomes a placeholder page instead of failing the export. The panel generations are paid even if the export later fails.
 
 ### Lorebooks (`/api/v2/lorebooks`)
 
@@ -329,6 +343,9 @@ pgvector-backed semantic knowledge entries (`LorebookEntry.embedding` is `Vector
 - `DELETE /api/v2/characters/{character_id}` — Delete a character.
 - `POST /api/v2/characters/{character_id}/avatar` — Upload/set an avatar.
 - `GET /api/v2/characters/{character_id}/avatar` — Serve the avatar.
+- `POST /api/v2/characters/{character_id}/avatar/animate` — Enqueue an AnimateDiff video job for the character's avatar (`AnimateAvatarRequest`: `prompt`, `negative_prompt`, `checkpoint`; the prompt is built from the stored character columns when omitted). Submission runs through `submit_job`, so a missing motion model is a 400 `MISSING_MODELS` before a job exists, not a worker-side failure. Returns `{message, job_id}`.
+- `GET /api/v2/characters/{character_id}/expressions` — The character's expression map `{emotion: image path}` plus `expressions_lora`.
+- `POST /api/v2/characters/{character_id}/expressions/generate` — **Expression Studio**: enqueue one image job per emotion (`emotions` defaults to `neutral, happy, angry, blushing, sad, serious`; optional `base_prompt`, `negative_prompt`, `checkpoint`, `lora`, `seed`). One seed is shared so the set looks like one character, and each job carries `source: character_expression_generate` plus the emotion in its metadata. Returns `{message, job_ids, emotions, seed}`. Each completed job is copied to `<character_avatar_dir>/<id>/expressions/<emotion>.png` and written into `Character.expressions` — the map the avatar strip and expression picker render — by the `character_expression` artefact handler. The old `POST`/`PUT`/`DELETE …/expressions` sub-routes are gone; generation and card import are the only writers.
 - `POST /api/v2/characters/{character_id}/clone` — Clone a character (returns `Character`).
 - `GET /api/v2/characters/{character_id}/export` — Export a character. `format`: `default`/`v2` (PNG), `v3` (PNG), `json`, `charx`, or `bundle` (the TNHComy bundle, which carries what a card cannot). `include` names the bundle's optional sections: `expressions`, `voice`, `generation`, `world`, `lorebooks`, `chat`.
 - `GET /api/v2/characters/{character_id}/export/preview` — What an export of this character can and cannot carry. The export is a PNG or an archive, so it has nowhere to say this; the export menu asks here first.
@@ -507,7 +524,7 @@ credential, diagnostics and deploy groups added below).
 - `GET /api/v2/providers/{provider_id}/sync-status`: V2-backed sync counts for a provider.
 - `GET /api/v2/providers/{provider_id}/models`: Provider models grouped by directory.
 - `GET /api/v2/providers/{provider_id}/models/discovered`: Files found on the provider but not yet in the model table. A failed discovery returns `{models: [], count: 0, error: "…"}` — read `error`, not `count`. With `directory=all` the route reads each scan directory separately: one that cannot be read is logged (`provider_discovered_models_dir_failed`) and contributes nothing while the response keeps its normal shape, so an unexpectedly short list can mean a partial scan rather than an empty directory.
-- `POST /api/v2/providers/{provider_id}/models/sync` and `…/models/download`: Start a manifest sync or a single-file download.
+- `POST /api/v2/providers/{provider_id}/models/sync` and `…/models/download`: Start a manifest sync or a single-file download. A provider with no reachable in-process engine (direct/remote) answers **502 `PROVIDER_ERROR`** from `…/models/download`, not an uncoded 500.
 - `DELETE /api/v2/providers/{provider_id}/models`: Delete a model file from a provider. `status` is `"success"` when the request was handled, not when the engine confirmed the unlink: a failed delete re-marks the row `pending` and it will be downloaded again, so a caller that needs certainty polls `sync-status`.
 - `POST /api/v2/providers/models/custom`: Create a custom model entry and trigger downloads.
 - `POST /api/v2/providers/{provider_id}/setup`: Run provider setup (initialize directories).
@@ -569,7 +586,11 @@ The Characters, Chats, Lorebooks, Scenarios, Stories and LLM Config sections abo
 
 ### Files
 
-- `GET /api/files`: List files in output directory.
+- `GET /api/files`: List files in a directory. `directory` accepts `output`,
+  `output/<subpath>` or `models/<type>` (anything else is 400). For output
+  listings the effective page size is clamped to 200 rows even though the
+  `limit` parameter advertises up to 1,000: every item carries its whole
+  `metadata_` jsonb blob, so a page is a payload budget.
 - `DELETE /api/files/{filename}`: Delete one file. A directory is **not** deleted
   (its rows are soft-deleted, the directory stays) and the response says so.
 - `GET /api/view/{path}`: Serve an output image by relative path.

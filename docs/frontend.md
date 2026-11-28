@@ -145,7 +145,9 @@ a round trip, and the server's error payload wins when the two disagree. Do not
 add a second hardcoded size check in a component — `ImageUploader.jsx` used to
 reject above 20 MB and therefore refused images `/api/upload/input` accepts;
 it now validates through `filesApi.uploadInput` and renders the limit from
-`UPLOAD_LIMITS.input`.
+`UPLOAD_LIMITS.input`. Chat attachments follow the same rule: the upload goes to
+`/api/upload` from `ChatWorkspaceContext`, which validates with
+`UPLOAD_LIMITS.file` (500 MB) rather than a second hardcoded 20 MB.
 
 ## Styling
 

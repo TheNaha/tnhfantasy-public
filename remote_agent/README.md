@@ -407,6 +407,14 @@ by default in most agents of this shape, and `/delete-model`, `/delete-file` and
 All file paths are routed through `provider_core.utils.get_safe_path` and reject
 path-traversal attempts with HTTP 403.
 
+Two destructive routes are narrower than the parity table suggests.
+`/delete-model` refuses a path that resolves to the storage root itself —
+`"."`, `"./"` and `"models/.."` all pass the containment check because the root
+contains itself, and the handler `rmtree`s what it is given — so the resolved
+path is also `realpath`-compared against the root. `/delete-file` refuses a
+directory and points at `/delete-model`; it no longer answers "Deleted <path>"
+for a folder it walked past.
+
 ### Other endpoints
 
 The table above covers the storage parity surface only. The agent also serves its

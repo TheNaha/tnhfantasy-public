@@ -66,6 +66,9 @@ code. Know which is which:
 | Vault query-key shape and the aggregate-invalidation keys | `frontend_v2/src/test/vaultQueryKeyInvariants.test.js`, `frontend_v2/src/hooks/useVaultAggregateInvalidation.test.js` |
 | The model-catalogue invalidator covers both caches | `frontend_v2/src/utils/modelCacheInvalidation.test.js` |
 | The gallery aggregate invalidator covers the rail and the three counts | `frontend_v2/src/hooks/useGallery.test.jsx` |
+| Request-supplied image paths stay inside `OUTPUT_DIR` and name regular files | `tests/test_upload_path_guards.py`, `tests/test_reverse_vision_path_guard.py` |
+| The cross-process NOTIFY relay reconnects after a lost connection | `tests/test_ws_notify_reconnect.py` |
+| Startup and live provider resize size the worker pools identically | `tests/test_worker_pool_sizing.py` |
 
 Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**
 enforced. So:

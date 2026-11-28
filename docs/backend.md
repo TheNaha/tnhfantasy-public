@@ -128,6 +128,34 @@ worked, and a retry would re-bill. The check is on the retrieved list because
 (no artefacts reported, engine unresolvable, every stream fetch failed, empty
 body, oversize) logs its own `tts_output_*` line and contributes nothing.
 
+### Job artefacts
+
+One completion produces zero or one *artefact kind*, and that kind selects the
+handler in `services/world_integration_service.py::_EVENT_DISPATCH`.
+`services/job_processing.py::artifact_event_type` is the single table that
+decides it, read both by the finaliser that builds the event and by the
+reconciler that has to predict the same event when it replays a lost job — a
+second copy of the table is how a replayed artefact lands in the wrong handler.
+The decision order is load-bearing: `voice_preview` and `voice_design` win
+outright; `character_avatar_animate` and `character_expression` are matched on
+`metadata.source`; then chat-scoped jobs are TTS when they produced audio and an
+image otherwise; the story branch comes last and overwrites, because the chapter
+is the narrower scope.
+
+`source: comic_panel` deliberately classifies to **no** event. The exporter
+collects its own panel outputs; treating a panel as a chapter illustration
+appended every panel to `chapter.image_paths` on every export and left the
+reconciler reporting each one as a lost artefact forever.
+
+Kinds in `_PRECOMPLETION_PERSISTED_TYPES` (`chat_reply`, `narrator`,
+`chat_image`, `chat_tts`, `story_continue`, `story_tts`, `image_to_story`,
+`story_image`, `character_expression`) are written **before** the job reaches
+COMPLETED and again when the event bus replays `JOB_COMPLETED`, so each handler
+must be idempotent on `source_job_id` — or, like the expression copy, on a
+deterministic destination path (`expressions/<emotion>.png` plus a reassigned
+dict column). Replaying a handler is free by construction; anything that cannot
+say that belongs in the event-bus-only path instead.
+
 ## Security posture
 
 - **Bind the backend to loopback, never `0.0.0.0`.** The API has no authentication, so a wildcard bind exposes every route — including `DELETE /api/jobs` — to the LAN. Use `COMFY_BACKEND_BIND=<address>` to publish on one named address.

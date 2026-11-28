@@ -246,7 +246,9 @@ of the request path or the deploy path.
   output root comes from `OUTPUT_DIR`. `--delete-sidecar` is **not** an
   independent step: it only runs inside the `--embed-metadata` pass, for images
   whose sidecar was embedded, so passing it alone prints usage and changes
-  nothing.
+  nothing. Inside the pass it deletes only the sidecars that actually embedded:
+  an image whose embed failed keeps its sidecar, and the run prints how many it
+  kept.
 - `migrate_unet_models.py` — Data migration for UNET models. Runs immediately;
   it parses no arguments.
 
