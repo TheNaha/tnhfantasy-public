@@ -1095,7 +1095,21 @@ async def delete_model(req: DeleteModelRequest):
     # (deployables/beam/beam_app.py); the agent never did.
     if os.path.realpath(full_path) == os.path.realpath(DATA_ROOT):
         return failed("Refusing to delete the storage root", code=400)
-    if not os.path.exists(full_path) and not list(pending_download_paths(full_path)):
+    # "Not found" must mean *nothing to sweep*, not "the weights are already
+    # gone". An interrupted delete (or a manual `rm`) can leave the `.json`,
+    # `.preview.png` and `.sha256` sidecars behind; the 404 answered before the
+    # sweep below could reach them, and `_is_sidecar` keeps the validators from
+    # ever reporting them, so they were permanent orphans.
+    _base, _ = os.path.splitext(full_path)
+    _sidecar_present = any(
+        os.path.exists(candidate)
+        for candidate in (full_path + ".sha256", _base + ".json", _base + ".preview.png")
+    )
+    if (
+        not os.path.exists(full_path)
+        and not _sidecar_present
+        and not list(pending_download_paths(full_path))
+    ):
         return failed("File not found", code=404)
 
     def _do_remove(path: str):
@@ -1298,7 +1312,10 @@ async def upload_file(req: UploadFileRequest, http_request: Request):
         path = get_safe_path(target_dir, req.filename)
     except ValueError:
         raise HTTPException(status_code=403, detail="Access denied: invalid filename path")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # Also off the loop: on the documented target (Colab's Drive FUSE mount) a
+    # makedirs is a network round trip, and it blocked /health and every other
+    # request for its duration.
+    await _bounded_to_thread(lambda: os.makedirs(os.path.dirname(path), exist_ok=True))
     def _decode_and_write():
         # `validate=True` matches `/upload-file` on every cloud deployable: the
         # Beam handler decodes first and answers 400 on bad base64, so a

@@ -343,3 +343,38 @@ class TestImageCollectorsReadVideoOutputs:
     def test_modal_image_collector_reads_gifs_and_videos(self):
         source = MODAL_IMAGE.read_text(encoding="utf-8")
         assert '("images", "gifs", "videos")' in source
+
+
+class TestDeleteModelSweepsSidecarOnlyModels:
+    """`/delete-model`'s 404 must mean "nothing to sweep".
+
+    An interrupted delete (or a manual `rm`) can leave `<model>.json`,
+    `<model>.preview.png` and `<model>.sha256` behind. The handler answered 404
+    before the sweep that removes them, and `/validate-*-models` deliberately
+    skips sidecar names, so they were permanent orphans.
+    """
+
+    def test_remote_agent_delete_model_considers_sidecars(self):
+        source = REMOTE_AGENT.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        func = _function(tree, "delete_model")
+        segment = ast.get_source_segment(source, func) or ""
+        not_found_at = segment.index('"File not found"')
+        assert "_sidecar_present" in segment[:not_found_at], (
+            "the 404 is decided without looking at the sidecars it would sweep"
+        )
+
+
+class TestSetupModelsReportsSeedFailures:
+    """A seed download that failed must not be reported as a clean success."""
+
+    def test_modal_image_setup_models_reports_failures(self):
+        source = MODAL_IMAGE.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        func = _function(tree, "setup_models")
+        segment = ast.get_source_segment(source, func) or ""
+        assert "failed.append(" in segment, "a failed seed download is only logged"
+        success_at = segment.index('return {"status": "success"')
+        assert "if failed:" in segment[:success_at], (
+            "setup_models returns success unconditionally"
+        )

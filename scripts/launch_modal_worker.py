@@ -152,7 +152,11 @@ def worker(token: str = "", netbird_setup_key: str = "", backend_url: str = ""):
     if backend_url:
         env["BACKEND_URL"] = backend_url
 
-    subprocess.run([sys.executable, f"{repo_dir}/remote_agent/server.py"], env=env)
+    # `check=True`: the agent exits non-zero on a real misconfiguration (for
+    # example a missing REMOTE_AGENT_TOKEN without ALLOW_INSECURE, which raises
+    # at startup). Without it this function returned `None` — success — and the
+    # deploy looked healthy in Modal while nothing was serving.
+    subprocess.run([sys.executable, f"{repo_dir}/remote_agent/server.py"], env=env, check=True)
 
 
 if __name__ == "__main__":

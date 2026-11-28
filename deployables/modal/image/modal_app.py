@@ -1686,7 +1686,9 @@ def setup_models():
 
     logger.info("Starting model setup...")
     base_path = "/mnt/data"
-    
+    downloaded = 0
+    failed: list[dict[str, str]] = []
+
     for model in models:
         full_path = os.path.join(base_path, model['path'])
         if os.path.exists(full_path):
@@ -1718,12 +1720,24 @@ def setup_models():
             )
         except Exception as e:
             logger.error(f"Failed to download {model['path']}: {e}")
+            failed.append({"path": model["path"], "error": str(e)})
             continue
         if result.get("status") == "success":
             logger.info(f"Downloaded {model['path']}")
+            downloaded += 1
         else:
             logger.error(f"Failed to download {model['path']}: {result.get('message')}")
+            failed.append({"path": model["path"], "error": str(result.get("message") or "unknown error")})
 
     vol.commit()
+
+    # A failed seed download used to be logged and skipped with an unconditional
+    # `{"status": "success"}` return, so `modal run …::setup_models` reported a
+    # clean success for a volume with none of the required upscalers/ADetailer
+    # models. The remote-agent twin reports `seed_errors`; this now does the
+    # same, and only claims success when nothing failed.
+    if failed:
+        logger.error(f"Model setup finished with {len(failed)} failed download(s)")
+        return {"status": "partial" if downloaded else "failed", "downloaded": downloaded, "errors": failed}
     logger.info("Model setup complete!")
-    return {"status": "success"}
+    return {"status": "success", "downloaded": downloaded}

@@ -43,7 +43,7 @@ ok()   { printf '\033[32mok\033[0m    %s\n' "$*"; }
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
-    -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown flag: $arg (try --help)" ;;
     *) TARGETS+=("$arg") ;;
   esac
