@@ -19,6 +19,19 @@ from infrastructure.repositories.model_repo_v2 import ModelRepositoryV2
 logger = model_logger()
 
 
+def _storage_filename(name: str | None) -> str:
+    """The single-component filename a custom model is stored under.
+
+    Strips a directory component from EITHER separator, and refuses the names
+    that name a directory. `name.split("/")[-1]` let a backslash path and a bare
+    `..` through into `storage_filename` and the provider's storage-path join.
+    """
+    filename = str(name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not filename or filename in (".", ".."):
+        raise ValueError("Model filename is required")
+    return filename
+
+
 class ModelDownloader:
     """
     Handles model downloads, status updates, custom model registration,
@@ -253,9 +266,7 @@ class ModelDownloader:
         HTTP call at the end. Splitting it out keeps the genuinely-async part
         genuinely async and moves the blocking part off the loop.
         """
-        filename = name.split("/")[-1].strip()
-        if not filename:
-            raise ValueError("Model filename is required")
+        filename = _storage_filename(name)
 
         existing_file = await asyncio.to_thread(
             self.repo.get_file_by_storage_path, directory, filename

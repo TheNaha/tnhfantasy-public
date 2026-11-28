@@ -164,3 +164,28 @@ class TestThePendingRows:
             if entry.get("status") == "skipped"
         }
         assert "image-provider" not in skipped
+
+
+class TestStorageFilename:
+    """The name a custom model is stored under is one path component.
+
+    `name.split("/")[-1]` kept a backslash path and a bare `..` intact, and both
+    flowed into `storage_filename` and the provider's storage-path join.
+    """
+
+    def test_a_posix_path_keeps_only_the_basename(self):
+        from services.model_downloader import _storage_filename
+
+        assert _storage_filename("org/model/sub/model.safetensors") == "model.safetensors"
+
+    def test_a_windows_path_keeps_only_the_basename(self):
+        from services.model_downloader import _storage_filename
+
+        assert _storage_filename(r"..\..\etc\model.safetensors") == "model.safetensors"
+
+    @pytest.mark.parametrize("value", ["", "   ", "..", ".", "a/..", "a/."])
+    def test_a_directory_name_is_refused(self, value):
+        from services.model_downloader import _storage_filename
+
+        with pytest.raises(ValueError):
+            _storage_filename(value)

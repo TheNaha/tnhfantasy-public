@@ -659,7 +659,17 @@ class OpenAICompatLLMEngine(InProcessEngine):
                     if not choices:
                         continue
 
-                    delta = choices[0].get("delta", {})
+                    # `choices[0]` is not guaranteed to be a mapping: a proxy in
+                    # front of the upstream API can emit `{"choices":[null]}`, and
+                    # `.get` on that raised AttributeError, which the outer
+                    # handler turned into a `failed` event — aborting a reply that
+                    # had already streamed content instead of skipping the frame.
+                    first_choice = choices[0]
+                    if not isinstance(first_choice, dict):
+                        continue
+                    delta = first_choice.get("delta", {})
+                    if not isinstance(delta, dict):
+                        continue
                     content = delta.get("content")
                     delta_tool_calls = delta.get("tool_calls")
 
@@ -1800,23 +1810,34 @@ class GoogleLLMEngine(InProcessEngine):
                     # client): extra candidates would emit duplicate deltas
                     # and duplicate tool_calls.
                     candidates = data.get("candidates", []) or []
-                    if candidates:
-                        for part in (candidates[0].get("content", {}).get("parts", []) or []):
-                            text = part.get("text", "")
-                            if text:
-                                full_content += text
-                                yield {"event": "delta", "job_id": job_id, "text": text}
-                            fn_call = part.get("functionCall")
-                            if fn_call:
-                                name = fn_call.get("name", "")
-                                tool_calls.append({
-                                    "id": name,
-                                    "type": "function",
-                                    "function": {
-                                        "name": name,
-                                        "arguments": json.dumps(fn_call.get("args") or {}),
-                                    },
-                                })
+                    if not candidates:
+                        continue
+                    # See the OpenAI-dialect loop above: a non-dict element is a
+                    # malformed frame, not a reason to abort a partial reply.
+                    first_candidate = candidates[0]
+                    if not isinstance(first_candidate, dict):
+                        continue
+                    candidate_content = first_candidate.get("content", {})
+                    if not isinstance(candidate_content, dict):
+                        continue
+                    for part in (candidate_content.get("parts", []) or []):
+                        if not isinstance(part, dict):
+                            continue
+                        text = part.get("text", "")
+                        if text:
+                            full_content += text
+                            yield {"event": "delta", "job_id": job_id, "text": text}
+                        fn_call = part.get("functionCall")
+                        if fn_call:
+                            name = fn_call.get("name", "")
+                            tool_calls.append({
+                                "id": name,
+                                "type": "function",
+                                "function": {
+                                    "name": name,
+                                    "arguments": json.dumps(fn_call.get("args") or {}),
+                                },
+                            })
             output: Dict[str, Any] = {"role": "assistant", "content": full_content}
             if tool_calls:
                 output["tool_calls"] = tool_calls

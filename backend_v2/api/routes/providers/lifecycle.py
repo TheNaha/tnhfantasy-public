@@ -915,28 +915,32 @@ async def shutdown_provider(
 
     # Wait for active jobs to complete before shutting down.
     from core.entities import ACTIVE_JOB_STATUSES, Job
+    from infrastructure.db_executor import run_db
     from sqlmodel import select
 
-    waited = 0
-    while waited < SHUTDOWN_MAX_WAIT_SECONDS:
-        active = session.exec(
+    def _active_jobs() -> list:
+        # The request-scoped `session` is a SYNC SQLModel session. Driving it
+        # from this `async def` put every poll's SELECT on the event loop, so an
+        # operator shutdown of a busy provider (up to the 300 s default drain)
+        # stalled every other HTTP/SSE/WebSocket request for the whole wait.
+        # Only `expire_all` was offloaded, which was the smaller half.
+        return session.exec(
             select(Job).where(
                 Job.provider_id == provider_id,
                 Job.status.in_(ACTIVE_JOB_STATUSES),
             )
         ).all()
+
+    waited = 0
+    while waited < SHUTDOWN_MAX_WAIT_SECONDS:
+        active = await run_db(_active_jobs)
         if not active:
             break
         await asyncio.sleep(SHUTDOWN_POLL_INTERVAL_SECONDS)
         await asyncio.to_thread(session.expire_all)
         waited += SHUTDOWN_POLL_INTERVAL_SECONDS
 
-    active = session.exec(
-        select(Job).where(
-            Job.provider_id == provider_id,
-            Job.status.in_(ACTIVE_JOB_STATUSES),
-        )
-    ).all()
+    active = await run_db(_active_jobs)
 
     if active:
         raise ValidationError(

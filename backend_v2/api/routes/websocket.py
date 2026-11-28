@@ -28,6 +28,7 @@ from api.deps import (
 )
 from core.entities import JobStatus
 from core.events import CROSS_PROCESS_EVENT_CHANNEL, EventType
+from core.exceptions import NotFoundError
 from infrastructure.database import database_url
 
 from services.job_queue import queue_manager
@@ -343,9 +344,18 @@ async def subscribe(sid, data):
     
     Client sends: { "topic": "job" } or { "topics": ["job", "download"] }
     """
+    # A client that sends `null` (or a bare list) used to raise AttributeError
+    # from `data.get` inside the socket handler.
+    if not isinstance(data, dict):
+        await sio.emit('error', {'message': 'subscribe payload must be an object'}, room=sid)
+        return
     topics = data.get('topics', [])
     if not topics and 'topic' in data:
         topics = [data['topic']]
+    if isinstance(topics, str):
+        # `{"topics": "job"}` is a client bug, not a request to subscribe to
+        # "j", "o", "b" (the list comprehension below would have done that).
+        topics = [topics]
     
     topics = [topic for topic in topics if topic in BROADCAST_TOPICS]
     for topic in topics:
@@ -363,9 +373,14 @@ async def unsubscribe(sid, data):
     
     Client sends: { "topic": "job" } or { "topics": ["job", "download"] }
     """
+    if not isinstance(data, dict):
+        await sio.emit('error', {'message': 'unsubscribe payload must be an object'}, room=sid)
+        return
     topics = data.get('topics', [])
     if not topics and 'topic' in data:
         topics = [data['topic']]
+    if isinstance(topics, str):
+        topics = [topics]
     
     for topic in topics:
         await sio.leave_room(sid, topic)
@@ -396,8 +411,13 @@ async def cancel_job(sid, data):
         if not is_active:
             async with get_session_context() as session:
                 job_service = get_job_service(session)
-                job = await job_service.get_job(job_id)
-                if not job:
+                # `get_job` RAISES NotFoundError rather than returning None, so
+                # the `if not job` branch below was unreachable: cancelling an
+                # unknown or purged job answered `Failed to cancel job: Job …
+                # not found` from the generic handler instead of this ack.
+                try:
+                    job = await job_service.get_job(job_id)
+                except NotFoundError:
                     await sio.emit('error', {'message': f'Job {job_id} not found', 'job_id': job_id}, room=sid)
                     return
                 if job.status.value == 'pending':
@@ -421,7 +441,13 @@ async def cancel_job(sid, data):
         runtime = None
         async with get_session_context() as session:
             job_service = get_job_service(session)
-            job = await job_service.get_job(job_id)
+            try:
+                job = await job_service.get_job(job_id)
+            except NotFoundError:
+                # Purged between the active check and this read: the cancel on
+                # the worker (below) is still worth attempting, so fall through
+                # with no provider rather than raising.
+                job = None
             if job and job.provider_id:
                 provider_service = get_provider_service(session)
                 provider = await provider_service.get_provider(job.provider_id)

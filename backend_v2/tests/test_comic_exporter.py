@@ -326,6 +326,16 @@ class TestPanelImagePath:
 
         assert _panel_image_path({}, "/out") is None
 
+    def test_relative_path_cannot_climb_out_of_the_output_root(self, tmp_path):
+        """A worker-supplied relative path is untrusted input on a file we open.
+
+        A plain `os.path.join` accepted `../../etc/passwd` and embedded it in the
+        CBZ/reader.
+        """
+        from services.comic_exporter import _panel_image_path
+
+        assert _panel_image_path({"relative_path": "../../etc/passwd"}, str(tmp_path)) is None
+
 
 def test_panels_are_not_enqueued_twice():
     """`submit_image_job` already enqueues; a second enqueue duplicated the job.

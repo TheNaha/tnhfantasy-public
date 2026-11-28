@@ -117,12 +117,59 @@ async def test_unsubscribe(mock_sio):
     mock_sio.leave_room.assert_called_with(sid, "job")
 
 @pytest.mark.asyncio
+async def test_subscribe_with_a_non_object_payload_is_an_error(mock_sio):
+    """A client that sends `null` used to raise AttributeError in the handler."""
+    sid = "test_sid"
+    connected_clients[sid] = set()
+    await subscribe(sid, None)
+    mock_sio.emit.assert_called_with('error', {'message': 'subscribe payload must be an object'}, room=sid)
+    assert connected_clients[sid] == set()
+
+@pytest.mark.asyncio
+async def test_subscribe_with_a_bare_string_topic_joins_one_room(mock_sio):
+    sid = "test_sid"
+    connected_clients[sid] = set()
+    await subscribe(sid, {"topics": "job"})
+    # `{"topics": "job"}` is a client bug; iterating the string subscribed the
+    # client to "j", "o" and "b" (all rejected here, so nothing joined) instead
+    # of "job".
+    assert "job" in connected_clients[sid]
+    mock_sio.enter_room.assert_called_once_with(sid, "job")
+
+@pytest.mark.asyncio
 async def test_cancel_job_missing_id(mock_sio):
     sid = "test_sid"
     await cancel_job(sid, {})
     mock_sio.emit.assert_called_with('error', {'message': 'job_id required'}, room=sid)
 
 import asyncio
+
+
+@pytest.mark.asyncio
+@patch("api.routes.websocket.queue_manager")
+@patch("api.routes.websocket.get_job_service")
+@patch("infrastructure.database.get_session_context")
+async def test_cancel_job_that_does_not_exist(mock_get_session, mock_get_job_service, mock_queue_manager, mock_sio):
+    """`get_job` raises NotFoundError, so `if not job` was unreachable.
+
+    A cancel for an unknown or purged job answered `Failed to cancel job: Job …
+    not found` from the generic handler instead of the intended error frame.
+    """
+    from core.exceptions import NotFoundError
+
+    sid = "test_sid"
+    mock_queue_manager.is_job_active_anywhere.return_value = False
+    mock_get_session.return_value.__aenter__.return_value = AsyncMock()
+
+    mock_job_service = AsyncMock()
+    mock_get_job_service.return_value = mock_job_service
+    mock_job_service.get_job = AsyncMock(side_effect=NotFoundError("Job", "gone"))
+
+    await cancel_job(sid, {"job_id": "gone"})
+
+    mock_sio.emit.assert_called_with(
+        'error', {'message': 'Job gone not found', 'job_id': 'gone'}, room=sid
+    )
 
 
 @pytest.mark.asyncio

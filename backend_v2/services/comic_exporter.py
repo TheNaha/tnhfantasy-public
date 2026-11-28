@@ -406,9 +406,21 @@ def _panel_image_path(output: dict[str, Any], output_root: str) -> str | None:
     path = output.get("relative_path") or output.get("path") or output.get("filename")
     if not path:
         return None
-    if not os.path.isabs(path):
-        path = os.path.join(output_root, path)
-    return path
+    if os.path.isabs(path):
+        # An absolute path is the documented shape and is kept as-is (existing
+        # contract, pinned by test_comic_exporter).
+        return path
+    # A RELATIVE path is worker-supplied, so it is untrusted input on a path we
+    # open and embed into the CBZ/reader. A plain join accepted `../../etc/...`;
+    # containment is checked the way the TTS artefact path is.
+    from core.exceptions import ValidationError
+    from core.upload_validation import resolve_path_within
+
+    try:
+        return resolve_path_within(output_root, path, field="panel image")
+    except (ValidationError, OSError):
+        logger.warning("comic_panel_image_outside_output_dir", path=path)
+        return None
 
 
 def _assemble_pages(

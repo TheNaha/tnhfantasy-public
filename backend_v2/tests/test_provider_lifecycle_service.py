@@ -210,3 +210,43 @@ async def test_get_reconciliation_status_defaults_to_idle():
     result = await svc.get_reconciliation_status("provider-1")
 
     assert result["status"] == "idle"
+
+
+def test_shutdown_drain_reads_the_database_off_the_event_loop():
+    """The drain loop is inside an `async def` but drives a SYNC session.
+
+    Every poll's SELECT ran on the event loop, so an operator shutdown of a busy
+    provider — up to the 300 s default drain — stalled every other HTTP/SSE/
+    WebSocket request for the whole wait. The reads now go through `run_db`.
+    """
+    import ast
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parent.parent
+        / "api"
+        / "routes"
+        / "providers"
+        / "lifecycle.py"
+    ).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+
+    target = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "shutdown_provider":
+            target = node
+            break
+    assert target is not None, "shutdown_provider not found"
+
+    segment = ast.get_source_segment(source, target) or ""
+    assert "await run_db(" in segment, "the drain's SELECTs still block the event loop"
+    # The sync session is only driven from the nested helper that `run_db`
+    # offloads, never from the coroutine body itself.
+    helper = None
+    for node in ast.walk(target):
+        if isinstance(node, ast.FunctionDef) and node.name == "_active_jobs":
+            helper = node
+            break
+    assert helper is not None, "the drain query is not a separate sync helper"
+    helper_segment = ast.get_source_segment(source, helper) or ""
+    assert "session.exec(" in helper_segment

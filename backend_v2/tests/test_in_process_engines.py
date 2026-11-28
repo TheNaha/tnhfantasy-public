@@ -741,6 +741,50 @@ class TestLLMEngines:
             assert completed[0]["outputs"][0]["content"] == "Hello world"
 
     @pytest.mark.asyncio
+    async def test_openai_compat_skips_a_malformed_choice_frame(self):
+        """A non-dict choice is a bad frame, not the end of a streaming reply.
+
+        `choices[0].get("delta")` raised AttributeError on `{"choices":[null]}`,
+        and the outer handler turned that into `failed` — aborting content that
+        had already been streamed to the user.
+        """
+        from services.engines.llm_engine import OpenAICompatLLMEngine
+
+        engine = OpenAICompatLLMEngine("llm-local", "http://localhost:8000/v1")
+
+        async def fake_aiter_lines():
+            yield 'data: {"choices": [{"delta": {"content": "Hello"}}]}'
+            yield ''
+            yield 'data: {"choices": [null]}'
+            yield ''
+            yield 'data: {"choices": [{"delta": {"content": " world"}}]}'
+            yield ''
+            yield 'data: [DONE]'
+            yield ''
+
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.aiter_lines = fake_aiter_lines
+
+        class StreamContext:
+            async def __aenter__(self):
+                return mock_resp
+            async def __aexit__(self, *args):
+                pass
+
+        mock_http = MagicMock()
+        mock_http.stream = MagicMock(return_value=StreamContext())
+
+        with patch.object(engine, "get_http_client", return_value=mock_http):
+            events = []
+            async for ev in engine.inference({"messages": [{"role": "user", "content": "hi"}]}, job_id="job-malformed"):
+                events.append(ev)
+
+            assert not [e for e in events if e.get("event") == "failed"], events
+            completed = [e for e in events if e.get("event") == "completed"]
+            assert len(completed) == 1
+            assert completed[0]["outputs"][0]["content"] == "Hello world"
+
+    @pytest.mark.asyncio
     async def test_modal_llm_engine_streaming(self):
         from services.engines.llm_engine import ModalLlamaCPPEngine
 
