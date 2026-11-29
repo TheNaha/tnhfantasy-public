@@ -120,7 +120,7 @@ services:
       #
       # This default outranks config.json (`COMFY_*` > config.json >
       # DEFAULT_CONFIG), so it is the line that actually governs the policy.
-      - COMFY_CORS_ORIGINS=${COMFY_CORS_ORIGINS:-["http://localhost:5174","http://localhost:8002","http://127.0.0.1:5174","https://comfy.lan.thenaha.my.id","https://100.150.0.4","http://100.150.0.4:5174"]}
+      - COMFY_CORS_ORIGINS=${COMFY_CORS_ORIGINS:-["http://localhost:5174","http://localhost:8002","http://127.0.0.1:5174","https://comfy.lan.thenaha.my.id","https://10.10.0.1","http://10.10.0.1:5174"]}
       - COMFY_UVICORN_RELOAD=0
       - COMFY_PROVIDER_ENV_PATH=/comfyui
       # /data/modal_pkg is a site-packages copy that predates `modal>=1.5.0`
@@ -204,7 +204,7 @@ services:
     labels:
       - traefik.enable=true
       - traefik.docker.network=proxy
-      - traefik.http.routers.comfyui-frontend.rule=Host(`comfy.lan.thenaha.my.id`) || Host(`100.150.0.4`)
+      - traefik.http.routers.comfyui-frontend.rule=Host(`comfy.lan.thenaha.my.id`) || Host(`10.10.0.1`)
       - traefik.http.routers.comfyui-frontend.entrypoints=websecure
       - traefik.http.routers.comfyui-frontend.tls=true
       - traefik.http.services.comfyui-frontend.loadbalancer.server.port=5174
