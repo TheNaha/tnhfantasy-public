@@ -4,6 +4,60 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-11-29
+
+Maintenance and documentation pass. Detail lives in
+`docs/maintenance/audit-2026-11-29.md` and
+`docs/.audit/docs-audit-2026-11-29.md`.
+
+### Security
+- **`/validate-models` and `/list-models` on the remote agent followed directory
+  symlinks.** Reconciliation runs the validator with `delete_invalid=True`, so a
+  link under `DATA_ROOT` made files beneath it "validate" and then `os.remove`
+  unlinked them **outside** the storage root; a link loop recursed until
+  `RecursionError`. Both walks now use the default `followlinks=False`, matching
+  Beam. A relative comic panel path is also contained in `OUTPUT_DIR` now.
+
+### Fixed
+- **Modal LLM storage uploads truncated their destination and ignored the size
+  cap.** `FileStorage.put_file` now publishes `.<hex>.uploading` + fsync +
+  `os.replace` and enforces `get_upload_size_cap`, like the image and TTS apps.
+- **A zero-byte TTS clip finalised green** in the Beam TTS app and the remote
+  agent: existence was the whole test, so a `TTS_COMMAND` that created the file
+  and exited 0 answered `completed`/`ok`. Empty is a failure now.
+- **Model sidecars were written in place after the weights were published**, so a
+  reader could observe a truncated `.json` or `.preview.png`. Both are published
+  atomically.
+- **One malformed SSE frame aborted an already-streaming LLM reply.** A proxy
+  emitting `{"choices":[null]}` raised `AttributeError` and the outer handler
+  turned it into `failed`; both dialects skip a non-dict
+  choice/candidate/part/tool-call frame instead.
+- **`POST /providers/{id}/shutdown` blocked the event loop for the whole drain**
+  (up to 300 s) by driving the request's sync session on the loop. It opens a
+  fresh short-lived session per poll through `run_db`.
+- **`cancel_job` could not report an unknown job accurately** (`get_job` raises
+  `NotFoundError`, so the `if not job` branch was dead), and `subscribe` /
+  `unsubscribe` / `cancel_job` raised on a `null` payload.
+- **`/delete-model` answered 404 while sidecars survived a partial delete**,
+  orphaning them permanently; 404 now means nothing is left to sweep. A
+  model-scan symlink loop no longer recurses, and `/upload-file` no longer blocks
+  the loop on `makedirs`.
+- **Modal `setup_models` reported success after failed seed downloads**; it
+  returns `partial`/`failed` with `errors` now. `launch_modal_worker.py` fails
+  when the agent exits non-zero.
+- **A custom model name could escape its directory** (`name.split("/")[-1]` let a
+  backslash path and `..` through).
+- **Frontend:** a designed voice, a finished avatar animation, a persona or chat
+  delete, an LLM Studio system-prompt save, a story delete and every world-member
+  write now refresh the readers they change (see `STATE_MANAGEMENT.md` §5).
+
+### Documentation
+- `docs/api.md`: `X-Has-More` is `offset + returned < total`, with the four
+  header names written once.
+- `docs/backend.md`: the long-poll offload rule and streaming-frame tolerance;
+  `docs/architecture.md`: comic panel path containment; `deployables/README.md`
+  and `remote_agent/README.md`: the 11-29 worker and agent contracts.
+
 ## [Unreleased] — 2026-11-28
 
 Maintenance and documentation pass. Detail lives in

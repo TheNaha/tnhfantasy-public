@@ -111,7 +111,25 @@ it never stalls the event loop on a sync `Session.exec`. It backs `list_jobs`
 list/aggregate read reached from an awaited route rather than running the
 repository call inline.
 
+**A long-poll `async def` route must not drive the request's sync `Session`.**
+`POST /api/v2/providers/{provider_id}/shutdown` polls for active jobs until they
+finish (up to `COMFY_PROVIDER_SHUTDOWN_MAX_WAIT_SECONDS`, default 300) and used
+to run each poll's `SELECT` on the event loop, stalling every other HTTP, SSE and
+WebSocket request for the whole drain. It now opens a **fresh
+`get_session_sync()` per poll** and runs it through `run_db`; handing the
+request-scoped session to the pool would instead cross threads with a unit of
+work the route still owns. The same shape applies to any awaited route that
+sleeps between reads.
+
 Image completion is tolerant of one bad panel: `services/image_processing.build_job_outputs` skips a base64 payload that does not decode (logging `image_data_undecodable`) instead of aborting the batch, so the other images in the same job still reach `assets`. When *no* payload decodes it raises instead, so the job fails honestly rather than completing with nothing in it.
+
+LLM streaming is tolerant of one bad frame for the same reason. A proxy in front
+of the upstream API can emit `{"choices":[null]}`, and a non-dict
+`choices[0]`/`candidates[0]`/`tool_calls[i]`/`function` used to raise inside the
+stream loop, which the outer handler turned into a `failed` event — discarding a
+reply that had already been streamed to the user. Both dialects
+(`OpenAICompatLLMEngine`, `GoogleLLMEngine`) skip the malformed element and keep
+streaming.
 
 TTS completion has no tolerant path, and no "empty is success" path either. If
 the generation succeeded but none of its audio artefacts could be retrieved,

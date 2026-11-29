@@ -161,15 +161,20 @@ Truncation is advertised in headers rather than in the body:
 | `X-Offset` | the applied offset |
 | `X-Has-More` | `"true"` when more rows follow the page, else `"false"` |
 
-`X-Has-More` is derived from the total, so a client can tell a truncated page
-from a complete one without counting rows. The collection lists send the four
-headers **only when `limit` is present** — `X-Has-More: false` on an
-unpaginated response would describe a page that does not exist — and they answer
-**422** for `offset` without `limit`, because silently returning the whole table
-from row 0 makes every page look identical. The header names live in one place
-per family: `api/routes/world_vault/pagination.py::set_pagination_headers`
-(branches, memories) and `api/routes/world_vault/list_pagination.py`
-(`set_page_headers`, the collection lists).
+`X-Has-More` is `offset + returned < total`, i.e. it asks whether any row is
+left after the rows this response actually contains — a last page shorter than
+`limit` is not reported as having more. For a full page that is the same
+answer as the total arithmetic; the difference only shows on a short page. The
+collection lists send the four headers **only when `limit` is present** —
+`X-Has-More: false` on an unpaginated response would describe a page that does
+not exist — and they answer **422** for `offset` without `limit`, because
+silently returning the whole table from row 0 makes every page look identical.
+
+The four header names and the predicate are written once, in
+`api/routes/world_vault/list_pagination.py::set_page_headers`.
+`api/routes/world_vault/pagination.py::set_pagination_headers` (branches,
+memories) is a shim that derives `returned` from `total`/`limit`/`offset` and
+delegates, so the two families cannot drift.
 
 The collection list metrics come from `list_pagination.paginate`/`total_rows`,
 so `X-Total-Count` is a real `count(*)` over the same filter as the list, not

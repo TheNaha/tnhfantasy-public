@@ -69,6 +69,8 @@ code. Know which is which:
 | Request-supplied image paths stay inside `OUTPUT_DIR` and name regular files | `tests/test_upload_path_guards.py`, `tests/test_reverse_vision_path_guard.py` |
 | The cross-process NOTIFY relay reconnects after a lost connection | `tests/test_ws_notify_reconnect.py` |
 | Startup and live provider resize size the worker pools identically | `tests/test_worker_pool_sizing.py` |
+| Worker storage guards: no symlink walk, atomic uploads, empty clip/setup failures, sidecar-aware delete | `tests/test_deployable_error_paths.py` |
+| A malformed LLM stream frame is skipped, not fatal | `tests/test_in_process_engines.py` |
 
 Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**
 enforced. So:

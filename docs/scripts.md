@@ -163,8 +163,11 @@ modal run scripts/launch_modal_worker.py::worker \
 provider worker against the backend and takes `--netbird-setup-key` for the mesh
 VPN. The GPU is pinned in each `@app.function` (`gpu="A10G"`) — there is no
 `--gpu` flag; change the decorator to change the card. The app and volume names
-come from `MODAL_APP_NAME` / `MODAL_VOLUME_NAME`. Use `scripts/deploy.sh` for
-deployments.
+come from `MODAL_APP_NAME` / `MODAL_VOLUME_NAME`. The agent is run with
+`check=True`, so a non-zero agent exit (for example a missing
+`REMOTE_AGENT_TOKEN` without `ALLOW_INSECURE`, which raises at startup) fails the
+Modal function instead of returning success from a sandbox that serves nothing.
+Use `scripts/deploy.sh` for deployments.
 
 ## `scripts/migrate_sqlite_to_pg.py` — data migration
 

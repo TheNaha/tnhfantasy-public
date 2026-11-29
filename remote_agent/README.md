@@ -407,6 +407,15 @@ by default in most agents of this shape, and `/delete-model`, `/delete-file` and
 All file paths are routed through `provider_core.utils.get_safe_path` and reject
 path-traversal attempts with HTTP 403.
 
+Neither `/validate-models` nor `/list-models` follows directory symlinks
+(`os.walk` without `followlinks`). They used to, and the validator runs with
+`delete_invalid=True` from reconciliation on a timer — so a directory link
+anywhere under `DATA_ROOT` made every file beneath it "validate" and then
+`os.remove` unlinked files **outside** the storage root, and a link loop recursed
+forever. Beam's validator never followed links; the agent now matches it. A
+symlinked *models* directory is therefore no longer walked at all: mount it
+instead.
+
 Two destructive routes are narrower than the parity table suggests.
 `/delete-model` refuses a path that resolves to the storage root itself —
 `"."`, `"./"` and `"models/.."` all pass the containment check because the root
@@ -414,6 +423,12 @@ contains itself, and the handler `rmtree`s what it is given — so the resolved
 path is also `realpath`-compared against the root. `/delete-file` refuses a
 directory and points at `/delete-model`; it no longer answers "Deleted <path>"
 for a folder it walked past.
+
+`/delete-model` answers **404 only when there is nothing left to sweep**: the
+weights, the `.json` / `.preview.png` / `.sha256` sidecars and any pending
+download must all be absent. Weights already gone with sidecars behind is a
+normal interrupted delete, and answering 404 before the sweep orphaned those
+files permanently (the validators skip sidecars by design).
 
 ### Other endpoints
 

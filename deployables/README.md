@@ -111,11 +111,27 @@ Beyond names, the apps share a runtime contract that the engines rely on:
   Answering `success` with an empty list marked the job COMPLETED at 100%,
   retried nothing and improved the provider's health score for producing
   nothing; the Beam TTS twin already refused it.
-- **Uploads publish atomically.** Each app that accepts uploads (Beam's storage
-  app and both Modal apps) writes `<path>.<hex>.uploading`, fsyncs and
-  `os.replace`s. Writing at the destination truncates it first, and
-  `validate_downloaded_file` only checks magic bytes, so an interrupted upload
-  would leave a short file that still validated as good.
+- **An empty file is not a result.** The image, TTS and workflow workers refuse
+  an empty collection; the Beam TTS command and the remote agent's
+  `POST /synthesize` also check the produced clip's size, not just that the file
+  exists. `TTS_COMMAND` that creates the output handle and exits 0 (`touch`, a
+  CLI dying after `open`) used to answer `completed`/`ok` with a zero-byte clip,
+  finalising the job green.
+- **Uploads publish atomically, and honour the cap.** Every app that accepts
+  uploads (Beam's storage app and all three Modal apps — image, TTS and LLM)
+  writes `<path>.<hex>.uploading`, fsyncs and `os.replace`s. Writing at the
+  destination truncates it first, and `validate_downloaded_file` only checks
+  magic bytes, so an interrupted upload would leave a short file that still
+  validated as good. Each app also enforces `get_upload_size_cap()`
+  (`PROVIDER_UPLOAD_MAX_BYTES`, the container-side half of the contract in
+  `backend_v2/services/engines/base.py`); a cap of `0` disables it.
+- **`setup_models` reports what failed.** A seed download that errors is
+  collected, not just logged: the Modal image app answers
+  `{"status": "success" | "partial" | "failed", "downloaded": n, "errors":
+  [{"path", "error"}]}`, the same vocabulary as the remote agent's `seed_errors`.
+  An unconditional `{"status": "success"}` after logging a failure made
+  `modal run …::setup_models` report a clean volume that had none of the
+  required upscalers.
 - **`/delete-model` refuses the storage root.** Containment alone accepts `"."`,
   `"./"` and `"models/.."` because the root contains itself, so the handler also
   `realpath`-compares the target against the root. Beam's storage app already
@@ -328,6 +344,12 @@ fork of the live one that still exists upstream. **A bug fixed in
 share a test suite, so copy the change across deliberately. Do not grow this
 package: anything the live `provider_core` still exports should be imported from
 there instead.
+
+This is not hypothetical: `model_scan.scan_model_directory` follows directory
+symlinks (`entry.is_dir()`), so a looping link under the storage root recursed
+until `RecursionError`. The deployed copy now visits each `realpath` once, which
+breaks the cycle but still descends into a legitimately linked directory (the
+`models/checkpoints -> /data/checkpoints` layout some installs use).
 
 Each app resolves both packages explicitly at import time rather than assuming
 they are siblings — see the bootstrap at the top of `modal/image/modal_app.py`,
