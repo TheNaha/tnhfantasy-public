@@ -4,16 +4,11 @@ name: build-agent-binaries
 # so users can run the remote agent on the ComfyUI host machine without Docker
 # or a Python install. See remote_agent/README.md.
 
+# MANUAL ONLY: run from the Actions tab ("build-agent-binaries" -> "Run
+# workflow"). Was also `release: [published]` and a push to master on
+# remote_agent/**; both removed so nothing spends CI minutes automatically.
 on:
   workflow_dispatch:
-  release:
-    types: [published]
-  push:
-    paths:
-      - "remote_agent/**"
-      - "remote_agent/provider_core/**"
-      - ".github/workflows/build-agent-binaries.yml"
-    branches: [master]
 
 jobs:
   build:

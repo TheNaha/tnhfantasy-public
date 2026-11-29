@@ -1,42 +1,13 @@
 name: Provider Tests
 
+# MANUAL ONLY: run from the Actions tab ("Provider Tests" -> "Run workflow").
+# Was push/pull_request on remote_agent/**, docker-compose*.yml, scripts/**,
+# .env.example*, .github/workflows/**, backend_v2/Dockerfile,
+# frontend_v2/Dockerfile, backend_v2/requirements.txt, frontend_v2/bun.lock and
+# .dockerignore. The app-images job below is still the only thing that builds
+# the backend/frontend images.
 on:
-  push:
-    branches: [ "master" ]
-    paths:
-      # `remote_agent/` (incl. `remote_agent/provider_core/`) is the remaining
-      # provider-surface that still ships an image and runs its own tests via
-      # `compileall`. The four containerized workers and `provider_containers/`
-      # were removed in favor of in-process engines
-      # (`backend_v2/services/engines/`); nothing here builds them anymore.
-      - 'remote_agent/**'
-      # The `app-images` job below is the only thing in CI that renders
-      # `docker-compose.yml` or builds the backend/frontend images, and these
-      # globs are what it reads.
-      - 'docker-compose*.yml'
-      - 'scripts/**'
-      - '.env.example*'
-      - '.github/workflows/**'
-      # The `app-images` job builds these two Dockerfiles.
-      - 'backend_v2/Dockerfile'
-      - 'frontend_v2/Dockerfile'
-      - 'backend_v2/requirements.txt'
-      - 'frontend_v2/bun.lock'
-      # The root `.dockerignore` governs the remote agent's build context.
-      - '.dockerignore'
-  pull_request:
-    branches: [ "master" ]
-    paths:
-      - 'remote_agent/**'
-      - 'docker-compose*.yml'
-      - 'scripts/**'
-      - '.env.example*'
-      - '.github/workflows/**'
-      - 'backend_v2/Dockerfile'
-      - 'frontend_v2/Dockerfile'
-      - 'backend_v2/requirements.txt'
-      - 'frontend_v2/bun.lock'
-      - '.dockerignore'
+  workflow_dispatch:
 
 jobs:
   # ── the two application images ──────────────────────────────────────────────

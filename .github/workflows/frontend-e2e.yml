@@ -1,18 +1,10 @@
 name: E2E Tests
 
+# MANUAL ONLY: run from the Actions tab ("E2E Tests" -> "Run workflow").
+# Was push/pull_request on frontend_v2/**, backend_v2/** and this file. The
+# mobile-layout and chromium passes below are unchanged.
 on:
-  push:
-    branches: [ "master" ]
-    paths:
-      - 'frontend_v2/**'
-      - 'backend_v2/**'
-      - '.github/workflows/frontend-e2e.yml'
-  pull_request:
-    branches: [ "master" ]
-    paths:
-      - 'frontend_v2/**'
-      - 'backend_v2/**'
-      - '.github/workflows/frontend-e2e.yml'
+  workflow_dispatch:
 
 jobs:
   e2e:

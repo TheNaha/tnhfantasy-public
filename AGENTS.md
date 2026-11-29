@@ -82,13 +82,14 @@ bun run test:e2e                                 # Playwright; starts its own de
 
 ## CI
 
-Workflows run on push or PR to `master`, filtered by path:
-- `backend_v2/**` or `docs/api.md` → `backend-tests.yml`: Python 3.13, ruff, pytest, with a pgvector service.
-- `frontend_v2/**` → `frontend-tests.yml`: lint, then vitest, then build.
-- `frontend_v2/**` or `backend_v2/**` → `frontend-e2e.yml`.
-- `remote_agent/**`, `scripts/**`, `docker-compose*.yml` → `provider-tests.yml`.
-- `remote_agent/**` → `build-agent-binaries.yml` (matrix build of the standalone agent on Ubuntu and Windows); also on release and by manual dispatch.
-- Any path → `secret-scan.yml` (gitleaks).
+**Every workflow is manual only** (`workflow_dispatch`, started from the Actions tab). Nothing runs on `push`, `pull_request` or `release`, so no change can spend CI minutes automatically — this was deliberate, to stay off the Actions billing limit. Run the checks locally instead (`bun run verify`, `docker exec tnhfantasy-backend python -m pytest`). The workflows themselves are unchanged:
+
+- `backend-tests.yml`: Python 3.13, ruff (backend + deployables), pytest, with a pgvector service. Formerly triggered by `backend_v2/**`, `docs/api.md`, `deployables/**`, `remote_agent/**`.
+- `frontend-tests.yml`: lint, then vitest, then build. Formerly `frontend_v2/**`.
+- `frontend-e2e.yml`: chromium + mobile-chromium Playwright. Formerly `frontend_v2/**`, `backend_v2/**`.
+- `provider-tests.yml`: `compileall` of the remote agent plus the backend/frontend/agent image builds. Formerly `remote_agent/**`, `scripts/**`, `docker-compose*.yml`.
+- `build-agent-binaries.yml`: matrix build of the standalone agent on Ubuntu and Windows. Formerly also on `release: published` and on `remote_agent/**`.
+- `secret-scan.yml`: gitleaks. Formerly every PR and every push to `master`.
 
 Never commit checkpoints, outputs, or `.env` / `.env.*` files. Only `.env.example*` is tracked. The repo root holds several real `.env.*` files with credentials, and gitignore is the only thing keeping them out.
 

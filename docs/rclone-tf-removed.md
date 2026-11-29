@@ -30,8 +30,10 @@ Removing the file does **not** invalidate the secrets. In order:
 - **History purge** — no revision in this repository contains the file (verified
   with a full object search, 2026-11-14).
 - **Secret scanning in CI** — `.github/workflows/secret-scan.yml` runs
-  `gitleaks/gitleaks-action` on pushes and pull requests to `master`.
+  `gitleaks/gitleaks-action` (manual dispatch only since the Actions billing
+  limit; it no longer runs on pushes and pull requests to `master`).
 - **No rclone references remain** in the working tree.
 
-There is no `.pre-commit-config.yaml`; the scanner runs in CI only, so a local
-commit can still carry a secret until it is pushed.
+There is no `.pre-commit-config.yaml`; the scanner runs in CI only, and only
+when started by hand, so a local commit can carry a secret until someone runs
+the workflow.
