@@ -63,7 +63,7 @@ suite, Python 3.14), backend **4,564 passed, 7 skipped, 0 failed**
 (`pytest -n 2 -q`) — the suite is host-independent; the container's env-gated
 skip count can differ by one, and five `tests/test_path_traversal.py` cases need a
 writable checkout because they create a directory next to the test file.
-Frontend **2,164 passed across 251 files**; both linters and the build clean.
+Frontend **2,164 passed across 252 files**; both linters and the build clean.
 
 | Suite | Count (2026-11-01) | Command |
 |---|---|---|
