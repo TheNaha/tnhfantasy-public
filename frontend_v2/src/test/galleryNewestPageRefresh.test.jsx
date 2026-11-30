@@ -271,4 +271,23 @@ describe('refetchNewestGalleryPage fetches one page and leaves the rest untouche
         expect(calls).toBeGreaterThanOrEqual(2);
         warn.mockRestore();
     });
+
+    it('a coalesced refresh never hands the caller the raw rejection', async () => {
+        // Two handlers fire on one `job.completed`; the second gets the promise
+        // stored in `inFlight`. Storing the unhandled one would put the
+        // rejection straight back into `Promise.all`.
+        await mountGalleryWithPages(2);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        assetsApi.facet.mockRejectedValue(new Error('backend restarting'));
+
+        await act(async () => {
+            await Promise.all([
+                refetchNewestGalleryPage(queryClient),
+                refetchNewestGalleryPage(queryClient),
+            ]);
+        });
+
+        expect(warn).toHaveBeenCalled();
+        warn.mockRestore();
+    });
 });

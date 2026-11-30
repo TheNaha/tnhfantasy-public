@@ -173,13 +173,7 @@ export async function refetchNewestGalleryPage(queryClient, { mountedOnly = fals
         // the right answer for both.
         const hash = JSON.stringify(query.queryKey);
         if (inFlight.has(hash)) return inFlight.get(hash);
-        const run = (async () => {
-            const page = await fetchGalleryPage({ filters, limit, groupBy, pageParam: null });
-            queryClient.setQueryData(query.queryKey, (old) => (
-                old?.pages?.length ? { ...old, pages: [page, ...old.pages.slice(1)] } : old
-            ));
-        })().finally(() => inFlight.delete(hash));
-        inFlight.set(hash, run);
+
         // A failed refresh must not escape as an unhandled rejection.
         //
         // Three call sites fire this without awaiting it (`useJobsRealtime`,
@@ -190,12 +184,24 @@ export async function refetchNewestGalleryPage(queryClient, { mountedOnly = fals
         // leaves every later rejection unobserved too — two loaded gallery
         // filters failing together produced two of them.
         //
-        // Resolved per query rather than around the `Promise.all`, so one
-        // failing variant does not cancel the others.
-        return run.catch((error) => {
-            console.warn('[useGallery] newest-page refresh failed:', error?.message || error);
-            return 0;
-        });
+        // Handled and resolved per query, and the HANDLED promise is what goes
+        // into `inFlight`, so the second caller of a coalesced refresh gets the
+        // same resolved promise rather than the raw one.
+        const run = fetchGalleryPage({ filters, limit, groupBy, pageParam: null })
+            .then((page) => {
+                queryClient.setQueryData(query.queryKey, (old) => (
+                    old?.pages?.length ? { ...old, pages: [page, ...old.pages.slice(1)] } : old
+                ));
+                return page;
+            })
+            .catch((error) => {
+                console.warn('[useGallery] newest-page refresh failed:', error?.message || error);
+                return null;
+            })
+            .finally(() => inFlight.delete(hash));
+
+        inFlight.set(hash, run);
+        return run;
     }));
 
     return listings.length;
