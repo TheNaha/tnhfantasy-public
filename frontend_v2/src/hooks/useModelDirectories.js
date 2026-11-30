@@ -9,9 +9,37 @@ const MODEL_DIRECTORY_GC_TIME_MS = 30 * 60 * 1000;
 /** One identity for "no models", so a consumer's memo holds while a directory loads. */
 const NO_MODELS = [];
 
+// The pickers used to ask for one page of 500 and ignore everything past it.
+// A directory larger than that lost its tail silently — the modal offered a
+// checkpoint list that simply stopped, with no "and N more" anywhere. The
+// backend pages these (`limit` / `offset`, `total` in the response), so read
+// every page and keep a hard ceiling so a pathological directory cannot spin.
+const MODEL_DIRECTORY_PAGE_SIZE = 500;
+const MODEL_DIRECTORY_MAX_PAGES = 40;
+
 async function fetchModelDirectory(directory, signal) {
-    const response = await filesApi.list({ directory, limit: 500 }, { signal });
-    return response?.files || [];
+    const files = [];
+    let offset = 0;
+    let total = 0;
+
+    for (let page = 0; page < MODEL_DIRECTORY_MAX_PAGES; page += 1) {
+        const response = await filesApi.list(
+            { directory, limit: MODEL_DIRECTORY_PAGE_SIZE, offset },
+            { signal },
+        );
+        const batch = response?.files || [];
+        files.push(...batch);
+        total = typeof response?.total === 'number' ? response.total : files.length;
+        if (batch.length === 0 || files.length >= total) {
+            return files;
+        }
+        offset += batch.length;
+    }
+
+    console.warn(
+        `[useModelDirectories] ${directory}: stopped at ${files.length} of ${total} entries`,
+    );
+    return files;
 }
 
 export function useModelDirectories(requests) {

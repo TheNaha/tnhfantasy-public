@@ -3,9 +3,8 @@ import {
     MapPin, ZoomIn, ZoomOut, Target, X, Save, Trash2,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useLocations } from '../hooks/useLocations';
+import { useLocations, useUpdateLocation, invalidateLocationReaders } from '../hooks/useLocations';
 import { useWorlds } from '../hooks/useWorlds';
-import { useUpdateLocation } from '../hooks/useLocations';
 import { invalidateVaultAggregates } from '../hooks/useWorldVaultResource';
 import { api } from '../api/client';
 import toast from 'react-hot-toast';
@@ -107,6 +106,12 @@ export default function WorldMap({ worldId }) {
             // vault-aggregate invalidation the `useLocations` hooks perform — so
             // the World Vault hub counts and the Activity feed omitted the
             // location for the 5-minute stale window.
+            //
+            // They also skipped `invalidateLocationReaders`, which the hook
+            // twin calls for a reason: a location delete nulls `chat.location_id`
+            // and scrubs `story.location_ids`, so an open chat's system-prompt
+            // preview kept a reference to a location that no longer existed.
+            invalidateLocationReaders(queryClient);
             invalidateVaultAggregates(queryClient);
             await refetch();
             setEditingLocation(null);
@@ -121,6 +126,7 @@ export default function WorldMap({ worldId }) {
         if (!window.confirm(`Delete "${loc.name}" from the map?`)) return;
         try {
             await api.delete(`/api/v2/locations/${editingLocation.id}`);
+            invalidateLocationReaders(queryClient);
             invalidateVaultAggregates(queryClient);
             await refetch();
             setEditingLocation(null);

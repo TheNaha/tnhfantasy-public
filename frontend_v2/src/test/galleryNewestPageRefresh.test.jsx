@@ -231,4 +231,44 @@ describe('refetchNewestGalleryPage fetches one page and leaves the rest untouche
 
         expect(assetsApi.dates.mock.calls.length - before).toBe(0);
     });
+
+    it('resolves instead of rejecting when the refresh fails', async () => {
+        // Three call sites fire this without awaiting it (`useJobsRealtime`,
+        // `useJobRecovery`, `useAssetTags`), so a backend restart mid-refresh
+        // produced an unhandled rejection: the new image never appeared and the
+        // only trace was a runtime warning. `Promise.all` also rejected on the
+        // first failure, leaving every later rejection unobserved.
+        await mountGalleryWithPages(2);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        assetsApi.facet.mockRejectedValue(new Error('backend restarting'));
+
+        await act(async () => { await refetchNewestGalleryPage(queryClient); });
+
+        expect(warn).toHaveBeenCalled();
+        warn.mockRestore();
+    });
+
+    it('one failing listing does not cancel the others', async () => {
+        await mountGalleryWithPages(1);
+        // A second, independently mounted listing over a different filter.
+        renderHook(() => useGallery({ tag: 'red hair' }), { wrapper });
+        await waitFor(() => {
+            expect(
+                queryClient.getQueryCache().findAll({ queryKey: ['gallery'] }).length,
+            ).toBeGreaterThanOrEqual(2);
+        });
+
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        let calls = 0;
+        assetsApi.facet.mockImplementation(async () => {
+            calls += 1;
+            if (calls === 1) throw new Error('first listing failed');
+            return facetPage(calls);
+        });
+
+        await act(async () => { await refetchNewestGalleryPage(queryClient); });
+
+        expect(calls).toBeGreaterThanOrEqual(2);
+        warn.mockRestore();
+    });
 });

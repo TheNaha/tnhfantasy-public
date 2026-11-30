@@ -7,6 +7,7 @@ import { api } from '../api/client';
 const mockMutateAsync = vi.fn();
 const mockRefetch = vi.fn();
 const mockInvalidateAggregates = vi.hoisted(() => vi.fn());
+const mockInvalidateLocationReaders = vi.hoisted(() => vi.fn());
 
 vi.mock('../hooks/useWorldVaultResource', () => ({
     invalidateVaultAggregates: mockInvalidateAggregates,
@@ -31,6 +32,10 @@ vi.mock('../hooks/useLocations', () => ({
     useUpdateLocation: () => ({
         mutateAsync: mockMutateAsync,
     }),
+    // The map's raw create/delete share this with the `useLocations` hooks: a
+    // location delete nulls `chat.location_id` and scrubs `story.location_ids`,
+    // so the chat and story readers move too.
+    invalidateLocationReaders: mockInvalidateLocationReaders,
 }));
 
 vi.mock('../hooks/useWorlds', () => ({
@@ -143,5 +148,6 @@ describe('WorldMap', () => {
         // The raw client call skipped the aggregate invalidation the
         // useLocations hooks perform; the World Vault counts stayed stale.
         expect(mockInvalidateAggregates).toHaveBeenCalled();
+        expect(mockInvalidateLocationReaders).toHaveBeenCalled();
     });
 });

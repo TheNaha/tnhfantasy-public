@@ -86,6 +86,15 @@ export function useCreateResource({ basePath, listQueryKey, onDone, entityName =
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: listQueryKey });
             invalidateVaultAggregates(queryClient);
+            // A create can be born inside a world (`world_id` on the payload),
+            // and `GET /worlds/{id}/dashboard` resolves membership from the
+            // member tables. Every UPDATE and DELETE hook already does this;
+            // no create did, so a world reopened inside the 5-minute stale
+            // window listed its previous membership. Unconditional here rather
+            // than per call site so a new member resource cannot forget it —
+            // for a persona or agent create it costs one list refetch, and only
+            // for queries that are actually mounted.
+            invalidateWorldMembership(queryClient);
             onDone?.(queryClient);
         },
         onError: (error) => reportError(`create ${entityName}`, error),

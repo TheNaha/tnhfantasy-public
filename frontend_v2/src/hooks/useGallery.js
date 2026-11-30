@@ -180,7 +180,22 @@ export async function refetchNewestGalleryPage(queryClient, { mountedOnly = fals
             ));
         })().finally(() => inFlight.delete(hash));
         inFlight.set(hash, run);
-        return run;
+        // A failed refresh must not escape as an unhandled rejection.
+        //
+        // Three call sites fire this without awaiting it (`useJobsRealtime`,
+        // `useJobRecovery`, `useAssetTags`), so a backend restart mid-refresh
+        // produced a rejected promise nobody observed: the newly generated image
+        // simply never appeared and the only trace was a console warning from
+        // the runtime. Worse, `Promise.all` rejects on the first failure and
+        // leaves every later rejection unobserved too — two loaded gallery
+        // filters failing together produced two of them.
+        //
+        // Resolved per query rather than around the `Promise.all`, so one
+        // failing variant does not cancel the others.
+        return run.catch((error) => {
+            console.warn('[useGallery] newest-page refresh failed:', error?.message || error);
+            return 0;
+        });
     }));
 
     return listings.length;
