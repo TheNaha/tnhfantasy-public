@@ -80,9 +80,9 @@ DEFAULTS: Dict[str, Any] = {
     "enabled": True,
 }
 
-#: Fields that are metadata, not model config. Kept for documentation but never
-#: passed to llama-server or to an HTTP request.
-_META_KEYS = {"role", "enabled", "_note"}
+# Fields that are metadata, not model config: `role`, `enabled` and `_note` are
+# read by this module and by the router, and must never be forwarded to
+# llama-server or to an HTTP request.
 
 
 @dataclass(frozen=True)

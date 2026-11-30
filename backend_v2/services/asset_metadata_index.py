@@ -83,17 +83,12 @@ AUTO_CONFIDENCE_CIVITAI_TAG = 0.5
 
 # Keys read from a reference's top level, in priority order, for each logical
 # field. The first present, non-empty value wins.
-_MODEL_ID_KEYS = ("model_id", "civitai_id", "id")
 _CIVITAI_ID_KEYS = ("civitai_id", "id", "model_id")
-_DISPLAY_NAME_KEYS = ("display_name", "name", "filename")
 _FILENAME_KEYS = ("filename", "name", "storage_filename")
 _TAGS_KEYS = ("tags",)
 _BASE_MODEL_KEYS = ("base_model", "baseModel")
 _TRAINED_WORDS_KEYS = ("trained_words", "trainedWords")
 _TYPE_KEYS = ("type",)
-
-# HTML-ish content that must never be copied into a per-asset field.
-_HTMLISH = re.compile(r"<[^>]{1,200}>|&\w+;|\s{3,}", re.IGNORECASE)
 
 
 def _first(entry: dict, keys: tuple[str, ...], default: Any = None) -> Any:
