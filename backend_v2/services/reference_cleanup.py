@@ -16,7 +16,9 @@ world goes through `detach_world` (`services.world_ownership.py`). Nothing here
 reaches into `worlds` at all.
 """
 
-from sqlalchemy import Text, cast
+from collections.abc import Iterable
+
+from sqlalchemy import Text, cast, or_
 from sqlmodel import Session, delete, select
 
 from core.entities import (
@@ -24,6 +26,7 @@ from core.entities import (
     Character,
     Chat,
     Collection,
+    CollectionImage,
     GraphLayout,
     Lorebook,
     Location,
@@ -262,3 +265,128 @@ def scrub_entity_references(session: Session, kind: str, entity_id: str) -> None
         _drop_edges_for_entity(session, entity_id)
     else:
         raise ValueError(f"scrub_entity_references: unknown entity kind {kind!r}")
+
+
+def asset_reference_spellings(rel_path: str, assets: Iterable[Asset]) -> tuple[set[str], set[str]]:
+    """Every string form that may name a deleted output file.
+
+    Returns `(paths, filenames)`. `paths` are the complete-key spellings a
+    stored reference can use (the index's `relative_path`, the same with a
+    leading separator, and a bare basename); `filenames` are bare names, which
+    is the only key `CollectionImage` has.
+
+    The matched `Asset` rows are included because the gallery deletes by
+    basename: the request says `foo.png` while `Message.image_path` and
+    `StoryChapter.image_paths` hold `story/<id>/foo.png`. Scrubbing only the
+    string the client sent would leave every real reference dangling, which is
+    the bug this exists to fix.
+    """
+    import os
+
+    paths: set[str] = set()
+    filenames: set[str] = set()
+
+    def _add(value: str | None) -> None:
+        if not value:
+            return
+        cleaned = str(value).lstrip("/\\")
+        if not cleaned:
+            return
+        paths.add(cleaned)
+        paths.add("/" + cleaned)
+        # The bare name is NOT added to `paths`: chapters and messages store the
+        # full relative path, so a bare name could only ever match a *different*
+        # file that happens to share it. It is the whole key for
+        # `CollectionImage`, which stores nothing else.
+        basename = os.path.basename(cleaned)
+        if basename:
+            filenames.add(basename)
+
+    _add(rel_path)
+    for asset in assets:
+        _add(asset.relative_path)
+        _add(asset.filename)
+    return paths, filenames
+
+
+def scrub_deleted_asset_paths(
+    session: Session,
+    paths: Iterable[str],
+    filenames: Iterable[str] = (),
+) -> dict[str, int]:
+    """Drop references to output files that are no longer on disk.
+
+    Deleting a gallery file soft-deletes the `Asset` row, but three other
+    places name the same file and nothing touched them, so a deleted image kept
+    a `<img>` in the chat thread, a panel in the chapter's illustration tab and
+    a tile in every collection that contained it — each one a broken request,
+    for as long as the row survived.
+
+    Matching is exact on the stored string (see `asset_reference_spellings`);
+    it deliberately does not use `endswith`, which is how an earlier version of
+    `_soft_delete_assets` matched `abc.png` against `notabc.png`.
+
+    Called by `api/routes/files._soft_delete_assets`, which is the single choke
+    point for "this output file is gone" — the single-file route, the batch
+    route, the thumbnail self-heal and the move that found its source missing.
+    Returns per-target counts, for the caller's log line.
+    """
+    path_set = {str(p).lstrip("/\\") for p in paths if p} | {f"/{str(p).lstrip('/\\')}" for p in paths if p}
+    path_set.discard("")
+    path_set.discard("/")
+    name_set = {str(f) for f in filenames if f}
+    if not path_set and not name_set:
+        return {"chapters": 0, "messages": 0, "collection_images": 0}
+
+    chapters = 0
+    if path_set:
+        # Narrow with SQL first: `image_paths` is a JSON column, so the LIKE
+        # prefilters rows that may contain one of the paths and the exact
+        # membership test below decides. Same shape `_scrub_json_array` uses,
+        # with the same escaping helper.
+        matches = session.exec(
+            select(StoryChapter).where(
+                or_(
+                    *[
+                        cast(StoryChapter.image_paths, Text).like(
+                            like_contains(f'"{path}"'), escape=LIKE_ESCAPE_CHAR
+                        )
+                        for path in sorted(path_set)
+                    ]
+                )
+            )
+        ).all()
+        for chapter in matches:
+            current = list(chapter.image_paths or [])
+            kept = [path for path in current if str(path) not in path_set]
+            if len(kept) != len(current):
+                # Reassign rather than mutate: an in-place change inside a
+                # `MutableList` column does not persist.
+                chapter.image_paths = kept
+                session.add(chapter)
+                chapters += 1
+
+    messages = 0
+    if path_set:
+        for message in session.exec(
+            select(Message).where(Message.image_path.in_(sorted(path_set)))
+        ).all():
+            message.image_path = None
+            session.add(message)
+            messages += 1
+
+    collection_images = 0
+    if name_set:
+        result = session.execute(
+            delete(CollectionImage).where(
+                CollectionImage.image_filename.in_(sorted(name_set))
+            )
+        )
+        collection_images = int(getattr(result, "rowcount", 0) or 0)
+
+    return {
+        "chapters": chapters,
+        "messages": messages,
+        "collection_images": collection_images,
+    }
+

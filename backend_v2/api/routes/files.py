@@ -835,6 +835,31 @@ def _soft_delete_assets(relative_or_filename: str, session: Session | None = Non
         for a in rows:
             a.deleted_at = now
             session.add(a)
+        # The row going soft-deleted is only half the delete. Three other
+        # places name the same file — `StoryChapter.image_paths` (the chapter's
+        # illustration tab), `Message.image_path` (the picture in a chat
+        # thread) and `CollectionImage` (every album containing it) — and
+        # nothing touched them, so a deleted image kept rendering as a broken
+        # `<img>` for as long as the row survived.
+        #
+        # Matched through the spellings of the rows just deleted, because the
+        # gallery deletes by bare basename (`foo.png`) while those references
+        # hold the indexed path (`story/<id>/foo.png`).
+        from services.reference_cleanup import (
+            asset_reference_spellings,
+            scrub_deleted_asset_paths,
+        )
+
+        ref_paths, ref_names = asset_reference_spellings(rel, rows)
+        scrubbed = scrub_deleted_asset_paths(session, ref_paths, ref_names)
+        if any(scrubbed.values()):
+            logger.info(
+                "asset_references_scrubbed",
+                path=rel,
+                chapters=scrubbed["chapters"],
+                messages=scrubbed["messages"],
+                collection_images=scrubbed["collection_images"],
+            )
         session.commit()
         return len(rows)
 
