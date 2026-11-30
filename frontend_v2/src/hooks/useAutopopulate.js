@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { invalidateModelCaches } from '../utils/modelCacheInvalidation';
-import { installedVersionsKey } from './useCivitaiSearch';
+import { AUTOPOPULATE_PENDING_KEY, installedVersionsKey } from './useCivitaiSearch';
 
 /**
  * `POST /api/v2/models/{id}/autopopulate` — one mutation, one invalidation.
@@ -53,6 +53,11 @@ export function useAutopopulateModel() {
             // Autopopulate rewrites name/tags/preview/stats: both the model list
             // and the directory pickers read those.
             invalidateModelCaches(queryClient);
+            // A matched model leaves the server's "still unmatched" list. Nothing
+            // moved that cached copy, so the batch modal kept offering it until
+            // the 5-minute staleTime lapsed and re-ran the lookups for a model
+            // that was already matched.
+            queryClient.invalidateQueries({ queryKey: AUTOPOPULATE_PENDING_KEY });
             // The id the write matched against is the id space this key uses.
             if (variables?.civitaiId) {
                 queryClient.invalidateQueries({ queryKey: installedVersionsKey(variables.civitaiId) });

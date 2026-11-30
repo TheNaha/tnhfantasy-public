@@ -4,6 +4,17 @@ import { api } from '../api';
 /** Default page size for the CivitAI search, and the only one the UI has used. */
 const DEFAULT_LIMIT = 20;
 
+/**
+ * The models still waiting for a Civitai match.
+ *
+ * Exported because `useAutopopulateModel` (`hooks/useAutopopulate.js`) has to
+ * invalidate it: a successful match removes the model from this list on the
+ * server, and nothing moved the cached copy, so the batch modal kept offering it
+ * for the 5-minute `staleTime` and re-ran the lookups (paid Civitai calls) for a
+ * model that was already matched.
+ */
+export const AUTOPOPULATE_PENDING_KEY = ['autopopulate', 'pending'];
+
 export function useCivitaiEnums() {
     return useQuery({
         queryKey: ['civitai', 'enums'],
@@ -148,7 +159,7 @@ export function useBatchAutopopulateCandidates(modelIds, options = {}) {
 
 export function useAutopopulatePending() {
     return useQuery({
-        queryKey: ['autopopulate', 'pending'],
+        queryKey: AUTOPOPULATE_PENDING_KEY,
         queryFn: async ({ signal }) => {
             const data = await api.get('/api/v2/models/autopopulate-pending', { signal });
             return data.pending || [];
