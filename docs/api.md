@@ -532,6 +532,11 @@ credential, diagnostics and deploy groups added below).
 - `POST /api/v2/providers/{provider_id}/models/sync` and `…/models/download`: Start a manifest sync or a single-file download. A provider with no reachable in-process engine (direct/remote) answers **502 `PROVIDER_ERROR`** from `…/models/download`, not an uncoded 500.
 - `DELETE /api/v2/providers/{provider_id}/models`: Delete a model file from a provider. `status` is `"success"` when the request was handled, not when the engine confirmed the unlink: a failed delete re-marks the row `pending` and it will be downloaded again, so a caller that needs certainty polls `sync-status`.
 - `POST /api/v2/providers/models/custom`: Create a custom model entry and trigger downloads.
+  `directory` is allowlisted against the engine's model-tree list (plus
+  `models/llm`, where GGUF weights live), in either spelling (`loras` or
+  `models/loras`); anything else is a 400. It becomes `ModelV2.directory` and
+  then `models/{directory}/{filename}`, the path the worker is asked to write,
+  so it is the same list `POST /api/batch/delete` accepts.
 - `POST /api/v2/providers/{provider_id}/setup`: Run provider setup (initialize directories).
 - `POST /api/v2/providers/cleanup-orphaned-statuses`: Clean up orphaned provider status records.
 - `POST /api/v2/providers/state/cleanup`: Maintenance cleanup for provider state.
@@ -598,6 +603,12 @@ The Characters, Chats, Lorebooks, Scenarios, Stories and LLM Config sections abo
   `metadata_` jsonb blob, so a page is a payload budget.
 - `DELETE /api/files/{filename}`: Delete one file. A directory is **not** deleted
   (its rows are soft-deleted, the directory stays) and the response says so.
+  A delete is not only the file: the same path is dropped from
+  `StoryChapter.image_paths`, `Message.image_path` and every
+  `CollectionImage` naming it, and the `image_count` / date bounds / cover of
+  the generation sessions it belonged to are recomputed. The gallery deletes by
+  basename, so the references are matched against the *indexed* rows the request
+  resolved to, not against the string the client sent.
 - `GET /api/view/{path}`: Serve an output image by relative path.
 - `GET /api/thumbnail/{size}/{filename}`: Serve a thumbnail by size and filename.
 - `POST /api/upload`: Upload an image file (up to 500 MB).
