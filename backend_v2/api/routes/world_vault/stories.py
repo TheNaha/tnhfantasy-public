@@ -38,7 +38,7 @@ from core.entities import (
     StoryChapter,
     StoryChapterRevision,
 )
-from core.exceptions import ComfyError, NotFoundError, ValidationError
+from core.exceptions import NotFoundError, ValidationError
 from core.pipeline_limits import MAX_AGENTIC_OVERRIDE
 from services.comic_exporter import export_comic_chapter
 from services.reference_cleanup import scrub_entity_references
@@ -2796,7 +2796,9 @@ def _narrate_chapter_prep_sync(
 
     text = chapter.content.strip()
     if not text:
-        raise ComfyError("Chapter has no content to narrate")
+        # 400, not 500: an empty chapter is client state reachable from the
+        # narrate button, and `ComfyError` maps to 500 and logs at `error`.
+        raise ValidationError("Chapter has no content to narrate")
 
     # Resolve voice model from story or first character, falling back to scenario default
     voice_profile = voice_model_id = language = None

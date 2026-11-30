@@ -73,6 +73,7 @@ from services.updater_service import (
     coerce_int,
     coerce_string_list,
     seed_initial_state_snapshot,
+    snapshot_copy,
 )
 from services.world_ownership import link_to_world
 
@@ -2727,7 +2728,7 @@ def commit_chat_to_world_canon(
     if character and character.world_id != world.id:
         link_to_world(session, character, world.id)
 
-    snapshot = dict(chat.state_snapshot or {})
+    snapshot = snapshot_copy(chat.state_snapshot)
     wc = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
     chronology = wc.get("chronology_log") if isinstance(wc.get("chronology_log"), list) else []
 
@@ -3066,7 +3067,7 @@ async def run_world_tick(
     if active_chat_id:
         chat = session.get(Chat, active_chat_id)
         if chat:
-            snap = dict(chat.state_snapshot or {})
+            snap = snapshot_copy(chat.state_snapshot)
             wc = coerce_dict(snap.get("world_clock"))
             day = coerce_int(wc.get("day"), 1)
             if "day" in time_advance_label.lower():
@@ -3161,7 +3162,7 @@ async def analyze_image_to_state(
         use_vision=True,
     )
 
-    snap = dict(chat.state_snapshot or {})
+    snap = snapshot_copy(chat.state_snapshot)
     outfit = (
         str(vision_res.get("outfit_description") or "").strip()
         or _infer_outfit_from_text(fallback_caption, character.description if character else "")
@@ -3255,7 +3256,7 @@ def fast_travel_chat(
     chat.story_location = new_loc_name
     chat.story_time = new_time
 
-    snap = dict(chat.state_snapshot or {})
+    snap = snapshot_copy(chat.state_snapshot)
     snap["current_activity"] = f"Arriving at {new_loc_name}"
     wc = coerce_dict(snap.get("world_clock"))
     day = coerce_int(wc.get("day"), 1)

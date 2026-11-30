@@ -1693,7 +1693,9 @@ def _narrate_message_prep_sync(
         raise NotFoundError("Message", message_id)
 
     if not message.content:
-        raise ComfyError("Message has no content to narrate")
+        # 400, not 500: an empty message is client state reachable from the
+        # narrate button, and `ComfyError` maps to 500 and logs at `error`.
+        raise ValidationError("Message has no content to narrate")
 
     # Resolve voice profile: explicit voice_id → chat override → character voice → scenario default → default
     voice_profile = voice_model_id = language = None
@@ -3121,11 +3123,13 @@ def patch_chat_state_snapshot(
     chat_repo: ChatRepository = Depends(get_chat_repo),
 ):
     """Directly update fields inside `Chat.state_snapshot` from the UI Statekeeper panel."""
+    from services.updater_service import snapshot_copy
+
     chat = chat_repo.get(chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
 
-    snapshot = dict(chat.state_snapshot or {})
+    snapshot = snapshot_copy(chat.state_snapshot)
     updates = request.model_dump(exclude_unset=True)
     nested = updates.pop("state_snapshot", None)
     new_loc = updates.pop("story_location", None)
