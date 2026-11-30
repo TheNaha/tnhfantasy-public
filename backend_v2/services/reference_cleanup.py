@@ -16,6 +16,7 @@ world goes through `detach_world` (`services.world_ownership.py`). Nothing here
 reaches into `worlds` at all.
 """
 
+import os
 from collections.abc import Iterable
 
 from sqlalchemy import Text, cast, or_
@@ -272,9 +273,9 @@ def asset_reference_spellings(rel_path: str, assets: Iterable[Asset]) -> tuple[s
     """Every string form that may name a deleted output file.
 
     Returns `(paths, filenames)`. `paths` are the complete-key spellings a
-    stored reference can use (the index's `relative_path`, the same with a
-    leading separator, and a bare basename); `filenames` are bare names, which
-    is the only key `CollectionImage` has.
+    stored reference can use (the index's `relative_path`, and the same with a
+    leading separator); `filenames` are bare names, which is the only key
+    `CollectionImage` has.
 
     The matched `Asset` rows are included because the gallery deletes by
     basename: the request says `foo.png` while `Message.image_path` and
@@ -282,8 +283,6 @@ def asset_reference_spellings(rel_path: str, assets: Iterable[Asset]) -> tuple[s
     string the client sent would leave every real reference dangling, which is
     the bug this exists to fix.
     """
-    import os
-
     paths: set[str] = set()
     filenames: set[str] = set()
 
