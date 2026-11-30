@@ -32,6 +32,7 @@ from core.entities import (
     Location,
     Message,
     Scenario,
+    SessionAsset,
     Story,
     StoryBeat,
     StoryChapter,
@@ -313,6 +314,7 @@ def scrub_deleted_asset_paths(
     session: Session,
     paths: Iterable[str],
     filenames: Iterable[str] = (),
+    asset_ids: Iterable[str] = (),
 ) -> dict[str, int]:
     """Drop references to output files that are no longer on disk.
 
@@ -326,17 +328,26 @@ def scrub_deleted_asset_paths(
     it deliberately does not use `endswith`, which is how an earlier version of
     `_soft_delete_assets` matched `abc.png` against `notabc.png`.
 
+    `asset_ids` additionally refreshes the generation sessions those rows were
+    members of. `SessionRepository` denormalises `image_count`, `start_at`,
+    `end_at` and `thumbnail` onto the session row and recomputes them on every
+    membership change, which is a deliberate design — but an *asset* deletion is
+    not a membership change, so the dashboard's session strips kept counting the
+    deleted image and kept using it as the cover until the next detect run.
+
     Called by `api/routes/files._soft_delete_assets`, which is the single choke
     point for "this output file is gone" — the single-file route, the batch
     route, the thumbnail self-heal and the move that found its source missing.
-    Returns per-target counts, for the caller's log line.
+    The caller must have flushed the `deleted_at` stamps, since the session
+    recompute filters on them.
     """
     path_set = {str(p).lstrip("/\\") for p in paths if p} | {f"/{str(p).lstrip('/\\')}" for p in paths if p}
     path_set.discard("")
     path_set.discard("/")
     name_set = {str(f) for f in filenames if f}
-    if not path_set and not name_set:
-        return {"chapters": 0, "messages": 0, "collection_images": 0}
+    id_set = {str(a) for a in asset_ids if a}
+    if not path_set and not name_set and not id_set:
+        return {"chapters": 0, "messages": 0, "collection_images": 0, "sessions": 0}
 
     chapters = 0
     if path_set:
@@ -384,9 +395,36 @@ def scrub_deleted_asset_paths(
         )
         collection_images = int(getattr(result, "rowcount", 0) or 0)
 
+    sessions = 0
+    if id_set:
+        # The member rows are kept (a soft-deleted asset stays a member on
+        # purpose — see `SessionRepository`), so only the denormalised columns
+        # need to catch up.
+        affected = {
+            row
+            for row in session.exec(
+                select(SessionAsset.session_id).where(
+                    SessionAsset.asset_id.in_(sorted(id_set))
+                )
+            ).all()
+            if row
+        }
+        if affected:
+            from infrastructure.repositories.session_repo import SessionRepository
+            from core.entities import Session as GenerationSession
+
+            repo = SessionRepository(session)
+            for session_id in sorted(affected):
+                row = session.get(GenerationSession, session_id)
+                if row is None or row.deleted_at is not None:
+                    continue
+                session.add(repo.recompute_bounds(row))
+            sessions = len(affected)
+
     return {
         "chapters": chapters,
         "messages": messages,
         "collection_images": collection_images,
+        "sessions": sessions,
     }
 

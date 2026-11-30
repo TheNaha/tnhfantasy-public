@@ -235,6 +235,49 @@ def _select_stale_prefetch_candidates(
     return stale_candidates
 
 
+def _lookup_local_preview_url(
+    model_id: int,
+    version_id: int | None,
+    image_index: int,
+) -> str | None:
+    """The Civitai image URL for a model version, from the local index.
+
+    Read before any network call so a preview already described in `model_images`
+    never costs a Civitai request. Runs in a worker thread (its own session,
+    opened and closed there) because it is two blocking round trips.
+    """
+    from core.entities import ModelImage, ModelV2
+    from infrastructure.database import get_session_sync
+    from sqlmodel import select
+
+    with get_session_sync() as db_session:
+        model = db_session.exec(
+            select(ModelV2).where(ModelV2.civitai_model_id == model_id)
+        ).first()
+        if not model or not model.versions:
+            return None
+        target = None
+        if version_id is not None:
+            target = next(
+                (
+                    version
+                    for version in model.versions
+                    if str(version.civitai_version_id or version.id) == str(version_id)
+                ),
+                None,
+            )
+        if not target:
+            target = model.versions[0]
+        images = db_session.exec(
+            select(ModelImage)
+            .where(ModelImage.version_id == target.id)
+            .order_by(ModelImage.sort_order)
+        ).all()
+        if not images:
+            return None
+        return images[_safe_index(image_index, len(images))].url
+
+
 async def fetch_civitai_preview(
     model_id: int,
     version_id: int = None,
@@ -309,28 +352,17 @@ async def fetch_civitai_preview(
             async def _fetch_base():
                 from services.external_model_service import ExternalModelService
 
-                image_url = None
-                # Check local DB ModelImage first to avoid redundant Civitai network hits
+                # The local DB lookup runs in a worker thread. It was inline in
+                # this coroutine, so two pooled round trips per uncached preview
+                # held the event loop, while every other I/O in the same
+                # function was already `to_thread`-ed.
                 try:
-                    from core.entities import ModelV2, ModelImage
-                    from infrastructure.database import get_session_sync
-                    from sqlmodel import select
-                    with get_session_sync() as db_session:
-                        m = db_session.exec(select(ModelV2).where(ModelV2.civitai_model_id == model_id)).first()
-                        if m and m.versions:
-                            v_target = None
-                            if version_id is not None:
-                                v_target = next((v for v in m.versions if str(v.civitai_version_id or v.id) == str(version_id)), None)
-                            if not v_target:
-                                v_target = m.versions[0]
-                            images = db_session.exec(
-                                select(ModelImage).where(ModelImage.version_id == v_target.id).order_by(ModelImage.sort_order)
-                            ).all()
-                            if images:
-                                safe_idx = _safe_index(image_index, len(images))
-                                image_url = images[safe_idx].url
+                    image_url = await asyncio.to_thread(
+                        _lookup_local_preview_url, model_id, version_id, image_index
+                    )
                 except Exception as db_exc:
                     logger.debug("preview_db_lookup_fallback", error=str(db_exc))
+                    image_url = None
 
                 if not image_url:
                     external_service = ExternalModelService()

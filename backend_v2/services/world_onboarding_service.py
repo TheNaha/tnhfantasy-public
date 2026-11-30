@@ -1457,7 +1457,15 @@ async def extract_visual_tags_section(
         try:
             b64_data = avatar_base64.split(",")[-1]
             avatar_bytes = base64.b64decode(b64_data)
-        except Exception:
+        except Exception as exc:
+            # Silent before: the vision pass then ran without the image and the
+            # tags fell back to text heuristics, so the user got less accurate
+            # presets with nothing saying the avatar had been ignored.
+            logger.warning(
+                "onboarding_avatar_decode_failed",
+                char_name=char_name,
+                error=str(exc),
+            )
             avatar_bytes = None
 
     vision_data, vision_used = await _analyze_avatar_with_vision(
@@ -2422,6 +2430,15 @@ def commit_world_blueprint(
                     session.commit()
                     session.refresh(character)
                 except Exception as exc:
+                    # The avatar is decorative; the character is not. Roll back
+                    # so the session is usable again: a failed commit leaves it
+                    # in "pending rollback" and every later statement in this
+                    # function raises PendingRollbackError, which surfaced as a
+                    # 500 with the world half-built and only the avatar named.
+                    try:
+                        session.rollback()
+                    except Exception:
+                        pass
                     logger.warning("onboarding_avatar_save_failed", error=str(exc))
 
             collection = Collection(

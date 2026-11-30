@@ -835,12 +835,13 @@ def _soft_delete_assets(relative_or_filename: str, session: Session | None = Non
         for a in rows:
             a.deleted_at = now
             session.add(a)
-        # The row going soft-deleted is only half the delete. Three other
-        # places name the same file — `StoryChapter.image_paths` (the chapter's
+        # The row going soft-deleted is only half the delete. Four other places
+        # name the same file — `StoryChapter.image_paths` (the chapter's
         # illustration tab), `Message.image_path` (the picture in a chat
-        # thread) and `CollectionImage` (every album containing it) — and
-        # nothing touched them, so a deleted image kept rendering as a broken
-        # `<img>` for as long as the row survived.
+        # thread), `CollectionImage` (every album containing it) and the
+        # denormalised counting columns on a generation session — and nothing
+        # touched them, so a deleted image kept rendering as a broken `<img>`
+        # for as long as the row survived, which is forever.
         #
         # Matched through the spellings of the rows just deleted, because the
         # gallery deletes by bare basename (`foo.png`) while those references
@@ -850,16 +851,15 @@ def _soft_delete_assets(relative_or_filename: str, session: Session | None = Non
             scrub_deleted_asset_paths,
         )
 
+        # Flushed first: the session bounds recompute filters on
+        # `Asset.deleted_at IS NULL`, so it must see this transaction's stamps.
+        session.flush()
         ref_paths, ref_names = asset_reference_spellings(rel, rows)
-        scrubbed = scrub_deleted_asset_paths(session, ref_paths, ref_names)
+        scrubbed = scrub_deleted_asset_paths(
+            session, ref_paths, ref_names, [a.id for a in rows]
+        )
         if any(scrubbed.values()):
-            logger.info(
-                "asset_references_scrubbed",
-                path=rel,
-                chapters=scrubbed["chapters"],
-                messages=scrubbed["messages"],
-                collection_images=scrubbed["collection_images"],
-            )
+            logger.info("asset_references_scrubbed", path=rel, **scrubbed)
         session.commit()
         return len(rows)
 
@@ -2191,24 +2191,17 @@ async def delete_single_file(filename: str):
 @router.post("/api/batch/delete")
 async def batch_delete_endpoint(req: BatchDeleteRequest):
     """Batch delete files."""
-    # Validate directory
-    allowed_dirs = [
-        "output",
-        "models/checkpoints",
-        "models/loras",
-        "models/vae",
-        "models/controlnet",
-        "models/unet",
-        "models/clip",
-        "models/embeddings",
-        "models/upscale_models",
-        "models/hypernetworks",
-        "models/aesthetics",
-        "models/poses",
-        "models/wildcards",
-        "models/ultralytics/bbox",
-        "models/motion_modules",
-    ]
+    # Validate directory.
+    #
+    # Derived from the engine contract's `MODEL_DIRECTORIES` instead of a local
+    # copy: the copy here had drifted three entries behind it, so the batch
+    # route answered "Invalid directory" for `models/clip_vision`,
+    # `models/ipadapter` and `models/ultralytics/seg` — files that had been
+    # downloadable from the model manager for months but could never be deleted
+    # from it.
+    from services.engines.base import MODEL_DIRECTORIES
+
+    allowed_dirs = ["output", *MODEL_DIRECTORIES]
     if req.directory not in allowed_dirs:
         raise ValidationError("Invalid directory")
 
