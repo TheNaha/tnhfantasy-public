@@ -16,6 +16,7 @@ world goes through `detach_world` (`services.world_ownership.py`). Nothing here
 reaches into `worlds` at all.
 """
 
+import json
 import os
 from collections.abc import Iterable
 
@@ -274,14 +275,20 @@ def asset_reference_spellings(rel_path: str, assets: Iterable[Asset]) -> tuple[s
 
     Returns `(paths, filenames)`. `paths` are the complete-key spellings a
     stored reference can use (the index's `relative_path`, and the same with a
-    leading separator); `filenames` are bare names, which is the only key
-    `CollectionImage` has.
+    leading separator); `filenames` are bare names, which is the collection
+    table may also use.
 
     The matched `Asset` rows are included because the gallery deletes by
     basename: the request says `foo.png` while `Message.image_path` and
     `StoryChapter.image_paths` hold `story/<id>/foo.png`. Scrubbing only the
     string the client sent would leave every real reference dangling, which is
     the bug this exists to fix.
+
+    `assets` must be only the rows whose file is **actually gone**. The basename
+    fallback in `_soft_delete_assets` also matches a copy of the same file under
+    another workspace (the dashboard's "Copy Asset" writes a second row with the
+    same `filename`), and scrubbing that row's references would destroy a
+    reference to a file that still exists.
     """
     paths: set[str] = set()
     filenames: set[str] = set()
@@ -294,10 +301,6 @@ def asset_reference_spellings(rel_path: str, assets: Iterable[Asset]) -> tuple[s
             return
         paths.add(cleaned)
         paths.add("/" + cleaned)
-        # The bare name is NOT added to `paths`: chapters and messages store the
-        # full relative path, so a bare name could only ever match a *different*
-        # file that happens to share it. It is the whole key for
-        # `CollectionImage`, which stores nothing else.
         basename = os.path.basename(cleaned)
         if basename:
             filenames.add(basename)
@@ -309,6 +312,19 @@ def asset_reference_spellings(rel_path: str, assets: Iterable[Asset]) -> tuple[s
     return paths, filenames
 
 
+def _json_text_spellings(value: str) -> tuple[str, str]:
+    """The two textual forms a string can take inside a stored JSON document.
+
+    SQLAlchemy binds a JSON value through `json.dumps`, whose default
+    `ensure_ascii=True` escapes every non-ASCII codepoint: `café.png` is stored
+    as `caf\\u00e9.png`. A LIKE prefilter built from the literal text therefore
+    never matches a chapter holding a non-ASCII filename, and the reference is
+    silently kept. Both spellings are searched.
+    """
+    escaped = json.dumps(value)[1:-1]
+    return value, escaped
+
+
 def scrub_deleted_asset_paths(
     session: Session,
     paths: Iterable[str],
@@ -317,11 +333,12 @@ def scrub_deleted_asset_paths(
 ) -> dict[str, int]:
     """Drop references to output files that are no longer on disk.
 
-    Deleting a gallery file soft-deletes the `Asset` row, but three other
-    places name the same file and nothing touched them, so a deleted image kept
-    a `<img>` in the chat thread, a panel in the chapter's illustration tab and
-    a tile in every collection that contained it — each one a broken request,
-    for as long as the row survived.
+    Deleting a gallery file soft-deletes the `Asset` row, but four other places
+    name the same file and nothing touched them, so a deleted image kept a
+    broken `<img>` in the chat thread, a panel in the chapter's illustration tab,
+    a tile in every collection that contained it and a wrong count on the
+    dashboard's session strip — for as long as the row survived, which is
+    forever.
 
     Matching is exact on the stored string (see `asset_reference_spellings`);
     it deliberately does not use `endswith`, which is how an earlier version of
@@ -336,16 +353,22 @@ def scrub_deleted_asset_paths(
 
     Called by `api/routes/files._soft_delete_assets`, which is the single choke
     point for "this output file is gone" — the single-file route, the batch
-    route, the thumbnail self-heal and the move that found its source missing.
-    The caller must have flushed the `deleted_at` stamps, since the session
-    recompute filters on them.
+    route, the move that found its source missing. The caller must have flushed
+    the `deleted_at` stamps, since the session recompute filters on them.
     """
-    path_set = {str(p).lstrip("/\\") for p in paths if p} | {f"/{str(p).lstrip('/\\')}" for p in paths if p}
+    path_set = (
+        {str(p).lstrip("/\\") for p in paths if p}
+        | {f"/{str(p).lstrip('/\\')}" for p in paths if p}
+    )
     path_set.discard("")
     path_set.discard("/")
     name_set = {str(f) for f in filenames if f}
+    # A collection entry may hold either the bare filename or the indexed
+    # relative path: `world_integration_service` writes the relative path for
+    # every chat image, so matching the bare name alone missed those rows.
+    album_keys = path_set | name_set
     id_set = {str(a) for a in asset_ids if a}
-    if not path_set and not name_set and not id_set:
+    if not path_set and not album_keys and not id_set:
         return {"chapters": 0, "messages": 0, "collection_images": 0, "sessions": 0}
 
     chapters = 0
@@ -353,15 +376,23 @@ def scrub_deleted_asset_paths(
         # Narrow with SQL first: `image_paths` is a JSON column, so the LIKE
         # prefilters rows that may contain one of the paths and the exact
         # membership test below decides. Same shape `_scrub_json_array` uses,
-        # with the same escaping helper.
+        # with the same escaping helper, plus the ASCII-escaped spelling the
+        # JSON serialiser actually stores.
+        patterns = sorted(
+            {
+                spelling
+                for path in path_set
+                for spelling in _json_text_spellings(path)
+            }
+        )
         matches = session.exec(
             select(StoryChapter).where(
                 or_(
                     *[
                         cast(StoryChapter.image_paths, Text).like(
-                            like_contains(f'"{path}"'), escape=LIKE_ESCAPE_CHAR
+                            like_contains(f'"{pattern}"'), escape=LIKE_ESCAPE_CHAR
                         )
-                        for path in sorted(path_set)
+                        for pattern in patterns
                     ]
                 )
             )
@@ -386,10 +417,10 @@ def scrub_deleted_asset_paths(
             messages += 1
 
     collection_images = 0
-    if name_set:
+    if album_keys:
         result = session.execute(
             delete(CollectionImage).where(
-                CollectionImage.image_filename.in_(sorted(name_set))
+                CollectionImage.image_filename.in_(sorted(album_keys))
             )
         )
         collection_images = int(getattr(result, "rowcount", 0) or 0)
@@ -418,7 +449,7 @@ def scrub_deleted_asset_paths(
                 if row is None or row.deleted_at is not None:
                     continue
                 session.add(repo.recompute_bounds(row))
-            sessions = len(affected)
+                sessions += 1
 
     return {
         "chapters": chapters,
