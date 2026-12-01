@@ -3646,7 +3646,6 @@ _PREFIX = {
 # CSI sequences (colours, cursor moves) and OSC titles.
 _ANSI_RE = re.compile("\\x1b\\\\[[0-9;?]*[ -/]*[@-~]|\\x1b\\\\][^\\x07]*\\x07")
 _LINE_SPLIT = re.compile("([\\n\\r])")
-_PROGRESS_FLUSH_S = 0.75
 _TELEMETRY_PUSH_S = 5.0
 _LOOP_SLEEP_S = 0.15
 
@@ -3663,8 +3662,6 @@ def _open_log(path):
 handles = {}
 pending = {}
 progress = {}
-progress_shown = {}
-last_progress_flush = 0.0
 last_metrics_push = 0.0
 
 try:
@@ -3696,7 +3693,6 @@ try:
                 terminator = segments[index + 1]
                 if terminator == "\\n":
                     finished_progress = progress.pop(label, None)
-                    progress_shown.pop(label, None)
                     if finished_progress:
                         out.append(prefix + " " + finished_progress + "\\n")
                     if text:
@@ -3706,13 +3702,6 @@ try:
                     progress[label] = text
 
         now = time.time()
-        if progress and (now - last_progress_flush >= _PROGRESS_FLUSH_S):
-            last_progress_flush = now
-            for label, text in progress.items():
-                if text == progress_shown.get(label):
-                    continue
-                progress_shown[label] = text
-                out.append(_label_prefix(label) + " " + text + "\\r")
 
         if metrics_widget is not None and (now - last_metrics_push >= _TELEMETRY_PUSH_S):
             last_metrics_push = now

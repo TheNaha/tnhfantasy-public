@@ -166,31 +166,54 @@ class ModalEngine(InProcessEngine):
         rename from `get_file_size` to `file_size`.
         """
         t0 = time.monotonic()
+        config_ok = True
+        config_error = None
         try:
             client = await self.get_client_async()
             # Probe function lookup to verify workspace and app availability
             modal.Function.from_name(self.app_name, "list_models_with_metadata", client=client)
-            latency = time.monotonic() - t0
-            return {
-                "status": "healthy",
-                "provider_id": self.provider_id,
-                "app_name": self.app_name,
-                "latency_ms": round(latency * 1000, 2),
-                "ready": True,
-                "probed": False,
-                "check": "config_only",
-            }
         except Exception as exc:
-            latency = time.monotonic() - t0
-            logger.warning("modal_health_check_failed", provider_id=self.provider_id, error=str(exc))
+            config_ok = False
+            config_error = str(exc)
+            logger.warning("modal_health_check_failed", provider_id=self.provider_id, error=config_error)
+
+        # Container state (Tier 1, control-plane, no spin-up, no bill).
+        cstate = None
+        try:
+            from services.provider_probe import get_cached_container_state
+
+            cstate = get_cached_container_state(self.provider_id)
+        except Exception:
+            cstate = None
+        runners = (cstate or {}).get("runners")
+
+        latency = time.monotonic() - t0
+        if not config_ok:
             return {
                 "status": "unhealthy",
                 "provider_id": self.provider_id,
                 "app_name": self.app_name,
                 "latency_ms": round(latency * 1000, 2),
                 "ready": False,
-                "error": str(exc),
+                "probed": False,
+                "check": "config_only",
+                "runners": runners,
+                "container_state": cstate,
+                "error": config_error,
             }
+
+        status = "cold" if runners == 0 else "healthy"
+        return {
+            "status": status,
+            "provider_id": self.provider_id,
+            "app_name": self.app_name,
+            "latency_ms": round(latency * 1000, 2),
+            "ready": True,
+            "probed": False,
+            "check": "config_only",
+            "runners": runners,
+            "container_state": cstate,
+        }
 
     async def inference(
         self,

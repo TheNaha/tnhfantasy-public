@@ -333,6 +333,19 @@ class TTSWorker:
         self._completed_runs = 0
 
     @modal.method()
+    def health(self) -> dict:
+        """On-demand reachability probe (NOT called by the poller)."""
+        import requests
+
+        try:
+            resp = requests.get(f"http://127.0.0.1:{self.port}/system_stats", timeout=5)
+            if resp.status_code == 200:
+                return {"status": "ok", "port": self.port}
+            return {"status": "unhealthy", "reason": f"http {resp.status_code}"}
+        except Exception as exc:
+            return {"status": "unhealthy", "reason": str(exc)[:200]}
+
+    @modal.method()
     async def run(self, workflow_json: Dict[str, Any]):
         """Execute one TTS workflow, streaming NDJSON progress.
 

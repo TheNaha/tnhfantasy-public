@@ -91,6 +91,7 @@ def _beam_envelope_ok(resp) -> bool:
         return True
     return body.get("status") != "error"
 
+
 #: The remote container's ports, when the defaults are not overridden. The two
 #: workers are separate images with separate health contracts, so they listen on
 #: different ports rather than sharing one compose service.
@@ -151,9 +152,17 @@ class _BeamLLMEngineBase(BeamEngine):
         # Sampling and voice settings pass through verbatim: the container owns
         # its own contract for them and a filtered-envelope approach here would
         # need updating every time a model added a sampler.
-        for field in ("temperature", "top_p", "max_output_tokens",
-                      "frequency_penalty", "presence_penalty", "model",
-                      "voice", "speed", "stream"):
+        for field in (
+            "temperature",
+            "top_p",
+            "max_output_tokens",
+            "frequency_penalty",
+            "presence_penalty",
+            "model",
+            "voice",
+            "speed",
+            "stream",
+        ):
             if workflow.get(field) is not None:
                 payload[field] = workflow[field]
         return payload
@@ -463,9 +472,7 @@ class BeamLLMEngine(_BeamLLMEngineBase):
             raise RuntimeError(f"Beam LLM download failed: HTTP {resp.status_code} {resp.text}")
         return resp.json()
 
-    async def validate_models(
-        self, directories: list[str], delete_invalid: bool = False
-    ) -> Dict[str, Any]:
+    async def validate_models(self, directories: list[str], delete_invalid: bool = False) -> Dict[str, Any]:
         client = self.get_http_client()
         resp = await client.post(
             self._http_url("/validate-models"),
@@ -662,6 +669,31 @@ class RemoteLLMEngine(RemoteAgentFileMixin, OpenAICompatLLMEngine):
                     attribute=attr,
                     error=str(exc),
                 )
+
+    async def evaluate_decisions(
+        self,
+        model_id: str,
+        context_text: str,
+        questions: Any,
+        timeout: float = 30.0,
+    ) -> Dict[str, Any]:
+        """Dispatch to the remote agent's `/v1/decisions` on CPU/RAM.
+
+        Parity with `ModalLlamaCPPEngine` and `BeamLLMEngine`: every LLM
+        engine exposes this so `decision_service`'s `hasattr` gate is
+        meaningful on every transport, not just Modal and Beam. The remote
+        agent already serves the endpoint (`remote_agent/server.py`); this
+        just routes through the agent-scoped client.
+        """
+        client = self.get_agent_client()
+        resp = await client.post(
+            "/v1/decisions",
+            json={"model": model_id, "context": context_text, "questions": questions},
+            timeout=timeout,
+        )
+        if resp.status_code == 200:
+            return resp.json()
+        raise RuntimeError(f"Remote evaluate_decisions failed: HTTP {resp.status_code} {resp.text}")
 
 
 def _tts_request_from_workflow(workflow: dict) -> dict:
@@ -884,9 +916,7 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
         synth_task: Optional[asyncio.Task] = None
         try:
             client = self.get_http_client()
-            synth_task = asyncio.create_task(
-                client.post("/synthesize", json=payload, timeout=timeout)
-            )
+            synth_task = asyncio.create_task(client.post("/synthesize", json=payload, timeout=timeout))
             self.register_abort(job_id, synth_task.cancel)
             try:
                 response = await synth_task
@@ -957,7 +987,7 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
                 "event": "failed",
                 "job_id": job_id,
                 "message": f"TTS container returned {response.status_code}: "
-                           f"{response.text[:200] if response.text else ''}",
+                f"{response.text[:200] if response.text else ''}",
                 "retryable": False,
             }
             return
@@ -978,11 +1008,7 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
         # top level alone finds nothing and turns a synthesised clip into
         # "no file path" — the failure this fallback used to hit end to end.
         payload = body.get("result") if isinstance(body.get("result"), dict) else body
-        path = (
-            payload.get("path")
-            or payload.get("storage_path")
-            or payload.get("filename")
-        )
+        path = payload.get("path") or payload.get("storage_path") or payload.get("filename")
         filename = payload.get("filename")
         duration = payload.get("duration")
         if not path:
@@ -1000,16 +1026,18 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
         yield {
             "event": "completed",
             "job_id": job_id,
-            "outputs": [{
-                "filename": filename or path,
-                "path": path,
-                "type": "audio",
-                "duration": duration,
-                # The container echoes its own voice back when it substituted a
-                # default, which is what the UI should show rather than the
-                # request's.
-                "voice": payload.get("voice") or voice,
-            }],
+            "outputs": [
+                {
+                    "filename": filename or path,
+                    "path": path,
+                    "type": "audio",
+                    "duration": duration,
+                    # The container echoes its own voice back when it substituted a
+                    # default, which is what the UI should show rather than the
+                    # request's.
+                    "voice": payload.get("voice") or voice,
+                }
+            ],
         }
 
     async def get_file_stream(self, path: str) -> AsyncIterator[bytes]:
@@ -1028,9 +1056,7 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
             if response.status_code == 404:
                 raise FileNotFoundError(f"TTS container has no file at {path}")
             if response.status_code != 200:
-                raise RuntimeError(
-                    f"TTS container /get-file returned {response.status_code} for {path}"
-                )
+                raise RuntimeError(f"TTS container /get-file returned {response.status_code} for {path}")
             declared = response.headers.get("content-length")
             if cap and declared and declared.isdigit() and int(declared) > cap:
                 raise FileTooLargeError(path, size=int(declared), cap=cap)
@@ -1054,9 +1080,7 @@ class RemoteTTSEngine(RemoteAgentFileMixin, InProcessEngine):
             return False
         client = self.get_http_client()
         try:
-            response = await client.post(
-                "/delete-file", json={"path": path}, timeout=30.0
-            )
+            response = await client.post("/delete-file", json={"path": path}, timeout=30.0)
             if response.status_code >= 400:
                 # 404 means the clip is already gone, which is success for a
                 # delete. Anything else is a real failure and must not read as

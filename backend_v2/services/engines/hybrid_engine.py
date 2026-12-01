@@ -83,11 +83,7 @@ class HybridRemoteEngine(InProcessEngine):
         self.comfy_url = (comfy_url or f"{scheme}://{host}:{comfy_port}").rstrip("/")
         self.agent_url = (agent_url or f"{scheme}://{host}:{agent_port}").rstrip("/")
         self.llm_url = (llm_url or f"{scheme}://{host}:{llm_port}").rstrip("/")
-        self.tts_url = (
-            f"{scheme}://{host}:{tts_port}".rstrip("/")
-            if tts_port and tts_port != 8004
-            else self.agent_url
-        )
+        self.tts_url = f"{scheme}://{host}:{tts_port}".rstrip("/") if tts_port and tts_port != 8004 else self.agent_url
 
         # Child delegate engines
         self.image_engine = DirectComfyEngine(
@@ -472,14 +468,24 @@ class HybridRemoteEngine(InProcessEngine):
 
         results = await asyncio.gather(policy_coro, image_coro, llm_coro, return_exceptions=True)
 
-        policy = results[0] if isinstance(results[0], str) else (
-            self.concurrency_policy if self.concurrency_policy in ("exclusive", "semi_concurrent", "concurrent") else "exclusive"
+        policy = (
+            results[0]
+            if isinstance(results[0], str)
+            else (
+                self.concurrency_policy
+                if self.concurrency_policy in ("exclusive", "semi_concurrent", "concurrent")
+                else "exclusive"
+            )
         )
         image_health = results[1] if isinstance(results[1], dict) else {"status": "unhealthy", "error": str(results[1])}
         llm_health = results[2] if isinstance(results[2], dict) else {"status": "unhealthy", "error": str(results[2])}
 
         comfy_ok = image_health.get("comfy_reachable", False) or (image_health.get("status") in ("healthy", "ok"))
-        agent_ok = image_health.get("agent_reachable", True) if ("agent_reachable" in image_health) else (image_health.get("status") in ("healthy", "ok"))
+        agent_ok = (
+            image_health.get("agent_reachable", True)
+            if ("agent_reachable" in image_health)
+            else (image_health.get("status") in ("healthy", "ok"))
+        )
         llm_ok = llm_health.get("ready", False) or (llm_health.get("status") in ("healthy", "ok"))
         # TTS uses the same ComfyUI instance, so it's healthy if ComfyUI is healthy
         tts_ok = comfy_ok
@@ -573,6 +579,26 @@ class HybridRemoteEngine(InProcessEngine):
             return img_models + llm_models
         return await self.image_engine.list_models(directory)
 
+    async def evaluate_decisions(
+        self,
+        model_id: str,
+        context_text: str,
+        questions: Any,
+        timeout: float = 30.0,
+    ) -> Dict[str, Any]:
+        """Delegate to the hybrid worker's LLM engine (`/v1/decisions`).
+
+        Parity with `ModalLlamaCPPEngine` and `BeamLLMEngine`: the hybrid
+        worker's agent already serves the endpoint, so expose it here rather
+        than forcing `decision_service` to special-case the transport.
+        """
+        return await self.llm_engine.evaluate_decisions(
+            model_id=model_id,
+            context_text=context_text,
+            questions=questions,
+            timeout=timeout,
+        )
+
     async def list_voices(self) -> List[Dict[str, Any]]:
         """List voices from Qwen3-TTS library and designed voices on agent_url."""
         try:
@@ -600,10 +626,14 @@ class HybridRemoteEngine(InProcessEngine):
             return img_models + llm_models
         return await self.image_engine.list_models_with_metadata(directory)
 
-    async def validate_models(self, directories: Optional[List[str]] = None, delete_invalid: bool = False) -> Dict[str, Any]:
+    async def validate_models(
+        self, directories: Optional[List[str]] = None, delete_invalid: bool = False
+    ) -> Dict[str, Any]:
         return await self.image_engine.validate_models(directories=directories, delete_invalid=delete_invalid)
 
-    async def validate_all_models(self, directories: Optional[List[str]] = None, delete_invalid: bool = False) -> Dict[str, Any]:
+    async def validate_all_models(
+        self, directories: Optional[List[str]] = None, delete_invalid: bool = False
+    ) -> Dict[str, Any]:
         # Raise, never report a clean sweep. The only caller
         # (`in_process_reconciliation`) reads `total_invalid` as the number of
         # models to clean up, so returning zeros on a timeout or an unreachable
@@ -614,7 +644,9 @@ class HybridRemoteEngine(InProcessEngine):
             timeout=30.0,
         )
 
-    async def download_file(self, download_url: str, storage_path: str, token: Optional[str] = None, timeout: float = 1800.0) -> Dict[str, Any]:
+    async def download_file(
+        self, download_url: str, storage_path: str, token: Optional[str] = None, timeout: float = 1800.0
+    ) -> Dict[str, Any]:
         return await self.image_engine.download_file(download_url, storage_path, token=token, timeout=timeout)
 
     async def delete_model(self, path: str) -> bool:

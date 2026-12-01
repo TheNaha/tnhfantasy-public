@@ -56,19 +56,13 @@ from services.provider_utils import extract_deploy_config
 
 logger = get_logger("provider_telemetry")
 
-TELEMETRY_INTERVAL_SECONDS = float(
-    os.getenv("COMFY_PROVIDER_TELEMETRY_INTERVAL_SECONDS", "30.0")
-)
-TELEMETRY_TIMEOUT_SECONDS = float(
-    os.getenv("COMFY_PROVIDER_TELEMETRY_TIMEOUT_SECONDS", "10.0")
-)
+TELEMETRY_INTERVAL_SECONDS = float(os.getenv("COMFY_PROVIDER_TELEMETRY_INTERVAL_SECONDS", "30.0"))
+TELEMETRY_TIMEOUT_SECONDS = float(os.getenv("COMFY_PROVIDER_TELEMETRY_TIMEOUT_SECONDS", "10.0"))
 
 #: ``/vram/status`` sample budget. Separate from (and well below) the health
 #: timeout: the agent may be healthy on the main URL while its VRAM endpoint is
 #: slow, and a slow sample must not read as a missed health probe.
-VRAM_SAMPLE_TIMEOUT_SECONDS = float(
-    os.getenv("COMFY_PROVIDER_VRAM_SAMPLE_TIMEOUT_SECONDS", "8.0")
-)
+VRAM_SAMPLE_TIMEOUT_SECONDS = float(os.getenv("COMFY_PROVIDER_VRAM_SAMPLE_TIMEOUT_SECONDS", "8.0"))
 
 #: Ring length ≈ 2h of samples at the default 30s cadence, per provider.
 VRAM_HISTORY_MAX_ENTRIES = int(os.getenv("COMFY_PROVIDER_VRAM_HISTORY_ENTRIES", "240"))
@@ -83,9 +77,7 @@ SERVERLESS_TRANSPORTS = ("modal", "beam")
 #: Deploy-time scaledown tells the truth server-side; the provider's
 #: ``deploy_config.scaledown_window`` (seconds) wins when present, otherwise
 #: this fallback. Env-overridable because deployments tune their scaledown.
-WARM_WINDOW_FALLBACK_SECONDS = float(
-    os.getenv("COMFY_PROVIDER_WARM_WINDOW_FALLBACK_SECONDS", "300")
-)
+WARM_WINDOW_FALLBACK_SECONDS = float(os.getenv("COMFY_PROVIDER_WARM_WINDOW_FALLBACK_SECONDS", "300"))
 
 #: "On demand" per the plan — no extra polling — but a card view refreshes on
 #: every open, so results are reused briefly instead of queried per keystroke.
@@ -124,9 +116,7 @@ class ProviderTelemetryService:
         if self._running:
             return
         self._running = True
-        self._task = asyncio.create_task(
-            self._poll_loop(), name="provider_telemetry"
-        )
+        self._task = asyncio.create_task(self._poll_loop(), name="provider_telemetry")
         logger.info(
             "provider_telemetry_started",
             interval_seconds=TELEMETRY_INTERVAL_SECONDS,
@@ -150,9 +140,7 @@ class ProviderTelemetryService:
             try:
                 await self._poll_once()
             except Exception as exc:  # never crash the loop
-                logger.warning(
-                    "provider_telemetry_poll_failed", error=str(exc)
-                )
+                logger.warning("provider_telemetry_poll_failed", error=str(exc))
             await asyncio.sleep(TELEMETRY_INTERVAL_SECONDS)
 
     # ------------------------------------------------------------------
@@ -198,14 +186,39 @@ class ProviderTelemetryService:
         if engine is None:
             return
 
+        if transport == "modal":
+            await self._poll_serverless(provider)
+            await self._probe_container_state(provider)
+            await self._probe_management(provider)
+            return
         if transport in SERVERLESS_TRANSPORTS:
             await self._poll_serverless(provider)
-            if transport == "modal":
-                await self._probe_management(provider)
             return
 
         await self._poll_liveness(provider)
         await self._sample_vram(provider, engine)
+        return
+
+    async def _probe_container_state(self, provider: Any) -> None:
+        """Control-plane container-state probe (Tier 1).
+
+        Uses ``modal.Function.get_current_stats()`` — documented, no function
+        invocation, no container spin-up, no bill. Result lands in the probe
+        cache and reaches ``check_health`` as ``telemetry.container_state``.
+        """
+        try:
+            from services.provider_probe import probe_modal_container_state_cached
+
+            engine = get_engine(provider.id, provider)
+            if engine is None or not callable(getattr(engine, "get_client_async", None)):
+                return
+            await probe_modal_container_state_cached(provider.id, engine)
+        except Exception as exc:
+            logger.debug(
+                "modal_container_state_probe_error",
+                provider_id=getattr(provider, "id", "?"),
+                error=str(exc),
+            )
 
     async def _poll_serverless(self, provider: Any) -> None:
         """Modal/Beam: config-only check, no liveness state, no state machine.
@@ -215,9 +228,7 @@ class ProviderTelemetryService:
         not "reachable".
         """
         try:
-            await asyncio.wait_for(
-                self._cast_engine(provider), timeout=TELEMETRY_TIMEOUT_SECONDS
-            )
+            await asyncio.wait_for(self._cast_engine(provider), timeout=TELEMETRY_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             logger.debug("provider_telemetry_timeout", provider_id=provider.id)
         except Exception as exc:
@@ -275,9 +286,7 @@ class ProviderTelemetryService:
         healthy = False
         reason: str | None = None
         try:
-            await asyncio.wait_for(
-                self._cast_engine(provider), timeout=TELEMETRY_TIMEOUT_SECONDS
-            )
+            await asyncio.wait_for(self._cast_engine(provider), timeout=TELEMETRY_TIMEOUT_SECONDS)
             healthy = True
         except asyncio.TimeoutError:
             reason = "timeout"
@@ -319,7 +328,8 @@ class ProviderTelemetryService:
         from services.load_balancer import set_poller_health
 
         set_poller_health(
-            provider_id, healthy=new_status == "online",
+            provider_id,
+            healthy=new_status == "online",
             task_types=("image", "llm", "tts"),
         )
         try:
@@ -366,9 +376,7 @@ class ProviderTelemetryService:
         sample: dict[str, Any] | None = None
         try:
             headers = {"Authorization": f"Bearer {token}"} if token else {}
-            async with httpx.AsyncClient(
-                timeout=VRAM_SAMPLE_TIMEOUT_SECONDS
-            ) as client:
+            async with httpx.AsyncClient(timeout=VRAM_SAMPLE_TIMEOUT_SECONDS) as client:
                 resp = await client.get(f"{agent_url}/vram/status", headers=headers)
                 resp.raise_for_status()
                 data = resp.json()
@@ -391,13 +399,13 @@ class ProviderTelemetryService:
         if sample is not None:
             self._append_vram_sample(provider.id, sample)
         return sample
+
     async def sample_vram_now(self, provider: Any, engine: Any) -> dict[str, Any] | None:
         """Force an immediate VRAM sample on demand."""
         return await self._sample_vram(provider, engine)
+
     def _append_vram_sample(self, provider_id: str, sample: dict[str, Any]) -> None:
-        ring = self._vram_history.setdefault(
-            provider_id, deque(maxlen=VRAM_HISTORY_MAX_ENTRIES)
-        )
+        ring = self._vram_history.setdefault(provider_id, deque(maxlen=VRAM_HISTORY_MAX_ENTRIES))
         ring.append(sample)
 
     # ------------------------------------------------------------------

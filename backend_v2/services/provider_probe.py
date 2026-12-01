@@ -36,7 +36,9 @@ logger = get_logger("provider_probe")
 #: Off unless explicitly enabled: the endpoints are undocumented and the spike
 #: may find nothing usable — the warm window is the approved fallback anyway.
 CONTAINER_STATS_ENABLED = os.getenv("COMFY_MODAL_CONTAINER_STATS", "0") in (
-    "1", "true", "yes",
+    "1",
+    "true",
+    "yes",
 )
 
 MANAGEMENT_TIMEOUT_SECONDS = 15.0
@@ -55,6 +57,7 @@ class _ModalUnavailableError(RuntimeError):
 def _require_modal():
     try:
         import modal  # bundled in the container at /data/modal_pkg
+
         return modal
     except ImportError as exc:
         raise _ModalUnavailableError(str(exc)) from exc
@@ -119,9 +122,7 @@ async def probe_modal_management(engine) -> dict[str, Any]:
 
     try:
         app = await asyncio.wait_for(
-            _call_aio_or_thread(
-                modal.App.lookup, app_name, create_if_missing=False, client=client
-            ),
+            _call_aio_or_thread(modal.App.lookup, app_name, create_if_missing=False, client=client),
             timeout=MANAGEMENT_TIMEOUT_SECONDS,
         )
     except Exception as exc:
@@ -210,6 +211,114 @@ async def probe_modal_container_stats(engine) -> dict[str, Any] | None:
                     error=_summarize_error(exc),
                 )
     return None
+
+
+CONTAINER_STATE_TIMEOUT_SECONDS = 5.0
+
+
+def _container_target(engine) -> tuple[str, str] | None:
+    """Return (class_name, method_name) for the Modal class whose runner count
+    reflects a warm container, or None if the engine is not a Modal engine.
+
+    Mapping lives here (not on the engine) so we never have to edit the engine
+    modules just to add a probe — and so a missing mapping degrades to
+    "unknown" instead of crashing the poller.
+    """
+    name = type(engine).__name__
+    if name == "ModalEngine":
+        cls = "ComfyUISnapshot" if getattr(engine, "enable_memory_snapshot", False) else "ComfyUIStable"
+        return cls, "run"
+    if name == "ModalLlamaCPPEngine":
+        return getattr(engine, "cls_name", None) or "ChatLLM", getattr(
+            engine, "_container_method_name", "generate"
+        ) or "generate"
+    if name == "ModalTTSEngine":
+        return "TTSWorker", "run"
+    return None
+
+
+async def probe_modal_container_state(engine) -> dict[str, Any]:
+    """Control-plane container-state probe: how many warm containers exist.
+
+    Uses ``modal.Function.get_current_stats()`` (documented, control-plane,
+    NO function invocation, NO container spin-up, NO bill). Returns
+    ``{runners, backlog, running_inputs, error}``. Never raises.
+
+    This is the preferred backend over ``probe_modal_container_stats`` (the
+    undocumented webapp REST) — it is documented, stable, and answers the
+    one question the warm-window probe cannot: "is a container warm right now?"
+    """
+    result: dict[str, Any] = {
+        "runners": None,
+        "backlog": None,
+        "running_inputs": None,
+        "error": None,
+    }
+    try:
+        modal = _require_modal()
+    except Exception as exc:
+        result["error"] = _summarize_error(exc)
+        return result
+
+    target = _container_target(engine)
+    if target is None:
+        result["error"] = "not a modal engine"
+        return result
+
+    cls_name, method_name = target
+    app_name = getattr(engine, "app_name", "") or ""
+    if not app_name:
+        result["error"] = "no app_name configured"
+        return result
+
+    try:
+        client = await engine.get_client_async()
+    except Exception as exc:
+        result["error"] = _summarize_error(exc)
+        return result
+
+    def _stats():
+        cls = modal.Cls.from_name(app_name, cls_name, client=client)
+        func = getattr(cls, method_name)
+        return func.get_current_stats()
+
+    try:
+        stats = await asyncio.wait_for(asyncio.to_thread(_stats), timeout=CONTAINER_STATE_TIMEOUT_SECONDS)
+        result["runners"] = getattr(stats, "num_total_runners", None)
+        result["backlog"] = getattr(stats, "backlog", None)
+        result["running_inputs"] = getattr(stats, "num_running_inputs", None)
+    except Exception as exc:
+        result["error"] = _summarize_error(exc)
+        logger.debug(
+            "modal_container_state_probe_failed",
+            provider_id=getattr(engine, "provider_id", "?"),
+            app_name=app_name,
+            error=result["error"],
+        )
+    return result
+
+
+# Cached façade for the telemetry poller (mirrors probe_modal_management_cached).
+_container_state_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+async def probe_modal_container_state_cached(provider_id: str, engine) -> dict[str, Any]:
+    """Cache the per-pass container-state probe."""
+    cached = _container_state_cache.get(provider_id)
+    if cached is not None and time.monotonic() - cached[0] < MANAGEMENT_CACHE_TTL_SECONDS:
+        return dict(cached[1])
+    result = await probe_modal_container_state(engine)
+    _container_state_cache[provider_id] = (time.monotonic(), result)
+    return dict(result)
+
+
+def get_cached_container_state(provider_id: str) -> dict[str, Any] | None:
+    cached = _container_state_cache.get(provider_id)
+    return dict(cached[1]) if cached else None
+
+
+def forget_container_state(provider_id: str) -> None:
+    _container_state_cache.pop(provider_id, None)
 
 
 # --------------------------------------------------------------------------

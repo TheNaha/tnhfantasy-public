@@ -206,9 +206,6 @@ class ModalTTSEngine(InProcessEngine):
         """
         t0 = time.monotonic()
         if not self.app_name:
-            # Config fault, not an outage: retrying with the same config
-            # reproduces it exactly, so it must not be retried. Mirrors the
-            # container's 503 `config_fault_detail(missing=[...])` branch.
             latency_ms = round((time.monotonic() - t0) * 1000, 2)
             return {
                 "status": "unhealthy",
@@ -220,37 +217,54 @@ class ModalTTSEngine(InProcessEngine):
                 "missing": ["MODAL_TTS_APP_NAME"],
                 "error": "MODAL_TTS_APP_NAME is not configured",
             }
+
+        config_ok = True
+        config_error = None
         try:
             client = await self.get_client_async()
             modal.Cls.from_name(self.app_name, self.cls_name, client=client)
-            latency_ms = round((time.monotonic() - t0) * 1000, 2)
-            return {
-                "status": "healthy",
-                "provider_id": self.provider_id,
-                "ready": True,
-                "latency_ms": latency_ms,
-                "engine": "modal_tts",
-                "app_name": self.app_name,
-                "capabilities": ["tts"],
-                # Config validity, not reachability: `modal.Cls.from_name` is
-                # a lazy stub that performs no RPC, so a missing or renamed
-                # deployment answers healthy here and fails at first dispatch.
-                # Said explicitly so the UI can render "configured" instead of
-                # "reachable".
-                "probed": False,
-                "check": "config_only",
-            }
         except Exception as exc:
-            latency_ms = round((time.monotonic() - t0) * 1000, 2)
-            logger.warning("modal_tts_health_check_failed", provider_id=self.provider_id, error=str(exc))
+            config_ok = False
+            config_error = str(exc)
+            logger.warning("modal_tts_health_check_failed", provider_id=self.provider_id, error=config_error)
+
+        # Container state (Tier 1, control-plane, no spin-up, no bill).
+        cstate = None
+        try:
+            from services.provider_probe import get_cached_container_state
+
+            cstate = get_cached_container_state(self.provider_id)
+        except Exception:
+            cstate = None
+        runners = (cstate or {}).get("runners")
+
+        latency_ms = round((time.monotonic() - t0) * 1000, 2)
+        if not config_ok:
             return {
                 "status": "unhealthy",
                 "provider_id": self.provider_id,
                 "ready": False,
                 "latency_ms": latency_ms,
                 "engine": "modal_tts",
-                "error": str(exc),
+                "error": config_error,
+                "runners": runners,
+                "container_state": cstate,
             }
+
+        status = "cold" if runners == 0 else "healthy"
+        return {
+            "status": status,
+            "provider_id": self.provider_id,
+            "ready": True,
+            "latency_ms": latency_ms,
+            "engine": "modal_tts",
+            "app_name": self.app_name,
+            "capabilities": ["tts"],
+            "probed": False,
+            "check": "config_only",
+            "runners": runners,
+            "container_state": cstate,
+        }
 
     async def get_info(self) -> dict[str, Any]:
         return {

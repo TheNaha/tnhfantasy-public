@@ -833,22 +833,28 @@ class ModalLlamaCPPEngine(InProcessEngine):
                 "error": f"provider is not configured (missing: {', '.join(missing)})",
                 "retryable": False,
             }
+        # Container state (Tier 1, control-plane, no spin-up, no bill).
+        cstate = None
+        try:
+            from services.provider_probe import get_cached_container_state
+
+            cstate = get_cached_container_state(self.provider_id)
+        except Exception:
+            cstate = None
+        runners = (cstate or {}).get("runners")
+        status = "cold" if runners == 0 else "healthy"
         return {
-            "status": "healthy",
+            "status": status,
             "provider_id": self.provider_id,
             "ready": True,
             "latency_ms": latency_ms,
             "engine": "modal_llm",
             "app_name": self.app_name,
-            # The verdict is CONFIG validity. `ChatLLM.health()` exists on the
-            # app and would answer for real, but calling it boots a GPU
-            # container, and a health check that bills GPU on every poll is not
-            # a health check. Said out loud so the Providers page renders this
-            # as "configured", never as "reachable" — `modal-zetsuke` read
-            # plain green for two months while `get_file` failed against a
-            # deployment whose `FileStorage` predated the engine's rename.
+            "cls_name": self.cls_name,
             "probed": False,
             "check": "config_only",
+            "runners": runners,
+            "container_state": cstate,
         }
 
     async def get_info(self) -> dict[str, Any]:
