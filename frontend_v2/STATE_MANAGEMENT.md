@@ -161,6 +161,15 @@ Use the shared invalidators rather than a guessed key:
   refetch is off). Call it after any create/delete that a vault list or
   aggregate would notice. Every `useWorldVaultResource` mutation already calls
   it; a raw `api.post`/`api.delete` in a page does not.
+- **Creates invalidate world membership too.** `invalidateWorldMembership`
+  (`useWorldVaultResource.js`) stales the `worlds` namespace because
+  `GET /worlds/{id}/dashboard` resolves membership from the member tables. Every
+  update and delete hook called it; no create did, so a member created *inside* a
+  world (`world_id` on the payload) left that dashboard listing the previous
+  membership for the 5-minute `staleTime`. Both `useCreateResource` (the shared
+  create helper for the vault's member resources) and `useCreateCharacter` now
+  call it unconditionally — for a persona or agent create that costs one list
+  refetch, and only for queries that are mounted.
 - Model writes go through `invalidateModelCaches(queryClient)`
   (`src/utils/modelCacheInvalidation.js`), which refreshes the two caches that
   describe the installed catalogue: `[QUERY_KEYS.MODELS]` (`[models]`, reaching
@@ -176,7 +185,11 @@ Use the shared invalidators rather than a guessed key:
   directly (`useProvidersPageData.js`, `useProviderModels.js`); new writes
   should use the helper. `BatchResyncModal.jsx` invalidates only `[models]`,
   because a resync rewrites metadata keyed by model id and cannot change the
-  filename the `['model-directory']` pickers are keyed by.
+  filename the `['model-directory']` pickers are keyed by. The pickers read every
+  page (`useModelDirectories.js`: 500 per request, walking to `total`, ceiling 40
+  pages) — one 500-row page used to cut a larger directory off silently — and
+  `ModelRepositoryV2._directory_order` appends an `id` tiebreaker so that paging
+  over a non-unique sort cannot repeat or skip a row.
 - Gallery writes go through `invalidateGalleryAggregates(queryClient)`
   (`src/hooks/useGallery.js`), which stales the per-day rail
   (`['gallery','dates']`, one-hour `staleTime` and no refetch-on-focus),
@@ -184,7 +197,11 @@ Use the shared invalidators rather than a guessed key:
   `['statistics']`. Single delete, batch delete and job completion call it;
   the realtime completion path passes `{ mountedOnly: true }` so a route with
   no gallery open buys no background refetch. The listing itself is refreshed
-  separately by `refetchNewestGalleryPage`.
+  separately by `refetchNewestGalleryPage`, which is safe to fire without
+  awaiting: each page's failures are caught, logged with `console.warn` and
+  returned as `null`, and the promise stored in the in-flight map is the handled
+  one (three call sites — `useJobsRealtime`, `useJobRecovery`, `useAssetTags` —
+  never await it).
 - Provider actions go through `useProviderMutations`' `invalidateProviders`,
   which covers `PROVIDERS_PAGE_QUERY_KEYS.providers`/`.loadBalancer`,
   `['objectInfo']` (the `/advanced` node palette) and `['nodes','capabilities']`
@@ -198,7 +215,10 @@ must add it, and a component test should assert the invalidation, not only the
 request (see `ModelImportCard.test.jsx`). The list key alone is never enough: a
 field a *different* resource derives from the one being written needs its own
 invalidation. The 2026-11-27 pass found six such readers unwritten and fixed
-them, the 2026-11-28 pass found four more (below), and they define the pattern:
+them, the 2026-11-28 pass found four more, and the 2026-12-01 pass found creates
+writing `world_id` without touching membership, `WorldMap`'s raw location writes
+skipping the chat/story readers, and the lorebook reindex skipping the prompt.
+Together they define the pattern:
 
 - a character **edit** stales every chat's system-prompt preview →
   `useUpdateCharacter` / `usePatchCharacter` invalidate the chat namespace;
@@ -206,11 +226,16 @@ them, the 2026-11-28 pass found four more (below), and they define the pattern:
   images → `useDeleteCharacter` invalidates chats, stories and the gallery
   aggregates as well (`useCharacters.js`);
 - a lorebook **entry** write changes the "World information" prompt section →
-  every entry mutation invalidates `QUERY_KEYS.CHATS` (`useLorebooks.js`);
+  every entry mutation invalidates `QUERY_KEYS.CHATS`, and so does the
+  **reindex**, which rewrites the embeddings that section selects on
+  (`invalidateEntryReaders` in `useLorebooks.js`);
 - a location or scenario **update/delete** rewrites the section a chat prompt is
   assembled from and nulls `chat.location_id` / `chat.scenario_id` and the story
   columns → both invalidate chats and stories (`useLocations.js`,
-  `useScenarios.js`);
+  `useScenarios.js`). `WorldMap.jsx` writes locations through raw `api.*` rather
+  than the hooks, so it calls `invalidateLocationReaders` itself — it used to
+  call only `invalidateVaultAggregates`, leaving an open chat pointing at a
+  location that no longer existed;
 - a **voice** delete nulls `Character.voice_model_id` and `Chat.tts_voice_id` →
   `useDeleteVoice` invalidates characters and chats (`useVoices.js`);
 - a **world** delete nulls `world_id` on Character, Lorebook, Location,
@@ -240,13 +265,21 @@ them, the 2026-11-28 pass found four more (below), and they define the pattern:
   `useDeletePersona` invalidate chats and stories (`usePersonas.js`);
 - a **chat** delete nulls `Story.chat_id` (the story header's origin-chat link)
   → `useDeleteChat` invalidates stories (`useChats.js`);
-- a character/story/chat write may change `world_id`, which
+- a character/story/chat **update** may change `world_id`, which
   `GET /worlds/{id}/dashboard` resolves against the member tables →
   `invalidateWorldMembership(queryClient)` (`useWorldVaultResource.js`)
-  invalidates the `worlds` namespace.
+  invalidates the `worlds` namespace; **creates** do the same (see the shared
+  invalidators above).
 - the global **system-prompt** save appends `source: "config"` blocks to every
   prompt → **both** writers invalidate chats on save: `Settings.jsx` and
   `LLMStudio.jsx`.
+- An **autopopulate match** removes the model from the server's "still
+  unmatched" list → `useAutopopulateModel` invalidates
+  `AUTOPOPULATE_PENDING_KEY` (`useCivitaiSearch.js`), the key
+  `useAutopopulatePending` and `BatchAutopopulateModal` share. Only the modal
+  used to write it (optimistically), so matching from `ModelDetailsModal` /
+  `AutopopulateSelector` / `ModelMetadataModal` left the batch modal offering the
+  model again and re-ran paid Civitai lookups for it.
 
 The general rule: ask which *other* query would render differently after this
 write, and invalidate that key. `QUERY_KEYS.CHATS` (prefix match) covers both the

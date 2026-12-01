@@ -50,6 +50,13 @@ workflow they serve. It is not exhaustive and not a substitute for the code.
 - **No permanent checkpoints:** the backend does not permanently store large model checkpoints, keeping it lightweight.
 - **Deleting a file is a multi-table write.** `api/routes/files._soft_delete_assets` is the single place that means "this output file is gone" (single delete, batch delete, thumbnail self-heal, move whose source vanished), and it also drops the path from `StoryChapter.image_paths` and `Message.image_path`, removes the `CollectionImage` rows and recomputes the generation sessions whose denormalised `image_count` / bounds / cover named it (`services/reference_cleanup.scrub_deleted_asset_paths`). A new reference to output files belongs in that function, not in a route.
 - **`Chat.state_snapshot` writers copy with `updater_service.snapshot_copy`.** A `dict(...)` copy shares its nested dicts with the ORM's loaded value and `coerce_dict` returns the object it is given, so mutating a nested `world_clock` mutates the old value as well; the flush then compares the new dict equal to the old one and emits no UPDATE at all. That is how a world tick answered "Day 4" and left the clock at "Day 3".
+- **OFFSET paging needs a total order.** A page query with `offset` must end its
+  `ORDER BY` in a unique column, or rows that tie on the sort key appear twice or
+  are skipped when they straddle a page boundary. `ModelRepositoryV2._directory_order`
+  appends `ModelV2.id` to every directory sort for exactly that reason: `date_desc`
+  orders by `updated_at`, and one folder import stamps every row with the same
+  instant. The defect was latent until `useModelDirectories` started walking past
+  page 1; keyset paging instead of `offset` would remove the requirement.
 
 ## Config
 
@@ -179,7 +186,7 @@ say that belongs in the event-bus-only path instead.
 ## Security posture
 
 - **Bind the backend to loopback, never `0.0.0.0`.** The API has no authentication, so a wildcard bind exposes every route — including `DELETE /api/jobs` — to the LAN. Use `COMFY_BACKEND_BIND=<address>` to publish on one named address.
-- Compose publishes `127.0.0.1:8002` and `${COMFY_BACKEND_BIND:-100.150.0.4}:8002` (the operator's VPN/LAN address), never a wildcard.
+- Compose publishes `127.0.0.1:8002` and `${COMFY_BACKEND_BIND:-10.10.0.1}:8002` (the operator's mesh address), never a wildcard.
 
 ## Development setup
 

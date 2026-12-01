@@ -163,7 +163,7 @@ listed in `RESTART_REQUIRED_PATHS` and the Settings UI surfaces that.
 | Leaf | Type | Default | Range / rule | Purpose |
 |---|---|---|---|---|
 | `gzip_minimum_size` | int | `1000` | `>= 0` | Responses below this many bytes are not gzipped. Env override: `COMFY_GZIP_MINIMUM_SIZE`. |
-| `cors_origins` | list of strings | six origins | — | Every origin the stack is reached on; port and scheme matter (e.g. `https://100.150.0.4` does not match `http://100.150.0.4:5174`). Omitting the frontend's direct origin makes socket.io return 400 and realtime stays dead while HTTP looks fine. Env override: `COMFY_CORS_ORIGINS`. |
+| `cors_origins` | list of strings | six origins | — | Every origin the stack is reached on; port and scheme matter (e.g. `https://100.150.0.4` does not match `http://100.150.0.4:5174`). Omitting the frontend's direct origin makes socket.io return 400 and realtime stays dead while HTTP looks fine. Env override: `COMFY_CORS_ORIGINS`. The compose stack passes its own literal, which is the one that governs it — see `docs/deployment.md`. |
 
 The default list:
 `http://localhost:5174`, `http://localhost:8002`, `http://127.0.0.1:5174`,
