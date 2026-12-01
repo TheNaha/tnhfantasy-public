@@ -119,7 +119,12 @@ export const useReindexLorebook = () => {
     return useMutation({
         mutationFn: (lorebookId) => api.post(`/api/v2/lorebooks/${lorebookId}/reindex`),
         onSuccess: (_, lorebookId) => {
-            queryClient.invalidateQueries({ queryKey: LOREBOOK_ENTRIES_KEY(lorebookId) });
+            // The embeddings the reindex rewrites are what the chat prompt's
+            // "World information" section selects on (`context_builder.py` runs
+            // a similarity search), so the entries list is not the only reader:
+            // `invalidateEntryReaders` also moves CHATS and the aggregates, and
+            // every other entry mutation already goes through it.
+            invalidateEntryReaders(queryClient, lorebookId);
         }
     });
 };

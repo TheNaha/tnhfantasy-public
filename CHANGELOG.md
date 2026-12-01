@@ -4,6 +4,49 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-01
+
+Maintenance pass. Detail lives in `docs/maintenance/audit-2026-12-01.md`.
+
+### Fixed
+- **A world tick reported a clock it never saved.** `state_snapshot` writers
+  copied the top level only, and `coerce_dict` returns the object it is given, so
+  mutating the nested `world_clock` mutated the ORM's loaded value too: the new
+  dict compared equal, the flush emitted no UPDATE, and `run_world_tick` answered
+  "Day 4" while `state_snapshot.world_clock` stayed at "Day 3" — the HUD clock and
+  the header date disagreed permanently. New `updater_service.snapshot_copy`
+  deep-copies; all seven snapshot writers use it.
+- **Deleting a gallery file left four tables naming it.** `StoryChapter.image_paths`,
+  `Message.image_path`, `CollectionImage` and the sessions' denormalised
+  count/bounds/cover kept a soft-deleted path alive, so a deleted image kept
+  rendering as a broken `<img>` in the chat thread, the chapter's illustration
+  tab, every album and the dashboard's session strip. `_soft_delete_assets` now
+  scrubs all of them.
+- **`POST /providers/models/custom` validated nothing.** Its `directory` reached
+  `models/{directory}/{filename}`, the path a worker is asked to write; it is
+  allowlisted against the engine's model-tree list (plus `models/llm`) now.
+- **`POST /api/batch/delete` kept its own copy of that list**, three entries
+  behind: `clip_vision`, `ipadapter` and `ultralytics/seg` model files could be
+  downloaded and never deleted.
+- **A failed avatar commit poisoned the onboarding session**
+  (`PendingRollbackError` on every later statement), and a failed asset-timings
+  write logged at `debug` with no rollback.
+- **`POST narrate` answered 500 for an empty message or chapter**, which is
+  client state reachable from the button. It is a 400 now.
+
+### Changed
+- **Every create refreshes world membership.** `GET /worlds/{id}/dashboard`
+  resolves membership from the member tables; the update and delete hooks called
+  `invalidateWorldMembership`, no create did.
+- **`WorldMap`'s raw create/delete share `invalidateLocationReaders`** with the
+  `useLocations` hooks (a location delete nulls `chat.location_id` and scrubs
+  `story.location_ids`).
+- **A failed newest-gallery-page refresh resolves instead of rejecting.** Three
+  call sites fire it without awaiting, so a backend restart produced an
+  unhandled rejection and the new image never appeared.
+- **The model-directory pickers page to `total`** instead of silently stopping at
+  500 entries.
+
 ## [Unreleased] — 2026-11-29
 
 Maintenance and documentation pass. Detail lives in

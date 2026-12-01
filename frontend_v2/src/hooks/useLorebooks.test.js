@@ -122,6 +122,32 @@ describe('useLorebooks entries key', () => {
         // like deleting the lorebook already did.
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats'] });
     });
+
+    it('a reindex moves the prompt readers, not just the entries list', async () => {
+        // Entry *selection* into the "World information" prompt section is a
+        // similarity search over the embeddings (`context_builder`), so
+        // reindexing changes what a chat prompt contains. The other five entry
+        // mutations went through `invalidateEntryReaders`; this one invalidated
+        // only the entries list, so an open chat kept the pre-reindex selection
+        // and token count.
+        vi.doMock('../api', () => ({
+            api: { post: vi.fn().mockResolvedValue({}) },
+        }));
+        const mod = await import('./useLorebooks.js');
+        const queryClient = makeClient();
+        const wrapper = makeWrapper(queryClient);
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+
+        const { result } = renderHook(() => mod.useReindexLorebook(), { wrapper });
+        await act(async () => {
+            await result.current.mutateAsync('lb-1');
+        });
+
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats'] });
+        expect(invalidate).toHaveBeenCalledWith({
+            queryKey: ['world_vault', 'lorebooks', 'lb-1', 'entries'],
+        });
+    });
 });
 
 describe('query client mutation retry policy', () => {

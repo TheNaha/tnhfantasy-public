@@ -22,8 +22,9 @@ TNHFantasy exposes REST and WebSocket APIs for job lifecycle, model management, 
 ## Base URL
 
 The backend is **published on two host addresses, and neither is a wildcard**:
-`127.0.0.1:8002` (loopback) and `${COMFY_BACKEND_BIND:-100.150.0.4}:8002` — the
-operator's own VPN/LAN address, which is a NetBird address on this host.
+`127.0.0.1:8002` (loopback) and `${COMFY_BACKEND_BIND:-10.10.0.1}:8002` — the
+operator's own VPN/LAN address, which is a mesh address on this host. `10.10.0.1`
+is the compose default; a `.env` line for `COMFY_BACKEND_BIND` overrides it.
 
 > This paragraph used to say "the backend has **no host port**" and that
 > `http://localhost:8002` answers `000`. That was false as of `7a1f1e93`, which
@@ -53,7 +54,7 @@ TNHFantasy is designed for trusted/self-hosted environments. If exposed publicly
 
 That mitigation is in effect for the shipped compose file, in the sense that
 the backend is published only on named addresses — `127.0.0.1:8002` and
-`${COMFY_BACKEND_BIND:-100.150.0.4}:8002` — never on a wildcard, and Traefik
+`${COMFY_BACKEND_BIND:-10.10.0.1}:8002` — never on a wildcard, and Traefik
 reaches it on the `proxy` Docker network under an ACL the reverse proxy
 enforces. If you add a host port or a public router, the whole API becomes
 unauthenticated and reachable — `PATCH /api/v2/providers/{provider_id}` and
@@ -61,17 +62,30 @@ unauthenticated and reachable — `PATCH /api/v2/providers/{provider_id}` and
 
 ## Idempotency-Key
 
-The following endpoints support optional `Idempotency-Key` headers:
+These endpoints accept an optional `Idempotency-Key` header (nothing else does):
 
 - `POST /api/jobs`
 - `POST /api/generate`
 - `POST /api/generate/batch`
+- `POST /api/v2/chats/{chat_id}/messages`
+- `POST /api/v2/chats/{chat_id}/messages/{message_id}/narrate`
+- `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/narrate`
 
 Behavior:
 
-- When the header is provided, identical retries with the same key reuse the same response during a short server deduplication window.
-- Deduplication is endpoint-scoped (the same key on different endpoints is treated independently).
-- When the header is omitted, each request is treated as a new submission.
+- The key is scoped by the endpoint — `infrastructure/request_dedup.make_key`
+  prefixes it with a literal per route (`"generate"`, `"create_job"`,
+  `"narrate_message"`, …) and, for the narrate routes, the chat/chapter and
+  message id. The same header value on two endpoints is therefore independent,
+  and narrating a *different* message is never collapsed into the first
+  request.
+- A repeated key inside the deduplication window reuses the first response
+  instead of starting a second job. The window is an in-process TTL cache, 3
+  seconds by default (`COMFY_REQUEST_DEDUP_TTL_SECONDS`), which covers a double
+  click, not a retry minutes later. There is no client-side guard on the narrate
+  buttons, and a second TTS job writes the same `audio_path` again, so the cost
+  is invisible in the UI.
+- When the header is omitted, every request is a new submission.
 
 ## Input bounds and unknown parents
 
@@ -85,7 +99,16 @@ query validation, so they are recorded once here.
   `COMFY_MAX_BATCH_ITEMS` (default 1000), and answer **400** with
   `code: "BATCH_TOO_LARGE"` above it. The cap exists because the ids go straight
   into an `IN (...)`; an unbounded list hits the database's bind-parameter limit
-  as an unmapped 500.
+  as an unmapped 500. The files family uses the same cap and the same error:
+  `POST /api/batch/delete` (`files`) and `POST /api/files/metadata/batch`
+  (`paths`).
+- **Archive exports** — `POST /api/files/batch-download` caps the request at
+  `COMFY_MAX_EXPORT_FILES` (default 500, **400** `EXPORT_TOO_MANY_FILES`), each
+  file at `COMFY_MAX_EXPORT_FILE_MB` and the archive at
+  `COMFY_MAX_EXPORT_TOTAL_MB`. The byte budget is checked before zipping, so an
+  over-budget request fails fast instead of filling the temp volume; names that no
+  longer resolve are reported in `X-Missing-Count` / `X-Missing-Files`, and if
+  none resolve the request fails rather than returning an empty archive.
 - **Bounded id lists** — `GET /api/v2/collections/by-characters` takes a
   comma-separated `ids` query parameter with `max_length=2000` (a UUID is 36
   characters, so about 55 ids) and answers **422** above it. It is a GET, so it
@@ -288,6 +311,19 @@ DB-backed gallery index (replaces the old in-memory `GalleryIndexer`). The asset
 - `POST /api/v2/chats/{chat_id}/illustrate` — Illustrate the current turn (queues an image-generation task into the `roleplay` workspace).
 - `GET /api/v2/chats/{chat_id}/images` — Gallery of images attached to this chat's messages.
 - `GET /api/v2/chats/{chat_id}/jobs` — List jobs tied to a chat.
+- `POST /api/v2/chats/{chat_id}/messages/{message_id}/narrate` — Narrate one
+  message (TTS). Enqueues a TTS job and answers `{message_id, job_id}`; the audio
+  is attached to the message by the job handler (`_handle_chat_tts`). An empty
+  message body is **400** (`ValidationError`) — it is client state reachable from
+  the narrate button, and a bare `ComfyError` used to answer 500 — and a provider
+  without TTS capability is a **400** before the job is accepted. Body
+  (`NarrateRequest`, optional): `voice_id` and `language`. Voice resolution is
+  explicit `voice_id` → `chat.tts_voice_id` → the character's voice → the
+  scenario default; an explicit `voice_id` that does not exist is **404**.
+  Accepts `Idempotency-Key`; without it a double click is two paid TTS jobs.
+  `POST /api/v2/chats/{chat_id}/messages` takes a `narrate: true` flag for the
+  same job on send, gated by `chat.allow_narration` (**400** "Narration is
+  disabled for this chat" when it is off).
 - `POST /api/v2/chats/{chat_id}/messages/{message_id}/swipe` — Swipe to a regenerated variant (returns `Message`).
 - `POST /api/v2/chats/{chat_id}/rollback` — Rollback the conversation to a prior message.
 - `POST /api/v2/chats/{chat_id}/regenerate` — Regenerate the last assistant turn.
@@ -319,6 +355,7 @@ DB-backed gallery index (replaces the old in-memory `GalleryIndexer`). The asset
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/branch` — Branch the chapter from a message index (returns the new `StoryChapter`).
 - `GET /api/v2/stories/{story_id}/images` — Gallery of images across the story's chapters (workspace-scoped).
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/illustrate` — Generate a chapter illustration (queues an image-generation task).
+- `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/narrate` — Narrate the whole chapter (TTS). Answers `{job_id, chapter_id, story_id}`. An empty chapter is **400** (`ValidationError`), as on the chat route; the story and chapter are resolved first, so a missing one is **404**, and a provider without TTS capability is a **400** before any job is accepted (`tts_workflow_builder._require_tts_capable`). The voice comes from the story's **first character**, falling back to the scenario default — there is no per-story voice column. Accepts `Idempotency-Key` — this is the longest TTS job in the app, so a double click is its most expensive retry.
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/export-comic` — Start a comic/webtoon export (`services/comic_exporter.py`). Body `{format}`: `cbz` (default) or `html`; `page_size` is accepted but reserved — there is no multi-panel layout yet. Returns `{job_id, status: "queued", story_id, chapter_id, format, message}` at once; the export then splits the prose into panels and submits one image job per panel (same seed + `visual_tags` per character, so a character looks the same in every panel), with a 30-minute background budget (`start_background_task(..., timeout=1800)`). On completion the job's metadata and the `JOB_COMPLETED` payload carry `cbz_path`, `html_path`, `cbz_relative_path`, `html_relative_path`, `page_count` and `download_url`, naming the format the caller asked for. `download_url` is the `/api/view/{path}` file route with an `output/` segment followed by the artefact's path relative to `OUTPUT_DIR`; that segment is what selects the output tree (a bare relative path is looked up in the preview cache and 404s). `reader.html` embeds its pages as `data:` URIs so the single downloaded file renders without a `pages/` directory beside it, and the pages are registered as `Asset` rows under the `comics` workspace so they appear in the gallery. Panels are deliberately **not** chapter illustrations: `artifact_event_type` returns no event for `source: comic_panel`, so `chapter.image_paths` is untouched (and the reconciler does not report each panel as a lost artefact). A panel whose image generation fails becomes a placeholder page instead of failing the export. The panel generations are paid even if the export later fails.
 
 ### Lorebooks (`/api/v2/lorebooks`)
@@ -532,6 +569,11 @@ credential, diagnostics and deploy groups added below).
 - `POST /api/v2/providers/{provider_id}/models/sync` and `…/models/download`: Start a manifest sync or a single-file download. A provider with no reachable in-process engine (direct/remote) answers **502 `PROVIDER_ERROR`** from `…/models/download`, not an uncoded 500.
 - `DELETE /api/v2/providers/{provider_id}/models`: Delete a model file from a provider. `status` is `"success"` when the request was handled, not when the engine confirmed the unlink: a failed delete re-marks the row `pending` and it will be downloaded again, so a caller that needs certainty polls `sync-status`.
 - `POST /api/v2/providers/models/custom`: Create a custom model entry and trigger downloads.
+  `directory` is allowlisted against the engine's model-tree list (plus
+  `models/llm`, where GGUF weights live), in either spelling (`loras` or
+  `models/loras`); anything else is a 400. It becomes `ModelV2.directory` and
+  then `models/{directory}/{filename}`, the path the worker is asked to write,
+  so it is the same list `POST /api/batch/delete` accepts.
 - `POST /api/v2/providers/{provider_id}/setup`: Run provider setup (initialize directories).
 - `POST /api/v2/providers/cleanup-orphaned-statuses`: Clean up orphaned provider status records.
 - `POST /api/v2/providers/state/cleanup`: Maintenance cleanup for provider state.
@@ -596,8 +638,26 @@ The Characters, Chats, Lorebooks, Scenarios, Stories and LLM Config sections abo
   listings the effective page size is clamped to 200 rows even though the
   `limit` parameter advertises up to 1,000: every item carries its whole
   `metadata_` jsonb blob, so a page is a payload budget.
+  Parameters: `limit` (default 20, `1..MAX_BATCH_ITEMS`), `offset`, `sort`
+  (default `date_desc`), `search` and `tags` (both substring/ILIKE terms over the
+  metadata blob, each length-bounded), `model_type`, `base_model`, `show_nsfw`,
+  `workspace`, `character_id`, `story_id`. The answer is `{files, total}`, where
+  `total` is a real `count(*)` over the same filter — that is what a client pages
+  against (`useModelDirectories` walks the model directories 500 rows at a time
+  until `files.length >= total`). Accepted `sort` values for a model directory:
+  `name_asc`/`name_desc`, `size_desc`, `date_asc`/`date_desc`, `date_added_asc`/
+  `date_added_desc`, `date_updated_asc`/`date_updated_desc`, `rating_desc`; an
+  unknown one is not validated at the route edge (see
+  `docs/.audit/docs-audit-2026-12-01.md` §4.1), it reaches the repository's
+  `ValueError` and surfaces as a 500.
 - `DELETE /api/files/{filename}`: Delete one file. A directory is **not** deleted
   (its rows are soft-deleted, the directory stays) and the response says so.
+  A delete is not only the file: the same path is dropped from
+  `StoryChapter.image_paths`, `Message.image_path` and every
+  `CollectionImage` naming it, and the `image_count` / date bounds / cover of
+  the generation sessions it belonged to are recomputed. The gallery deletes by
+  basename, so the references are matched against the *indexed* rows the request
+  resolved to, not against the string the client sent.
 - `GET /api/view/{path}`: Serve an output image by relative path.
 - `GET /api/thumbnail/{size}/{filename}`: Serve a thumbnail by size and filename.
 - `POST /api/upload`: Upload an image file (up to 500 MB).

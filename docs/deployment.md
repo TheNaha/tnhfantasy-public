@@ -31,7 +31,9 @@ Key variables surfaced by `.env.example`:
 - `HF_TOKEN` / `CIVITAI_TOKEN`: model download tokens.
 - `COMFY_PROVIDER_TOKEN`: bearer token that gates remote-agent registration and is attached to outbound calls to remote agents.
 - `COMFY_PROVIDER_ENV_PATH=/comfyui`: in-compose mount root for per-provider `.env.<provider_id>` credential discovery.
-- `COMFY_BACKEND_BIND`: the single named address the backend publishes on (default `100.150.0.4`, a NetBird address on this host). Never `0.0.0.0`.
+- `COMFY_BACKEND_BIND`: the single named address the backend publishes on (compose
+  default `10.10.0.1`, this host's mesh address; `.env` overrides it). Never
+  `0.0.0.0`.
 - `COMFY_FRONTEND_BIND`: the single address the frontend serves on (unset = loopback only). Never `0.0.0.0`.
 - `COMFY_CONFIG_PATH`: where the Settings UI writes `config.json` (Compose sets `/data/config.json`).
 
@@ -58,16 +60,21 @@ What the compose file publishes today:
 | host address | source | who it serves |
 |---|---|---|
 | `127.0.0.1:8002` | hard-coded | this machine only |
-| `${COMFY_BACKEND_BIND:-100.150.0.4}:8002` | `COMFY_BACKEND_BIND` in `.env` | the operator's own VPN/LAN address |
+| `${COMFY_BACKEND_BIND:-10.10.0.1}:8002` | `COMFY_BACKEND_BIND` in `.env` | the operator's own VPN/LAN address |
+
+`10.10.0.1` is the literal default in `docker-compose.yml` — this host's mesh
+address. Change it (or set `COMFY_BACKEND_BIND`) for a different network; the
+code default in `config.py` is a different string entirely and does not apply
+here, because compose passes the variable explicitly.
 
 The API is reached three ways:
 
 - **Traefik**, over the external `proxy` Docker network (443, TLS):
-  - `comfyui-frontend` router: `comfy.lan.thenaha.my.id` or `100.150.0.4` → `frontend_v2` on 5174.
+  - `comfyui-frontend` router: `comfy.lan.thenaha.my.id` or `10.10.0.1` → `frontend_v2` on 5174.
   - `comfyui-api` router: `comfy-backend.lan.thenaha.my.id` → `backend_v2` on 8002.
 
   `comfy.lan.thenaha.my.id` is what a browser uses: the frontend's Vite dev server proxies `/api` to the backend in-process, so the browser never needs the API hostname. `comfy-backend.lan.thenaha.my.id` exists for `curl`, Postman, and anything else talking to the API directly.
-- **The host**, on the two named addresses above: `http://127.0.0.1:8002` and `http://100.150.0.4:8002`.
+- **The host**, on the two named addresses above: `http://127.0.0.1:8002` and `http://10.10.0.1:8002`.
 - **A shell inside the container:**
   ```bash
   docker compose exec backend_v2 curl -s localhost:8002/api/live
@@ -114,9 +121,13 @@ the compose stack:
 The file also sets the container shape: db 4 CPU / 4 GiB with `shm_size: 1gb`,
 each app service 2 CPU / 2 GiB, `restart: unless-stopped` on all three, and
 bounded `json-file` logging (10m × 3). Everything else a service reads is
-`${VAR:-default}`, and the default matches its `.env.example` line — including
-`COMFY_CORS_ORIGINS`, whose compose default and example are the same six-origin
-array.
+`${VAR:-default}`, and the default matches its `.env.example` line — with one
+exception: `COMFY_CORS_ORIGINS`. Both literals list the same six origins, but the
+compose one names this host's current mesh address (`https://10.10.0.1`,
+`http://10.10.0.1:5174`) while `.env.example` and `config.py`'s `DEFAULT_CONFIG`
+still name the older NetBird address (`https://100.150.0.4`,
+`http://100.150.0.4:5174`). Compose passes the variable literally, so its list is
+the one that governs the stack; edit it when the host's address changes.
 
 ### Start the application
 

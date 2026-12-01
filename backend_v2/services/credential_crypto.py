@@ -51,8 +51,6 @@ ENVELOPE_VERSION = 1
 #: The environment variable holding the master secret.
 MASTER_SECRET_ENV = "COMFY_CREDENTIAL_SECRET"
 
-_warned_disabled = False
-
 
 class CredentialDecryptionError(RuntimeError):
     """Stored credentials could not be decrypted.

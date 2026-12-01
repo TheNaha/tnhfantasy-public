@@ -75,7 +75,9 @@ export const useDeleteMessage = () => {
             // invalidation here refetched the whole system-prompt assembly for a
             // delete that only changes the message list.
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, variables.chatId), exact: true });
-            invalidateVaultAggregates(queryClient);
+            // No second `invalidateVaultAggregates` here: it was already called
+            // a few lines up, and the duplicate issued the four aggregate
+            // refetches twice for one delete.
         }
     });
 };
@@ -92,7 +94,9 @@ export const useRollbackChat = () => {
             // See useDeleteMessage: exact, so the rollback does not drag the
             // system-prompt assembly along with it.
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, variables.chatId), exact: true });
-            invalidateVaultAggregates(queryClient);
+            // No second `invalidateVaultAggregates` here: it was already called
+            // a few lines up, and the duplicate issued the four aggregate
+            // refetches twice for one delete.
         }
     });
 };

@@ -265,7 +265,9 @@ class ModalEngine(InProcessEngine):
                             yield {"event": "cancelled", "job_id": job_id, "message": "Job cancelled by user"}
                             return
                         try:
-                            item = await asyncio.wait_for(queue.get(), timeout=2.0)
+                            item = await asyncio.wait_for(
+                                queue.get(), timeout=_CANCEL_POLL_SECONDS
+                            )
                         except asyncio.TimeoutError:
                             continue
                         if item is None:

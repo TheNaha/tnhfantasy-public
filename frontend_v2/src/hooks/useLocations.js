@@ -27,7 +27,7 @@ export const useCreateLocation = () => useCreateResource({ basePath: '/api/v2/lo
 // (`context_builder.py`), and the delete nulls `chat.location_id` and scrubs
 // `story.location_ids` (`services/reference_cleanup.py`) — the same reach the
 // lorebook delete already accounts for.
-const invalidateLocationReaders = (queryClient) => {
+export const invalidateLocationReaders = (queryClient) => {
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
     // `Location.world_id` may have changed (or been detached on delete), which a

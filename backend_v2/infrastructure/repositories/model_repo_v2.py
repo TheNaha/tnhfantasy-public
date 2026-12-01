@@ -531,19 +531,32 @@ class ModelRepositoryV2:
     }
 
     def _directory_order(self, sort: str | None, descending: bool):
+        """The ORDER BY for a directory page, always ending in a tiebreaker.
+
+        OFFSET paging needs a *total* order: `date_desc` alone orders by
+        `updated_at DESC`, and rows sharing an `updated_at` (a folder imported in
+        one import shares its stamp) can appear twice or be skipped when they
+        straddle a page boundary. Nothing walked past page 1 until
+        `useModelDirectories` started paging to `total`, so the missing
+        tiebreaker only became reachable now. `ModelV2.id` is unique, so
+        appending it makes every sort total.
+        """
+        tiebreak = ModelV2.id.desc() if descending else ModelV2.id.asc()
         if sort is None:
             # Deterministic, and the same order `random[:seed]` shuffles over, so a
             # seeded shuffle keeps producing the page it produced before.
-            return ModelV2.id.desc() if descending else ModelV2.id.asc()
+            return tiebreak
         if sort in ("name_asc", "name_desc"):
             key = self._default_version_file(ModelFile.storage_filename)
-            return key.desc() if sort.endswith("_desc") else key.asc()
+            primary = key.desc() if sort.endswith("_desc") else key.asc()
+            return (primary, tiebreak)
         if sort == "size_desc":
-            return self._default_version_file(ModelFile.size_kb).desc()
+            return (self._default_version_file(ModelFile.size_kb).desc(), tiebreak)
         column = self._DIRECTORY_COLUMN_SORTS.get(sort)
         if column is None:
             raise ValueError(f"Unsupported directory sort: {sort!r}")
-        return column.desc() if descending else column.asc()
+        primary = column.desc() if descending else column.asc()
+        return (primary, tiebreak)
 
     def get_models_by_directory(
         self,

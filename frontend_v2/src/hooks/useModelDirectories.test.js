@@ -202,4 +202,66 @@ describe('useModelDirectories', () => {
             expect.objectContaining({ id: 'model-directories-load-failed' }),
         );
     });
+
+    it('reads every page of a directory larger than one page', async () => {
+        // One page used to be 500 entries and the rest were silently dropped,
+        // so a 1,200-LoRA install offered a picker that simply stopped.
+        filesApi.list.mockReset();
+        const total = 1200;
+        filesApi.list.mockImplementation(async ({ directory, limit, offset }) => ({
+            files: Array.from(
+                { length: Math.min(limit, total - offset) },
+                (_, i) => ({ name: `${directory}-${offset + i}` }),
+            ),
+            total,
+        }));
+
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } },
+        });
+        const requests = [
+            { key: 'loras', directory: 'models/loras', label: 'loras' },
+        ];
+
+        const { result } = renderHook(() => useModelDirectories(requests), {
+            wrapper: createWrapper(queryClient),
+        });
+
+        await waitFor(() => {
+            expect(result.current.modelsByKey.loras).toHaveLength(1200);
+        });
+
+        expect(filesApi.list).toHaveBeenCalledTimes(3);
+        expect(filesApi.list).toHaveBeenNthCalledWith(
+            2,
+            expect.objectContaining({ directory: 'models/loras', offset: 500 }),
+            expect.anything(),
+        );
+        expect(result.current.modelsByKey.loras.at(-1)).toEqual({
+            name: 'models/loras-1199',
+        });
+    });
+
+    it('stops after one page when the response carries no total', async () => {
+        filesApi.list.mockReset();
+        filesApi.list.mockResolvedValueOnce({
+            files: [{ name: 'only' }],
+        });
+
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } },
+        });
+        const requests = [
+            { key: 'vaeModels', directory: 'models/vae', label: 'VAE models' },
+        ];
+
+        const { result } = renderHook(() => useModelDirectories(requests), {
+            wrapper: createWrapper(queryClient),
+        });
+
+        await waitFor(() => {
+            expect(result.current.modelsByKey.vaeModels).toEqual([{ name: 'only' }]);
+        });
+        expect(filesApi.list).toHaveBeenCalledTimes(1);
+    });
 });

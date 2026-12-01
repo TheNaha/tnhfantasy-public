@@ -16,7 +16,11 @@ world goes through `detach_world` (`services.world_ownership.py`). Nothing here
 reaches into `worlds` at all.
 """
 
-from sqlalchemy import Text, cast
+import json
+import os
+from collections.abc import Iterable
+
+from sqlalchemy import Text, cast, or_
 from sqlmodel import Session, delete, select
 
 from core.entities import (
@@ -24,11 +28,13 @@ from core.entities import (
     Character,
     Chat,
     Collection,
+    CollectionImage,
     GraphLayout,
     Lorebook,
     Location,
     Message,
     Scenario,
+    SessionAsset,
     Story,
     StoryBeat,
     StoryChapter,
@@ -262,3 +268,193 @@ def scrub_entity_references(session: Session, kind: str, entity_id: str) -> None
         _drop_edges_for_entity(session, entity_id)
     else:
         raise ValueError(f"scrub_entity_references: unknown entity kind {kind!r}")
+
+
+def asset_reference_spellings(rel_path: str, assets: Iterable[Asset]) -> tuple[set[str], set[str]]:
+    """Every string form that may name a deleted output file.
+
+    Returns `(paths, filenames)`. `paths` are the complete-key spellings a
+    stored reference can use (the index's `relative_path`, and the same with a
+    leading separator); `filenames` are bare names, which is the collection
+    table may also use.
+
+    The matched `Asset` rows are included because the gallery deletes by
+    basename: the request says `foo.png` while `Message.image_path` and
+    `StoryChapter.image_paths` hold `story/<id>/foo.png`. Scrubbing only the
+    string the client sent would leave every real reference dangling, which is
+    the bug this exists to fix.
+
+    `assets` must be only the rows whose file is **actually gone**. The basename
+    fallback in `_soft_delete_assets` also matches a copy of the same file under
+    another workspace (the dashboard's "Copy Asset" writes a second row with the
+    same `filename`), and scrubbing that row's references would destroy a
+    reference to a file that still exists.
+    """
+    paths: set[str] = set()
+    filenames: set[str] = set()
+
+    def _add(value: str | None) -> None:
+        if not value:
+            return
+        cleaned = str(value).lstrip("/\\")
+        if not cleaned:
+            return
+        paths.add(cleaned)
+        paths.add("/" + cleaned)
+        basename = os.path.basename(cleaned)
+        if basename:
+            filenames.add(basename)
+
+    _add(rel_path)
+    for asset in assets:
+        _add(asset.relative_path)
+        _add(asset.filename)
+    return paths, filenames
+
+
+def _json_text_spellings(value: str) -> tuple[str, str]:
+    """The two textual forms a string can take inside a stored JSON document.
+
+    SQLAlchemy binds a JSON value through `json.dumps`, whose default
+    `ensure_ascii=True` escapes every non-ASCII codepoint: `café.png` is stored
+    as `caf\\u00e9.png`. A LIKE prefilter built from the literal text therefore
+    never matches a chapter holding a non-ASCII filename, and the reference is
+    silently kept. Both spellings are searched.
+    """
+    escaped = json.dumps(value)[1:-1]
+    return value, escaped
+
+
+def scrub_deleted_asset_paths(
+    session: Session,
+    paths: Iterable[str],
+    filenames: Iterable[str] = (),
+    asset_ids: Iterable[str] = (),
+) -> dict[str, int]:
+    """Drop references to output files that are no longer on disk.
+
+    Deleting a gallery file soft-deletes the `Asset` row, but four other places
+    name the same file and nothing touched them, so a deleted image kept a
+    broken `<img>` in the chat thread, a panel in the chapter's illustration tab,
+    a tile in every collection that contained it and a wrong count on the
+    dashboard's session strip — for as long as the row survived, which is
+    forever.
+
+    Matching is exact on the stored string (see `asset_reference_spellings`);
+    it deliberately does not use `endswith`, which is how an earlier version of
+    `_soft_delete_assets` matched `abc.png` against `notabc.png`.
+
+    `asset_ids` additionally refreshes the generation sessions those rows were
+    members of. `SessionRepository` denormalises `image_count`, `start_at`,
+    `end_at` and `thumbnail` onto the session row and recomputes them on every
+    membership change, which is a deliberate design — but an *asset* deletion is
+    not a membership change, so the dashboard's session strips kept counting the
+    deleted image and kept using it as the cover until the next detect run.
+
+    Called by `api/routes/files._soft_delete_assets`, which is the single choke
+    point for "this output file is gone" — the single-file route, the batch
+    route, the move that found its source missing. The caller must have flushed
+    the `deleted_at` stamps, since the session recompute filters on them.
+    """
+    path_set = (
+        {str(p).lstrip("/\\") for p in paths if p}
+        | {f"/{str(p).lstrip('/\\')}" for p in paths if p}
+    )
+    path_set.discard("")
+    path_set.discard("/")
+    name_set = {str(f) for f in filenames if f}
+    # A collection entry may hold either the bare filename or the indexed
+    # relative path: `world_integration_service` writes the relative path for
+    # every chat image, so matching the bare name alone missed those rows.
+    album_keys = path_set | name_set
+    id_set = {str(a) for a in asset_ids if a}
+    if not path_set and not album_keys and not id_set:
+        return {"chapters": 0, "messages": 0, "collection_images": 0, "sessions": 0}
+
+    chapters = 0
+    if path_set:
+        # Narrow with SQL first: `image_paths` is a JSON column, so the LIKE
+        # prefilters rows that may contain one of the paths and the exact
+        # membership test below decides. Same shape `_scrub_json_array` uses,
+        # with the same escaping helper, plus the ASCII-escaped spelling the
+        # JSON serialiser actually stores.
+        patterns = sorted(
+            {
+                spelling
+                for path in path_set
+                for spelling in _json_text_spellings(path)
+            }
+        )
+        matches = session.exec(
+            select(StoryChapter).where(
+                or_(
+                    *[
+                        cast(StoryChapter.image_paths, Text).like(
+                            like_contains(f'"{pattern}"'), escape=LIKE_ESCAPE_CHAR
+                        )
+                        for pattern in patterns
+                    ]
+                )
+            )
+        ).all()
+        for chapter in matches:
+            current = list(chapter.image_paths or [])
+            kept = [path for path in current if str(path) not in path_set]
+            if len(kept) != len(current):
+                # Reassign rather than mutate: an in-place change inside a
+                # `MutableList` column does not persist.
+                chapter.image_paths = kept
+                session.add(chapter)
+                chapters += 1
+
+    messages = 0
+    if path_set:
+        for message in session.exec(
+            select(Message).where(Message.image_path.in_(sorted(path_set)))
+        ).all():
+            message.image_path = None
+            session.add(message)
+            messages += 1
+
+    collection_images = 0
+    if album_keys:
+        result = session.execute(
+            delete(CollectionImage).where(
+                CollectionImage.image_filename.in_(sorted(album_keys))
+            )
+        )
+        collection_images = int(getattr(result, "rowcount", 0) or 0)
+
+    sessions = 0
+    if id_set:
+        # The member rows are kept (a soft-deleted asset stays a member on
+        # purpose — see `SessionRepository`), so only the denormalised columns
+        # need to catch up.
+        affected = {
+            row
+            for row in session.exec(
+                select(SessionAsset.session_id).where(
+                    SessionAsset.asset_id.in_(sorted(id_set))
+                )
+            ).all()
+            if row
+        }
+        if affected:
+            from infrastructure.repositories.session_repo import SessionRepository
+            from core.entities import Session as GenerationSession
+
+            repo = SessionRepository(session)
+            for session_id in sorted(affected):
+                row = session.get(GenerationSession, session_id)
+                if row is None or row.deleted_at is not None:
+                    continue
+                session.add(repo.recompute_bounds(row))
+                sessions += 1
+
+    return {
+        "chapters": chapters,
+        "messages": messages,
+        "collection_images": collection_images,
+        "sessions": sessions,
+    }
+

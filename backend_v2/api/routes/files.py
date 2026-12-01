@@ -793,12 +793,86 @@ def _query_gallery_files(
         return {"files": [_asset_as_file_data(a, OUTPUT_DIR) for a in page], "total": total}
 
 
-def _soft_delete_assets(relative_or_filename: str, session: Session | None = None) -> int:
+def _asset_file_is_gone(relative_path: str) -> bool:
+    """Whether an indexed asset's bytes are really no longer on disk.
+
+    The basename fallback below matches *every* row with that filename, and two
+    rows can share a filename legitimately: the dashboard's "Copy Asset" writes
+    a second row with the same `filename` under another workspace. Only the rows
+    whose bytes are gone may have their references scrubbed — otherwise deleting
+    one copy destroys the chapter/chat/album references to the copy that is
+    still there, and the scrub is irreversible.
+    """
+    try:
+        return not os.path.exists(get_safe_path(OUTPUT_DIR, relative_path))
+    except ValidationError:
+        # A row whose path does not even resolve inside OUTPUT_DIR cannot name a
+        # file, so it cannot be a live reference either.
+        return True
+
+
+def _scrub_references_for_rows(
+    session: Session, rel: str, rows: list, scrubbed_into: list | None
+) -> dict[str, int] | None:
+    """Drop the references naming the file(s) this delete really removed.
+
+    Called from `_soft_delete_assets`. `scrubbed_into` lets a batch collect the
+    work and run it once: `Message.image_path` has no index, so scrubbing per
+    item in a 1,000-item batch would be 1,000 sequential scans of `messages` on
+    one connection.
+    """
+    from services.reference_cleanup import asset_reference_spellings
+
+    gone = [row for row in rows if _asset_file_is_gone(row.relative_path)]
+    request_is_gone = _asset_file_is_gone(rel)
+    if not gone and not request_is_gone:
+        return None
+    paths, names = asset_reference_spellings(rel if request_is_gone else "", gone)
+    if scrubbed_into is not None:
+        scrubbed_into.append((paths, names, [row.id for row in gone]))
+        return None
+
+    from services.reference_cleanup import scrub_deleted_asset_paths
+
+    scrubbed = scrub_deleted_asset_paths(session, paths, names, [row.id for row in gone])
+    if any(scrubbed.values()):
+        logger.info("asset_references_scrubbed", path=rel, **scrubbed)
+    return scrubbed
+
+
+def _scrub_references_safely(
+    session: Session, rel: str, rows: list, scrubbed_into: list | None
+) -> None:
+    """Run the reference scrub without letting it abort a completed delete.
+
+    By the time this runs the bytes are already unlinked, so a failure here (a
+    locked table, an unexpected schema) must not turn a successful delete into a
+    500 — the row is soft-deleted either way and the references are just stale
+    until the next write.
+    """
+    try:
+        _scrub_references_for_rows(session, rel, rows, scrubbed_into)
+    except Exception as exc:
+        logger.warning("asset_reference_scrub_failed", path=rel, error=str(exc))
+
+
+def _soft_delete_assets(
+    relative_or_filename: str,
+    session: Session | None = None,
+    *,
+    scrub: bool = True,
+    scrubbed_into: list | None = None,
+) -> int:
     """Mark matching asset rows deleted after their file is removed from disk.
 
     Pass `session` to reuse a caller's open session. Opening a second one instead
     means committing while the first is still uncommitted, which is how
     `move_asset` ended up with two sessions for one request.
+
+    `scrub=False` skips the reference scrub (the bytes are not known to be gone —
+    the read path stats a file it may simply have failed to open, and a GET must
+    not do a multi-table destructive write); `scrubbed_into` collects the scrub
+    for a batch to run once.
     """
     from contextlib import ExitStack
 
@@ -820,7 +894,7 @@ def _soft_delete_assets(relative_or_filename: str, session: Session | None = Non
             # `relative_path.endswith(rel)`, also existed and matched every row
             # whose path merely *ended with* the same characters, so a request
             # for `abc.png` soft-deleted `notabc.png` and `xabc.png` as well.
-            # It is unreachable as a rescue for the exact-path form, because
+            # It is unreachable as the rescue for the exact-path form, because
             # `relative_path` is always date-partitioned, so every basename
             # keyed call took this branch and therefore the over-broad match.
             #
@@ -835,6 +909,23 @@ def _soft_delete_assets(relative_or_filename: str, session: Session | None = Non
         for a in rows:
             a.deleted_at = now
             session.add(a)
+        # The row going soft-deleted is only half the delete. Four other places
+        # name the same file — `StoryChapter.image_paths` (the chapter's
+        # illustration tab), `Message.image_path` (the picture in a chat
+        # thread), `CollectionImage` (every album containing it) and the
+        # denormalised counting columns on a generation session — and nothing
+        # touched them, so a deleted image kept rendering as a broken `<img>`
+        # for as long as the row survived, which is forever.
+        #
+        # Matched through the spellings of the rows whose bytes are gone,
+        # because the gallery deletes by bare basename (`foo.png`) while those
+        # references hold the indexed path (`story/<id>/foo.png`).
+        if scrub or scrubbed_into is not None:
+            # Flushed first: the session bounds recompute filters on
+            # `Asset.deleted_at IS NULL`, so it must see this transaction's
+            # stamps.
+            session.flush()
+            _scrub_references_safely(session, rel, rows, scrubbed_into)
         session.commit()
         return len(rows)
 
@@ -1150,7 +1241,12 @@ def _serve_asset_file_sync(asset_id: str):
         if not os.path.exists(path):
             path = get_safe_path(OUTPUT_DIR, asset.filename)
         if not os.path.exists(path):
-            _soft_delete_assets(asset.relative_path)
+            # `scrub=False`: a GET must not run a multi-table destructive write.
+            # The row is soft-deleted as before, but a transient stat failure
+            # (a remount, a storage hiccup, a race with an in-flight move) would
+            # otherwise permanently drop the chapter/chat/album references to an
+            # image that is still there.
+            _soft_delete_assets(asset.relative_path, scrub=False)
             raise NotFoundError("Asset file", asset.relative_path)
         return FileResponse(path)
 
@@ -1171,7 +1267,9 @@ def _serve_asset_thumb_sync(asset_id: str):
         if not os.path.exists(path):
             orig_path = get_safe_path(OUTPUT_DIR, asset.relative_path)
             if not os.path.exists(orig_path):
-                _soft_delete_assets(asset.relative_path)
+                # Same reasoning as `_serve_asset_file_sync`: a read path does
+                # not scrub references.
+                _soft_delete_assets(asset.relative_path, scrub=False)
             raise NotFoundError("Thumbnail file", asset.thumbnail_relative_path)
         return FileResponse(path)
 
@@ -2166,24 +2264,17 @@ async def delete_single_file(filename: str):
 @router.post("/api/batch/delete")
 async def batch_delete_endpoint(req: BatchDeleteRequest):
     """Batch delete files."""
-    # Validate directory
-    allowed_dirs = [
-        "output",
-        "models/checkpoints",
-        "models/loras",
-        "models/vae",
-        "models/controlnet",
-        "models/unet",
-        "models/clip",
-        "models/embeddings",
-        "models/upscale_models",
-        "models/hypernetworks",
-        "models/aesthetics",
-        "models/poses",
-        "models/wildcards",
-        "models/ultralytics/bbox",
-        "models/motion_modules",
-    ]
+    # Validate directory.
+    #
+    # Derived from the engine contract's `MODEL_DIRECTORIES` instead of a local
+    # copy: the copy here had drifted three entries behind it, so the batch
+    # route answered "Invalid directory" for `models/clip_vision`,
+    # `models/ipadapter` and `models/ultralytics/seg` — files that had been
+    # downloadable from the model manager for months but could never be deleted
+    # from it.
+    from services.engines.base import MODEL_DIRECTORIES
+
+    allowed_dirs = ["output", *MODEL_DIRECTORIES]
     if req.directory not in allowed_dirs:
         raise ValidationError("Invalid directory")
 
@@ -2226,6 +2317,10 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
     deleted = 0
     skipped: list[str] = []
     failed: list[str] = []
+    # Collected and scrubbed once, after the loop: the reference scrub is three
+    # queries (`messages` has no index on `image_path`, so it is a scan), and a
+    # 1,000-item batch must not run it 1,000 times on one connection.
+    pending_scrub: list[tuple[set[str], set[str], list[str]]] = []
     with _sync_session() as session:
         for filename in filenames:
             filename = filename.lstrip("/\\")
@@ -2263,12 +2358,12 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                         else:
                             # Nothing to unlink; the DB mirror is still cleared.
                             logger.info("delete_file_not_found", filename=filename)
-                            _soft_delete_assets(filename, session)
+                            _soft_delete_assets(filename, session, scrubbed_into=pending_scrub)
                             _skip("not found")
                             continue
                     else:
                         logger.info("delete_file_not_found", filename=filename)
-                        _soft_delete_assets(filename, session)
+                        _soft_delete_assets(filename, session, scrubbed_into=pending_scrub)
                         _skip("not found")
                         continue
 
@@ -2276,7 +2371,7 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                     if os.path.isdir(local_path):
                         logger.warning("delete_is_directory", filename=filename, path=local_path)
                         # The directory itself is left alone; only its DB rows go.
-                        _soft_delete_assets(filename, session)
+                        _soft_delete_assets(filename, session, scrubbed_into=pending_scrub)
                         _skip("is a directory")
                         continue
                     try:
@@ -2289,7 +2384,7 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                             os.remove(meta_path)
 
                         _delete_thumbnails(local_path, session)
-                        _soft_delete_assets(filename, session)
+                        _soft_delete_assets(filename, session, scrubbed_into=pending_scrub)
 
                         deleted += 1
                     except Exception as e:
@@ -2317,6 +2412,28 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                     # "success", which is exactly the lie this function was
                     # changed to stop telling.
                     _skip("not found")
+
+        if pending_scrub:
+            from services.reference_cleanup import scrub_deleted_asset_paths
+
+            paths: set[str] = set()
+            names: set[str] = set()
+            asset_ids: list[str] = []
+            for scrubbed_paths, scrubbed_names, scrubbed_ids in pending_scrub:
+                paths |= scrubbed_paths
+                names |= scrubbed_names
+                asset_ids.extend(scrubbed_ids)
+            try:
+                scrubbed = scrub_deleted_asset_paths(session, paths, names, asset_ids)
+                session.commit()
+                if any(scrubbed.values()):
+                    logger.info("asset_references_scrubbed", batch=len(pending_scrub), **scrubbed)
+            except Exception as exc:
+                # The bytes are already gone, so a failure here must not turn a
+                # completed batch into a 500. The rows stay soft-deleted and the
+                # references are stale until the next write.
+                session.rollback()
+                logger.warning("asset_reference_scrub_failed", batch=len(pending_scrub), error=str(exc))
 
     # "partial" means something the caller asked for did not happen — either it
     # failed or it was skipped. Reporting only `failed` here contradicted every

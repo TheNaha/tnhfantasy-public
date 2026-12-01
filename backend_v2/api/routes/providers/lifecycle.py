@@ -246,6 +246,36 @@ async def remove_model_from_provider(
     }
 
 
+def _validate_custom_model_directory(requested: str | None) -> str:
+    """Normalise and allowlist the target directory of a custom model import.
+
+    The value is client-supplied and ends up in `ModelV2.directory` and, from
+    there, in the storage path the worker is asked to write:
+    `models/{directory}/{filename}`. Nothing validated it, so `../../etc`
+    created a model row whose every download fails the worker's containment
+    check — a permanently broken record — and any unrelated name created a
+    "directory" no listing visits. `POST /api/batch/delete` has always
+    allowlisted this same set.
+
+    Returns the bare form (`loras`), because `ModelV2.directory` stores that and
+    every lookup joins on it.
+    """
+    from services.engines.base import MODEL_DIRECTORIES
+
+    cleaned = (requested or "").strip().strip("/")
+    directory = cleaned.removeprefix("models/")
+    # `models/llm` is legal here and is not in `MODEL_DIRECTORIES`: that list is
+    # the ComfyUI model tree, while GGUF weights are downloaded by the Modal and
+    # remote LLM workers. The provider modal offers it as a target.
+    allowed = set(MODEL_DIRECTORIES) | {"models/llm"}
+    if f"models/{directory}" not in allowed:
+        raise ValidationError(
+            f"Unknown model directory {requested!r}; expected one of "
+            f"{', '.join(sorted(allowed))}"
+        )
+    return directory
+
+
 @router.post("/models/custom")
 async def add_custom_model_to_providers(
     request: AddCustomProviderModelRequest,
@@ -259,9 +289,11 @@ async def add_custom_model_to_providers(
     if not model_name or not model_url:
         raise ValidationError("Model name and URL are required")
 
+    directory = _validate_custom_model_directory(request.directory)
+
     result = await service.add_custom_model(
         name=model_name,
-        directory=request.directory,
+        directory=directory,
         download_url=model_url,
         provider_ids=request.provider_ids,
         model_type=model_type,

@@ -73,6 +73,7 @@ from services.updater_service import (
     coerce_int,
     coerce_string_list,
     seed_initial_state_snapshot,
+    snapshot_copy,
 )
 from services.world_ownership import link_to_world
 
@@ -1457,7 +1458,15 @@ async def extract_visual_tags_section(
         try:
             b64_data = avatar_base64.split(",")[-1]
             avatar_bytes = base64.b64decode(b64_data)
-        except Exception:
+        except Exception as exc:
+            # Silent before: the vision pass then ran without the image and the
+            # tags fell back to text heuristics, so the user got less accurate
+            # presets with nothing saying the avatar had been ignored.
+            logger.warning(
+                "onboarding_avatar_decode_failed",
+                char_name=char_name,
+                error=str(exc),
+            )
             avatar_bytes = None
 
     vision_data, vision_used = await _analyze_avatar_with_vision(
@@ -2422,6 +2431,15 @@ def commit_world_blueprint(
                     session.commit()
                     session.refresh(character)
                 except Exception as exc:
+                    # The avatar is decorative; the character is not. Roll back
+                    # so the session is usable again: a failed commit leaves it
+                    # in "pending rollback" and every later statement in this
+                    # function raises PendingRollbackError, which surfaced as a
+                    # 500 with the world half-built and only the avatar named.
+                    try:
+                        session.rollback()
+                    except Exception:
+                        pass
                     logger.warning("onboarding_avatar_save_failed", error=str(exc))
 
             collection = Collection(
@@ -2710,7 +2728,7 @@ def commit_chat_to_world_canon(
     if character and character.world_id != world.id:
         link_to_world(session, character, world.id)
 
-    snapshot = dict(chat.state_snapshot or {})
+    snapshot = snapshot_copy(chat.state_snapshot)
     wc = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
     chronology = wc.get("chronology_log") if isinstance(wc.get("chronology_log"), list) else []
 
@@ -3049,7 +3067,7 @@ async def run_world_tick(
     if active_chat_id:
         chat = session.get(Chat, active_chat_id)
         if chat:
-            snap = dict(chat.state_snapshot or {})
+            snap = snapshot_copy(chat.state_snapshot)
             wc = coerce_dict(snap.get("world_clock"))
             day = coerce_int(wc.get("day"), 1)
             if "day" in time_advance_label.lower():
@@ -3144,7 +3162,7 @@ async def analyze_image_to_state(
         use_vision=True,
     )
 
-    snap = dict(chat.state_snapshot or {})
+    snap = snapshot_copy(chat.state_snapshot)
     outfit = (
         str(vision_res.get("outfit_description") or "").strip()
         or _infer_outfit_from_text(fallback_caption, character.description if character else "")
@@ -3238,7 +3256,7 @@ def fast_travel_chat(
     chat.story_location = new_loc_name
     chat.story_time = new_time
 
-    snap = dict(chat.state_snapshot or {})
+    snap = snapshot_copy(chat.state_snapshot)
     snap["current_activity"] = f"Arriving at {new_loc_name}"
     wc = coerce_dict(snap.get("world_clock"))
     day = coerce_int(wc.get("day"), 1)

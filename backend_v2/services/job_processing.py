@@ -443,7 +443,20 @@ async def finalize_persisted_job_outputs(
                     if assets:
                         reconcile_session.commit()
                 except Exception as asset_err:
-                    logger.debug("asset_timings_enrich_failed", job_id=job_id, error=str(asset_err))
+                    # A behaviour-changing fallback has to be visible: at
+                    # `debug` a systematically failing write (schema drift, a
+                    # deadlock) meant the gallery's timing panel and per-provider
+                    # attribution stayed empty with nothing in the log. The
+                    # session also needs the rollback, or the `job_completed`
+                    # path and the caller's later statements run on a session
+                    # that is pending rollback.
+                    try:
+                        reconcile_session.rollback()
+                    except Exception:
+                        pass
+                    logger.warning(
+                        "asset_timings_enrich_failed", job_id=job_id, error=str(asset_err)
+                    )
 
                 logger.info("job_completed", job_id=job_id, outputs=len(outputs), provider_id=provider_id)
             except Exception as exc:

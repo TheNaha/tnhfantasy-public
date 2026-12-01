@@ -22,8 +22,9 @@ That is why `deployables/` and `remote_agent/` are not packages, why nothing in
 imports from the repo root at import time instead of assuming a sibling package.
 The contract tests (`tests/test_deployable_contract.py`,
 `tests/test_provider_core_parity.py`) do read both trees — statically, by AST and
-by importing the shared modules — which is how a name that drifts is caught in CI
-rather than at first dispatch. When `provider_core` moved out from next to the
+by importing the shared modules — which is how a name that drifts is caught by the
+test (in CI when the workflow is dispatched by hand; nothing runs on push) rather
+than at first dispatch. When `provider_core` moved out from next to the
 app files, every one of those import-time assumptions broke at once and the whole
 tree became un-deployable; that is the failure the bootstrap prevents.
 

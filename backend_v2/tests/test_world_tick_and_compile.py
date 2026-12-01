@@ -1,0 +1,204 @@
+"""Characterisation tests for the two async onboarding helpers that had none.
+
+`compile_chat_to_story` and `run_world_tick` are reachable from a button on the
+chat and world screens. They are `async def` only because a novelisation /
+simulation LLM call sits in the middle; the database reads and writes around it
+used to run inline on the event loop, so one click stalled every other request
+and the WebSocket broadcast pump for the length of a full chat scan.
+
+The tests pin the behaviour that must survive moving that work onto the offload
+pool: the story and its first chapter are created with the beats, the world tick
+moves the clock, and both fall back to the deterministic path when no provider
+can answer.
+"""
+
+from datetime import datetime, timezone
+
+import pytest
+
+from core.entities import (
+    Character,
+    Chat,
+    Location,
+    Message,
+    MessageRole,
+    Story,
+    StoryChapter,
+    World,
+)
+
+
+def _seed_chat(session, with_image: bool = False):
+    world = World(name="Verdant Reach")
+    session.add(world)
+    session.commit()
+    session.refresh(world)
+
+    # In the world, so `run_world_tick`'s member query finds it.
+    character = Character(name="Aria", world_id=world.id)
+    session.add(character)
+    session.commit()
+    session.refresh(character)
+
+    chat = Chat(
+        name="The Crossroads",
+        character_id=character.id,
+        persona_name="Traveller",
+        story_location="Crossroads",
+        world_id=world.id,
+    )
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.USER,
+            content="We should head north.",
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.CHAR,
+            content="Then north it is.",
+            image_path="chats/x/panel.png" if with_image else None,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    session.commit()
+    return world, character, chat
+
+
+class TestCompileChatToStory:
+    @pytest.mark.asyncio
+    async def test_creates_a_story_with_one_chapter_and_the_turns_as_beats(
+        self, session, monkeypatch
+    ):
+        from services import world_onboarding_service as svc
+
+        async def _no_llm(*_args, **_kwargs):
+            return None, "heuristic"
+
+        monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
+        _world, character, chat = _seed_chat(session, with_image=True)
+
+        result = await svc.compile_chat_to_story(session, chat_id=chat.id)
+
+        story = session.get(Story, result["story_id"])
+        assert story is not None
+        assert story.title == "The Crossroads"
+        # The chat's own character comes along as the story's cast.
+        assert story.character_ids == [character.id]
+        # Provenance: the story inherits the chat's world so the member tables
+        # agree with the dashboard.
+        assert story.world_id == chat.world_id
+
+        chapter = session.get(StoryChapter, result["chapter_id"])
+        assert chapter is not None
+        assert chapter.story_id == story.id
+        assert chapter.chapter_number == 1
+        assert "We should head north." in chapter.content
+        # One narration beat per turn, plus one for the image.
+        assert result["beats_count"] >= 2
+        assert any(beat.get("type") == "image" for beat in chapter.beats)
+
+    @pytest.mark.asyncio
+    async def test_uses_the_novelised_prose_when_the_llm_answers(self, session, monkeypatch):
+        from services import world_onboarding_service as svc
+
+        async def _llm(*_args, **_kwargs):
+            return {"chapter_title": "Chapter 1: North", "prose": "They walked north."}, "llm:p:m"
+
+        monkeypatch.setattr(svc, "_run_llm_json", _llm)
+        _world, _character, chat = _seed_chat(session)
+
+        result = await svc.compile_chat_to_story(session, chat_id=chat.id)
+
+        chapter = session.get(StoryChapter, result["chapter_id"])
+        assert chapter.title == "Chapter 1: North"
+        assert chapter.content == "They walked north."
+
+    @pytest.mark.asyncio
+    async def test_unknown_chat_is_a_404(self, session):
+        from services import world_onboarding_service as svc
+        from core.exceptions import NotFoundError
+
+        with pytest.raises(NotFoundError):
+            await svc.compile_chat_to_story(session, chat_id="missing")
+
+
+class TestRunWorldTick:
+    @pytest.mark.asyncio
+    async def test_advances_the_clock_and_logs_the_events(self, session, monkeypatch):
+        from services import world_onboarding_service as svc
+
+        async def _no_llm(*_args, **_kwargs):
+            return None, "heuristic"
+
+        monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
+        world, character, chat = _seed_chat(session)
+        session.add(Location(name="North Road", world_id=world.id))
+        chat.state_snapshot = {"world_clock": {"day": 3, "time_of_day": "Night"}}
+        session.add(chat)
+        session.commit()
+
+        result = await svc.run_world_tick(
+            session,
+            world_id=world.id,
+            time_advance_label="+1 Day",
+            active_chat_id=chat.id,
+        )
+
+        assert result["world_id"] == world.id
+        assert result["events"], "the deterministic fallback always emits events"
+        session.expire_all()
+        refreshed = session.get(Chat, chat.id)
+        clock = refreshed.state_snapshot["world_clock"]
+        assert clock["day"] == 4
+        assert clock["time_of_day"] == "Morning"
+        assert len(clock["chronology_log"]) >= 1
+        assert refreshed.story_time == "Day 4, Morning"
+        # Off-screen movement is written onto the member row.
+        assert session.get(Character, character.id).default_location is not None
+
+    @pytest.mark.asyncio
+    async def test_unknown_world_is_a_404(self, session):
+        from services import world_onboarding_service as svc
+        from core.exceptions import NotFoundError
+
+        with pytest.raises(NotFoundError):
+            await svc.run_world_tick(session, world_id="missing")
+
+    @pytest.mark.asyncio
+    async def test_the_clock_survives_a_reload_and_advances_again(self, session, monkeypatch):
+        """The tick's only top-level change is its nested `world_clock`.
+
+        `dict(chat.state_snapshot or {})` copies the top level only, and
+        `coerce_dict` hands back the object it is given, so mutating the clock
+        mutated the ORM's own loaded value too: the new dict compared equal to
+        the old one, no UPDATE was emitted, and `story_time` advanced to "Day 4"
+        while `state_snapshot.world_clock` stayed at "Day 3" — the HUD clock and
+        the header date disagreed, permanently. `snapshot_copy` breaks the
+        aliasing; a second tick proves the first one was really persisted.
+        """
+        from services import world_onboarding_service as svc
+
+        async def _no_llm(*_args, **_kwargs):
+            return None, "heuristic"
+
+        monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
+        world, _character, chat = _seed_chat(session)
+        chat.state_snapshot = {"world_clock": {"day": 3, "time_of_day": "Night"}}
+        session.add(chat)
+        session.commit()
+
+        await svc.run_world_tick(session, world_id=world.id, active_chat_id=chat.id)
+        session.expire_all()
+        assert session.get(Chat, chat.id).state_snapshot["world_clock"]["day"] == 4
+
+        await svc.run_world_tick(session, world_id=world.id, active_chat_id=chat.id)
+        session.expire_all()
+        assert session.get(Chat, chat.id).state_snapshot["world_clock"]["day"] == 5

@@ -13,6 +13,7 @@ the agent says: it is the one contract a prompt rewrite must not break.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from datetime import datetime, timezone
@@ -80,8 +81,35 @@ def coerce_dict(value: Any) -> Dict[str, Any]:
     `state_snapshot`'s nested values are client-writable, so
     `{"world_clock": "noon"}` used to 500 the state-snapshot PATCH and
     fast-travel, and permanently break every Statekeeper turn for the chat.
+
+    Returns the value ITSELF, not a copy, so a caller that mutates the result
+    writes through to the loaded document — see `snapshot_copy` for why a
+    snapshot writer must copy first.
     """
     return value if isinstance(value, dict) else {}
+
+
+def snapshot_copy(current: Any) -> Dict[str, Any]:
+    """A deep, mutable copy of a chat's `state_snapshot`, for a writer to edit.
+
+    `dict(chat.state_snapshot or {})` copies only the top level, and
+    `coerce_dict` / `coerce_dict_list` hand back the object they are given. So
+
+        snap = dict(chat.state_snapshot or {})
+        wc = coerce_dict(snap.get("world_clock"))
+        wc["day"] = day + 1
+
+    mutates the nested dict that is still the ORM's loaded value. When the clock
+    is the only thing the writer changes, the new top-level dict compares equal
+    to the old one and the flush emits no UPDATE at all: `run_world_tick`
+    returned "Day 4", wrote `chat.story_time`, and left
+    `state_snapshot.world_clock` at "Day 3" — the HUD clock never moved while
+    the header date did. Deep-copying breaks the aliasing, which is what makes
+    the assignment a real change.
+    """
+    if not isinstance(current, dict):
+        return {}
+    return copy.deepcopy(current)
 
 
 def coerce_dict_list(value: Any) -> List[Dict[str, Any]]:
@@ -426,7 +454,7 @@ def record_director_decision(
         return {}
 
     now_iso = datetime.now(timezone.utc).isoformat()
-    snapshot = dict(chat.state_snapshot or {})
+    snapshot = snapshot_copy(chat.state_snapshot)
     locked = set(snapshot.get("locked_fields") or [])
 
     if "scene_tension" not in locked and "tension" not in locked:
@@ -937,7 +965,7 @@ def _apply_updater_result(
         return {"applied": False, "reason": "chat_not_found"}
 
     now = datetime.now(timezone.utc)
-    snapshot = dict(chat.state_snapshot or {})
+    snapshot = snapshot_copy(chat.state_snapshot)
     world_updates: Dict[str, Any] = {}
     applied_fields: List[str] = []
 

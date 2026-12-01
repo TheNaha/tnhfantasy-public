@@ -125,6 +125,27 @@ describe('vault aggregate invalidation', () => {
         expectAggregatesStale(queryClient);
     });
 
+    it('a create moves the world membership a dashboard resolves', async () => {
+        // `GET /worlds/{id}/dashboard` resolves membership from the member
+        // tables, so a row created inside a world changes what it shows. Every
+        // UPDATE and DELETE hook called `invalidateWorldMembership`; no create
+        // did, because the shared create helper never called it — so a world
+        // reopened inside the 5-minute stale window listed its old members.
+        const queryClient = makeClient();
+        const worldsKey = ['world_vault', 'worlds'];
+        queryClient.setQueryData(worldsKey, [{ id: 'world-1' }]);
+        const { useCreateCharacter } = await import('../hooks/useCharacters');
+
+        const { result } = renderHook(() => useCreateCharacter(), {
+            wrapper: wrapperFor(queryClient),
+        });
+        await act(async () => {
+            await result.current.mutateAsync({ name: 'Aria', world_id: 'world-1' });
+        });
+
+        expect(queryClient.getQueryState(worldsKey)?.isInvalidated).toBe(true);
+    });
+
     it('a vault write also refreshes the search results and the mention card', async () => {
         // `useWorldVaultSearch` (search) and `useWorldVaultEntity` (the
         // deep-linked mention card) had readers but no invalidator anywhere —

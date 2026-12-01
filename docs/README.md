@@ -71,6 +71,9 @@ code. Know which is which:
 | Startup and live provider resize size the worker pools identically | `tests/test_worker_pool_sizing.py` |
 | Worker storage guards: no symlink walk, atomic uploads, empty clip/setup failures, sidecar-aware delete | `tests/test_deployable_error_paths.py` |
 | A malformed LLM stream frame is skipped, not fatal | `tests/test_in_process_engines.py` |
+| Deleting an output file scrubs the chapter/message/album/session references to it | `tests/test_asset_reference_scrub.py` |
+| The two model-directory allowlists agree, and a custom import cannot name an arbitrary path | `tests/test_model_directory_allowlist.py` |
+| A world tick's clock survives the flush, and an onboarding helper's behaviour | `tests/test_world_tick_and_compile.py` |
 
 Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**
 enforced. So:

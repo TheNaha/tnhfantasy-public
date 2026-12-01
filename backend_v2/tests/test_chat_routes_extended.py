@@ -564,6 +564,25 @@ class TestNarrateMessage:
         )
         assert resp.status_code == 404
 
+    def test_an_empty_message_is_a_400_not_a_server_fault(self, client, session, tts_capable):
+        """The narrate button reaches this with an empty message.
+
+        It raised `ComfyError`, which the handler maps to 500 and logs at
+        `error`, so a state the user caused read as a backend fault and filled
+        the error log. `ValidationError` is what the sibling guards in the same
+        file use.
+        """
+        chat, msg = self._seed(session)
+        msg.content = ""
+        session.add(msg)
+        session.commit()
+
+        resp = client.post(
+            f"/api/v2/chats/{chat.id}/messages/{msg.id}/narrate", json={}
+        )
+        assert resp.status_code == 400
+        assert "no content" in resp.text.lower()
+
     def test_narrate_chat_override_fallback(self, client, session, monkeypatch, tts_capable):
         from core.entities import VoiceModel
         voice = VoiceModel(name="Echo", voice_profile="echo_calm", language="en")

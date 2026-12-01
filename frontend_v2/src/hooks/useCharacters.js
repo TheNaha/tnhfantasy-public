@@ -43,6 +43,13 @@ export const useCreateCharacter = () => {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
             invalidateVaultAggregates(queryClient);
+            // `world_id` on the payload puts the new character in a world, and
+            // `GET /worlds/{id}/dashboard` resolves membership from the member
+            // tables. The update hook already does this; the create did not, so
+            // a world reopened inside the 5-minute stale window listed the
+            // previous membership. (`useCreateResource` — the shared helper the
+            // other six member resources use — got the same fix.)
+            invalidateWorldMembership(queryClient);
         },
         onError: (error) => reportError('create character', error),
     });

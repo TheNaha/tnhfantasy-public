@@ -181,6 +181,23 @@ def test_narrate_chapter_not_found(client, tts_capable):
     assert response.status_code == 404
 
 
+def test_narrate_empty_chapter_is_a_400_not_a_server_fault(client, session, story_with_character, tts_capable):
+    """The narrate button reaches this with an empty chapter.
+
+    It raised `ComfyError`, which the handler maps to 500 and logs at `error`,
+    so a state the user caused read as a backend fault. `ValidationError` is what
+    the sibling guards in the same file use.
+    """
+    story, chapter = story_with_character
+    chapter.content = ""
+    session.add(chapter)
+    session.commit()
+
+    response = client.post(f"/api/v2/stories/{story.id}/chapters/{chapter.id}/narrate")
+    assert response.status_code == 400
+    assert "no content" in response.text.lower()
+
+
 def test_ai_action_rejects_unknown_action(client, session, story_with_character):
     story, chapter = story_with_character
     response = client.post(f"/api/v2/stories/{story.id}/chapters/{chapter.id}/ai-action", json={
