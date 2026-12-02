@@ -195,7 +195,11 @@ def _indexed_thumbnail_path(relative_path: str, session: Session | None) -> str 
             with _sync_session() as own:
                 thumb_rel = _lookup(own)
     except Exception as exc:
-        logger.debug("thumbnail_index_lookup_failed", path=rel, error=str(exc))
+        # `warning`, not `debug`: the caller reads `None` as "not indexed" and
+        # then walks the whole thumbnail tree, so a broken index is invisible and
+        # every request pays the walk. The answer is still correct — only slower
+        # — so this is a visibility fix, not a behaviour change.
+        logger.warning("thumbnail_index_lookup_failed", path=rel, error=str(exc))
         return None
     if not thumb_rel:
         return None
