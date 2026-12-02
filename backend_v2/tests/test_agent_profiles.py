@@ -86,3 +86,53 @@ def test_create_and_delete_custom_agent(client: TestClient, session: Session):
     del_resp = client.delete(f"/api/v2/agents/{agent_id}")
     assert del_resp.status_code == 200
     assert del_resp.json()["deleted"] is True
+
+
+class TestAgentAvatarPathIsServerOwned:
+    """`avatar_path` must never be writable from the request body.
+
+    `GET /api/v2/agents/{id}/avatar` serves `FileResponse(profile.avatar_path)`
+    after only an `os.path.exists` check, and the API has no authentication. So
+    a client-writable `avatar_path` was an arbitrary local file read: set it to
+    any path the backend process can read, then GET the avatar URL. The path is
+    written by `POST /{agent_id}/avatar` alone, exactly as `CharacterCreate`
+    omits the field for the same reason.
+    """
+
+    @staticmethod
+    def _payload(**extra):
+        base = {
+            "slug": "avatar_probe",
+            "name": "Avatar Probe",
+            "agent_type": "custom",
+            "description": "Probe that no client-supplied path is accepted.",
+            "system_prompt_template": "You are {character_name} in {story_location}.",
+            "model_target": "rp",
+        }
+        base.update(extra)
+        return base
+
+    def test_create_rejects_a_client_supplied_avatar_path(self, client: TestClient):
+        resp = client.post("/api/v2/agents", json=self._payload(avatar_path="/data/.env"))
+        assert resp.status_code == 422
+        assert "avatar_path" in resp.text
+
+    def test_update_rejects_a_client_supplied_avatar_path(self, client: TestClient, session: Session):
+        created = client.post("/api/v2/agents", json=self._payload())
+        assert created.status_code == 200
+        agent_id = created.json()["id"]
+
+        resp = client.put(
+            f"/api/v2/agents/{agent_id}",
+            json={"avatar_path": "/etc/passwd"},
+        )
+        assert resp.status_code == 422
+
+        # And the stored value is untouched.
+        profile = session.get(AgentProfile, agent_id)
+        assert profile.avatar_path is None
+
+    def test_the_avatar_route_still_404s_for_an_unset_path(self, client: TestClient):
+        created = client.post("/api/v2/agents", json=self._payload())
+        agent_id = created.json()["id"]
+        assert client.get(f"/api/v2/agents/{agent_id}/avatar").status_code == 404

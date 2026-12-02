@@ -92,9 +92,25 @@ class _AdvisoryRunLock:
             logger.warning(
                 "scheduler_lock_failed", job_id=self._job_id, error=str(exc)
             )
+            # Close the session: it was opened above, and dropping the reference
+            # without closing it leaks the pooled connection for the life of the
+            # process.
+            if self._session is not None:
+                try:
+                    self._session.close()
+                except Exception as close_exc:  # pragma: no cover - defensive
+                    logger.warning(
+                        "scheduler_lock_session_close_failed",
+                        job_id=self._job_id,
+                        error=str(close_exc),
+                    )
             self._session = None
             self._held = False
-            return True
+            # `True` means "granted", so failing open made every process run the
+            # same tick — duplicated LLM spend for the two jobs that bill one.
+            # `False` skips this tick in this process; the job simply runs on the
+            # next one, which is what a lock is for.
+            return False
 
     def __exit__(self, *_exc) -> None:
         if self._session is None:

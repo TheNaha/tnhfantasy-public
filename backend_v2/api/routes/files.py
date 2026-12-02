@@ -705,13 +705,18 @@ def _resolve_asset_path(rel_or_filename: str, session: Session | None = None) ->
                     select(Asset).where(Asset.filename == rel).where(Asset.deleted_at.is_(None))
                 ).first()
         except Exception as exc:
-            # Not the same as "no such asset": a driver failure, a missing column
-            # or a closed session was being reported as an empty index, and the
-            # caller then fell through to the basename guess below — which
-            # happens to work often enough that the real error was never seen.
-            # Same reason `_query_gallery_files` logs before it raises.
+            # Not the same as "no such asset". A driver failure, a missing column
+            # or a closed session used to be reported as an empty index, and the
+            # caller then fell through to the recursive basename glob below —
+            # which deletes the FIRST same-named file anywhere under OUTPUT_DIR
+            # and answers `deleted: true`. A transient DB error therefore turned
+            # "name not in the index" into "delete an arbitrary file with that
+            # name". Raise instead, so the caller skips the guess; the route maps
+            # this to 503 rather than deleting the wrong bytes.
             logger.warning("asset_index_lookup_failed", relative_path=rel, error=str(exc))
-            asset = None
+            raise ServiceUnavailableError(
+                "The asset index is unavailable", service="asset_index"
+            ) from exc
     if asset:
             cand = get_safe_path(OUTPUT_DIR, asset.relative_path)
             if os.path.exists(cand):
@@ -2344,7 +2349,16 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                     continue
 
                 if not os.path.exists(local_path):
-                    indexed_path = _resolve_asset_path(filename, session)
+                    try:
+                        indexed_path = _resolve_asset_path(filename, session)
+                    except ServiceUnavailableError as exc:
+                        # The index is unreadable, so the recursive basename glob
+                        # below must NOT run: it deletes the first same-named
+                        # file anywhere under OUTPUT_DIR. Report this one entry as
+                        # failed and keep going — the rest of the batch can still
+                        # be resolved from paths that exist on disk.
+                        _fail(str(exc))
+                        continue
                     if indexed_path and os.path.exists(indexed_path):
                         local_path = indexed_path
                     elif "/" in filename:

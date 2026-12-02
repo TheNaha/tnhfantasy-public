@@ -82,3 +82,42 @@ class TestFilesRouteEndpoints:
     def test_batch_metadata_empty(self, client):
         response = client.post("/api/files/metadata/batch", json={"paths": []})
         assert response.status_code in (200, 422)
+
+
+class TestAssetIndexFailureIsNotAnEmptyIndex:
+    """A DB failure while resolving a name must not reach the recursive glob.
+
+    `_resolve_asset_path` used to log and return `None` on a driver error, and
+    both delete paths then fell through to
+    `glob.glob(OUTPUT_DIR/**/<name>)` + `os.remove(matches[0])` — deleting the
+    first same-named file anywhere under OUTPUT_DIR and answering
+    `{"deleted": true}`. A transient index failure therefore destroyed an
+    arbitrary file. It raises `ServiceUnavailableError` now, which the
+    single-file route maps to 503 and the batch records as a failed entry.
+    """
+
+    def test_lookup_failure_raises_instead_of_returning_none(self, monkeypatch):
+        from sqlmodel import Session
+
+        import api.routes.files as files_route
+        from core.exceptions import ServiceUnavailableError
+
+        class BrokenSession:
+            def exec(self, *_a, **_kw):
+                raise RuntimeError("index is down")
+
+            def close(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        monkeypatch.setattr(files_route, "_sync_session", BrokenSession)
+        # `Session` is only referenced for the type hint; the fake above stands in.
+        assert Session is not None
+
+        with pytest.raises(ServiceUnavailableError):
+            files_route._resolve_asset_path("some-image.png")

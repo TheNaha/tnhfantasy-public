@@ -246,3 +246,49 @@ class TestScheduleConvenienceFunctions:
         schedule_preview_prefetch(dummy, interval_seconds=900)
         scheduler = get_scheduler()
         assert scheduler.get_job("preview_prefetch") is not None
+
+
+class TestAdvisoryRunLock:
+    """`_AdvisoryRunLock` must not fail open, and must not leak its session.
+
+    `__enter__` returns "granted", so the old `return True` on a lock error made
+    every process run the same tick — duplicated LLM spend for the two jobs that
+    bill one. It also dropped the `Session` it had just opened without closing
+    it, leaking a pooled connection per failure.
+    """
+
+    def test_non_postgres_is_a_no_op(self):
+        # SQLite has no advisory lock; the wrapper must let the job run.
+        lock = sched_module._AdvisoryRunLock("some_job")
+        assert lock.__enter__() is True
+        lock.__exit__()
+
+    def test_a_lock_error_skips_the_tick_and_closes_the_session(self, monkeypatch):
+        opened = []
+
+        class FakeSession:
+            def __init__(self, _engine):
+                opened.append(self)
+                self.closed = False
+
+            def exec(self, *_a, **_kw):
+                raise RuntimeError("lock table missing")
+
+            def close(self):
+                self.closed = True
+
+        class FakeEngine:
+            class dialect:
+                name = "postgresql"
+
+        monkeypatch.setattr(
+            "infrastructure.database.engine", FakeEngine(), raising=False
+        )
+        # `__enter__` does `from sqlmodel import Session` at call time.
+        monkeypatch.setattr("sqlmodel.Session", FakeSession, raising=False)
+
+        lock = sched_module._AdvisoryRunLock("some_job")
+        assert lock.__enter__() is False, "a failed lock must not read as granted"
+        assert opened and opened[0].closed, "the session must be closed"
+        # Nothing is held, so the exit path is a no-op rather than an unlock.
+        lock.__exit__()

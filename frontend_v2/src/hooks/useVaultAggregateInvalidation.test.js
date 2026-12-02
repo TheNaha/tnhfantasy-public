@@ -146,6 +146,43 @@ describe('vault aggregate invalidation', () => {
         expect(queryClient.getQueryState(worldsKey)?.isInvalidated).toBe(true);
     });
 
+    it('a delete moves the world membership a dashboard resolves', async () => {
+        // The 12-01 pass fixed this for creates. `useDeleteResource` never
+        // called `invalidateWorldMembership` and only locations/scenarios added
+        // it by hand, so deleting a character/story/chat/lorebook/voice left it
+        // listed in an already-open world dashboard for the rest of the 5-minute
+        // stale window — and clicking it lands on the 404 path.
+        const queryClient = makeClient();
+        const worldsKey = ['world_vault', 'worlds'];
+        queryClient.setQueryData(worldsKey, [{ id: 'world-1' }]);
+        const { useDeleteCharacter } = await import('../hooks/useCharacters');
+
+        const { result } = renderHook(() => useDeleteCharacter(), {
+            wrapper: wrapperFor(queryClient),
+        });
+        await act(async () => {
+            await result.current.mutateAsync('char-1');
+        });
+
+        expect(queryClient.getQueryState(worldsKey)?.isInvalidated).toBe(true);
+    });
+
+    it('an update moves it too (world_id is editable)', async () => {
+        const queryClient = makeClient();
+        const worldsKey = ['world_vault', 'worlds'];
+        queryClient.setQueryData(worldsKey, [{ id: 'world-1' }]);
+        const { useUpdateCharacter } = await import('../hooks/useCharacters');
+
+        const { result } = renderHook(() => useUpdateCharacter(), {
+            wrapper: wrapperFor(queryClient),
+        });
+        await act(async () => {
+            await result.current.mutateAsync({ id: 'char-1', world_id: 'world-2' });
+        });
+
+        expect(queryClient.getQueryState(worldsKey)?.isInvalidated).toBe(true);
+    });
+
     it('a vault write also refreshes the search results and the mention card', async () => {
         // `useWorldVaultSearch` (search) and `useWorldVaultEntity` (the
         // deep-linked mention card) had readers but no invalidator anywhere —

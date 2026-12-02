@@ -60,7 +60,12 @@ class AgentProfileCreate(BaseModel):
     temperature: Optional[float] = None
     top_p: Optional[float] = None
     max_tokens: Optional[int] = None
-    avatar_path: Optional[str] = None
+    # `avatar_path` is deliberately absent, exactly as `CharacterCreate` omits
+    # it: the path is server-owned and `POST /{agent_id}/avatar` is the only
+    # writer. Declaring it here made `GET /{agent_id}/avatar` a
+    # `FileResponse(profile.avatar_path)` over a client-supplied string, so any
+    # caller could read any file the backend process can read.
+    # `extra="forbid"` turns sending it into a 422, which is the honest answer.
 
 
 class AgentProfileUpdate(BaseModel):
@@ -84,7 +89,8 @@ class AgentProfileUpdate(BaseModel):
     temperature: Optional[float] = None
     top_p: Optional[float] = None
     max_tokens: Optional[int] = None
-    avatar_path: Optional[str] = None
+    # Server-owned; see `AgentProfileCreate`.
+    # `extra="forbid"` turns sending it into a 422, which is the honest answer.
 
 
 class AgentSimulateRequest(BaseModel):
@@ -215,7 +221,6 @@ def create_agent(
         temperature=req.temperature,
         top_p=req.top_p,
         max_tokens=req.max_tokens,
-        avatar_path=req.avatar_path,
         created_at=now,
         updated_at=now,
     )
@@ -279,9 +284,6 @@ def update_agent(
         profile.top_p = req.top_p
     if "max_tokens" in req.model_fields_set:
         profile.max_tokens = req.max_tokens
-    if "avatar_path" in req.model_fields_set:
-        profile.avatar_path = req.avatar_path
-
     profile.updated_at = datetime.now(timezone.utc)
     session.add(profile)
     session.commit()

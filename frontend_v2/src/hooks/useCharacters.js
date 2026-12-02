@@ -144,6 +144,10 @@ export const useDeleteCharacter = () => {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
             invalidateGalleryAggregates(queryClient, { mountedOnly: true });
+            // `GET /worlds/{id}/dashboard` resolves membership from the member
+            // tables; without this a world already open kept the deleted
+            // character listed for the rest of the 5-minute stale window.
+            invalidateWorldMembership(queryClient);
             invalidateVaultAggregates(queryClient);
         },
         onError: (error) => reportError('delete character', error),
