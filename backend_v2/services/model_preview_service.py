@@ -96,7 +96,7 @@ def _clear_failure_marker(failure_marker_path: str) -> None:
 
 def _load_preview_from_cache(cache_path: str, cache_meta_path: str) -> tuple:
     if not os.path.exists(cache_path):
-        return None, None
+        return None, None, False, False
 
     with open(cache_path, 'rb') as image_file:
         cached_content = image_file.read()
@@ -110,7 +110,7 @@ def _load_preview_from_cache(cache_path: str, cache_meta_path: str) -> tuple:
             logger.debug("cache_meta_read_failed", path=cache_meta_path, error=str(exc))
             pass
 
-    return cached_content, cached_content_type
+    return cached_content, cached_content_type, False, False
 
 
 def _save_preview_to_cache(cache_path: str, cache_meta_path: str, image_data: bytes, content_type: str) -> None:
@@ -309,7 +309,7 @@ async def fetch_civitai_preview(
             image_index=image_index,
             ttl_seconds=PREVIEW_NOT_FOUND_TTL_SECONDS,
         )
-        return None, None, False
+        return None, None, False, False
 
     has_recent_failure = await asyncio.to_thread(
         _has_recent_failure,
@@ -324,16 +324,16 @@ async def fetch_civitai_preview(
             image_index=image_index,
             ttl_seconds=PREVIEW_FAILURE_TTL_SECONDS,
         )
-        return None, None, False
+        return None, None, False, False
 
     if not force_refresh:
-        cached_content, cached_content_type = await asyncio.to_thread(
+        cached_content, cached_content_type, _cached_hit, _cached_upstream = await asyncio.to_thread(
             _load_preview_from_cache,
             cache_path,
             cache_meta_path,
         )
         if cached_content is not None:
-            return cached_content, cached_content_type, True
+            return cached_content, cached_content_type, True, False
 
     base_image_data = None
     base_content_type = None
@@ -372,7 +372,7 @@ async def fetch_civitai_preview(
                     image_url = _select_preview_url(model_data, version_id, image_index)
 
                 if not image_url:
-                    return None, None
+                    return None, None, False, False
                 client = get_http_client()
                 img_response = await client.get(image_url, timeout=PREVIEW_IMAGE_TIMEOUT_SECONDS)
                 img_response.raise_for_status()
@@ -389,13 +389,15 @@ async def fetch_civitai_preview(
                 )
                 await asyncio.to_thread(_clear_failure_marker, failure_marker_path)
                 await asyncio.to_thread(_clear_failure_marker, not_found_marker_path)
-                return b_image_data, b_content_type
+                return b_image_data, b_content_type, False, False
 
             base_dedup_key = make_key("civitai_preview_base", model_id, version_id if version_id is not None else "default", image_index)
-            base_image_data, base_content_type = await deduplicated(base_dedup_key, _fetch_base)
+            base_image_data, base_content_type, _b_hit, _b_upstream = await deduplicated(
+                base_dedup_key, _fetch_base
+            )
             
             if base_image_data is None:
-                return None, None, False
+                return None, None, False, False
             
         except ExternalModelServiceError as e:
             if e.status_code == 404:
@@ -408,7 +410,7 @@ async def fetch_civitai_preview(
                     image_index=image_index,
                     error=str(e),
                 )
-                return None, None, False
+                return None, None, False, False
     
             await asyncio.to_thread(_mark_failure, failure_marker_path)
             logger.warning(
@@ -418,7 +420,10 @@ async def fetch_civitai_preview(
                 image_index=image_index,
                 error=str(e),
             )
-            return None, None, False
+            # An upstream 5xx / timeout is NOT "this model has no preview".
+            # Collapsing the two made a Civitai outage render as a 404, which
+            # the route then cached for PREVIEW_FAILURE_TTL_SECONDS.
+            return None, None, False, True
         except httpx.HTTPStatusError as e:
             status_code = getattr(getattr(e, "response", None), "status_code", None)
             if status_code == 404:
@@ -430,7 +435,7 @@ async def fetch_civitai_preview(
                     version_id=version_id,
                     image_index=image_index,
                 )
-                return None, None, False
+                return None, None, False, False
     
             await asyncio.to_thread(_mark_failure, failure_marker_path)
             logger.warning(
@@ -440,7 +445,7 @@ async def fetch_civitai_preview(
                 image_index=image_index,
                 error=str(e),
             )
-            return None, None, False
+            return None, None, False, True
         except Exception as e:
             await asyncio.to_thread(_mark_failure, failure_marker_path)
             logger.error(
@@ -450,10 +455,10 @@ async def fetch_civitai_preview(
                 image_index=image_index,
                 error=str(e),
             )
-            return None, None, False
+            return None, None, False, True
 
     if width is None:
-        return base_image_data, base_content_type, False
+        return base_image_data, base_content_type, False, False
         
     def _resize(data: bytes, w: int, content_type: str) -> tuple[bytes, str]:
         try:
@@ -494,8 +499,14 @@ async def fetch_civitai_preview(
 
 
 
-async def get_preview_deduplicated(model_id: int, version_id: int = None, image_index: int = 0, width: int = None) -> tuple[bytes | None, str | None, bool]:
-    """Fetch preview using deduplication."""
+async def get_preview_deduplicated(model_id: int, version_id: int = None, image_index: int = 0, width: int = None) -> tuple[bytes | None, str | None, bool, bool]:
+    """Fetch preview using deduplication.
+
+    Returns `(data, content_type, cache_hit, upstream_failed)`. The last element
+    separates "this model has no preview" (a confirmed 404) from "the upstream
+    could not be reached" (5xx, timeout, unexpected error), which the route maps
+    to 404 and 503 respectively.
+    """
     dedup_key = make_key(
         "civitai_preview",
         model_id,
@@ -546,7 +557,7 @@ async def prefetch_stale_model_previews() -> dict[str, Any]:
         warmed = 0
         misses = 0
         for index, model_id in enumerate(stale_candidates):
-            image_data, _content_type, _cache_hit = await fetch_civitai_preview(
+            image_data, _content_type, _cache_hit, _upstream = await fetch_civitai_preview(
                 model_id,
                 version_id=None,
                 image_index=0,

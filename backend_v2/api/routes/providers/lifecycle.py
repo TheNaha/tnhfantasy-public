@@ -943,7 +943,18 @@ async def shutdown_provider(
     """
     from infrastructure.db_executor import run_db
 
-    provider = await run_db(lambda: session.get(Provider, provider_id))
+    # A short-lived session, not the request-scoped `session`: `run_db` decides
+    # whether a session may cross threads by inspecting the process engine's
+    # pool, so on Postgres (QueuePool) handing it the request's session runs
+    # `Session.get` on a pool thread while the request still owns that unit of
+    # work. `_active_jobs` below already takes this shape for the same reason.
+    from infrastructure.database import get_session_sync
+
+    def _load_provider():
+        with get_session_sync() as poll_session:
+            return poll_session.get(Provider, provider_id)
+
+    provider = await asyncio.to_thread(_load_provider)
     if not provider:
         raise NotFoundError("Provider", provider_id)
 
