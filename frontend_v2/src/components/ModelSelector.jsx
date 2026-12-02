@@ -5,7 +5,7 @@ import { modelListKey } from "../constants/queryKeys";
 import { useInfiniteScroll } from "../hooks/useInfiniteScroll";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { filesApi } from "../api";
-import { createStableSorter } from "../utils/seededRandom";
+import { createWeightedSorter } from "../utils/seededRandom";
 import { nextOffsetPageParam } from "../utils/pagination";
 import { getModelWithVersion } from "../utils/modelDisplay";
 import TriggerBox from "./selector/TriggerBox";
@@ -43,18 +43,6 @@ function clearSelectorSaved(directory) {
   }
 }
 
-// One sorter per seed, kept at module scope so its key cache survives
-// re-renders. createStableSorter memoises the hash per item identity, which is
-// the whole point: without this the cache died with the render.
-const _seededSorters = new Map();
-function getSeededSorter(seed) {
-  let sorter = _seededSorters.get(seed);
-  if (!sorter) {
-    sorter = createStableSorter(seed);
-    _seededSorters.set(seed, sorter);
-  }
-  return sorter;
-}
 
 const ModelSelector = memo(function ModelSelector({
   label,
@@ -86,6 +74,12 @@ const ModelSelector = memo(function ModelSelector({
   const [expandedModel, setExpandedModel] = useState(null);
 
   const [sortBy, setSortBy] = useState(() => getSelectorSaved(directory, "sort", "name"));
+  const [randomState, setRandomState] = useState(() => {
+    const seed = getSelectorSaved(directory, "sort", "name");
+    const parsed = typeof seed === "string" && seed.startsWith("random:") ? seed.split(":")[1] : "stable_random_seed";
+    const saved = getSelectorSaved(directory, "random_state", null);
+    return saved && saved.seed === parsed ? saved : { seed: parsed, cycleId: 0 };
+  });
   const [filterBaseModel, setFilterBaseModel] = useState(() => getSelectorSaved(directory, "baseModel", "all"));
   const [filterType, setFilterType] = useState(() => getSelectorSaved(directory, "type", "all"));
   const [showNSFW, setShowNSFW] = useState(() => getSelectorSaved(directory, "nsfw", true));
@@ -101,6 +95,14 @@ const ModelSelector = memo(function ModelSelector({
     scrollRestoredRef.current = false;
     setSearch(getSelectorSaved(directory, "search", ""));
     setSortBy(getSelectorSaved(directory, "sort", "name"));
+    {
+      const savedSort = getSelectorSaved(directory, "sort", "name");
+      if (typeof savedSort === "string" && savedSort.startsWith("random:")) {
+        const seed = savedSort.split(":")[1];
+        const saved = getSelectorSaved(directory, "random_state", null);
+        setRandomState(saved && saved.seed === seed ? saved : { seed, cycleId: 0 });
+      }
+    }
     setFilterBaseModel(getSelectorSaved(directory, "baseModel", "all"));
     setFilterType(getSelectorSaved(directory, "type", "all"));
     setShowNSFW(getSelectorSaved(directory, "nsfw", true));
@@ -124,6 +126,17 @@ const ModelSelector = memo(function ModelSelector({
     setSelectorSaved(directory, "scroll", 0);
     if (gridContainerRef.current) gridContainerRef.current.scrollTop = 0;
   }, [directory]);
+
+  // Re-roll (new seed) bumps the cycle so the permutation is fresh; same seed
+  // keeps the cycle so the order is stable and new models append in place.
+  useEffect(() => {
+    if (!sortBy?.startsWith("random")) return;
+    const seed = sortBy.split(":")[1] || "stable_random_seed";
+    if (seed === randomState.seed) return;
+    const next = { seed, cycleId: randomState.cycleId + 1 };
+    setRandomState(next);
+    setSelectorSaved(directory, "random_state", next);
+  }, [sortBy, randomState.seed, randomState.cycleId, directory]);
 
   const handleFilterBaseModelChange = useCallback((newBaseModel) => {
     setFilterBaseModel(newBaseModel);
@@ -333,14 +346,8 @@ const ModelSelector = memo(function ModelSelector({
       });
     }
     if (sortBy?.startsWith("random")) {
-      // Route through createStableSorter instead of hashing inside the
-      // comparator: Array.prototype.sort calls the comparator O(n log n) times
-      // and stableRandomKey() re-runs an FNV-1a pass over the model name every
-      // time, so a 500-model list paid ~4500 string hashes per re-sort. The
-      // sorter computes each key once and memoises it, and the sorter itself is
-      // memoised per seed so the cache survives re-renders.
       const seed = sortBy.split(":")[1] || "stable_random_seed";
-      return getSeededSorter(seed)(result, (m) => m.name);
+      return createWeightedSorter(seed, randomState.cycleId)(result, (m) => m.name);
     }
     result.sort((a, b) => {
       const getVal = (v) => v || 0;
@@ -353,7 +360,7 @@ const ModelSelector = memo(function ModelSelector({
       }
     });
     return result;
-  }, [models, directory, search, sortBy, filterBaseModel, filterType, showNSFW, selectedTags]);
+  }, [models, directory, search, sortBy, filterBaseModel, filterType, showNSFW, selectedTags, randomState.cycleId]);
 
   useEffect(() => {
     if (!isOpen) {

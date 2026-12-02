@@ -115,6 +115,55 @@ export function createStableSorter(seedStr) {
     };
 }
 
+/**
+ * Age weight for an item: log1p(age_in_days). Older → higher weight.
+ * Reads modified_time / date_added / created_at / mtime (ms or ISO string);
+ * returns 0 when no timestamp is present.
+ */
+export function ageWeight(item) {
+    if (!item || typeof item !== 'object') return 0;
+    const raw = item.modified_time ?? item.date_added ?? item.created_at ?? item.mtime;
+    let t = 0;
+    if (typeof raw === 'number') t = raw;
+    else if (typeof raw === 'string') t = Date.parse(raw) || 0;
+    if (!t) return 0;
+    // Some payloads use seconds; normalise to ms.
+    if (t < 1e12) t *= 1000;
+    const ageDays = Math.max(0, (Date.now() - t) / 86400000);
+    return Math.log1p(ageDays);
+}
+
+/**
+ * Weighted, deterministic, no-repeat cycle ordering.
+ *
+ * "Random" that is a saved deterministic shuffle of the filtered list, where
+ * older items are weighted higher, every item is accounted for before the
+ * cycle repeats, and a newly-appearing item is appended without reshuffling
+ * the existing order.
+ *
+ * Order key: `(-ageWeight(item), hash(seed|cycle|identity))`. Within a fixed
+ * cycle the order is stable, so a new item slots in at its weighted position
+ * and existing items keep their relative order (pure append). Bump `cycleId`
+ * (re-roll / new seed) for a fresh permutation.
+ *
+ * @param {string} seedStr - stable seed (persisted by the caller).
+ * @param {number|string} cycleId - cycle counter; change it to reshuffle.
+ * @returns {function} sort fn `(items, identityFn) => sorted items`.
+ */
+export function createWeightedSorter(seedStr, cycleId) {
+    const cycle = String(cycleId);
+    return function sort(items, identityFn = defaultIdentity) {
+        return items
+            .map((item) => {
+                const id = identityFn(item);
+                const k = keyFor(id, `${seedStr}|${cycle}`);
+                return { item, w: ageWeight(item), k };
+            })
+            .sort((a, b) => (b.w - a.w) || (a.k - b.k))
+            .map((x) => x.item);
+    };
+}
+
 // ── Legacy: full Fisher-Yates shuffle, for when you actually want a
 // complete reshuffle (not stable/incremental). Unchanged, no BigInt. ──
 

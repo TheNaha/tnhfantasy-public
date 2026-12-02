@@ -1,5 +1,5 @@
 import { getLatestDate, getItemTimelineDate } from './dateTime';
-import { seededSort } from './seededRandom';
+import { seededSort, createWeightedSorter } from './seededRandom';
 
 function getPersistedJobTimelineAnchor(image) {
     return image?.metadata?.job_timeline_anchor || image?.metadata?.job_created_at || null;
@@ -178,30 +178,43 @@ export function buildDashboardItems(data, activeJobs, jobTimelineOverrides = nul
     const usedJobIds = new Set();
 
     if (options.sort?.startsWith('random')) {
-        // For random sort, sort each page independently so that new pages
-        // from infinite scroll append at the bottom instead of re-shuffling
-        // the entire accumulated list. This preserves stable ordering of
-        // existing items while still providing a random layout per page.
+        // Weighted, deterministic random over the whole filtered list: older
+        // images first, every image accounted for, new images appended without
+        // reshuffling existing relative order. Cycle state is persisted per
+        // seed; re-roll (new seed) bumps cycleId for a fresh permutation.
         const seed = options.sort.split(':')[1] || 'default_random';
-        const sortedFiles = [];
-        if (data && data.pages) {
-            for (const page of data.pages) {
-                const pageFiles = (page.files || []).map(toImageItem);
-                sortedFiles.push(...seededSort(pageFiles, seed));
+        const stateKey = `gallery_cycle_${seed}`;
+        let cycle = { seed, cycleId: 0 };
+        try {
+            const raw = localStorage.getItem(stateKey);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.seed === seed) cycle = parsed;
             }
+        } catch {
+            // ignore
+        }
+        const allFiles = data && data.pages
+            ? data.pages.flatMap((page) => (page.files || []).map(toImageItem))
+            : [];
+        const ordered = createWeightedSorter(seed, cycle.cycleId)(
+            allFiles,
+            (img) => img.id ?? img.name,
+        );
+        try {
+            localStorage.setItem(stateKey, JSON.stringify(cycle));
+        } catch {
+            // ignore quota errors
         }
 
-        // Push active jobs first, then sorted files
+        const combined = [];
         Array.from(mergedJobs.values()).forEach((job) => {
             if (job.status !== 'completed' && job.status !== 'failed' && job.status !== 'cancelled') {
                 combined.push(job);
             }
         });
-        sortedFiles.forEach((image) => {
-            combined.push({
-                ...image,
-                type: 'image',
-            });
+        ordered.forEach((image) => {
+            combined.push({ ...image, type: 'image' });
         });
         return { items: combined, jobsById: mergedJobs };
     }

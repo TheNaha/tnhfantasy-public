@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
     createRng,
     createStableSorter,
-    seededSort,
     seededShuffle,
+    seededSort,
     stableRandomKey,
+    createWeightedSorter,
 } from './seededRandom';
 
 describe('seededRandom', () => {
@@ -220,5 +221,51 @@ describe('seededRandom', () => {
 
         const existingInB = sortedB.filter(id => id !== 'new');
         expect(existingInB).toEqual(sortedA);
+    });
+
+    describe('createWeightedSorter', () => {
+        const items = (n) => Array.from({ length: n }, (_, i) => ({ id: `id${i}`, name: `n${i}`, t: i }));
+        const id = (x) => x.id;
+
+        it('is deterministic for the same seed and cycleId', () => {
+            const pool = items(20);
+            const a = createWeightedSorter('seed', 0)(pool, id).map(id);
+            const b = createWeightedSorter('seed', 0)(pool, id).map(id);
+            expect(a).toEqual(b);
+        });
+
+        it('produces a different order for a different cycleId (reshuffle)', () => {
+            const pool = items(20);
+            const a = createWeightedSorter('seed', 0)(pool, id).map(id);
+            const b = createWeightedSorter('seed', 1)(pool, id).map(id);
+            expect(a).not.toEqual(b);
+        });
+
+        it('sorts older items before younger ones (age weighting)', () => {
+            const pool = [
+                { id: 'young', name: 'young', modified_time: new Date().toISOString() },
+                { id: 'old', name: 'old', modified_time: new Date(Date.now() - 30 * 86400000).toISOString() },
+            ];
+            const first = createWeightedSorter('s', 0)(pool, id).map(id);
+            expect(first[0]).toBe('old');
+        });
+
+        it('appends a new item without reshuffling existing relative order', () => {
+            const poolA = items(8);
+            const orderA = createWeightedSorter('s', 0)(poolA, id).map(id);
+
+            const poolB = [...poolA, { id: 'new', name: 'new', t: 5 }];
+            const orderB = createWeightedSorter('s', 0)(poolB, id).map(id);
+            const existingInB = orderB.filter((x) => x !== 'new');
+            expect(existingInB).toEqual(orderA);
+            expect(orderB).toContain('new');
+        });
+
+        it('accounts for every item exactly once (no age data => plain hash permutation)', () => {
+            const pool = items(15);
+            const seen = createWeightedSorter('s', 0)(pool, id).map(id);
+            expect(new Set(seen).size).toBe(15);
+            expect(seen).toHaveLength(15);
+        });
     });
 });
