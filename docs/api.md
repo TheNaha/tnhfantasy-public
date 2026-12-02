@@ -424,7 +424,7 @@ Agent profiles are the Laya routing targets: the Character, Narrator, Updater, I
 - `GET /api/v2/agents/{agent_id}` — Fetch one agent profile.
 - `PUT /api/v2/agents/{agent_id}` — Update an agent profile.
 - `DELETE /api/v2/agents/{agent_id}` — Delete an agent profile.
-- `GET`, `POST` `/api/v2/agents/{agent_id}/avatar` — Fetch or upload an agent's avatar. The column is `agent_profiles.avatar_path`; it was accepted by the API from the day the API was written and the model never had the column, so the field was dropped on create, raised on update, and made `GET /api/v2/llm/agents/with-variants` return HTTP 500 for any deployment that had agents in the table.
+- `GET`, `POST` `/api/v2/agents/{agent_id}/avatar` — Fetch or upload an agent's avatar. The column is `agent_profiles.avatar_path`, and `POST` is its **only** writer: the field is server-owned and is rejected (422) by `POST`/`PUT /api/v2/agents` if a client sends it. It used to be client-writable while `GET` served the stored string with `FileResponse` after only an existence check, which made any file the backend process could read retrievable by any caller. `GET` answers **503** when the preview/asset backing store is unavailable and **404** only when the path is genuinely unset or gone.
 - `GET`, `POST` `/api/v2/agents/{agent_id}/variants` — List and create prompt variants.
 - `GET`, `PUT`, `DELETE` `/api/v2/agents/{agent_id}/variants/{variant_id}` — Read, update and delete a variant.
 - `POST /api/v2/agents/{agent_id}/variants/{variant_id}/activate` — Make a variant the active one.

@@ -136,3 +136,48 @@ class TestAgentAvatarPathIsServerOwned:
         created = client.post("/api/v2/agents", json=self._payload())
         agent_id = created.json()["id"]
         assert client.get(f"/api/v2/agents/{agent_id}/avatar").status_code == 404
+
+
+class TestAgentAvatarServeIsContained:
+    """Defence in depth: a stale row must not turn the avatar route into a read.
+
+    The column is server-owned now, but rows written before `avatar_path` was
+    removed from the request models could still name any path. The serve path
+    proves containment with `resolve_path_within` as well as checking existence.
+    """
+
+    def test_a_stale_row_pointing_outside_the_avatar_dir_is_a_404(
+        self, client: TestClient, session: Session, tmp_path, monkeypatch
+    ):
+        import api.routes.world_vault.agents as agents_module
+        import config as app_config
+
+        monkeypatch.setattr(app_config.settings, "character_avatar_dir", str(tmp_path))
+        outside = tmp_path.parent / "outside-avatar-dir"
+        outside.mkdir(exist_ok=True)
+        secret = outside / "secret.txt"
+        secret.write_text("do not serve me", encoding="utf-8")
+
+        created = client.post(
+            "/api/v2/agents",
+            json={
+                "slug": "stale_avatar_probe",
+                "name": "Stale Avatar Probe",
+                "agent_type": "custom",
+                "description": "Holds a stale path from before the field was locked down.",
+                "system_prompt_template": "You are {character_name} in {story_location}.",
+                "model_target": "rp",
+            },
+        )
+        assert created.status_code == 200
+        agent_id = created.json()["id"]
+
+        profile = session.get(AgentProfile, agent_id)
+        profile.avatar_path = str(secret)
+        session.add(profile)
+        session.commit()
+
+        resp = client.get(f"/api/v2/agents/{agent_id}/avatar")
+        assert resp.status_code == 404
+        assert b"do not serve me" not in resp.content
+        assert agents_module is not None
