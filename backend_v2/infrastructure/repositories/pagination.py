@@ -26,10 +26,9 @@ def paginate(session: Session, stmt, limit: int, offset: int) -> Sequence[Row]:
 
     `offset` is applied only when non-zero, matching what every caller did
     before: an explicit `OFFSET 0` is equivalent but it keeps the query plan of
-    the common first-page request unchanged.
+    the common first-page request unchanged. `limit` is always applied — the
+    routes validate `limit >= 1` long before this.
     """
     if offset:
         stmt = stmt.offset(offset)
-    if limit is not None:
-        stmt = stmt.limit(limit)
-    return session.exec(stmt).all()
+    return session.exec(stmt.limit(limit)).all()

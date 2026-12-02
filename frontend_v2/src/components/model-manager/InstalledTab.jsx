@@ -360,7 +360,10 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
             if (f.tags) f.tags.forEach(t => tags.add(t));
         });
         const tagsArr = Array.from(tags).sort();
-        if (tagsArr.length !== availableTags.length) {
+        // Compare contents, not just length: an equal-length swap (one tag
+        // deleted, another added) has to be applied too.
+        if (tagsArr.length !== availableTags.length
+            || tagsArr.some((tag, index) => tag !== availableTags[index])) {
             setAvailableTags(tagsArr);
         }
     }, [filteredFiles, availableTags]);

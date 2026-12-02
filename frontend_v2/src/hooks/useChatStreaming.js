@@ -242,6 +242,15 @@ export function useChatStreaming({
 
             const isSuggestion = eventId === suggestJobIdRef.current || !!meta.is_suggestion;
             if (isSuggestion) {
+                // A suggestion is armed at `job.created` like any other LLM job,
+                // so its watchdog has to be cleared here too — otherwise it
+                // fires 300s after a SUCCESSFUL suggestion and toasts "No reply
+                // was saved". Masked while the watchdog was one timer per hook;
+                // per-job it is a false alarm on every suggestion.
+                if (eventId) {
+                    clearStreamingJob(queryClient, eventId, meta.chat_id);
+                    clearStallTimer(eventId);
+                }
                 const outputText = job.outputs?.[0]?.content ?? null;
                 if (outputText) setMessage(outputText);
                 setSuggestJobId(null);

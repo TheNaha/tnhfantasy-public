@@ -74,6 +74,7 @@ from core.upload_validation import (
     require_extension,
     sanitize_filename,
 )
+from infrastructure.db_recovery import _rollback_if_poisoned
 from services.statistics_service import (
     ASSET_GALLERY_TIMESTAMP,
     get_asset_date_histogram,
@@ -734,7 +735,11 @@ def _resolve_asset_path(
                 raise ServiceUnavailableError(
                     "The asset index is unavailable", service="asset_index"
                 ) from exc
-            return None
+            # Lenient: fall through to the basename join below, exactly as an
+            # unindexed name does. Read/export callers also have their own
+            # direct-join fallback, but this function's contract is that it
+            # tries the join itself.
+            asset = None
     if asset:
             cand = get_safe_path(OUTPUT_DIR, asset.relative_path)
             if os.path.exists(cand):
@@ -2373,8 +2378,12 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                         # The index is unreadable, so the recursive basename glob
                         # below must NOT run: it deletes the first same-named
                         # file anywhere under OUTPUT_DIR. Report this one entry as
-                        # failed and keep going — the rest of the batch can still
-                        # be resolved from paths that exist on disk.
+                        # failed and keep going — entries whose paths exist on
+                        # disk are still resolved. The session is rolled back
+                        # first: on Postgres a failed statement aborts the
+                        # transaction, so without this every later item would
+                        # re-raise and be marked failed too.
+                        _rollback_if_poisoned(session)
                         _fail(str(exc))
                         continue
                     if indexed_path and os.path.exists(indexed_path):

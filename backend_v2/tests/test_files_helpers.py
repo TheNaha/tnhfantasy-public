@@ -123,5 +123,5 @@ class TestAssetIndexFailureIsNotAnEmptyIndex:
         # basename glob that would remove an arbitrary same-named file.
         with pytest.raises(ServiceUnavailableError):
             files_route._resolve_asset_path("some-image.png", strict=True)
-        # Lenient (read/export paths) still degrades to the direct join.
+        # Lenient (read/export paths) still degrades to the basename join.
         assert files_route._resolve_asset_path("some-image.png") is None

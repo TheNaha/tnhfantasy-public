@@ -244,7 +244,7 @@ alternates) can straddle a page boundary and appear in more than one page;
 - `PUT /api/v2/models/{model_id}/default-version`: Set model default version.
 - `DELETE /api/v2/models/{model_id}`: Delete model and associated status rows.
 - `GET /api/v2/models/{model_id}/versions`: List versions for a model.
-- `GET /api/v2/models/preview/{model_id}`: Get the model preview image. The `preview` segment comes **before** the id — it is a static prefix, not a sub-resource of the model.
+- `GET /api/v2/models/preview/{model_id}`: Get the model preview image. The `preview` segment comes **before** the id — it is a static prefix, not a sub-resource of the model. Answers **503** (`SERVICE_UNAVAILABLE`) when the upstream preview provider (Civitai) is unreachable, and **404** only when the model genuinely has no preview; the two used to be the same cached 404.
 - `PUT /api/v2/models/versions/{version_id}/toggle`: Enable/disable a version. There is no bare update and no delete on a version:
 
   ```
@@ -424,7 +424,7 @@ Agent profiles are the Laya routing targets: the Character, Narrator, Updater, I
 - `GET /api/v2/agents/{agent_id}` — Fetch one agent profile.
 - `PUT /api/v2/agents/{agent_id}` — Update an agent profile.
 - `DELETE /api/v2/agents/{agent_id}` — Delete an agent profile.
-- `GET`, `POST` `/api/v2/agents/{agent_id}/avatar` — Fetch or upload an agent's avatar. The column is `agent_profiles.avatar_path`, and `POST` is its **only** writer: the field is server-owned and is rejected (422) by `POST`/`PUT /api/v2/agents` if a client sends it. It used to be client-writable while `GET` served the stored string with `FileResponse` after only an existence check, which made any file the backend process could read retrievable by any caller. `GET` answers **503** when the preview/asset backing store is unavailable and **404** only when the path is genuinely unset or gone.
+- `GET`, `POST` `/api/v2/agents/{agent_id}/avatar` — Fetch or upload an agent's avatar. The column is `agent_profiles.avatar_path`, and `POST` is its **only** writer: the field is server-owned and is rejected (422) by `POST`/`PUT /api/v2/agents` if a client sends it. It used to be client-writable while `GET` served the stored string with `FileResponse` after only an existence check, which made any file the backend process could read retrievable by any caller. `GET` answers **404** when the path is unset, gone, or (defence in depth) resolves outside the avatar directory.
 - `GET`, `POST` `/api/v2/agents/{agent_id}/variants` — List and create prompt variants.
 - `GET`, `PUT`, `DELETE` `/api/v2/agents/{agent_id}/variants/{variant_id}` — Read, update and delete a variant.
 - `POST /api/v2/agents/{agent_id}/variants/{variant_id}/activate` — Make a variant the active one.

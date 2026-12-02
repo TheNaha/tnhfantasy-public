@@ -69,6 +69,9 @@ class _AdvisoryRunLock:
         self._session = None
         self._held = False
         self._granted = True
+        # Set when the lock could not be TAKEN (a DB error) rather than being
+        # held by another process, so the skip log can say which happened.
+        self.failed = False
         # Derived once, so the unlock below cannot disagree with the lock.
         self._key = _advisory_lock_key(job_id)
 
@@ -106,6 +109,7 @@ class _AdvisoryRunLock:
                     )
             self._session = None
             self._held = False
+            self.failed = True
             # `True` means "granted", so failing open made every process run the
             # same tick — duplicated LLM spend for the two jobs that bill one.
             # `False` skips this tick in this process; the job simply runs on the
@@ -218,9 +222,18 @@ def _guarded(func: Callable, job_id: str) -> Callable:
 
         @functools.wraps(func)
         async def _async_wrapper(*args, **kwargs):
-            with _AdvisoryRunLock(job_id) as granted:
+            lock = _AdvisoryRunLock(job_id)
+            with lock as granted:
                 if not granted:
-                    logger.debug("scheduler_tick_skipped", job_id=job_id, reason="held_by_another_process")
+                    # A lock ERROR skips the tick too, and calling that
+                    # "held_by_another_process" during a DB outage sends the
+                    # reader after the wrong problem.
+                    reason = (
+                        "lock_unavailable"
+                        if getattr(lock, "failed", False)
+                        else "held_by_another_process"
+                    )
+                    logger.debug("scheduler_tick_skipped", job_id=job_id, reason=reason)
                     if job_id not in _JOB_HISTORY:
                         _JOB_HISTORY[job_id] = {
                             "last_run_at": None,
@@ -265,9 +278,15 @@ def _guarded(func: Callable, job_id: str) -> Callable:
 
     @functools.wraps(func)
     def _wrapper(*args, **kwargs):
-        with _AdvisoryRunLock(job_id) as granted:
+        lock = _AdvisoryRunLock(job_id)
+        with lock as granted:
             if not granted:
-                logger.debug("scheduler_tick_skipped", job_id=job_id, reason="held_by_another_process")
+                reason = (
+                    "lock_unavailable"
+                    if getattr(lock, "failed", False)
+                    else "held_by_another_process"
+                )
+                logger.debug("scheduler_tick_skipped", job_id=job_id, reason=reason)
                 if job_id not in _JOB_HISTORY:
                     _JOB_HISTORY[job_id] = {
                         "last_run_at": None,
