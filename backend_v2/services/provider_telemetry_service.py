@@ -429,9 +429,14 @@ class ProviderTelemetryService:
         self._vram_history.pop(provider_id, None)
         self._lifecycle_cache.pop(provider_id, None)
         try:
-            from services.provider_probe import forget_probe
+            from services.provider_probe import forget_container_state, forget_probe
 
             forget_probe(provider_id)
+            # The container-state cache is keyed by provider id and has no TTL
+            # eviction of its own, so a deleted provider's last `runners` count
+            # stayed readable forever — and a re-created provider reusing the id
+            # inherited it until the next poller pass overwrote the entry.
+            forget_container_state(provider_id)
         except Exception as exc:
             logger.debug("forget_probe_failed", provider_id=provider_id, error=str(exc))
 

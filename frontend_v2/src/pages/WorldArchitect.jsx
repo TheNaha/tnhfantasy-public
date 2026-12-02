@@ -1443,11 +1443,22 @@ export default function WorldArchitect() {
                                 <button
                                     type="button"
                                     onClick={async () => {
-                                        const res = await runWorldTickMut.mutateAsync({
-                                            worldId: targetWorldId,
-                                            timeAdvanceLabel: '+1 Day',
-                                        });
-                                        setWorldTickResult(res);
+                                        // `mutateAsync` rejects, and `useRunWorldTick`
+                                        // declares `onError: reportError`, which
+                                        // already toasts. Without this guard the
+                                        // rejection escaped into an async event
+                                        // handler nobody observes (an unhandled
+                                        // rejection) and the panel kept showing
+                                        // the previous tick's result.
+                                        try {
+                                            const res = await runWorldTickMut.mutateAsync({
+                                                worldId: targetWorldId,
+                                                timeAdvanceLabel: '+1 Day',
+                                            });
+                                            setWorldTickResult(res);
+                                        } catch {
+                                            // reportError already surfaced it.
+                                        }
                                     }}
                                     disabled={runWorldTickMut.isPending}
                                     className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold flex items-center gap-1.5"

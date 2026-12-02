@@ -370,6 +370,13 @@ export default function RuntimeTab({
             {/* Model & Voice Discovery */}
             <DiscoveredAssetsPanel provider={provider} />
 
+            {/* LLM workers get their own test panel: the generic ping below is
+                hidden for them (`!isLLM`), and this panel was written to be that
+                replacement but was never rendered — so an LLM provider had no
+                way to test its connection or list the models the worker serves
+                from the Runtime tab at all. */}
+            {isLLM && <LLMRuntimePanel provider={provider} />}
+
             {/* VRAM history chart (recharts) */}
             {vramChartPoints.length > 0 && (
                 <div className="rounded-xl border border-white/[0.06] bg-gray-900/40 overflow-hidden">

@@ -530,8 +530,8 @@ class ModelRepositoryV2:
         "rating_desc": ModelV2.stats_thumbs_up,
     }
 
-    def _directory_order(self, sort: str | None, descending: bool):
-        """The ORDER BY for a directory page, always ending in a tiebreaker.
+    def _directory_order(self, sort: str | None, descending: bool) -> tuple:
+        """The ORDER BY clauses for a directory page, always ending in a tiebreaker.
 
         OFFSET paging needs a *total* order: `date_desc` alone orders by
         `updated_at DESC`, and rows sharing an `updated_at` (a folder imported in
@@ -540,12 +540,17 @@ class ModelRepositoryV2:
         `useModelDirectories` started paging to `total`, so the missing
         tiebreaker only became reachable now. `ModelV2.id` is unique, so
         appending it makes every sort total.
+
+        Returns a *tuple* of clauses in every branch — the caller splats it into
+        `order_by(*...)`. A bare clause and a 1-tuple are not interchangeable
+        here: `order_by((a, b))` is an `ArgumentError` at query build time, which
+        is a 500 on every sorted listing, not a degraded sort.
         """
         tiebreak = ModelV2.id.desc() if descending else ModelV2.id.asc()
         if sort is None:
             # Deterministic, and the same order `random[:seed]` shuffles over, so a
             # seeded shuffle keeps producing the page it produced before.
-            return tiebreak
+            return (tiebreak,)
         if sort in ("name_asc", "name_desc"):
             key = self._default_version_file(ModelFile.storage_filename)
             primary = key.desc() if sort.endswith("_desc") else key.asc()
@@ -588,7 +593,7 @@ class ModelRepositoryV2:
                 show_nsfw=show_nsfw,
             )
         )
-        stmt = stmt.order_by(self._directory_order(sort, descending))
+        stmt = stmt.order_by(*self._directory_order(sort, descending))
         if offset:
             stmt = stmt.offset(offset)
         if limit is not None:

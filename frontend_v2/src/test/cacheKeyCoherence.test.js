@@ -165,7 +165,12 @@ describe('the stall watchdog finds the jobs that are actually in flight', () => 
 
     it('the watchdog reads the live namespaces', () => {
         const src = readSrc('hooks/useChatStreaming.js');
-        expect(src).toContain('getInFlightStreamingJobs');
+        // The watchdog clears ONE streaming entry — the job whose own timer
+        // expired. It used to sweep `getInFlightStreamingJobs(...)` and clear
+        // every in-flight job, so a stall in one chat destroyed the healthy
+        // chat's live bubble and reported its (saved) reply as lost.
+        expect(src).toContain('clearStreamingJob(queryClient, jobId)');
+        expect(src).not.toContain('getInFlightStreamingJobs');
         // The dead namespace must not be READ. It is named in a comment
         // explaining why it was removed, so this matches the call shape.
         expect(src).not.toMatch(/queryKey:\s*\[\s*'streaming'\s*,\s*'jobs'\s*\]/);

@@ -86,6 +86,27 @@ describe('useSessions', () => {
         renderHook(() => useSessions({}, { enabled: false }), { wrapper });
         expect(apiMock.listSessions).not.toHaveBeenCalled();
     });
+
+    it('stops on an empty page even when total says more remain', async () => {
+        // `total` is a COUNT that ran before the page query, so the two can
+        // disagree (rows deleted in between, a clamped page). Returning
+        // `offset + 0` asks for the offset just served, gets the same empty
+        // page, and `hasNextPage` stays true — an unbounded request loop,
+        // because `useInfiniteScroll` re-arms on every settle.
+        apiMock.listSessions
+            .mockResolvedValueOnce(page([{ id: 'a' }], { total: 5, offset: 0 }))
+            .mockResolvedValueOnce(page([], { total: 5, offset: 1 }));
+        const { wrapper } = createWrapper();
+        const { result } = renderHook(() => useSessions(), { wrapper });
+
+        await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+        await act(async () => { await result.current.fetchNextPage(); });
+
+        await waitFor(() => expect(apiMock.listSessions).toHaveBeenCalledTimes(2));
+        expect(result.current.hasNextPage).toBe(false);
+        // Exactly two requests: the loop must not continue.
+        expect(apiMock.listSessions).toHaveBeenCalledTimes(2);
+    });
 });
 
 describe('useSessionAssets', () => {

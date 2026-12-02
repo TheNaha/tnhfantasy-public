@@ -20,6 +20,7 @@ export function useInfiniteScroll({
     const idleTimerRef = useRef(null);
     const debounceMs = 500;
     const retryTimerRef = useRef(null);
+    const latchTimerRef = useRef(null);
 
     /**
      * Re-attempt a dropped load shortly.
@@ -45,13 +46,34 @@ export function useInfiniteScroll({
     }, []);
 
     useEffect(() => {
-        if (!loading) {
-            const timer = setTimeout(() => {
-                isLoadingRef.current = false;
-            }, 100);
-            return () => clearTimeout(timer);
-        }
+        // Release the latch shortly after it is set, whether or not a fetch
+        // actually started.
+        //
+        // This used to release only when `loading` went true -> false. But
+        // `load()` latches `isLoadingRef` and then calls `onLoadMore()`, which is
+        // allowed to *decline* the request — ModelSelector's `loadMore` no-ops
+        // while a background refetch is in flight (`isFetching` true,
+        // `isFetchingNextPage` false). When it declines, `loading` never
+        // changes, so a `!loading`-keyed effect never re-runs and the latch is
+        // never released: from then on `requestLoad` takes the "a load is already
+        // in flight" branch forever, and neither the settle effect nor the idle
+        // path can clear it. Infinite scroll stays dead until the remount.
+        //
+        // The latch is a short debounce, not the in-flight guard — `requestLoad`
+        // still checks `loading` itself — so releasing it on a timer costs
+        // nothing and removes the deadlock.
+        if (loading) return;
+        const timer = setTimeout(() => {
+            isLoadingRef.current = false;
+        }, 100);
+        return () => clearTimeout(timer);
     }, [loading]);
+
+    useEffect(() => () => {
+        if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+        if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+        if (latchTimerRef.current) clearTimeout(latchTimerRef.current);
+    }, []);
 
     /* The actual load, with no guards.
 
@@ -72,6 +94,16 @@ export function useInfiniteScroll({
         isLoadingRef.current = true;
         lastCallTimeRef.current = Date.now();
         onLoadMore();
+        // Release the latch on a timer as well as via the `loading` effect.
+        // `onLoadMore` may decline the request (a background refetch is in
+        // flight), in which case `loading` never changes and the effect keyed on
+        // it never runs — the latch would be permanent. `requestLoad` still
+        // checks `loading` separately, so this is only the debounce half.
+        if (latchTimerRef.current) clearTimeout(latchTimerRef.current);
+        latchTimerRef.current = setTimeout(() => {
+            latchTimerRef.current = null;
+            isLoadingRef.current = false;
+        }, 100);
     }, [hasMore, onLoadMore]);
 
     const requestLoad = useCallback(() => {
