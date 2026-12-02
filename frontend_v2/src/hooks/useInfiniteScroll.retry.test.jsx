@@ -148,4 +148,36 @@ describe('useInfiniteScroll — a blocked page request is retried', () => {
         // The initial page plus exactly one retry, not three.
         expect(onLoadMore.mock.calls.length).toBeLessThanOrEqual(2);
     });
+
+    /* The latch must not survive a request that `onLoadMore` DECLINES.
+
+       `load()` latches `isLoadingRef` and then calls `onLoadMore()`, which is
+       allowed to no-op — `ModelSelector`'s `loadMore` does exactly that while a
+       background refetch is in flight (`isFetching` true, `isFetchingNextPage`
+       false). The release used to be keyed on `loading` going true -> false, so a
+       declined request left `loading` unchanged, the effect never re-ran, and
+       `requestLoad` took the "a load is already in flight" branch forever:
+       infinite scroll dead until the remount. */
+    it('recovers when onLoadMore declines the request (no loading transition)', async () => {
+        vi.useFakeTimers();
+        const declining = vi.fn();
+        render(<Harness onLoadMore={declining} scrollRoot={scrollRoot} />);
+
+        await act(async () => {
+            fireIntersection([{ isIntersecting: true }]);
+            vi.advanceTimersByTime(2000);
+        });
+        const afterFirst = declining.mock.calls.length;
+        expect(afterFirst).toBeGreaterThan(0);
+
+        // A later crossing must be able to ask again. Before the fix this stayed
+        // flat forever, because the latch was never released.
+        await act(async () => {
+            fireIntersection([{ isIntersecting: false }]);
+            vi.advanceTimersByTime(40);
+            fireIntersection([{ isIntersecting: true }]);
+            vi.advanceTimersByTime(3000);
+        });
+        expect(declining.mock.calls.length).toBeGreaterThan(afterFirst);
+    });
 });

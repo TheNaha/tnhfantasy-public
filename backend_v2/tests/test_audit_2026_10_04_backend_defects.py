@@ -501,7 +501,14 @@ class TestBatchMetadataSessionReuse:
         assert opened == []
 
     def test_an_index_lookup_error_is_logged(self, monkeypatch, caplog):
-        """`except Exception: asset = None` made a DB error a silent basename guess."""
+        """A DB error must not become a silent basename guess on a DELETE.
+
+        It used to be `except Exception: asset = None`, and both delete paths
+        then ran the recursive basename glob + `os.remove(matches[0])` — deleting
+        the first same-named file anywhere under OUTPUT_DIR and answering
+        `deleted: true`. The strict (delete) path raises `ServiceUnavailableError`
+        now, so the caller skips the guess; read/export paths stay lenient.
+        """
         import api.routes.files as files_module
         from sqlmodel import SQLModel as _SQLModel
 
@@ -521,8 +528,11 @@ class TestBatchMetadataSessionReuse:
         calls: list[tuple[str, dict]] = []
         original = files_module.logger.warning
         files_module.logger.warning = lambda event, **kw: calls.append((event, kw))
+        from core.exceptions import ServiceUnavailableError
+
         try:
-            assert files_module._resolve_asset_path("nothing-here.png") is None
+            with pytest.raises(ServiceUnavailableError):
+                files_module._resolve_asset_path("nothing-here.png", strict=True)
         finally:
             files_module.logger.warning = original
 

@@ -1013,7 +1013,7 @@ class TestAgentsWithVariants:
         assert "active_variant_slug" in agent
         assert "avatar_path" in agent, "the response builder still reads a missing column"
 
-    def test_an_agent_update_accepts_an_avatar_path(self, session, client):
+    def test_an_agent_update_rejects_a_client_supplied_avatar_path(self, session, client):
         """`PUT /agents/{id}` with an avatar_path raised a ValueError before
         the commit, so the whole update was lost — including the sibling
         fields sent alongside it.
@@ -1032,15 +1032,28 @@ class TestAgentsWithVariants:
         session.add(profile)
         session.commit()
 
+        # `avatar_path` is server-owned: `POST /{agent_id}/avatar` is the only
+        # writer, and `GET /{agent_id}/avatar` serves the stored path with
+        # `FileResponse` after only an `os.path.exists` check. A client-writable
+        # field there was an arbitrary local file read, so the update model
+        # rejects it (see `TestAgentAvatarPathIsServerOwned`).
         resp = client.put(
             f"/api/v2/agents/{profile.id}",
             json={"avatar_path": "/tmp/scribe.png", "description": "Records everything"},
+        )
+        assert resp.status_code == 422, resp.text
+        assert "avatar_path" in resp.text
+
+        # A normal update still works and still persists its sibling fields.
+        resp = client.put(
+            f"/api/v2/agents/{profile.id}",
+            json={"description": "Records everything"},
         )
         assert resp.status_code == 200, resp.text
 
         session.expire_all()
         reloaded = session.get(AgentProfile, profile.id)
-        assert reloaded.avatar_path == "/tmp/scribe.png"
+        assert reloaded.avatar_path is None
         assert reloaded.description == "Records everything", "the sibling field was lost too"
 
     def test_an_agent_update_accepts_the_slug_the_studio_sends(self, session, client):

@@ -29,6 +29,7 @@ from core.upload_validation import (
     inspect_image,
     read_upload_bounded,
     require_declared_size,
+    resolve_path_within,
 )
 from services.agent_variants import (
     activate_variant,
@@ -60,7 +61,12 @@ class AgentProfileCreate(BaseModel):
     temperature: Optional[float] = None
     top_p: Optional[float] = None
     max_tokens: Optional[int] = None
-    avatar_path: Optional[str] = None
+    # `avatar_path` is deliberately absent, exactly as `CharacterCreate` omits
+    # it: the path is server-owned and `POST /{agent_id}/avatar` is the only
+    # writer. Declaring it here made `GET /{agent_id}/avatar` a
+    # `FileResponse(profile.avatar_path)` over a client-supplied string, so any
+    # caller could read any file the backend process can read.
+    # `extra="forbid"` turns sending it into a 422, which is the honest answer.
 
 
 class AgentProfileUpdate(BaseModel):
@@ -84,7 +90,8 @@ class AgentProfileUpdate(BaseModel):
     temperature: Optional[float] = None
     top_p: Optional[float] = None
     max_tokens: Optional[int] = None
-    avatar_path: Optional[str] = None
+    # Server-owned; see `AgentProfileCreate`.
+    # `extra="forbid"` turns sending it into a 422, which is the honest answer.
 
 
 class AgentSimulateRequest(BaseModel):
@@ -215,7 +222,6 @@ def create_agent(
         temperature=req.temperature,
         top_p=req.top_p,
         max_tokens=req.max_tokens,
-        avatar_path=req.avatar_path,
         created_at=now,
         updated_at=now,
     )
@@ -279,9 +285,6 @@ def update_agent(
         profile.top_p = req.top_p
     if "max_tokens" in req.model_fields_set:
         profile.max_tokens = req.max_tokens
-    if "avatar_path" in req.model_fields_set:
-        profile.avatar_path = req.avatar_path
-
     profile.updated_at = datetime.now(timezone.utc)
     session.add(profile)
     session.commit()
@@ -349,8 +352,20 @@ def get_agent_avatar(agent_id: str, session: Session = Depends(get_session)):
     if not profile or not profile.avatar_path or not os.path.exists(profile.avatar_path):
         raise NotFoundError("Avatar", agent_id)
 
-    media_type = "video/webp" if profile.avatar_path.lower().endswith(".webp") else None
-    response = FileResponse(profile.avatar_path, media_type=media_type)
+    # Defence in depth: the column is server-owned now, but a stale row written
+    # before `avatar_path` was removed from the request models could still name
+    # any path. Prove containment at serve time as well.
+    try:
+        path = resolve_path_within(
+            app_config.settings.character_avatar_dir,
+            profile.avatar_path,
+            field="avatar_path",
+        )
+    except ValidationError:
+        raise NotFoundError("Avatar", agent_id) from None
+
+    media_type = "video/webp" if path.lower().endswith(".webp") else None
+    response = FileResponse(path, media_type=media_type)
     response.headers["Cache-Control"] = "no-cache"
     return response
 

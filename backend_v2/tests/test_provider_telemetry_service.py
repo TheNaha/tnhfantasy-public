@@ -291,10 +291,23 @@ class TestAccessors:
         }
 
     def test_forget_provider_drops_everything(self, service):
+        from services import provider_probe
+
         service._status["gone"] = {"status": "online", "last_seen_at": "x", "missed_probes": 0}
         service._vram_history["gone"] = deque([{"ts": "t"}])
         service._lifecycle_cache["gone"] = (0.0, {})
-        service.forget_provider("gone")
-        assert "gone" not in service._status
-        assert "gone" not in service._vram_history
-        assert "gone" not in service._lifecycle_cache
+        provider_probe._probe_cache["gone"] = (0.0, {"app_name": "a"})
+        provider_probe._container_state_cache["gone"] = (0.0, {"runners": 3})
+        try:
+            service.forget_provider("gone")
+            assert "gone" not in service._status
+            assert "gone" not in service._vram_history
+            assert "gone" not in service._lifecycle_cache
+            # Both probe caches are keyed by provider id alone; the container
+            # state one has no TTL eviction, so a deleted provider's last
+            # `runners` count was readable forever without this.
+            assert "gone" not in provider_probe._probe_cache
+            assert "gone" not in provider_probe._container_state_cache
+        finally:
+            provider_probe._probe_cache.clear()
+            provider_probe._container_state_cache.clear()

@@ -43,7 +43,12 @@ import { useChatStreaming } from './useChatStreaming';
 import { setStreamingJob } from './useStreamingJobs';
 
 function createQueryClient() {
-    return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // `gcTime: Infinity`: the watchdog tests advance a fake clock by 300s, which
+    // is exactly the default gcTime — an untouched streaming entry would be
+    // collected and read as "cleared by the watchdog".
+    return new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
 }
 
 function createWrapper(qc) {
@@ -336,5 +341,107 @@ describe('useChatStreaming', () => {
 
         hook.unmount();
         expect(events.every((e) => (wsMock.handlers.get(e)?.size ?? 0) === 0)).toBe(true);
+    });
+
+    /* The watchdog is per JOB, not per hook.
+
+       It used to be one `stallTimerRef` shared by every job the hook saw, so any
+       chat's tokens re-armed the one timer: a stalled reply in one chat was never
+       detected while another kept streaming, and when the timer fired it cleared
+       EVERY in-flight streaming job and reported the healthy chat's (saved) reply
+       as lost. */
+    describe('the stall watchdog is keyed by job', () => {
+        beforeEach(() => vi.useFakeTimers());
+        afterEach(() => vi.useRealTimers());
+
+        const progress = (id, text) => ({
+            data: {
+                job: {
+                    id,
+                    task_type: 'llm',
+                    status: 'connected',
+                    text,
+                    metadata_: { chat_id: 'chat-1', workspace: 'chat' },
+                },
+            },
+        });
+
+        // React defers passive effects through a task; with a fake clock the
+        // subscription is not in place until the queue is flushed.
+        const flushEffects = () => act(async () => { vi.advanceTimersByTime(0); });
+
+        it('clearing one job leaves the other job streaming', async () => {
+            const qc = createQueryClient();
+            renderChatStreaming(qc);
+            await flushEffects();
+
+            // A token arms the watchdog for THAT job only.
+            await act(async () => {
+                wsMock.emit('job.progress', progress('stall-a', 'a'));
+                vi.advanceTimersByTime(400);
+            });
+            expect(qc.getQueryData(['streaming', 'stall-a'])).toBeDefined();
+
+            /* stall-a now goes quiet for its whole 300s window while stall-b
+               keeps producing tokens. stall-b must survive; stall-a must not. */
+            await act(async () => {
+                for (let i = 0; i < 30; i++) {
+                    wsMock.emit('job.progress', progress('stall-b', `b${i}`));
+                    vi.advanceTimersByTime(10_000);
+                }
+            });
+
+            expect(qc.getQueryData(['streaming', 'stall-a'])).toBeUndefined();
+            expect(qc.getQueryData(['streaming', 'stall-b'])).toBeDefined();
+            expect(toast.error).toHaveBeenCalledWith(
+                'Generation stalled. No reply was saved — sending again will restart it.'
+            );
+            // Exactly one stall reported, not one per in-flight job.
+            expect(toast.error).toHaveBeenCalledTimes(1);
+        });
+
+        it('a completing job clears its own watchdog and does not clear another', async () => {
+            const qc = createQueryClient();
+            renderChatStreaming(qc);
+            await flushEffects();
+
+            await act(async () => {
+                wsMock.emit('job.progress', progress('done-a', 'a'));
+                wsMock.emit('job.progress', progress('done-b', 'b'));
+                vi.advanceTimersByTime(400);
+            });
+            expect(qc.getQueryData(['streaming', 'done-b'])).toBeDefined();
+
+            await act(async () => {
+                wsMock.emit('job.completed', {
+                    data: {
+                        job: {
+                            id: 'done-a',
+                            task_type: 'llm',
+                            status: 'completed',
+                            metadata_: { chat_id: 'chat-1', workspace: 'chat' },
+                        },
+                    },
+                });
+            });
+            // The completed job's entry is gone; the other one is not.
+            expect(qc.getQueryData(['streaming', 'done-a'])).toBeUndefined();
+            expect(qc.getQueryData(['streaming', 'done-b'])).toBeDefined();
+
+            /* done-b keeps streaming for the whole window, so the only thing
+               that could produce a stall toast is done-a's cancelled watchdog
+               firing after its completion. */
+            await act(async () => {
+                for (let i = 0; i < 30; i++) {
+                    wsMock.emit('job.progress', progress('done-b', `b${i}`));
+                    vi.advanceTimersByTime(10_000);
+                }
+            });
+
+            expect(qc.getQueryData(['streaming', 'done-b'])).toBeDefined();
+            expect(toast.error).not.toHaveBeenCalledWith(
+                'Generation stalled. No reply was saved — sending again will restart it.'
+            );
+        });
     });
 });

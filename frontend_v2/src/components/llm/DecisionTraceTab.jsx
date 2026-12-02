@@ -6,6 +6,7 @@ import {
 import clsx from 'clsx';
 import { useChats } from '../../hooks/useWorldVault';
 import { useDirectorTraces } from '../../hooks/usePipeline';
+import { QueryErrorState } from '../common/QueryState';
 import { formatTimestamp } from '../../utils/dateTime';
 
 export default function DecisionTraceTab() {
@@ -15,7 +16,7 @@ export default function DecisionTraceTab() {
     // Select the first chat if none selected
     const activeChatId = selectedChatId || (chats[0]?.id || '');
 
-    const { data: traces = [], isLoading: isLoadingTraces, refetch } = useDirectorTraces(activeChatId);
+    const { data: traces = [], isLoading: isLoadingTraces, isError: isTracesError, error: tracesError, refetch } = useDirectorTraces(activeChatId);
     const [expandedTraceId, setExpandedTraceId] = useState(null);
 
     const toggleExpand = (id) => {
@@ -66,7 +67,13 @@ export default function DecisionTraceTab() {
             </div>
 
             {/* Traces List */}
-            {traces.length === 0 ? (
+            {isTracesError ? (
+                // A failed fetch is not "no traces yet". `useDirectorTraces`
+                // has `retry: 1` and no other error consumer, so a 503 here
+                // used to render the confident empty state below — on a page
+                // whose whole purpose is to show the traces that failed to load.
+                <QueryErrorState noun="decision traces" error={tracesError} onRetry={refetch} />
+            ) : traces.length === 0 ? (
                 <div className="p-12 text-center rounded-2xl border border-white/5 bg-gray-900/40">
                     <AlertCircle size={32} className="mx-auto text-gray-600 mb-3" />
                     <h4 className="text-sm font-bold text-gray-300">No Decision Traces Recorded Yet</h4>

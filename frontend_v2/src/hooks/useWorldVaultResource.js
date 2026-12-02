@@ -108,6 +108,15 @@ export function useDeleteResource({ basePath, listQueryKey, onDone, entityName =
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: listQueryKey });
             invalidateVaultAggregates(queryClient);
+            // Deleting a member removes it from `GET /worlds/{id}/dashboard`,
+            // which resolves membership from the member tables. The per-resource
+            // `onDone` only sometimes adds this (locations and scenarios do,
+            // characters/stories/chats/lorebooks/voices do not), so a member
+            // deleted while its world's dashboard was open stayed listed there
+            // for the rest of the 5-minute stale window — and clicking it lands
+            // on the 404 path. Unconditional, like `useCreateResource`, so a new
+            // member resource cannot forget it.
+            invalidateWorldMembership(queryClient);
             onDone?.(queryClient);
         },
         onError: (error) => reportError(`delete ${entityName}`, error),
@@ -139,6 +148,10 @@ export function useUpdateResource({ basePath, listQueryKey, detailQueryKey, onDo
                 queryClient.invalidateQueries({ queryKey: detailQueryKey(variables.id) });
             }
             invalidateVaultAggregates(queryClient);
+            // An update can move a member in or out of a world (`world_id` is an
+            // editable field), which changes that world's dashboard membership
+            // exactly as a delete does. Same reasoning as `useDeleteResource`.
+            invalidateWorldMembership(queryClient);
             onDone?.(queryClient, variables);
         },
         onError: (error) => reportError(`save ${entityName}`, error),

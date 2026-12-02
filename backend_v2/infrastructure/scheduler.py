@@ -69,6 +69,9 @@ class _AdvisoryRunLock:
         self._session = None
         self._held = False
         self._granted = True
+        # Set when the lock could not be TAKEN (a DB error) rather than being
+        # held by another process, so the skip log can say which happened.
+        self.failed = False
         # Derived once, so the unlock below cannot disagree with the lock.
         self._key = _advisory_lock_key(job_id)
 
@@ -92,9 +95,26 @@ class _AdvisoryRunLock:
             logger.warning(
                 "scheduler_lock_failed", job_id=self._job_id, error=str(exc)
             )
+            # Close the session: it was opened above, and dropping the reference
+            # without closing it leaks the pooled connection for the life of the
+            # process.
+            if self._session is not None:
+                try:
+                    self._session.close()
+                except Exception as close_exc:  # pragma: no cover - defensive
+                    logger.warning(
+                        "scheduler_lock_session_close_failed",
+                        job_id=self._job_id,
+                        error=str(close_exc),
+                    )
             self._session = None
             self._held = False
-            return True
+            self.failed = True
+            # `True` means "granted", so failing open made every process run the
+            # same tick — duplicated LLM spend for the two jobs that bill one.
+            # `False` skips this tick in this process; the job simply runs on the
+            # next one, which is what a lock is for.
+            return False
 
     def __exit__(self, *_exc) -> None:
         if self._session is None:
@@ -202,9 +222,18 @@ def _guarded(func: Callable, job_id: str) -> Callable:
 
         @functools.wraps(func)
         async def _async_wrapper(*args, **kwargs):
-            with _AdvisoryRunLock(job_id) as granted:
+            lock = _AdvisoryRunLock(job_id)
+            with lock as granted:
                 if not granted:
-                    logger.debug("scheduler_tick_skipped", job_id=job_id, reason="held_by_another_process")
+                    # A lock ERROR skips the tick too, and calling that
+                    # "held_by_another_process" during a DB outage sends the
+                    # reader after the wrong problem.
+                    reason = (
+                        "lock_unavailable"
+                        if getattr(lock, "failed", False)
+                        else "held_by_another_process"
+                    )
+                    logger.debug("scheduler_tick_skipped", job_id=job_id, reason=reason)
                     if job_id not in _JOB_HISTORY:
                         _JOB_HISTORY[job_id] = {
                             "last_run_at": None,
@@ -249,9 +278,15 @@ def _guarded(func: Callable, job_id: str) -> Callable:
 
     @functools.wraps(func)
     def _wrapper(*args, **kwargs):
-        with _AdvisoryRunLock(job_id) as granted:
+        lock = _AdvisoryRunLock(job_id)
+        with lock as granted:
             if not granted:
-                logger.debug("scheduler_tick_skipped", job_id=job_id, reason="held_by_another_process")
+                reason = (
+                    "lock_unavailable"
+                    if getattr(lock, "failed", False)
+                    else "held_by_another_process"
+                )
+                logger.debug("scheduler_tick_skipped", job_id=job_id, reason=reason)
                 if job_id not in _JOB_HISTORY:
                     _JOB_HISTORY[job_id] = {
                         "last_run_at": None,

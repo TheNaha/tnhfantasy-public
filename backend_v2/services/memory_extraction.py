@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 from core.entities import CharacterMemory, Message, MessageRole
 from infrastructure.logging import get_logger
 from infrastructure.repositories.message_repo import thread_scope
+from infrastructure.db_recovery import _rollback_if_poisoned
 
 logger = get_logger("memory_extraction")
 
@@ -275,6 +276,11 @@ def _near_duplicate_ids(
         ).all()
     except Exception as exc:  # pragma: no cover - pgvector edge cases, or SQLite
         logger.warning("memory_dedup_vector_query_failed", error=str(exc))
+        # The caller goes on to `session.add(...)` / `commit()`. On Postgres a
+        # failed statement leaves the session pending-rollback, so those raise
+        # and the whole extraction is lost; on SQLite the session is still
+        # usable, hence the `is_active` guard.
+        _rollback_if_poisoned(session)
         return set()
     return {row[0] for row in rows if row[1] is not None}
 

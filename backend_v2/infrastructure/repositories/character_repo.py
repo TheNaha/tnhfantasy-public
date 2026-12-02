@@ -5,6 +5,7 @@ from sqlmodel import Session, select
 
 from core.entities import Character
 from core.sql_search import LIKE_ESCAPE_CHAR, like_contains
+from infrastructure.repositories.pagination import paginate
 
 
 class CharacterRepository:
@@ -19,10 +20,10 @@ class CharacterRepository:
 
         The ordering lives here rather than at the route: a route that wrote its
         own `select(...).order_by(...)` would silently bypass any filter or
-        ordering this repository grew later.
+        ordering this repository grew later. `paginate` only applies the page.
         """
-        stmt = select(Character).order_by(Character.sort_order, Character.name).offset(offset).limit(limit)
-        return self.session.exec(stmt).all()
+        stmt = select(Character).order_by(Character.sort_order, Character.name)
+        return paginate(self.session, stmt, limit, offset)
 
     def get(self, character_id: str) -> Character | None:
         return self.session.get(Character, character_id)

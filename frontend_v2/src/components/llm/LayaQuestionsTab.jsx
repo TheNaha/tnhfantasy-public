@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import toast from 'react-hot-toast';
+import { QueryErrorState } from '../common/QueryState';
 import {
     usePipelineQuestions,
     useUpdateQuestionOverride,
@@ -13,7 +14,7 @@ import {
 } from '../../hooks/usePipeline';
 
 export default function LayaQuestionsTab() {
-    const { data: questions = [], isLoading } = usePipelineQuestions();
+    const { data: questions = [], isLoading, isError, error, refetch } = usePipelineQuestions();
     const updateMutation = useUpdateQuestionOverride();
     const createMutation = useCreateCustomQuestion();
     const deleteMutation = useDeleteQuestionOverride();
@@ -147,7 +148,11 @@ export default function LayaQuestionsTab() {
             </div>
 
             {/* Questions Grid */}
-            {isLoading && questions.length === 0 ? (
+            {isError ? (
+                // A failed fetch is not an empty question set: the grid below
+                // would render nothing next to a working "Add Question" CTA.
+                <QueryErrorState noun="Laya questions" error={error} onRetry={refetch} />
+            ) : isLoading && questions.length === 0 ? (
                 <div className="flex flex-col items-center justify-center p-12 text-center">
                     <div className="w-8 h-8 border-2 border-purple-500 border-t-transparent rounded-full animate-spin mb-3" />
                     <span className="text-xs text-gray-400 font-medium">Loading Laya questions…</span>

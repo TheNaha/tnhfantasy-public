@@ -9,6 +9,7 @@ from sqlmodel import Session, select
 
 from core.entities import Provider
 from infrastructure.logging import get_logger
+from infrastructure.db_recovery import _rollback_if_poisoned
 
 _CONFIG_PATH = os.path.join(os.environ.get("DATA_DIR", "/data"), "llm_config.json")
 
@@ -168,6 +169,9 @@ def _served_models(session: Session) -> set[str]:
         ).all()
     except Exception as exc:
         logger.warning("llm_served_models_query_failed", error=str(exc))
+        # See `model_availability_service.get_available_models`: a failed
+        # statement can leave the caller's session pending-rollback.
+        _rollback_if_poisoned(session)
         return served
     for provider in providers:
         config = getattr(provider, "config", None) or {}

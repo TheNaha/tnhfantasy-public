@@ -2,7 +2,7 @@ import { useEffect, useRef, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { useWebSocket, EventTypes } from '../api/websocket';
-import { getStreamingJob, setStreamingJob, clearStreamingJob, getInFlightStreamingJobs } from './useStreamingJobs';
+import { getStreamingJob, setStreamingJob, clearStreamingJob } from './useStreamingJobs';
 import { jobMetadata, JOB_STATUS } from '../utils/jobStatus';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { DIRECTOR_TRACES_KEY } from './usePipeline';
@@ -29,30 +29,49 @@ export function useChatStreaming({
     // its world-integration consumer writes the Message row, so claiming it is
     // would be a lie at exactly the moment the user relies on it.
     const CHAT_STALL_MS = 300000;
-    const stallTimerRef = useRef(null);
+    // One timer PER JOB, not one per hook.
+    //
+    // This was a single `stallTimerRef` shared by every job the hook saw, while
+    // the condition it guards is per-job. Any token from any chat re-armed the
+    // one timer, so a genuinely stalled reply in chat A was never detected while
+    // chat B kept streaming — and when the timer did fire it cleared EVERY
+    // in-flight streaming job, so the healthy chat lost its live bubble and was
+    // told "No reply was saved" about a reply that was saved (the completion
+    // handler re-invalidates and it reappears).
+    const stallTimersRef = useRef(new Map());
 
-    const armStallTimer = useCallback(() => {
-        if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
-        stallTimerRef.current = window.setTimeout(() => {
-            // The live streaming namespaces are `['streaming', jobId]` and
-            // `['streaming', 'active', chatId]`. This used to read
-            // `['streaming', 'jobs']` - a key nothing ever writes - so the
-            // list was always empty, the stall was never cleared, and the
-            // "X is thinking…" bubble stayed until a page reload.
-            const inFlight = getInFlightStreamingJobs(queryClient);
-            inFlight.forEach(({ jobId, chatId }) => clearStreamingJob(queryClient, jobId, chatId));
+    const clearStallTimer = useCallback((jobId) => {
+        const timers = stallTimersRef.current;
+        if (jobId === undefined) {
+            timers.forEach((handle) => window.clearTimeout(handle));
+            timers.clear();
+            return;
+        }
+        const handle = timers.get(jobId);
+        if (handle !== undefined) {
+            window.clearTimeout(handle);
+            timers.delete(jobId);
+        }
+    }, []);
+
+    const armStallTimer = useCallback((jobId) => {
+        if (!jobId) return;
+        const timers = stallTimersRef.current;
+        const previous = timers.get(jobId);
+        if (previous !== undefined) window.clearTimeout(previous);
+        timers.set(jobId, window.setTimeout(() => {
+            timers.delete(jobId);
+            // Only this job. The live streaming namespaces are
+            // `['streaming', jobId]` and `['streaming', 'active', chatId]`;
+            // this used to read `['streaming', 'jobs']` - a key nothing ever
+            // writes - so the list was always empty, the stall was never
+            // cleared, and the "X is thinking…" bubble stayed until reload.
+            clearStreamingJob(queryClient, jobId);
             toast.error(
                 'Generation stalled. No reply was saved — sending again will restart it.'
             );
-        }, CHAT_STALL_MS);
+        }, CHAT_STALL_MS));
     }, [queryClient]);
-
-    const clearStallTimer = useCallback(() => {
-        if (stallTimerRef.current) {
-            window.clearTimeout(stallTimerRef.current);
-            stallTimerRef.current = null;
-        }
-    }, []);
 
     useEffect(() => () => clearStallTimer(), [clearStallTimer]);
 
@@ -111,7 +130,7 @@ export function useChatStreaming({
                 // previous timer before setting a new one, so this is a reset
                 // rather than a start — the watchdog is for a stream that STOPS
                 // mid-reply, not for a slow provider.
-                armStallTimer();
+                armStallTimer(eventId);
             }
         };
 
@@ -166,7 +185,7 @@ export function useChatStreaming({
             // run for longer than the stall window, and clearing ITS
             // streaming entry would be wrong.
             if (job.task_type === 'llm' || job.task_type === 'chat_reply' || job.task_type === 'narrator') {
-                armStallTimer();
+                armStallTimer(eventId);
             }
         });
 
@@ -223,6 +242,15 @@ export function useChatStreaming({
 
             const isSuggestion = eventId === suggestJobIdRef.current || !!meta.is_suggestion;
             if (isSuggestion) {
+                // A suggestion is armed at `job.created` like any other LLM job,
+                // so its watchdog has to be cleared here too — otherwise it
+                // fires 300s after a SUCCESSFUL suggestion and toasts "No reply
+                // was saved". Masked while the watchdog was one timer per hook;
+                // per-job it is a false alarm on every suggestion.
+                if (eventId) {
+                    clearStreamingJob(queryClient, eventId, meta.chat_id);
+                    clearStallTimer(eventId);
+                }
                 const outputText = job.outputs?.[0]?.content ?? null;
                 if (outputText) setMessage(outputText);
                 setSuggestJobId(null);
@@ -232,7 +260,10 @@ export function useChatStreaming({
             const existingJob = getStreamingJob(queryClient, eventId);
             const eventChatId = meta.chat_id || existingJob?.chatId;
 
-            if (eventId) clearStreamingJob(queryClient, eventId, eventChatId);
+            if (eventId) {
+                clearStreamingJob(queryClient, eventId, eventChatId);
+                clearStallTimer(eventId);
+            }
 
             // A background job completing must not refetch the transcript.
             //
@@ -321,7 +352,10 @@ export function useChatStreaming({
             const eventChatId = meta.chat_id || existingJob?.chatId;
 
             if (eventId === suggestJobIdRef.current) setSuggestJobId(null);
-            if (eventId) clearStreamingJob(queryClient, eventId, eventChatId);
+            if (eventId) {
+                clearStreamingJob(queryClient, eventId, eventChatId);
+                clearStallTimer(eventId);
+            }
 
             if (eventChatId) {
                 queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, eventChatId) });
@@ -354,7 +388,10 @@ export function useChatStreaming({
             const eventChatId = meta.chat_id || existingJob?.chatId;
 
             if (eventId === suggestJobIdRef.current) setSuggestJobId(null);
-            if (eventId) clearStreamingJob(queryClient, eventId, eventChatId);
+            if (eventId) {
+                clearStreamingJob(queryClient, eventId, eventChatId);
+                clearStallTimer(eventId);
+            }
 
             if (eventChatId === activeChatId) {
                 toast('AI response cancelled', { icon: '🛑' });

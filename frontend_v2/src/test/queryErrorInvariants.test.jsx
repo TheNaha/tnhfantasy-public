@@ -538,12 +538,13 @@ const HAND_ROLLED_EXEMPTIONS = new Map([
     // and an empty filter both land here, and the parent Providers page renders
     // the QueryErrorState for the outage case.
 
-    // `storage` is `provider.storage` — a field of the provider record the
-    // caller had already selected by id. A failed providers fetch leaves
-    // `selectedProvider` null and `ProviderDetailPanel` is never rendered, so
-    // this tab cannot be reached with a failed query behind it.
-    ['components/providers/tabs/SyncTab.jsx',
-        'storage is a field of the provider record the caller had already selected by id; a failed providers fetch leaves selectedProvider null and ProviderDetailPanel is never rendered, so the tab is unreachable during an outage'],
+    // `components/providers/tabs/SyncTab.jsx` used to be exempt here on the
+    // grounds that `storage` is a field of the already-selected provider record.
+    // That was true of `storage` but not of the sync MANIFEST, whose failure
+    // rendered "No registered models found in database manifest." — the same
+    // words as a genuinely empty manifest, on the page whose purpose is download
+    // state. It renders a QueryErrorState for that query now, so the exemption
+    // is gone.
 
     // The copy is a `title` tooltip explaining why the retry button is disabled
     // (`canRetryLast`), not a claim that a list is empty. The enclosing guard the

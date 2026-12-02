@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { jobsApi } from '../api';
 import { Clock, Loader2, ChevronDown, ChevronUp } from 'lucide-react';
 import { AnimatePresence } from 'framer-motion';
+import { QueryErrorState } from './common/QueryState';
 
 const QUEUE_REFETCH_INTERVAL_MS = 10000;
 
@@ -15,7 +16,7 @@ const QueueVisualization = memo(function QueueVisualization({ onJobClick }) {
     const [isCollapsed, setIsCollapsed] = useState(false);
     const contentId = useId();
 
-    const { data } = useQuery({
+    const { data, isError, error, refetch } = useQuery({
         queryKey: ['jobs', 'queue'],
         queryFn: () => jobsApi.getQueueStatus(),
         // Poll only while a queue exists (WS invalidations keep it fresh
@@ -53,6 +54,13 @@ const QueueVisualization = memo(function QueueVisualization({ onJobClick }) {
         if (values.length === 0) return null;
         return Math.max(...values);
     }, [stats.avg_duration_seconds]);
+
+    // A failed queue request used to render as "no queue" (null), which is the
+    // same pixels as an idle dashboard — the one state this panel exists to
+    // rule out.
+    if (isError) {
+        return <QueryErrorState noun="the job queue" error={error} onRetry={refetch} />;
+    }
 
     // Don't render if queue is empty
     if (queue.length === 0) return null;

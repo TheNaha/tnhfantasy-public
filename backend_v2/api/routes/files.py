@@ -74,6 +74,7 @@ from core.upload_validation import (
     require_extension,
     sanitize_filename,
 )
+from infrastructure.db_recovery import _rollback_if_poisoned
 from services.statistics_service import (
     ASSET_GALLERY_TIMESTAMP,
     get_asset_date_histogram,
@@ -195,7 +196,11 @@ def _indexed_thumbnail_path(relative_path: str, session: Session | None) -> str 
             with _sync_session() as own:
                 thumb_rel = _lookup(own)
     except Exception as exc:
-        logger.debug("thumbnail_index_lookup_failed", path=rel, error=str(exc))
+        # `warning`, not `debug`: the caller reads `None` as "not indexed" and
+        # then walks the whole thumbnail tree, so a broken index is invisible and
+        # every request pays the walk. The answer is still correct — only slower
+        # — so this is a visibility fix, not a behaviour change.
+        logger.warning("thumbnail_index_lookup_failed", path=rel, error=str(exc))
         return None
     if not thumb_rel:
         return None
@@ -672,7 +677,12 @@ def _scan_local_model_directory(model_type, search, sort, limit, offset):
         ) from e
 
 
-def _resolve_asset_path(rel_or_filename: str, session: Session | None = None) -> str | None:
+def _resolve_asset_path(
+    rel_or_filename: str,
+    session: Session | None = None,
+    *,
+    strict: bool = False,
+) -> str | None:
     """Resolve an image request (relative_path or filename) to an on-disk path.
 
     Uses the DB-backed assets index first, falling back to a direct join under
@@ -681,6 +691,13 @@ def _resolve_asset_path(rel_or_filename: str, session: Session | None = None) ->
     Pass `session` to reuse a caller's open session — same contract as
     `_soft_delete_assets`. Without it, a batch that resolves N names checks out
     N pooled connections in sequence, each held for two SELECTs.
+
+    `strict` changes what a DB failure means. A read path wants the lenient
+    answer (`None`, then try the direct join) — an export that can be served
+    from disk should not fail because the index hiccuped. A DELETE path must be
+    strict: its fallback is the recursive basename glob below, which removes the
+    first same-named file anywhere under OUTPUT_DIR and answers `deleted: true`,
+    so a transient index error would destroy an arbitrary file.
     """
     rel = rel_or_filename.lstrip("/\\")
     try:
@@ -705,12 +722,23 @@ def _resolve_asset_path(rel_or_filename: str, session: Session | None = None) ->
                     select(Asset).where(Asset.filename == rel).where(Asset.deleted_at.is_(None))
                 ).first()
         except Exception as exc:
-            # Not the same as "no such asset": a driver failure, a missing column
-            # or a closed session was being reported as an empty index, and the
-            # caller then fell through to the basename guess below — which
-            # happens to work often enough that the real error was never seen.
-            # Same reason `_query_gallery_files` logs before it raises.
+            # Not the same as "no such asset". A driver failure, a missing column
+            # or a closed session used to be reported as an empty index, and the
+            # caller then fell through to the recursive basename glob below —
+            # which deletes the FIRST same-named file anywhere under OUTPUT_DIR
+            # and answers `deleted: true`. A transient DB error therefore turned
+            # "name not in the index" into "delete an arbitrary file with that
+            # name". Raise instead, so the caller skips the guess; the route maps
+            # this to 503 rather than deleting the wrong bytes.
             logger.warning("asset_index_lookup_failed", relative_path=rel, error=str(exc))
+            if strict:
+                raise ServiceUnavailableError(
+                    "The asset index is unavailable", service="asset_index"
+                ) from exc
+            # Lenient: fall through to the basename join below, exactly as an
+            # unindexed name does. Read/export callers also have their own
+            # direct-join fallback, but this function's contract is that it
+            # tries the join itself.
             asset = None
     if asset:
             cand = get_safe_path(OUTPUT_DIR, asset.relative_path)
@@ -2220,7 +2248,7 @@ async def delete_single_file(filename: str):
             logger.info("delete_file_removed", path=local_path)
             return {"status": "success", "deleted": True}
 
-        indexed_path = _resolve_asset_path(safe_filename)
+        indexed_path = _resolve_asset_path(safe_filename, strict=True)
         if indexed_path and os.path.exists(indexed_path):
             os.remove(indexed_path)
             meta_path = f"{indexed_path}.json"
@@ -2344,7 +2372,20 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
                     continue
 
                 if not os.path.exists(local_path):
-                    indexed_path = _resolve_asset_path(filename, session)
+                    try:
+                        indexed_path = _resolve_asset_path(filename, session, strict=True)
+                    except ServiceUnavailableError as exc:
+                        # The index is unreadable, so the recursive basename glob
+                        # below must NOT run: it deletes the first same-named
+                        # file anywhere under OUTPUT_DIR. Report this one entry as
+                        # failed and keep going — entries whose paths exist on
+                        # disk are still resolved. The session is rolled back
+                        # first: on Postgres a failed statement aborts the
+                        # transaction, so without this every later item would
+                        # re-raise and be marked failed too.
+                        _rollback_if_poisoned(session)
+                        _fail(str(exc))
+                        continue
                     if indexed_path and os.path.exists(indexed_path):
                         local_path = indexed_path
                     elif "/" in filename:

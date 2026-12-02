@@ -74,6 +74,15 @@ code. Know which is which:
 | Deleting an output file scrubs the chapter/message/album/session references to it | `tests/test_asset_reference_scrub.py` |
 | The two model-directory allowlists agree, and a custom import cannot name an arbitrary path | `tests/test_model_directory_allowlist.py` |
 | A world tick's clock survives the flush, and an onboarding helper's behaviour | `tests/test_world_tick_and_compile.py` |
+| Every directory sort builds, and OFFSET paging is a total order | `tests/test_model_repo_v2.py` |
+| The six World Vault repositories page identically | `tests/test_vault_repository_pagination.py` |
+| A client cannot set an agent's `avatar_path` (arbitrary file read) | `tests/test_agent_profiles.py` |
+| A failed statement cannot leave the caller's session pending-rollback | `tests/test_db_recovery.py` |
+| The scheduler lock does not fail open or leak its session | `tests/test_scheduler.py` |
+| A failed asset-index lookup on a DELETE never reaches the recursive basename glob | `tests/test_files_helpers.py` |
+| A preview upstream outage is a 503, not a cached 404 | `tests/test_models_v2_preview_cache.py` |
+| A failed query never renders as an empty list (and every exemption is justified) | `frontend_v2/src/test/queryErrorInvariants.test.jsx` |
+| The chat stall watchdog is per job, not per hook | `frontend_v2/src/hooks/useChatStreaming.test.js` |
 
 Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**
 enforced. So:

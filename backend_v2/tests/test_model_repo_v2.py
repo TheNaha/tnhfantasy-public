@@ -202,6 +202,69 @@ class TestModelRepositoryV2Get:
         models = repo.get_models_by_directory("loras")
         assert models == []
 
+    @pytest.mark.parametrize(
+        "sort",
+        [
+            "name_asc",
+            "name_desc",
+            "size_desc",
+            "date_desc",
+            "date_asc",
+            "date_added_desc",
+            "date_updated_asc",
+            "rating_desc",
+        ],
+    )
+    def test_get_models_by_directory_sorted(self, repo, civitai_data, sort):
+        """Every supported sort builds and executes.
+
+        `_directory_order` returns a *tuple* of clauses (primary, tiebreak) and
+        the caller must splat it. Passing the tuple as one argument raises
+        `ArgumentError: ORDER BY expression expected` at query build time, which
+        is a 500 on every sorted listing — and `InstalledTab.jsx` defaults to
+        `sort=name_asc`, so the model manager's Installed tab was broken with no
+        test noticing, because the only directory test passed no sort.
+        """
+        repo.create_model_with_versions(civitai_data, [67890])
+        models = repo.get_models_by_directory("checkpoints", sort=sort)
+        assert len(models) >= 1
+
+    def test_get_models_by_directory_unsupported_sort_raises_value_error(self, repo):
+        # An unknown sort is a caller bug, not a 500: the route's own vocabulary
+        # is validated before it reaches here.
+        with pytest.raises(ValueError, match="Unsupported directory sort"):
+            repo.get_models_by_directory("checkpoints", sort="bogus")
+
+    def test_directory_order_is_always_a_tuple(self, repo):
+        # The shape the caller depends on. A bare clause in the `sort is None`
+        # branch is what made the splat inconsistent in the first place.
+        assert isinstance(repo._directory_order(None, True), tuple)
+        assert isinstance(repo._directory_order("name_asc", True), tuple)
+        assert len(repo._directory_order(None, True)) == 1
+        assert len(repo._directory_order("name_asc", True)) == 2
+
+    def test_directory_paging_is_a_total_order(self, repo, civitai_data):
+        """Pages of a sorted directory do not overlap or skip rows.
+
+        `updated_at` ties are the reason the `id` tiebreaker exists: a folder
+        imported in one transaction shares its stamp, so `OFFSET` over the
+        non-unique column alone can serve the same row twice and skip another.
+        """
+        for index in range(5):
+            data = dict(civitai_data)
+            data["id"] = 1000 + index
+            data["name"] = f"model-{index}"
+            repo.create_model_with_versions(data, [67890 + index])
+
+        seen: list[int] = []
+        for offset in (0, 2, 4):
+            page = repo.get_models_by_directory(
+                "checkpoints", sort="date_desc", limit=2, offset=offset
+            )
+            seen.extend(model.id for model in page)
+        assert len(seen) == 5
+        assert len(set(seen)) == 5
+
     def test_get_grouped_by_directory(self, repo, civitai_data):
         repo.create_model_with_versions(civitai_data, [67890])
         grouped = repo.get_grouped_by_directory()

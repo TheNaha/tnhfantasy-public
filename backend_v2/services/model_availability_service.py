@@ -15,6 +15,7 @@ from config import env_positive_float
 from core.entities import ModelFile, ModelV2, ModelVersion, Provider, ProviderVersionStatus
 from infrastructure.logging import model_logger
 from infrastructure.repositories import ProviderRepository
+from infrastructure.db_recovery import _rollback_if_poisoned
 
 logger = model_logger()
 
@@ -381,6 +382,10 @@ class ModelAvailabilityService:
             result = [r for r in rows if r]
         except Exception as e:
             logger.warning("available_models_query_failed", directory=directory, error=str(e))
+            # A failed statement can poison the caller's session: without this
+            # the next statement in the request raises PendingRollbackError, so
+            # an image submission fails with a 500 that names the symptom.
+            _rollback_if_poisoned(self.session)
             return []
 
         _store_available_models(directory, result)

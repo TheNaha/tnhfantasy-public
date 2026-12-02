@@ -8,6 +8,7 @@ import { formatBytes, KB } from '../../../utils/bytes';
 import ReconciliationStatus from '../ReconciliationStatus';
 import { ActionBtn, Notice } from './Shared';
 import { STATUS_TONE, statusDotClass, humanize, capitalize } from './utils';
+import { QueryErrorState } from '../../common/QueryState';
 
 export default function SyncTab({
     modelSync, storage, storageLoaded, reconciliation, capabilities, loading,
@@ -45,7 +46,7 @@ export default function SyncTab({
     const progress = queued > 0 ? ((completed + failed) / queued) * 100 : 0;
 
     // Fetch live manifest showing sync status of every library model on this provider
-    const { data: manifestData, isLoading: manifestLoading, refetch: refetchManifest } = useQuery({
+    const { data: manifestData, isLoading: manifestLoading, isError: manifestError, error: manifestErrorDetail, refetch: refetchManifest } = useQuery({
         queryKey: ['provider-sync-manifest', providerId],
         queryFn: () => providersApi.getSyncManifest(providerId),
         enabled: !!providerId,
@@ -335,7 +336,14 @@ export default function SyncTab({
                 </div>
 
                 {/* Inventory Table */}
-                {manifestLoading && models.length === 0 ? (
+                {manifestError ? (
+                    // The manifest failing and the manifest being empty read
+                    // identically below ("No registered models found in
+                    // database manifest.") on a page whose purpose is download
+                    // state — the user cannot tell a broken request from a
+                    // provider that genuinely holds nothing.
+                    <QueryErrorState noun="the provider model manifest" error={manifestErrorDetail} onRetry={refetchManifest} />
+                ) : manifestLoading && models.length === 0 ? (
                     <div className="py-8 text-center text-gray-500 flex items-center justify-center gap-2">
                         <Loader2 size={16} className="animate-spin text-blue-400" />
                         <span className="text-xs">Loading provider model catalog...</span>

@@ -3,6 +3,7 @@ from __future__ import annotations
 from sqlmodel import Session, select
 
 from core.entities import World
+from infrastructure.repositories.pagination import paginate
 
 
 class WorldRepository:
@@ -17,10 +18,10 @@ class WorldRepository:
 
         The ordering lives here rather than at the route: a route that wrote its
         own `select(...).order_by(...)` would silently bypass any filter or
-        ordering this repository grew later.
+        ordering this repository grew later. `paginate` only applies the page.
         """
-        stmt = select(World).order_by(World.name).offset(offset).limit(limit)
-        return self.session.exec(stmt).all()
+        stmt = select(World).order_by(World.name)
+        return paginate(self.session, stmt, limit, offset)
 
     def get(self, world_id: str) -> World | None:
         return self.session.get(World, world_id)

@@ -68,6 +68,7 @@ from core.upload_validation import (
     read_upload_bounded,
     read_upload_file_bounded,
     require_declared_size,
+    resolve_path_within,
 )
 import config as app_config
 
@@ -1300,9 +1301,21 @@ def get_avatar(character_id: str, session: Session = Depends(get_session), chara
     character = character_repo.get(character_id)
     if not character or not character.avatar_path or not os.path.exists(character.avatar_path):
         raise NotFoundError("Avatar", character_id)
-    
-    media_type = "video/webp" if character.avatar_path.lower().endswith(".webp") else None
-    response = FileResponse(character.avatar_path, media_type=media_type)
+
+    # Defence in depth: the column is only ever written by the upload/clone
+    # paths, but a stale row could name any path. Prove containment at serve
+    # time as well.
+    try:
+        path = resolve_path_within(
+            app_config.settings.character_avatar_dir,
+            character.avatar_path,
+            field="avatar_path",
+        )
+    except ValidationError:
+        raise NotFoundError("Avatar", character_id) from None
+
+    media_type = "video/webp" if path.lower().endswith(".webp") else None
+    response = FileResponse(path, media_type=media_type)
     response.headers["Cache-Control"] = "no-cache"
     return response
 

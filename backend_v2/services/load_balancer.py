@@ -26,6 +26,7 @@ from core.provider_capabilities import (
 from infrastructure.background_tasks import start_background_task
 from infrastructure.logging import get_logger
 from infrastructure.repositories.provider_repo import ProviderRepository
+from infrastructure.db_recovery import _rollback_if_poisoned
 logger = get_logger("load_balancer")
 
 
@@ -358,6 +359,14 @@ class LoadBalancer:
             )
         except Exception as e:
             state_store.provider_job_counts = {}
+            # A failed statement can leave the session in "pending rollback":
+            # every later statement in this request/job then raises
+            # `PendingRollbackError` (Postgres: `InFailedSqlTransaction`), so the
+            # 500 names a symptom instead of the cause. Rolled back only when the
+            # session is actually inactive — on SQLite a failed SELECT leaves it
+            # usable, and an unconditional rollback would discard the caller's
+            # pending work for nothing.
+            _rollback_if_poisoned(session)
             with _load_state_lock:
                 state_store.initialized = True
                 state_store.initializing = False

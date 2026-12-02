@@ -346,13 +346,24 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
     const hasMore = hasNextPage;
 
     useEffect(() => {
-        // Collect tags from all fetched models so far
-        const tags = new Set(availableTags);
+        // Collect tags from all fetched models so far.
+        //
+        // This used to seed `new Set(availableTags)` and only write when the
+        // union GREW, so the vocabulary was append-only for the life of the tab:
+        // delete the last model carrying a tag (or resync it away) and the tag
+        // stayed in `ModelTagFilter`'s dropdown, where choosing it sends
+        // `tags=<tag>` and renders the "no models" grid with `isError === false`
+        // — a filter that provably matches nothing, offered as a valid narrowing.
+        // Recomputed from the loaded files alone so it can shrink.
+        const tags = new Set();
         filteredFiles.forEach(f => {
             if (f.tags) f.tags.forEach(t => tags.add(t));
         });
         const tagsArr = Array.from(tags).sort();
-        if (tagsArr.length > availableTags.length) {
+        // Compare contents, not just length: an equal-length swap (one tag
+        // deleted, another added) has to be applied too.
+        if (tagsArr.length !== availableTags.length
+            || tagsArr.some((tag, index) => tag !== availableTags[index])) {
             setAvailableTags(tagsArr);
         }
     }, [filteredFiles, availableTags]);

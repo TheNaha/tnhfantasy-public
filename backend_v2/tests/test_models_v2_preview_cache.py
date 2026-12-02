@@ -68,7 +68,7 @@ async def test_fetch_civitai_preview_caches_by_version_and_image_index(monkeypat
     monkeypatch.setattr(models_router, "get_http_client", lambda: dummy_client)
     monkeypatch.setattr(external_model_service, "get_http_client", lambda: dummy_client)
 
-    image_data, content_type, cache_hit = await models_router.fetch_civitai_preview(100, version_id=222, image_index=2)
+    image_data, content_type, cache_hit, _upstream = await models_router.fetch_civitai_preview(100, version_id=222, image_index=2)
 
     assert image_data == b"third-image"
     assert content_type == "image/webp"
@@ -79,7 +79,7 @@ async def test_fetch_civitai_preview_caches_by_version_and_image_index(monkeypat
     ]
 
     # Cached fetch should not hit network again.
-    cached_data, cached_content_type, cached_hit = await models_router.fetch_civitai_preview(100, version_id=222, image_index=2)
+    cached_data, cached_content_type, cached_hit, _cached_upstream = await models_router.fetch_civitai_preview(100, version_id=222, image_index=2)
     assert cached_data == b"third-image"
     assert cached_content_type == "image/webp"
     assert cached_hit is True
@@ -124,7 +124,7 @@ async def test_fetch_civitai_preview_falls_back_to_first_version_and_clamps_imag
 
     # version_id is unknown, so route should fallback to first available version.
     # image_index is out of range, so it should clamp to the last available image.
-    image_data, content_type, cache_hit = await models_router.fetch_civitai_preview(77, version_id=999, image_index=9)
+    image_data, content_type, cache_hit, _upstream = await models_router.fetch_civitai_preview(77, version_id=999, image_index=9)
 
     assert image_data == b"second-image"
     assert content_type == "image/jpeg"
@@ -144,7 +144,7 @@ async def test_get_model_preview_image_deduplicates_concurrent_fetches(monkeypat
         nonlocal calls
         calls += 1
         await asyncio.sleep(0)
-        return b"img", "image/jpeg", False
+        return b"img", "image/jpeg", False, False
 
     monkeypatch.setattr(models_router, "fetch_civitai_preview", fake_fetch)
 
@@ -171,8 +171,8 @@ async def test_fetch_civitai_preview_skips_network_after_recent_failure(monkeypa
     monkeypatch.setattr(models_router, "get_http_client", lambda: dummy_client)
     monkeypatch.setattr(external_model_service, "get_http_client", lambda: dummy_client)
 
-    first_data, first_content_type, first_cache_hit = await models_router.fetch_civitai_preview(987654, image_index=0)
-    second_data, second_content_type, second_cache_hit = await models_router.fetch_civitai_preview(987654, image_index=0)
+    first_data, first_content_type, first_cache_hit, _first_upstream = await models_router.fetch_civitai_preview(987654, image_index=0)
+    second_data, second_content_type, second_cache_hit, _second_upstream = await models_router.fetch_civitai_preview(987654, image_index=0)
 
     assert first_data is None
     assert first_content_type is None
@@ -205,8 +205,8 @@ async def test_fetch_civitai_preview_skips_retries_after_model_not_found(monkeyp
     monkeypatch.setattr(models_router, "get_http_client", lambda: dummy_client)
     monkeypatch.setattr(external_model_service, "get_http_client", lambda: dummy_client)
 
-    first_data, first_content_type, first_cache_hit = await models_router.fetch_civitai_preview(579645, image_index=0)
-    second_data, second_content_type, second_cache_hit = await models_router.fetch_civitai_preview(579645, image_index=0)
+    first_data, first_content_type, first_cache_hit, _first_upstream = await models_router.fetch_civitai_preview(579645, image_index=0)
+    second_data, second_content_type, second_cache_hit, _second_upstream = await models_router.fetch_civitai_preview(579645, image_index=0)
 
     assert first_data is None
     assert first_content_type is None
@@ -238,7 +238,7 @@ async def test_prefetch_stale_model_previews_warms_selected_candidates(monkeypat
 
     async def fake_fetch(model_id, version_id=None, image_index=0, force_refresh=False):
         calls.append((model_id, version_id, image_index, force_refresh))
-        return b"img", "image/jpeg", False
+        return b"img", "image/jpeg", False, False
 
     monkeypatch.setattr(models_router, "fetch_civitai_preview", fake_fetch)
 
@@ -261,3 +261,66 @@ async def test_prefetch_stale_model_previews_returns_disabled_when_off(monkeypat
     result = await models_router.prefetch_stale_model_previews()
 
     assert result == {"status": "disabled"}
+
+
+class TestUpstreamFailureIsNotANotFound:
+    """A Civitai 5xx must not render as "no preview".
+
+    `fetch_civitai_preview` collapsed `ExternalModelServiceError`,
+    `httpx.HTTPStatusError` and a bare `except Exception` into
+    `return None, None, False`, and the route turned that into
+    `404 Preview image not found` — cached for `PREVIEW_FAILURE_TTL_SECONDS`. The
+    fourth tuple element separates a confirmed 404 from an unreachable upstream.
+    """
+
+    @staticmethod
+    def _client_raising(monkeypatch, status_code):
+        def fake_get(url, timeout=0):
+            request = httpx.Request("GET", url)
+            response = httpx.Response(status_code=status_code, request=request)
+            raise httpx.HTTPStatusError(
+                f"{status_code} upstream", request=request, response=response
+            )
+
+        dummy_client = _DummyAsyncClient(fake_get)
+        monkeypatch.setattr(models_router, "get_http_client", lambda: dummy_client)
+        monkeypatch.setattr(external_model_service, "get_http_client", lambda: dummy_client)
+
+    @pytest.mark.asyncio
+    async def test_a_5xx_reports_upstream_failure(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(models_router, "PREVIEW_CACHE_DIR", str(tmp_path))
+        clear_dedup_cache()
+        self._client_raising(monkeypatch, 503)
+
+        data, _content_type, _hit, upstream_failed = await models_router.fetch_civitai_preview(5150)
+        assert data is None
+        assert upstream_failed is True, "a 503 is not 'no preview'"
+
+    @pytest.mark.asyncio
+    async def test_a_confirmed_404_is_not_an_upstream_failure(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(models_router, "PREVIEW_CACHE_DIR", str(tmp_path))
+        monkeypatch.setattr(models_router, "PREVIEW_NOT_FOUND_TTL_SECONDS", 3600)
+        clear_dedup_cache()
+        self._client_raising(monkeypatch, 404)
+
+        data, _content_type, _hit, upstream_failed = await models_router.fetch_civitai_preview(5151)
+        assert data is None
+        assert upstream_failed is False
+
+    @pytest.mark.asyncio
+    async def test_the_route_maps_the_two_to_503_and_404(self, monkeypatch):
+        from core.exceptions import NotFoundError, ServiceUnavailableError
+
+        async def upstream_down(*_a, **_kw):
+            return None, None, False, True
+
+        monkeypatch.setattr("api.routes.models.preview.get_preview_deduplicated", upstream_down)
+        with pytest.raises(ServiceUnavailableError):
+            await get_model_preview_image(1)
+
+        async def no_preview(*_a, **_kw):
+            return None, None, False, False
+
+        monkeypatch.setattr("api.routes.models.preview.get_preview_deduplicated", no_preview)
+        with pytest.raises(NotFoundError):
+            await get_model_preview_image(1)

@@ -59,7 +59,19 @@ export function useSessions(filters = {}, { enabled = true, pageSize = SESSIONS_
         initialPageParam: 0,
         getNextPageParam: (lastPage) => {
             if (!lastPage) return undefined;
-            const consumed = (lastPage.offset ?? 0) + (lastPage.sessions?.length ?? 0);
+            const rows = lastPage.sessions?.length ?? 0;
+            // An empty page ends the walk even when `total` says otherwise.
+            //
+            // `total` comes from a COUNT that ran before the page query, so the
+            // two can disagree: rows deleted in between, or a page the server
+            // clamped. Returning `offset + 0` then asks for the very offset just
+            // served, gets the same empty page, and `hasNextPage` stays true —
+            // and `useInfiniteScroll` re-arms on every settle while the sentinel
+            // is near, so that is an unbounded request loop rather than a stuck
+            // spinner. `utils/pagination.nextOffsetPageParam` already terminates
+            // on an empty page for the same reason.
+            if (rows === 0) return undefined;
+            const consumed = (lastPage.offset ?? 0) + rows;
             return consumed < (lastPage.total ?? 0) ? consumed : undefined;
         },
         staleTime: 5 * 60 * 1000,
