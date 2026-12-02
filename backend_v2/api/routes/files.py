@@ -676,7 +676,12 @@ def _scan_local_model_directory(model_type, search, sort, limit, offset):
         ) from e
 
 
-def _resolve_asset_path(rel_or_filename: str, session: Session | None = None) -> str | None:
+def _resolve_asset_path(
+    rel_or_filename: str,
+    session: Session | None = None,
+    *,
+    strict: bool = False,
+) -> str | None:
     """Resolve an image request (relative_path or filename) to an on-disk path.
 
     Uses the DB-backed assets index first, falling back to a direct join under
@@ -685,6 +690,13 @@ def _resolve_asset_path(rel_or_filename: str, session: Session | None = None) ->
     Pass `session` to reuse a caller's open session — same contract as
     `_soft_delete_assets`. Without it, a batch that resolves N names checks out
     N pooled connections in sequence, each held for two SELECTs.
+
+    `strict` changes what a DB failure means. A read path wants the lenient
+    answer (`None`, then try the direct join) — an export that can be served
+    from disk should not fail because the index hiccuped. A DELETE path must be
+    strict: its fallback is the recursive basename glob below, which removes the
+    first same-named file anywhere under OUTPUT_DIR and answers `deleted: true`,
+    so a transient index error would destroy an arbitrary file.
     """
     rel = rel_or_filename.lstrip("/\\")
     try:
@@ -718,9 +730,11 @@ def _resolve_asset_path(rel_or_filename: str, session: Session | None = None) ->
             # name". Raise instead, so the caller skips the guess; the route maps
             # this to 503 rather than deleting the wrong bytes.
             logger.warning("asset_index_lookup_failed", relative_path=rel, error=str(exc))
-            raise ServiceUnavailableError(
-                "The asset index is unavailable", service="asset_index"
-            ) from exc
+            if strict:
+                raise ServiceUnavailableError(
+                    "The asset index is unavailable", service="asset_index"
+                ) from exc
+            return None
     if asset:
             cand = get_safe_path(OUTPUT_DIR, asset.relative_path)
             if os.path.exists(cand):
@@ -2229,7 +2243,7 @@ async def delete_single_file(filename: str):
             logger.info("delete_file_removed", path=local_path)
             return {"status": "success", "deleted": True}
 
-        indexed_path = _resolve_asset_path(safe_filename)
+        indexed_path = _resolve_asset_path(safe_filename, strict=True)
         if indexed_path and os.path.exists(indexed_path):
             os.remove(indexed_path)
             meta_path = f"{indexed_path}.json"
@@ -2354,7 +2368,7 @@ def _batch_delete_sync(directory: str, filenames: list[str]) -> dict:
 
                 if not os.path.exists(local_path):
                     try:
-                        indexed_path = _resolve_asset_path(filename, session)
+                        indexed_path = _resolve_asset_path(filename, session, strict=True)
                     except ServiceUnavailableError as exc:
                         # The index is unreadable, so the recursive basename glob
                         # below must NOT run: it deletes the first same-named

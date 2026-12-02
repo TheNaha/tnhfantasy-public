@@ -119,5 +119,9 @@ class TestAssetIndexFailureIsNotAnEmptyIndex:
         # `Session` is only referenced for the type hint; the fake above stands in.
         assert Session is not None
 
+        # Strict (the DELETE paths) raises, so the caller skips the recursive
+        # basename glob that would remove an arbitrary same-named file.
         with pytest.raises(ServiceUnavailableError):
-            files_route._resolve_asset_path("some-image.png")
+            files_route._resolve_asset_path("some-image.png", strict=True)
+        # Lenient (read/export paths) still degrades to the direct join.
+        assert files_route._resolve_asset_path("some-image.png") is None
