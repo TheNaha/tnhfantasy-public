@@ -88,6 +88,30 @@ server data out of Zustand.
 - **Background tasks (`/tasks`):** scheduler control centre (`frontend_v2/src/pages/BackgroundTasks.jsx`). Reads `GET /api/settings/scheduler` (job metadata, run history, live worker pools, active background tasks, resync snapshot) and controls jobs via `POST /run` / `PATCH /{job_id}` (trigger, interval, pause/resume). The Settings Scheduled Tasks panel links here; the legacy `/settings/background-tasks` route redirects to it.
 - **Optimistic updates:** immediate UI feedback on mutations that can be applied locally first — favouriting an image, sending a chat message, editing a story beat (`onMutate` in `useFavorites`, `useMessages`, `useStories`).
 
+## Sorting
+
+`random[:seed]` is a deterministic *weighted* shuffle, not a fresh permutation on
+every render (`src/utils/seededRandom.js`, `createWeightedSorter(seed, cycleId)`).
+Items are ordered oldest-first by `ageWeight` (`log1p` of age in days, read from
+`modified_time` / `date_added` / `created_at` / `mtime`) with the hash of
+`seed|cycle|identity` as the tiebreaker. The same `(seed, cycleId)` always
+produces the same order, so a newly appearing item slots into its weighted
+position and the existing items keep their relative order; re-rolling (a new seed)
+bumps `cycleId` for a fresh permutation. The model selector persists
+`{seed, cycleId}` per directory; the gallery persists it per seed under
+`gallery_cycle_<seed>`.
+
+## Error and empty states
+
+A failed query must not render as "nothing here". `components/common/QueryState.jsx`
+exports `QueryErrorState` (and the loading/empty companions) for exactly this, and
+the panels that poll or back a control surface use it: `QueueVisualization`,
+`DecisionTraceTab`, `LayaQuestionsTab` and the provider `SyncTab` all render the
+error and a retry instead of an empty state — a 503 on the sync manifest used to
+read "No registered models found in database manifest.", the same words as a
+genuinely empty manifest. `tests/test/queryErrorInvariants.test.jsx` fails when a
+panel drops the error branch, and every exemption in it is justified in the file.
+
 ## Reaching the backend
 
 In production, nginx proxies `/api/` to the backend. In development, Vite's proxy

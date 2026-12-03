@@ -157,6 +157,11 @@ Engine examples:
 - `remote_hybrid` → `HybridRemoteEngine` (resolves a workload to a local or
   remote child engine per request)
 
+Every LLM engine exposes `evaluate_decisions` (Modal, Beam, remote agent, and
+the hybrid engine, which delegates to its LLM child), so `decision_service`'s
+`hasattr` gate is meaningful on every transport rather than only on Modal and
+Beam.
+
 A contract test (`tests/test_deployable_contract.py`) AST-parses engines against deployables in both directions, so names can't drift. Another (`tests/test_provider_core_parity.py`) pins the deliberate fork between `deployables/provider_worker_core` and `remote_agent/provider_core` — do not unify them. `infrastructure/worker_registry.py` owns the other half of the provider picture: the worker WebSocket protocol, the in-memory/`provider_ws_connections` registry, and the cross-process dispatch listener.
 
 ### Backend ↔ external worker WebSocket (`external_worker` runtime)

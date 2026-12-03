@@ -59,11 +59,11 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 
 This table records the 2026-11-01 measurement, kept for provenance. The current
 measurement is in `docs/maintenance/audit-2026-12-03.md`: on the host (the same
-suite, Python 3.14), backend **4,564 passed, 7 skipped, 0 failed**
+suite, Python 3.14), backend **4,598 passed, 7 skipped, 0 failed**
 (`pytest -n 2 -q`) — the suite is host-independent; the container's env-gated
 skip count can differ by one, and five `tests/test_path_traversal.py` cases need a
 writable checkout because they create a directory next to the test file.
-Frontend **2,164 passed across 252 files**; both linters and the build clean.
+Frontend **2,179 passed across 253 files**; both linters and the build clean.
 
 | Suite | Count (2026-11-01) | Command |
 |---|---|---|

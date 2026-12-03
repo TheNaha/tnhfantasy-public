@@ -57,6 +57,22 @@ workflow they serve. It is not exhaustive and not a substitute for the code.
   orders by `updated_at`, and one folder import stamps every row with the same
   instant. The defect was latent until `useModelDirectories` started walking past
   page 1; keyset paging instead of `offset` would remove the requirement.
+- **The ordering lives in the repository, not at the route.** The six World Vault
+  repositories (`character`, `location`, `lorebook`, `persona`, `scenario`,
+  `world`) each keep their own `select(...).order_by(...)` and hand it to
+  `infrastructure/repositories/pagination.paginate`, which applies the page. The
+  six copies of that helper had already started to drift; the rule they encode has
+  to hold for all six or the one edited alone stops holding it.
+- **A helper that catches a driver error must not leave the caller's session
+  pending-rollback.** On Postgres a failed statement aborts the transaction, so
+  the *next* statement in the request raises `PendingRollbackError`
+  (`InFailedSqlTransaction`) and the 500 names a symptom. Use
+  `infrastructure/db_recovery._rollback_if_poisoned(session)` in the `except`
+  block: it rolls back unless the bind is SQLite, which stays usable after a
+  failed SELECT (and `memory_extraction._near_duplicate_ids` depends on that,
+  because its pgvector query is *expected* to raise there). `Session.is_active`
+  is the wrong predicate — it reports the failed-*flush* state, and a failed
+  SELECT leaves the transaction active.
 
 ## Config
 
@@ -183,6 +199,31 @@ deterministic destination path (`expressions/<emotion>.png` plus a reassigned
 dict column). Replaying a handler is free by construction; anything that cannot
 say that belongs in the event-bus-only path instead.
 
+### Provider health verdicts
+
+`check_health` on an engine returns a dict whose `status` is one of `healthy`,
+`cold`, `unhealthy` (plus `ready`, `latency_ms`, and engine-specific fields).
+Since 2026-12-03 the three Modal engines (`ModalEngine`,
+`ModalLlamaCPPEngine`, `ModalTTSEngine`) also read the *measured* container
+state and answer `status: "cold"` with `runners: 0` when no container is warm.
+`ready` stays `True` for `cold`, so the load balancer and job submission treat
+it as available — the next dispatch simply pays the cold start.
+
+The count comes from `services/provider_probe.probe_modal_container_state`
+(`modal.Function.get_current_stats()` — control-plane, no container spin-up, no
+bill), cached per provider and refreshed by the telemetry poller for the
+`modal` transport only. `forget_provider` drops that cache entry on delete, so a
+re-created provider reusing the id cannot inherit the old count.
+
+Where it surfaces: `POST /api/v2/providers/{provider_id}/test` returns the whole
+health dict under `details` (`details.runners`, `details.container_state`).
+`GET /api/v2/providers` does **not** — `provider_status_service` copies only
+`detected_gpu` / `concurrency_policy` / `warm_workload` / `components` out of the
+engine's last health, and the frontend lifecycle badge reads
+`telemetry.lifecycle.state`, which is the *estimated* warm window, not the
+measured count. (`COMFY_MODAL_CONTAINER_STATS`, default `0`, is a separate older
+probe of an undocumented Modal REST endpoint; it is not this path.)
+
 ## Security posture
 
 - **Bind the backend to loopback, never `0.0.0.0`.** The API has no authentication, so a wildcard bind exposes every route — including `DELETE /api/jobs` — to the LAN. Use `COMFY_BACKEND_BIND=<address>` to publish on one named address.
@@ -215,7 +256,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 
 ## Testing
 
-- `pytest.ini` sets `addopts = -n auto` (xdist). The full suite (~4,530 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`, and never run vitest at the same time as backend pytest.
+- `pytest.ini` sets `addopts = -n auto` (xdist). The full suite (~4,600 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`, and never run vitest at the same time as backend pytest.
 - Postgres/pgvector tests run only when `PGVECTOR_TEST_URL` is set (as it is in CI). That set includes `test_migration_indexes_exist.py` (every recorded migration created its index) and `test_schema_column_drift.py` (every column a `table=True` model declares exists on the schema the app's own `create_all` + `run_migrations` produces).
 - Tests that create DB sessions must override both `api.deps.get_session` and `infrastructure.database.get_session` — use the `session` fixture and never open your own session.
 - `docs/api.md` is generated; after changing any router, run `scripts/generate_api_docs.py` or `test_api_docs_contract.py` fails.
@@ -314,6 +355,15 @@ paused or retriggered through it: provider telemetry polling, the provider
 monitor, the WebSocket broadcast task, the asset-migration thread, the
 cross-process dispatch listener, and world integration.
 
+**The scheduler's advisory lock fails closed.** `_AdvisoryRunLock`
+(`infrastructure/scheduler.py`) takes a Postgres `pg_try_advisory_lock` per job
+so that only one process runs a tick. On any DB error it now closes the session
+it opened and returns `False` (skip this tick) — it used to return `True`, which
+means "granted", so with `UVICORN_WORKERS > 1` every process ran the same tick
+(duplicated LLM spend for the two jobs that bill one) and each failure leaked a
+pooled connection. The skip log distinguishes `lock_unavailable` (a DB error)
+from `held_by_another_process`.
+
 `GET /api/settings/scheduler` exposes status and run history, plus live worker pools, active background tasks, and the CivitAI resync snapshot. `POST /api/settings/scheduler/{job_id}/run` triggers an immediate run and `PATCH /api/settings/scheduler/{job_id}` adjusts the interval or pauses/resumes a job. The frontend owns the surface: the Settings Scheduled Tasks panel links to the **BackgroundTasks** control centre at `/tasks` (`frontend_v2/src/pages/BackgroundTasks.jsx`).
 
 ## Writing backend tests
@@ -326,7 +376,7 @@ backend test command:
 cd backend_v2 && .venv/bin/python -m pytest -q
 ```
 
-The full suite (~4,530 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`
+The full suite (~4,600 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`
 (`docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py`)
 and never run vitest at the same time as backend pytest.
 

@@ -4,6 +4,62 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-03
+
+Maintenance pass. Detail lives in `docs/maintenance/audit-2026-12-03.md`.
+
+### Security
+- **Arbitrary local file read through `AgentProfile.avatar_path`.** The field was
+  client-writable and `GET /agents/{id}/avatar` served the stored string with
+  `FileResponse` after only an existence check, so any caller could read any file
+  the backend process could read. The field is server-owned now (`POST …/avatar`
+  is its only writer, `extra="forbid"` makes sending it a 422), and both avatar
+  routes prove containment at serve time as defence in depth.
+- **A transient asset-index failure deleted an arbitrary file.** `_resolve_asset_path`
+  logged the DB error and returned `None`, and both DELETE paths fell through to a
+  recursive basename glob that removed the first same-named file anywhere under
+  OUTPUT_DIR. The delete paths are strict now (503, or a `failed` batch entry);
+  read/export paths keep the lenient answer.
+
+### Fixed
+- **Every sorted model-directory listing was a 500-or-silent-fallback.** The
+  ORDER BY tuple was passed as one argument; the route now declares the
+  filesystem degradation (`degraded: true`) instead of silently changing shape.
+- **A failed statement poisoned the caller's session.** Four helpers returned an
+  empty answer with the session left pending-rollback; new
+  `db_recovery._rollback_if_poisoned` rolls back unless the bind is SQLite.
+- **The scheduler lock failed open and leaked its connection.** It returns
+  `False` on a DB error now, and the skip log says `lock_unavailable`.
+- **A Civitai outage answered a cached 404 for model previews.** An upstream
+  failure is a 503; 404 is reserved for a confirmed not-found.
+- **A shutdown read crossed threads with the request's session.** The initial
+  `session.get` opens a fresh short-lived session through `run_db`.
+- **Deleting a member left it in the open world dashboard.** Delete and update
+  hooks call `invalidateWorldMembership` unconditionally.
+- **`useSessions` could request the same page forever**, **infinite scroll could
+  latch off permanently**, and **the chat stall watchdog was one timer per hook,
+  not per job** (a stalled reply in one chat went undetected while another
+  streamed, and a success toasted "No reply was saved" 300 s later).
+- **Four panels rendered a failed fetch as empty content**
+  (`QueueVisualization`, `DecisionTraceTab`, `LayaQuestionsTab`, provider
+  `SyncTab`); they use `QueryErrorState` now.
+- **The LLM "Test Connection" panel was defined and never rendered**, so an LLM
+  provider had no connection test in the Runtime tab.
+- **A deleted provider's container state was readable forever**;
+  `forget_provider` drops it.
+- **Six byte-identical `list_page` copies** became one `paginate` helper.
+
+### Changed
+- **Modal health reports measured container state.** The three Modal engines
+  answer `status: "cold"` with `runners` / `container_state` when nothing is
+  warm (`ready` stays true, so dispatch is unaffected). Visible today only
+  through `POST /providers/{id}/test` → `details`.
+- **Every LLM engine exposes `evaluate_decisions`** (remote agent and hybrid
+  included), so the Director's `hasattr` gate is meaningful on every transport.
+- **The model selector's and gallery's "Random" sort is an age-weighted
+  deterministic shuffle** (`createWeightedSorter(seed, cycleId)`): oldest first,
+  new items append without reshuffling, re-roll bumps the cycle.
+
 ## [Unreleased] — 2026-12-01
 
 Maintenance pass. Detail lives in `docs/maintenance/audit-2026-12-01.md`.
