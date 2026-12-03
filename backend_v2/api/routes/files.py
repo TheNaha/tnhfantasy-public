@@ -1107,7 +1107,11 @@ def _list_assets_sync(
             seed = "stable_random_seed"
             if sort.startswith("random:"):
                 seed = sort.split(":", 1)[1]
-            hash_col = func.md5(func.concat(cast(Asset.id, String), seed))
+            # `||` is string concatenation on both Postgres and SQLite (unlike
+            # func.concat, which SQLite lacks); md5 is built-in on Postgres and
+            # registered per-connection for SQLite. The result is a stable
+            # per-(id, seed) hash the cursor can seek on.
+            hash_col = func.md5(cast(Asset.id, String).op("||")(seed))
             if cursor:
                 q = q.where(hash_col > cursor)
             q = q.order_by(hash_col.asc()).limit(limit + 1)
@@ -2026,7 +2030,12 @@ def _serve_thumbnail_sync(size: str, filename: str):
     
     # If we reached here, the file does not exist on disk in any format or location.
     # Self-heal the database index by soft-deleting this missing file so it doesn't show up again.
-    _soft_delete_assets(filename)
+    # This is a READ path (thumbnail serve): it must not do the multi-table
+    # destructive scrub (StoryChapter.image_paths, Message.image_path,
+    # CollectionImage, session counters) the delete routes need — a thumbnail the
+    # browser could not render must never cost the user those references. The two
+    # sibling read handlers pass scrub=False for the same reason.
+    _soft_delete_assets(filename, scrub=False)
     
     raise NotFoundError("Resource", "File not found")
 

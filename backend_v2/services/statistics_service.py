@@ -44,6 +44,7 @@ knowing:
 
 from __future__ import annotations
 
+import copy
 import re
 import threading
 import time
@@ -667,7 +668,10 @@ def _cached_date_histogram(key: str) -> dict[str, Any] | None:
         if expires_at <= time.monotonic():
             _HISTOGRAM_CACHE.pop(key, None)
             return None
-        return payload
+        # Hand out a copy: the stored dict is shared across every caller for the
+        # TTL window, so a caller that mutates the returned {"days": ...} would
+        # corrupt the rail for everyone else inside that window.
+        return copy.deepcopy(payload)
 
 
 def _store_date_histogram(key: str, payload: dict[str, Any]) -> None:

@@ -214,6 +214,21 @@ if database_url.startswith("sqlite"):
         cursor.execute("PRAGMA temp_store = MEMORY")  # Use memory for temp tables
         cursor.execute("PRAGMA mmap_size = 268435456")  # 256MB memory-mapped I/O
 
+        # Deterministic md5() so Postgres-isms like the gallery's `sort=random`
+        # (func.md5(...)) work on the SQLite dev/host config instead of raising
+        # OperationalError: no such function: md5. Purely additive: SQLite has no
+        # built-in md5, and production Postgres provides it natively. (The query
+        # uses `||` for concatenation, which both dialects support, so no concat
+        # shim is needed.)
+        import hashlib
+
+        def _sqlite_md5(value):
+            if isinstance(value, str):
+                value = value.encode("utf-8")
+            return hashlib.md5(value).hexdigest()
+
+        dbapi_connection.create_function("md5", 1, _sqlite_md5)
+
         cursor.close()
 
 else:

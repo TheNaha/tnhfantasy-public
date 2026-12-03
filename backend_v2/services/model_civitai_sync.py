@@ -114,16 +114,20 @@ class ModelCivitaiSyncService:
             raise ValueError("Model not found")
 
         civitai_data = None
+        # One service instance for every CivitAI lookup below. It used to be
+        # constructed inside each `if`, so the community-images call at the end
+        # of this function (reached whenever `model.civitai_model_id` is set by
+        # the scored-search fallback) dereferenced an unbound local and raised
+        # UnboundLocalError, swallowed at debug — community images never enriched.
+        external = ExternalModelService()
 
         if target_civitai_id:
-            external = ExternalModelService()
             try:
                 civitai_data = await external.get_civitai_model(target_civitai_id)
             except Exception as exc:
                 logger.warning("civitai_fetch_failed", civitai_id=target_civitai_id, error=str(exc))
 
         if not civitai_data and model.civitai_model_id:
-            external = ExternalModelService()
             try:
                 civitai_data = await external.get_civitai_model(model.civitai_model_id)
             except Exception as exc:

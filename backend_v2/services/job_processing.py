@@ -278,6 +278,17 @@ async def finalize_persisted_job_outputs(
         logger.info("job_finalize_already_running", job_id=job_id)
         return
 
+    # Snapshot the fields the background finaliser reads. `job` is bound to the
+    # request session; mark_job_post_processing's update_job expires it
+    # (session.expire_all) and the request dependency then closes that session.
+    # A complete_when_ready running as a background task (await_completion=False,
+    # the image/story/tts path) that touched job.metadata_ afterwards raised
+    # DetachedInstanceError and the handler marked an already-paid job
+    # FAILURE_FINALIZATION. Reading the copies keeps the finaliser session-free.
+    finalize_metadata = dict(job.metadata_ or {})
+    finalize_workflow = job.workflow or {}
+    finalize_task_type = job.task_type
+
     try:
         if job.status != JobStatus.POST_PROCESSING:
             await mark_job_post_processing(
@@ -318,11 +329,11 @@ async def finalize_persisted_job_outputs(
                                     reconcile_session,
                                     path,
                                     user_id=settings.default_user_id,
-                                workspace=(job.metadata_ or {}).get("workspace", "main"),
-                                character_id=(job.metadata_ or {}).get("character_id"),
-                                story_id=(job.metadata_ or {}).get("story_id"),
+                                workspace=finalize_metadata.get("workspace", "main"),
+                                character_id=finalize_metadata.get("character_id"),
+                                story_id=finalize_metadata.get("story_id"),
                                 job_id=job_id,
-                                job_metadata=job.metadata_,
+                                job_metadata=finalize_metadata,
                                 output_dir=settings.output_dir,
                             )
                         except Exception as exc:
@@ -333,7 +344,7 @@ async def finalize_persisted_job_outputs(
                 await wait_for_gallery_outputs(outputs)
                 t_proc_done = time.time()
                 processing_sec = round(t_proc_done - t_proc_start, 3)
-                meta = job.metadata_ or {}
+                meta = finalize_metadata
                 client_sub = meta.get("client_submitted_at")
                 api_rec = meta.get("api_received_at")
                 enq = meta.get("enqueued_at")
@@ -374,7 +385,7 @@ async def finalize_persisted_job_outputs(
                 if event_extra and event_extra.get("type") in _PRECOMPLETION_PERSISTED_TYPES:
                     from services.world_integration_service import _EVENT_DISPATCH
 
-                    job_metadata = job.metadata_ or {}
+                    job_metadata = finalize_metadata
                     # Which provider and model actually produced this, stamped
                     # onto the exchange record before the handler copies it onto
                     # the message row.
@@ -387,13 +398,13 @@ async def finalize_persisted_job_outputs(
                     # point both answers are in scope.
                     trace = job_metadata.get("context_trace")
                     if isinstance(trace, dict):
-                        workflow = job.workflow or {}
+                        workflow = finalize_workflow
                         trace["execution"] = {
                             "provider_id": provider_id,
                             "model": workflow.get("model"),
                             # The job's own task type, which for a costed tool is
                             # not the same as the exchange kind.
-                            "task_type": job.task_type,
+                            "task_type": finalize_task_type,
                         }
 
                     await _EVENT_DISPATCH[event_extra["type"]](
@@ -401,7 +412,7 @@ async def finalize_persisted_job_outputs(
                             "id": job_id,
                             "metadata": job_metadata,
                             "outputs": outputs,
-                            "workflow": job.workflow or {},
+                            "workflow": finalize_workflow,
                         },
                         reconcile_session,
                     )
@@ -1323,9 +1334,12 @@ async def _fetch_remote_tts_outputs(
     if not artifacts:
         return []
 
-    # A worker that already returned inline bytes needs no transport at all.
+    # A worker that already returned inline bytes needs no transport at all —
+    # but only when EVERY artefact is inline. A mix of inline bytes and
+    # referenced volume paths must go through the fetch loop, or the referenced
+    # (already-paid) clips are silently dropped.
     inline = [a for a in artifacts if a.get("data")]
-    if inline:
+    if inline and len(inline) == len(artifacts):
         return await asyncio.to_thread(build_job_outputs, job, inline, provider_id)
 
     engine = None

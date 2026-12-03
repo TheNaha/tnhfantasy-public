@@ -26,6 +26,21 @@ class TestJobsRouteExtended:
         response = client.get("/api/jobs/queue")
         assert response.status_code == 200
 
+    def test_queue_survives_a_null_prompt_in_metadata(self, client, session, sample_job_data):
+        """B2: job metadata is a free-form dict; {"prompt": null} stored verbatim
+        made `metadata_.get("prompt", "")[:50]` evaluate `None[:50]` and 500 the
+        queue route the dashboard polls. A null prompt must render as "".
+        """
+        create = client.post("/api/generate", json=sample_job_data)
+        job_id = create.json()["id"]
+        job = session.get(Job, job_id)
+        job.metadata_ = {"prompt": None}
+        session.add(job)
+        session.commit()
+
+        response = client.get("/api/jobs/queue")
+        assert response.status_code == 200
+
     def test_get_jobs_stats_summary(self, client):
         response = client.get("/api/jobs/stats/summary")
         assert response.status_code == 200
