@@ -142,6 +142,13 @@ live `modal-zetsuke` provider is in exactly that state, documented in
 config-validity probe, not a reachability probe — `modal.Function.from_name` is a
 lazy stub that performs no RPC.)
 
+The one thing it does measure is *container state*: the three Modal engines read
+`modal.Function.get_current_stats()` (control-plane, no spin-up, no bill) through
+`provider_probe` and answer `status: "cold"` with `runners: 0` when nothing is
+warm, `ready` still true so dispatch is unaffected. That count reaches
+`POST /api/v2/providers/{id}/test` as `details.runners` but not the status card —
+see `docs/backend.md` → "Provider health verdicts".
+
 ## Deploying
 
 ```bash

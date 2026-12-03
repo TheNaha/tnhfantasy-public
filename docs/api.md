@@ -553,7 +553,14 @@ credential, diagnostics and deploy groups added below).
 - `POST /api/v2/providers/{provider_id}/worker-token` / `DELETE`: Issue or revoke a worker token for a remote-agent provider.
 - `GET …/diagnostics`, `GET …/live-metrics`, `POST …/ping`, `POST …/test`,
   `POST …/free-vram`, `POST …/vram-refresh`, `POST …/shutdown`: liveness and
-  VRAM probes for one provider.
+  VRAM probes for one provider. `POST …/test` returns the engine's whole
+  `check_health` dict under `details`, so the serverless container state added
+  in 2026-12-03 is visible there (`details.runners`, `details.container_state`,
+  and `details.status: "cold"` when no container is warm — `ready` stays true,
+  so a cold provider is not unhealthy). `GET /api/v2/providers` does **not**
+  carry `runners`: the status card copies only GPU/policy/warm/component fields
+  out of the engine's last health, and the UI lifecycle badge reads the
+  *estimated* warm window, not the measured count.
 - `GET /api/v2/providers/deploy/targets`: What this host can deploy, and whether `scripts/deploy.sh` is present.
 - `POST /api/v2/providers/deploy`: Run `scripts/deploy.sh` for one target (`stream: true` for NDJSON). See `docs/scripts.md`.
 - `GET /api/v2/providers/{provider_id}/logs`: Latest deploy, recent job errors and diagnostics for one provider. A failed query returns `query_error` with the reason; `recent_failures: []` without it means the query genuinely found none, so the UI can say "lookup failed" instead of "nothing failed".
@@ -646,10 +653,12 @@ The Characters, Chats, Lorebooks, Scenarios, Stories and LLM Config sections abo
   against (`useModelDirectories` walks the model directories 500 rows at a time
   until `files.length >= total`). Accepted `sort` values for a model directory:
   `name_asc`/`name_desc`, `size_desc`, `date_asc`/`date_desc`, `date_added_asc`/
-  `date_added_desc`, `date_updated_asc`/`date_updated_desc`, `rating_desc`; an
-  unknown one is not validated at the route edge (see
-  `docs/.audit/docs-audit-2026-12-01.md` §4.1), it reaches the repository's
-  `ValueError` and surfaces as a 500.
+  `date_added_desc`, `date_updated_asc`/`date_updated_desc`, `rating_desc`. An
+  unknown `sort` is not validated at the route edge: the repository raises
+  `ValueError`, the models branch catches it and re-tries the filesystem scan,
+  and answers **200** with `{"source": "filesystem_fallback", "degraded": true}`
+  — a declared degradation, not a silent one. Only if that scan also fails is it
+  a **503**. The `output` branch has no fallback: any query failure is a 503.
 - `DELETE /api/files/{filename}`: Delete one file. A directory is **not** deleted
   (its rows are soft-deleted, the directory stays) and the response says so.
   A delete is not only the file: the same path is dropped from
