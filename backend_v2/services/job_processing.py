@@ -695,9 +695,9 @@ async def _finalize_llm_job(
     elif job_type == "suggest_reply":
         # Suggestions are returned to the frontend only (via the JOB_COMPLETED
         # event that useLLMJobResult polls). They must NOT be persisted as a
-        # Message in the chat — the world_integration_service dispatcher has no
-        # handler for "suggest_reply", so emitting type="suggest_reply" is
-        # a no-op there and the text reaches the caller via outputs/content.
+        # Message in the chat: `_handle_suggest_reply` in world_integration_service
+        # is a deliberate no-op (it returns without writing anything), so the text
+        # reaches the caller via outputs/content and nothing is stamped.
         assistant_content = ""
         if final_result.get("outputs") and isinstance(final_result.get("outputs"), list):
             assistant_output: dict[str, Any] = final_result.get("outputs")[0] or {}
