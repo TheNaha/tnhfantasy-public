@@ -1336,11 +1336,16 @@ async def _fetch_remote_tts_outputs(
 
     # A worker that already returned inline bytes needs no transport at all —
     # but only when EVERY artefact is inline. A mix of inline bytes and
-    # referenced volume paths must go through the fetch loop, or the referenced
-    # (already-paid) clips are silently dropped.
+    # referenced volume paths must build the inline members AND fetch the
+    # referenced ones, or one half (already-paid clips) is silently dropped.
     inline = [a for a in artifacts if a.get("data")]
     if inline and len(inline) == len(artifacts):
         return await asyncio.to_thread(build_job_outputs, job, inline, provider_id)
+    inline_outputs = (
+        await asyncio.to_thread(build_job_outputs, job, inline, provider_id)
+        if inline
+        else []
+    )
 
     engine = None
     try:
@@ -1356,8 +1361,10 @@ async def _fetch_remote_tts_outputs(
     if not (engine and hasattr(engine, "get_file_stream")):
         return []
 
-    fetched: list[dict[str, Any]] = []
+    fetched: list[dict[str, Any]] = list(inline_outputs)
     for artifact in artifacts:
+        if artifact.get("data"):
+            continue  # inline member, already built above
         filename = os.path.basename(str(artifact.get("filename") or "").replace("\\", "/"))
         if not filename or filename in {".", ".."}:
             continue

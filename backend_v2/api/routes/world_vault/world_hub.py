@@ -411,7 +411,7 @@ def search_entities(
     # Bounded like every sibling search route: an unbounded ILIKE term is a
     # free full scan over five text columns on an unauthenticated route.
     q: str = Query(..., min_length=2, max_length=MAX_SEARCH_LENGTH),
-    type: str | None = Query(default=None, max_length=64, description="Filter by entity type: character, chat, story, lorebook, scenario, voice, memory"),
+    type: str | None = Query(default=None, max_length=64, description="Filter by entity type: character, chat, story, lorebook, location, scenario, voice, memory"),
     session: Session = Depends(get_session),
 ):
     """Unified search across characters, chats, stories, lorebooks, scenarios, voices."""
