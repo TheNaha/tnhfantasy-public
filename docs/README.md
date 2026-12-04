@@ -83,6 +83,10 @@ code. Know which is which:
 | A preview upstream outage is a 503, not a cached 404 | `tests/test_models_v2_preview_cache.py` |
 | A failed query never renders as an empty list (and every exemption is justified) | `frontend_v2/src/test/queryErrorInvariants.test.jsx` |
 | The chat stall watchdog is per job, not per hook | `frontend_v2/src/hooks/useChatStreaming.test.js` |
+| A gallery `sort=random` page answers 200 on SQLite, and the same seed gives the same order | `tests/test_assets_random_sort.py` |
+| Cross-process NOTIFY reuses one connection, and a broken one reconnects | `tests/test_event_notify_reuse.py` |
+| A `?type=`-filtered world-vault search issues one query, not eight | `tests/test_world_vault_hub.py` |
+| A `null` prompt in job metadata renders as `""` instead of 500ing the queue route | `tests/test_jobs_extended.py` |
 
 Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**
 enforced. So:

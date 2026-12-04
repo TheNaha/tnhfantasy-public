@@ -146,6 +146,16 @@ exponential backoff — `NOTIFY_RECONNECT_INITIAL_SECONDS` 1 s doubling to
 after a connection that ran normally, so a single later blip does not pay the
 30 s ceiling.
 
+The **publisher** side keeps one connection rather than opening one per event.
+`_notify_sync` (`core/events.py`) used to `psycopg2.connect(url)` … `close()` on
+every NOTIFY, and `JobService.update_job` emits per progress write while
+`provider_client._emit_phase` runs at 60 Hz — ~60 TCP connects + auth + teardown
+per second per streaming reply. It now holds one module-level autocommit
+connection behind a `threading.Lock` (the sync helper runs on the default
+executor, so many threads share it); a closed or broken connection is dropped
+and reconnected on the next call, and a failure is still logged as
+`cross_process_notify_failed` at `debug`.
+
 Boot-time side effects (migrations, scheduler, asset migration, job recovery)
 run N times under multiple workers but are advisory-locked and idempotent; job
 dispatch is safe under `FOR UPDATE SKIP LOCKED` (the claim query requires

@@ -15,8 +15,9 @@ editing `config.json` and restarting.
 
 **Not every leaf is consumed, either.** `worker`, `model_sync`, `downloads`,
 `modal` and `jobs_cleanup` each have getters, validation and persistence, but no
-production code calls those getters — the job loop sleeps a fixed second rather
-than `worker.poll_interval`, reconciliation uses
+production code calls those getters — the queue's idle wait follows a fixed
+ladder (`_IDLE_BACKOFF_SECONDS` in `services/job_queue.py`) rather than
+`worker.poll_interval`, reconciliation uses
 `IN_PROCESS_RECONCILE_INTERVAL_SECONDS` (7200) rather than
 `model_sync.reconciliation_interval`, and the Modal deployables own their own
 timeouts. `worker` and `jobs_cleanup` are on `SettingsUpdate`, so a PUT naming
@@ -77,8 +78,9 @@ a no-op until something writes `config["_server_last_seen_at"]`. See
 | `poll_limit` | int | `50` | `> 0` | Max jobs fetched per poll cycle. |
 
 Env overrides: none of these have a `COMFY_*` form; they live only in
-`config.json`. **None is consumed**: the queue loop (`services/job_queue.py`)
-sleeps a fixed second between polls, and `get_worker_poll_interval()` /
+`config.json`. **None is consumed**: the queue's idle wait follows a fixed
+ladder (`_IDLE_BACKOFF_SECONDS`, 1 → 2 → 4 → 5 s, in `services/job_queue.py`),
+and `get_worker_poll_interval()` /
 `get_worker_retry_delay()` / `get_worker_poll_limit()` have no production caller.
 
 ## Section: `jobs`

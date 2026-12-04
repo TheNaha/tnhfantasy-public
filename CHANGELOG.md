@@ -4,6 +4,65 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-04
+
+Maintenance pass. Detail lives in `docs/maintenance/audit-2026-12-04.md`.
+
+### Fixed
+- **A thumbnail the browser could not render scrubbed the user's references.**
+  The thumbnail serve route self-heals the asset index by soft-deleting a
+  missing file, but it used the delete routes' default `scrub=True`, so one
+  missing thumbnail also dropped the path from `StoryChapter.image_paths`,
+  `Message.image_path`, every `CollectionImage` naming it and the generation
+  sessions' counters. A read path passes `scrub=False` now, as its two sibling
+  read handlers already did.
+- **A paid job could be marked failed after it completed.** The background
+  finaliser read `job.metadata_` / `workflow` / `task_type` off the request's
+  ORM object; `mark_job_post_processing` expires that object and the request
+  dependency then closes the session, so the read raised
+  `DetachedInstanceError` and the handler recorded
+  `FAILURE_FINALIZATION` on an already-billed generation. The three fields are
+  snapshotted into locals before the background task starts.
+- **`GET /api/jobs/queue` 500'd on a null prompt.** `metadata_.get("prompt",
+  "")[:50]` only defaults when the key is absent, so a free-form
+  `{"prompt": null}` metadata blob raised `TypeError` in the route the
+  dashboard polls. It renders as `""` now.
+- **The gallery's `sort=random` was a 500 on the host-only SQLite config.**
+  The query used `func.concat` (absent in SQLite) and `func.md5` (also absent);
+  it concatenates with `||` and hashes with `md5`, which
+  `infrastructure/database.py` registers per SQLite connection. Production
+  Postgres is unaffected.
+- **A malformed LLM reply could escape the story-parse handler.** A non-dict
+  element in `lorebooks` / `characters` / `locations`
+  (`{"lorebooks": ["foo"]}`) raised `AttributeError` before the handler's
+  `try`. Each list skips non-dict entries now.
+- **A partial inline TTS result dropped the paid clips.** The inline shortcut
+  fired when *any* artefact carried bytes, discarding the referenced ones; it
+  fires only when every artefact is inline.
+- **A Civitai lookup on the scored-search path never enriched community
+  images.** `ExternalModelService` was constructed inside two `if` branches, so
+  the community-images call at the end of the function hit an unbound local,
+  swallowed at `debug`. One instance is hoisted above the first branch.
+- **A mutating caller could corrupt the 30 s histogram cache.**
+  `_cached_date_histogram` handed out the stored dict by reference; it
+  deep-copies on return.
+
+### Changed
+- **An idle install stops re-claiming the job queue every second.** Each claim
+  takes a pool-wide `pg_advisory_xact_lock`, so every idle worker re-took it
+  once a second per worker. After consecutive empty claims a worker's
+  (interruptible) wait grows 1 → 2 → 4 → 5 s; a real enqueue or NOTIFY still
+  wakes it immediately, so job pickup is unchanged.
+- **Cross-process NOTIFY reuses one Postgres connection.** `_notify_sync` opened
+  and closed a psycopg2 connection per event, and `update_job` emits per
+  progress frame (60 Hz per stream) — ~60 TCP connects + auth + teardown per
+  second per streaming reply. One module-level autocommit connection is kept
+  behind a lock; a broken one is dropped and reconnected.
+- **A type-filtered world-vault search runs one query, not eight.** The unified
+  search ran all eight ILIKE scans and discarded the rows whose type did not
+  match, on a debounced per-keystroke request. A `?type=` filter skips the
+  other seven entirely.
+
 ## [Unreleased] — 2026-12-03
 
 Maintenance pass. Detail lives in `docs/maintenance/audit-2026-12-03.md`.
