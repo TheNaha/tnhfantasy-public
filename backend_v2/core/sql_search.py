@@ -42,3 +42,9 @@ def like_contains(term: str) -> str:
 def like_startswith(term: str) -> str:
     """Pattern matching rows that start with `term` literally."""
     return f"{escape_like(term)}%"
+
+#: Maximum length of a user-supplied search term. The value flows into a
+#: `LIKE`/FTS parameter and an unauthenticated reader can force a full scan,
+#: so it is bounded once here rather than re-declared in every route module
+#: (there were nine copies, and `world_hub` imported one from `lorebooks`).
+MAX_SEARCH_LENGTH = 200

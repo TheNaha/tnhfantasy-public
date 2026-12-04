@@ -48,7 +48,7 @@ DEFAULT_LIST_LIMIT = 24
 # Ceiling on the `search` term, in characters. The route ILIKEs it against
 # `metadata_` — a ~4 KB jsonb blob holding the whole ComfyUI workflow per row —
 # and is unauthenticated, so an unbounded term is an unauthenticated full scan.
-MAX_SEARCH_LENGTH = 200
+from core.sql_search import MAX_SEARCH_LENGTH
 MAX_MEMBER_PAGE = 500
 DEFAULT_MEMBER_PAGE = 200
 

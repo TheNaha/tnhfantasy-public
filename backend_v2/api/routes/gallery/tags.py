@@ -101,7 +101,7 @@ MAX_PAGE_LIMIT = 200
 # characters. Same reason as `files.MAX_SEARCH_LENGTH`: the value flows into an
 # ILIKE against `metadata_`, a ~4 KB jsonb blob holding the whole ComfyUI
 # workflow, and the routes below are unauthenticated.
-MAX_SEARCH_LENGTH = 200
+from core.sql_search import MAX_SEARCH_LENGTH
 
 # Facet counts are one query per DIMENSION (never per value), so the cost is
 # bounded by how many dimensions the client asks for. Three is enough to build

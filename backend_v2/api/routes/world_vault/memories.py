@@ -20,7 +20,7 @@ router = APIRouter()
 # Ceiling on any `search`/`q`/`query` term this module accepts, in characters.
 # The routes below ILIKE it against application-owned text, and the reader is
 # unauthenticated, so an unbounded term is a free full scan.
-MAX_SEARCH_LENGTH = 200
+from core.sql_search import MAX_SEARCH_LENGTH
 
 
 # Row caps. `GET /api/v2/memories` was a bare `SELECT` over the whole

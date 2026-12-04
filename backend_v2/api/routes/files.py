@@ -112,7 +112,7 @@ MAX_PATH_LENGTH = 1024
 # practical prompt-word query is a handful of tokens, and a legitimate search
 # that needs more is a filter, which this app has (`base_model`, `model_type`,
 # `tags`, `directory`).
-MAX_SEARCH_LENGTH = 200
+from core.sql_search import MAX_SEARCH_LENGTH
 # Every item in an asset page carries its `metadata_` jsonb blob, so a page
 # size is a payload budget and not just a row count. The other list routes in
 # this app cap at 100-200; the asset page is the widest row in the schema, so it

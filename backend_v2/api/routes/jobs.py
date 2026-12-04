@@ -57,7 +57,7 @@ MAX_JOBS_PAGE_SIZE = 200
 # above what any UI renders; `pending_total` still reports the true size.
 MAX_ACTIVE_JOBS_RETURNED = 200
 # Ceiling on the job search term, in characters.
-MAX_SEARCH_LENGTH = 200
+from core.sql_search import MAX_SEARCH_LENGTH
 
 MAX_FAILED_PAGE_SIZE = 100
 
