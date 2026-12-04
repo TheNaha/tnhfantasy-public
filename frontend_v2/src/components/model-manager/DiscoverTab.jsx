@@ -7,6 +7,7 @@ import ModelCard from './ModelCard';
 import ModelImportCard from './ModelImportCard';
 import { useCivitaiEnums, useCivitaiTags, useCivitaiSearch } from '../../hooks/useCivitaiSearch';
 import { useDebounce } from '../../hooks/useDebounce';
+import { safeSetItem } from '../../utils/safeStorage';
 
 const SORT_OPTIONS = [['', 'Relevance'], ['Newest', 'Newest'], ['Most Downloaded', 'Downloads'], ['Most Liked', 'Likes']];
 const PERIOD_OPTIONS = [['', 'All Time'], ['Year', 'Year'], ['Month', 'Month'], ['Week', 'Week'], ['Day', 'Day']];
@@ -91,15 +92,15 @@ export default function DiscoverTab() {
 
     // Sync to localStorage
     useEffect(() => {
-        localStorage.setItem('civitai_discover_query', JSON.stringify(query));
-        localStorage.setItem('civitai_discover_source', JSON.stringify(source));
-        localStorage.setItem('civitai_discover_types', JSON.stringify(filterTypes));
-        localStorage.setItem('civitai_discover_sort', JSON.stringify(filterSort));
-        localStorage.setItem('civitai_discover_baseModels', JSON.stringify(filterBaseModels));
-        localStorage.setItem('civitai_discover_nsfw', JSON.stringify(filterNsfw));
-        localStorage.setItem('civitai_discover_period', JSON.stringify(filterPeriod));
-        localStorage.setItem('civitai_discover_username', JSON.stringify(filterUsername));
-        localStorage.setItem('civitai_discover_tag', JSON.stringify(filterTag));
+        safeSetItem('civitai_discover_query', JSON.stringify(query));
+        safeSetItem('civitai_discover_source', JSON.stringify(source));
+        safeSetItem('civitai_discover_types', JSON.stringify(filterTypes));
+        safeSetItem('civitai_discover_sort', JSON.stringify(filterSort));
+        safeSetItem('civitai_discover_baseModels', JSON.stringify(filterBaseModels));
+        safeSetItem('civitai_discover_nsfw', JSON.stringify(filterNsfw));
+        safeSetItem('civitai_discover_period', JSON.stringify(filterPeriod));
+        safeSetItem('civitai_discover_username', JSON.stringify(filterUsername));
+        safeSetItem('civitai_discover_tag', JSON.stringify(filterTag));
     }, [query, source, filterTypes, filterSort, filterBaseModels, filterNsfw, filterPeriod, filterUsername, filterTag]);
 
     const debouncedQuery = useDebounce(query, 600);

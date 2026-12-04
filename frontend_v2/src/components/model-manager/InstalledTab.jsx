@@ -6,6 +6,7 @@ import { modelListKey } from '../../constants/queryKeys';
 import { formatBytes } from '../../utils/bytes';
 import { invalidateModelCaches } from '../../utils/modelCacheInvalidation';
 import { nextOffsetPageParam } from '../../utils/pagination';
+import { safeSetItem } from '../../utils/safeStorage';
 import toast from 'react-hot-toast';
 import { filesApi, api, modelsApi, providersApi } from '../../api';
 import { useInfiniteScroll } from '../../hooks/useInfiniteScroll';
@@ -227,7 +228,7 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
     });
 
     useEffect(() => {
-        localStorage.setItem('modelManagerCategory', category);
+        safeSetItem('modelManagerCategory', category);
     }, [category]);
 
     const [selectedModel, setSelectedModel] = useState(null);

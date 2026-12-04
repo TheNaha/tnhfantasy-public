@@ -1,6 +1,7 @@
 import { Sparkles, Search, X } from 'lucide-react';
 import ModelTagFilter from './ModelTagFilter';
 import { getModelFamily } from '../../utils/modelType';
+import { safeSetItem } from '../../utils/safeStorage';
 
 export default function ModelFilterBar({
   search,
@@ -61,7 +62,7 @@ export default function ModelFilterBar({
                 if (val === 'random') {
                     const savedSeed = localStorage.getItem('model_random_seed');
                     const seed = savedSeed || Math.random().toString(36).substring(2, 10);
-                    if (!savedSeed) localStorage.setItem('model_random_seed', seed);
+                    if (!savedSeed) safeSetItem('model_random_seed', seed);
                     val = 'random:' + seed;
                 }
                 onSortChange(val);
@@ -84,7 +85,7 @@ export default function ModelFilterBar({
                   value={sortBy.split(':')[1] || ''}
                   onChange={(e) => {
                       const newSeed = e.target.value;
-                      localStorage.setItem('model_random_seed', newSeed);
+                      safeSetItem('model_random_seed', newSeed);
                       onSortChange('random:' + newSeed);
                   }}
                   className="w-16 bg-transparent border-none text-xs text-gray-300 px-1 outline-none focus:ring-0"
@@ -92,7 +93,7 @@ export default function ModelFilterBar({
               <button
                   onClick={() => {
                       const newSeed = Math.random().toString(36).substring(2, 10);
-                      localStorage.setItem('model_random_seed', newSeed);
+                      safeSetItem('model_random_seed', newSeed);
                       onSortChange('random:' + newSeed);
                   }}
                   title="Re-roll random seed"

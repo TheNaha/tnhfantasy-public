@@ -1,3 +1,5 @@
+import { safeSetItem } from './safeStorage';
+
 export const SETUP_COMPLETE_KEY = 'tnhfantasy_setup_complete';
 
 export function isSetupComplete() {
@@ -9,5 +11,7 @@ export function isSetupComplete() {
 }
 
 export function markSetupComplete() {
-    localStorage.setItem(SETUP_COMPLETE_KEY, JSON.stringify(true));
+    // The onboarding finish/dismiss path calls this after the user clicked
+    // Finish; a throw here (private mode, quota) must not abort the close.
+    safeSetItem(SETUP_COMPLETE_KEY, JSON.stringify(true));
 }

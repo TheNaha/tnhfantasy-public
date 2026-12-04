@@ -219,13 +219,19 @@ export function useChatStreaming({
 
             // Reflect the post-process phase instead of hanging on "Preparing generation…".
             const phase = job.phase ?? meta.phase ?? null;
-            const statusText = phase === 'upload' ? 'Uploading…' : 'Saving…';
+            const phaseLabel = phase === 'upload' ? 'Uploading…' : 'Saving…';
 
             // Do not reset progress on this event.
             const progress = job.overall_progress ?? job.progress ?? existing?.progress ?? null;
 
             setStreamingJob(queryClient, eventId, {
-                status: statusText,
+                // The backend's status, not a phase label in a vocabulary of
+                // this store's own. `status` is only read as "is this job still
+                // running" (the terminal filter in ChatWorkspaceContext), and
+                // 'Uploading…'/'Saving…' are not statuses — they are the human
+                // label for the phase, which lives in `phaseLabel`.
+                status: job.status ?? existing?.status ?? JOB_STATUS.POST_PROCESSING,
+                phaseLabel,
                 chatId: eventChatId,
                 type: existing?.type ?? meta.workspace,
                 taskType: job.task_type ?? existing?.taskType ?? null,

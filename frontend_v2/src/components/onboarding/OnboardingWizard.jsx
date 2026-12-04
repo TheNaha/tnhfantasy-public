@@ -14,6 +14,7 @@ import { SETUP_COMPLETE_KEY, markSetupComplete } from '../../utils/setupComplete
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
 import { api } from '../../api';
+import { safeSetItem } from '../../utils/safeStorage';
 
 const STEPS = [
     { id: 'welcome', icon: Sparkles, title: 'Welcome to your Fantasy Engine' },
@@ -31,7 +32,7 @@ export default function OnboardingWizard({ onClose }) {
     const { providers, isLoading: providersLoading } = useProvidersPageData();
     const { modelsByKey, loading: modelsLoading } = useModelDirectories(GENERATOR_MODEL_REQUESTS);
 
-    const { data: templatesData = { templates: [] }, isLoading: templatesLoading } = useQuery({
+    const { data: templatesData = { templates: [] }, isLoading: templatesLoading, isError: templatesError, refetch: refetchTemplates } = useQuery({
         queryKey: buildQueryKey(QUERY_KEYS.TEMPLATES),
         queryFn: ({ signal }) => api.get('/api/v2/world-vault/onboarding/templates', { signal }),
     });
@@ -44,7 +45,7 @@ export default function OnboardingWizard({ onClose }) {
     const finish = () => {
         markSetupComplete();
         if (selectedTemplateId) {
-            localStorage.setItem('tnh_selected_template', selectedTemplateId);
+            safeSetItem('tnh_selected_template', selectedTemplateId);
             toast.success(`Template '${templates.find(t => t.id === selectedTemplateId)?.name}' selected — apply it when creating your first world.`, { icon: '✨' });
         }
         toast.success('Setup complete — enjoy your Fantasy Engine!', { icon: '✨' });
@@ -57,7 +58,7 @@ export default function OnboardingWizard({ onClose }) {
     };
 
     const canProceed = step.id === 'templates'
-        ? selectedTemplateId !== null || templates.length === 0
+        ? selectedTemplateId !== null || (templates.length === 0 && !templatesError)
         : true;
 
     return (
@@ -126,6 +127,13 @@ export default function OnboardingWizard({ onClose }) {
                                 <div className="flex items-center gap-2 text-gray-400 text-sm">
                                     <div className="w-4 h-4 border-2 border-blue-500/30 border-t-transparent rounded-full animate-spin" />
                                     Loading templates…
+                                </div>
+                            ) : templatesError ? (
+                                <div role="alert" className="text-red-300 text-sm">
+                                    Could not load world templates.{' '}
+                                    <button type="button" onClick={() => refetchTemplates()} className="underline hover:text-red-200">
+                                        Retry
+                                    </button>
                                 </div>
                             ) : templates.length === 0 ? (
                                 <div className="text-gray-500 text-sm">
