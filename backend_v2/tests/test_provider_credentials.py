@@ -237,6 +237,14 @@ class TestCiphertextIsAuthenticated:
         with pytest.raises(CredentialDecryptionError):
             decrypt_credentials(tampered)
 
+    def test_a_malformed_envelope_raises_a_decryption_error(self):
+        """`is_encrypted` only checks the key is present, so a non-string token
+        (`{"__enc__": 123}`) used to reach `.encode` and raise AttributeError —
+        a 500 where every other bad envelope is a handled
+        CredentialDecryptionError."""
+        with pytest.raises(CredentialDecryptionError):
+            decrypt_credentials({"__enc__": 123})
+
     def test_the_key_is_derived_not_assumed(self):
         """Any-length secret works; Fernet's 32-byte requirement is absorbed."""
         os.environ[MASTER_SECRET_ENV] = "x"

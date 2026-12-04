@@ -197,6 +197,29 @@ async def test_missing_value_is_zero_not_an_error(reducer):
     await reducer({"event": "progress", "value_unit": "percent"})
     assert reducer.job_service.calls[-1]["progress"] == 0
 
+
+class TestNonFiniteValuesAreZero:
+    """A malformed frame must not abort a paid job.
+
+    JSON `1e999` parses to `inf`, and `"value": "inf"` is a string `float()`
+    accepts. `int(inf)` raises `OverflowError` (and `int(nan)` raises
+    `ValueError`), so before the `math.isfinite` guard a single bad frame
+    propagated out of the reducer and failed the job.
+    """
+
+    @pytest.mark.parametrize("value", [float("inf"), float("-inf"), "inf", "-inf", "Infinity"])
+    def test_infinite_values_clamp_to_zero(self, value):
+        assert coerce_worker_percent(value, "percent") == 0
+        assert coerce_worker_percent(value, None) == 0
+
+    def test_nan_is_zero(self):
+        assert coerce_worker_percent(float("nan"), "percent") == 0
+
+    @pytest.mark.asyncio
+    async def test_the_reducer_survives_an_infinite_frame(self, reducer):
+        await reducer({"event": "progress", "value": float("inf"), "value_unit": "percent"})
+        assert reducer.job_service.calls[-1]["progress"] == 0
+
 class TestBothHalvesAgree:
     """One rule, two call sites, and the guard that keeps them one rule.
 

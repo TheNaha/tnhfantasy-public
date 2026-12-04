@@ -731,3 +731,41 @@ async def test_mixed_inline_and_referenced_tts_outputs_are_both_kept(session, mo
     assert len(out) == 2, "both the inline and the referenced clip must survive"
     assert any(o.get("inline") for o in out), "the inline member was dropped"
     assert any(o.get("relative_path") == "chat_tts/ref.wav" for o in out), "the referenced clip was dropped"
+
+
+async def test_mixed_tts_keeps_inline_when_engine_unavailable(session, monkeypatch, tmp_path):
+    """B-4: when the engine cannot be resolved, the already-paid inline clips
+    must still be delivered rather than dropped with the unfetchable referenced
+    ones (the old `return []` lost both and failed the whole job)."""
+    import infrastructure.database as db
+    import services.engines.engine_factory as ef
+    import services.job_processing as jp
+
+    monkeypatch.setattr(jp.settings, "output_dir", str(tmp_path))
+
+    def _fake_build(job, artifacts, provider_id):
+        return [{"filename": a.get("filename"), "inline": True} for a in artifacts]
+
+    monkeypatch.setattr(jp, "build_job_outputs", _fake_build)
+
+    # Engine resolution fails: no engine, no get_file_stream.
+    monkeypatch.setattr(ef, "get_engine", lambda pid, prov: None)
+
+    @asynccontextmanager
+    async def _fake_ctx():
+        yield session
+
+    monkeypatch.setattr(db, "get_session_context", _fake_ctx)
+
+    final_result = {
+        "outputs": [
+            {"filename": "inline.wav", "data": b"abc", "type": "output"},
+            {"filename": "ref.wav", "subfolder": "chat_tts", "type": "output"},
+        ]
+    }
+    job = SimpleNamespace(id="job-1")
+
+    out = await jp._fetch_remote_tts_outputs(job=job, provider_id="p1", final_result=final_result)
+
+    assert len(out) == 1, "the inline clip must survive even without an engine"
+    assert out[0].get("inline")

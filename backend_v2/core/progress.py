@@ -21,6 +21,7 @@ handler and dropped the worker, leaving the job non-terminal.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 
@@ -40,7 +41,10 @@ def coerce_worker_percent(value: Any, value_unit: str | None = None) -> int:
         number = float(value)
     except (TypeError, ValueError):
         return 0
-    if number != number:  # NaN
+    # NaN, +inf and -inf all fail the range check below and then `int()` raises
+    # (NaN -> ValueError, inf -> OverflowError). A malformed frame such as
+    # `{"value": 1e999}` (JSON parses to inf) must not abort a paid job.
+    if not math.isfinite(number):
         return 0
     if value_unit == "percent":
         percent = number

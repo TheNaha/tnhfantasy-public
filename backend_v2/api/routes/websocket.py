@@ -27,7 +27,7 @@ from api.deps import (
     get_session_context,
 )
 from core.entities import JobStatus
-from core.events import CROSS_PROCESS_EVENT_CHANNEL, EventType
+from core.events import CROSS_PROCESS_EVENT_CHANNEL, ORIGIN_ID, EventType
 from core.exceptions import NotFoundError
 from infrastructure.database import database_url
 
@@ -264,6 +264,11 @@ class WebSocketManager:
                     event_type = payload.get("event")
                     job = payload.get("job", {})
                     if not event_type:
+                        continue
+                    # Our own NOTIFY: the in-process EventBus already delivered
+                    # it to local clients. Re-emitting would double every event
+                    # when there is one worker (the documented default).
+                    if payload.get("origin") == ORIGIN_ID:
                         continue
 
                     # Emit to the room derived from the event type prefix,

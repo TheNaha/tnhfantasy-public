@@ -89,3 +89,21 @@ def test_a_broken_connection_is_dropped_and_reconnected(monkeypatch):
     assert len(conns) == 2, "the next NOTIFY reconnects"
     assert events._notify_conn is conns[1]
     assert conns[1].executed, "the new connection actually notified"
+
+
+@pytest.mark.asyncio
+async def test_notify_payload_carries_the_origin(monkeypatch):
+    """F5: every NOTIFY names its emitting process so the listener can skip its
+    own (with one worker the event was already broadcast in-process; re-emitting
+    it would double every job event)."""
+    import json
+
+    captured = []
+    monkeypatch.setattr(events, "_notify_sync", lambda payload: captured.append(payload))
+
+    await events._notify_cross_process(events.EventType.JOB_COMPLETED, {"id": "job-1"})
+
+    payload = json.loads(captured[-1])
+    assert payload["origin"] == events.ORIGIN_ID
+    assert payload["event"] == events.EventType.JOB_COMPLETED.value
+    assert payload["job"] == {"id": "job-1"}

@@ -10,6 +10,7 @@ import json
 import re
 import threading
 import time
+import uuid
 from collections import deque
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
@@ -551,6 +552,7 @@ async def _notify_cross_process(event_type: EventType, job_data: dict[str, Any])
         {
             "event": event_type.value,
             "job": {"id": job_data.get("id")},
+            "origin": ORIGIN_ID,
         }
     )
     try:
@@ -558,6 +560,13 @@ async def _notify_cross_process(event_type: EventType, job_data: dict[str, Any])
     except Exception as exc:
         # Never let a cross-process notify failure break the local event path.
         logger.debug("cross_process_notify_failed", channel=CROSS_PROCESS_EVENT_CHANNEL, error=str(exc))
+
+
+#: Identifies this process in cross-process NOTIFY payloads. The NOTIFY
+#: listener in every worker skips its own notifications: with a single worker
+#: the event was already broadcast in-process, so re-emitting it would deliver
+#: every job event to local clients twice.
+ORIGIN_ID = uuid.uuid4().hex
 
 
 #: One reused autocommit connection for cross-process NOTIFY, guarded by a lock

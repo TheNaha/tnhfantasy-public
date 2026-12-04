@@ -11,7 +11,18 @@ session redirect for both `api.deps.get_session` and
 `infrastructure.database.get_session` is the one the suite already maintains.
 """
 
-from core.entities import Character, Chat, Persona, Scenario, VoiceModel
+from core.entities import (
+    Character,
+    CharacterMemory,
+    Chat,
+    Collection,
+    Persona,
+    Prompt,
+    Scenario,
+    Story,
+    VoiceModel,
+    World,
+)
 
 
 def _seed(session, model, **kwargs):
@@ -89,3 +100,54 @@ def test_chat_patch_treats_null_on_required_columns_as_leave_alone(client, sessi
     assert chat.name == "Keep me"
     assert chat.allow_narration is True
     assert chat.persona_name == "Traveller"
+
+
+def test_story_update_rejects_null_title(client, session):
+    story = _seed(session, Story, title="Original")
+    response = client.put(f"/api/v2/stories/{story.id}", json={"title": None})
+    assert response.status_code == 422, response.text
+    session.refresh(story)
+    assert story.title == "Original"
+
+
+def test_story_update_rejects_null_character_ids(client, session):
+    story = _seed(session, Story, title="With cast", character_ids=["a"])
+    response = client.put(f"/api/v2/stories/{story.id}", json={"character_ids": None})
+    assert response.status_code == 422, response.text
+
+
+def test_story_update_rejects_null_is_archived(client, session):
+    story = _seed(session, Story, title="Live")
+    response = client.put(f"/api/v2/stories/{story.id}", json={"is_archived": None})
+    assert response.status_code == 422, response.text
+
+
+def test_world_update_rejects_null_name(client, session):
+    world = _seed(session, World, name="World")
+    response = client.put(f"/api/v2/worlds/{world.id}", json={"name": None})
+    assert response.status_code == 422, response.text
+
+
+def test_memory_update_rejects_null_content(client, session):
+    char = _seed(session, Character, name="Rememberer")
+    memory = _seed(session, CharacterMemory, character_id=char.id, content="A fact")
+    response = client.put(f"/api/v2/memories/{memory.id}", json={"content": None})
+    assert response.status_code == 422, response.text
+
+
+def test_collection_update_rejects_null_name(client, session):
+    collection = _seed(session, Collection, name="Album")
+    response = client.put(f"/api/v2/collections/{collection.id}", json={"name": None})
+    assert response.status_code == 422, response.text
+
+
+def test_prompt_update_rejects_null_name(client, session):
+    prompt = _seed(session, Prompt, name="P", text="body")
+    response = client.put(f"/api/prompts/{prompt.id}", json={"name": None})
+    assert response.status_code == 422, response.text
+
+
+def test_prompt_update_rejects_null_text(client, session):
+    prompt = _seed(session, Prompt, name="P", text="body")
+    response = client.put(f"/api/prompts/{prompt.id}", json={"text": None})
+    assert response.status_code == 422, response.text
