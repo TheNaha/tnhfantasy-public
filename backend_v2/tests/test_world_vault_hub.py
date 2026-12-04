@@ -67,6 +67,26 @@ def test_world_vault_search_with_types(client, session, setup_entities):
     assert all(r["type"] == "story" for r in data["results"])
 
 
+def test_world_vault_search_with_type_runs_one_query(client, session, setup_entities, monkeypatch):
+    """P8: a `?type=` filter must skip the other seven ILIKE scans, not run them
+    and discard the rows afterwards. A per-keystroke request should cost one
+    query, not eight.
+    """
+    calls = {"n": 0}
+    real_exec = session.exec
+
+    def _counting_exec(*args, **kwargs):
+        calls["n"] += 1
+        return real_exec(*args, **kwargs)
+
+    monkeypatch.setattr(session, "exec", _counting_exec)
+
+    response = client.get("/api/v2/world-vault/search?q=Story&type=story")
+
+    assert response.status_code == 200
+    assert calls["n"] == 1, f"expected 1 query for a single type, ran {calls['n']}"
+
+
 def test_world_vault_relationships_dangling(client, session, setup_entities):
     """Dangling links (referencing deleted entities) are kept, not dropped."""
     char, chat, lorebook, story = setup_entities

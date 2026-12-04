@@ -1364,7 +1364,7 @@ async def _handle_story_parse(job_data: dict[str, Any]):
 
     entries_to_build: list[dict[str, Any]] = []
     for lore_data in (parsed.get("lorebooks") or []):
-        if not lore_data.get("name"):
+        if not isinstance(lore_data, dict) or not lore_data.get("name"):
             continue
         desc = lore_data.get("description") or ""
         name = lore_data.get("name", "")
@@ -1395,7 +1395,7 @@ async def _handle_story_parse(job_data: dict[str, Any]):
             new_character_ids: list[str] = []
 
             for char_data in (parsed.get("characters") or []):
-                if not char_data.get("name"):
+                if not isinstance(char_data, dict) or not char_data.get("name"):
                     continue
                 character = Character(
                     name=char_data.get("name", ""),
@@ -1410,7 +1410,7 @@ async def _handle_story_parse(job_data: dict[str, Any]):
             new_location_ids: list[str] = []
 
             for loc_data in (parsed.get("locations") or []):
-                if not loc_data.get("name"):
+                if not isinstance(loc_data, dict) or not loc_data.get("name"):
                     continue
                 location = Location(
                     name=loc_data.get("name", ""),

@@ -148,3 +148,34 @@ async def test_an_already_linked_version_is_reused_not_duplicated(session, monke
 
     assert after_first == 2
     assert after_second == 2, "re-running autopopulate created more versions"
+
+
+@pytest.mark.asyncio
+async def test_community_images_are_fetched_on_the_scored_search_path(session, monkeypatch):
+    """B1: `external` was constructed only inside the two `if` branches above the
+    scored-search fallback. When CivitAI data came from `_search_civitai_scored`
+    (no target id, no linked id), the community-images call dereferenced an
+    unbound local and raised UnboundLocalError, swallowed at debug — so community
+    images were never fetched. Pin that the call is now made.
+    """
+    model, _ = _placeholder_model(session)
+
+    async def _search(self, m):
+        return [("Auto-discovered checkpoint", _civitai_payload([9001]))]
+
+    monkeypatch.setattr(ModelCivitaiSyncService, "_search_civitai_scored", _search)
+
+    calls = {"community": 0}
+
+    async def _community(self, *args, **kwargs):
+        calls["community"] += 1
+        return []
+
+    from services.external_model_service import ExternalModelService
+
+    monkeypatch.setattr(ExternalModelService, "get_civitai_community_images", _community)
+
+    service = ModelCivitaiSyncService(session)
+    await service.autopopulate_model(model.id)
+
+    assert calls["community"] >= 1, "community images were never fetched (external unbound)"

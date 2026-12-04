@@ -363,7 +363,7 @@ def get_queue_status(service: JobService = Depends(get_job_service)):
             "position": 0,
             "progress": job.overall_progress,
             "eta_seconds": remaining,
-            "prompt": job.metadata_.get("prompt", "")[:50] if job.metadata_ else "",
+            "prompt": (job.metadata_.get("prompt") or "")[:50] if job.metadata_ else "",
         })
         cumulative_by_type[job.task_type] = remaining
 
@@ -380,7 +380,7 @@ def get_queue_status(service: JobService = Depends(get_job_service)):
             "position": pending_position[job.task_type],
             "progress": 0,
             "eta_seconds": eta,
-            "prompt": job.metadata_.get("prompt", "")[:50] if job.metadata_ else "",
+            "prompt": (job.metadata_.get("prompt") or "")[:50] if job.metadata_ else "",
         })
         cumulative_by_type[job.task_type] = eta
 

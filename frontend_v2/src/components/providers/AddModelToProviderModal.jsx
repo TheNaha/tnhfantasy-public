@@ -132,6 +132,11 @@ export default function AddModelToProviderModal({ providers, onClose }) {
             // provider event happened to land.
             queryClient.invalidateQueries({ queryKey: ['providers-page'] });
             queryClient.invalidateQueries({ queryKey: ['global-sync-manifest'] });
+            // The per-provider Sync tab reads its own key; without this the
+            // rows there still say "missing" until their 15s staleTime lapses.
+            selectedProviders.forEach((id) =>
+                queryClient.invalidateQueries({ queryKey: ['provider-sync-manifest', id] })
+            );
             onClose();
         } catch (error) {
             toast.error('Failed to trigger downloads: ' + error.message);

@@ -686,3 +686,48 @@ async def test_complete_and_persist_job_enriches_asset_timings(session: Session,
     assert asset.metadata_["provider"] == "colab-one"
     assert asset.duration_seconds is not None
     assert asset.duration_seconds >= 15.0
+
+
+@pytest.mark.asyncio
+async def test_mixed_inline_and_referenced_tts_outputs_are_both_kept(session, monkeypatch, tmp_path):
+    """B7: a TTS batch that mixes inline bytes and volume-referenced paths must
+    return BOTH. The original inline shortcut dropped the referenced clips; the
+    first fix (inline only when len==len) then dropped the inline member in the
+    mixed case. Both halves must survive.
+    """
+    import infrastructure.database as db
+    import services.engines.engine_factory as ef
+    import services.job_processing as jp
+
+    monkeypatch.setattr(jp.settings, "output_dir", str(tmp_path))
+
+    def _fake_build(job, artifacts, provider_id):
+        return [{"filename": a.get("filename"), "inline": True} for a in artifacts]
+
+    monkeypatch.setattr(jp, "build_job_outputs", _fake_build)
+
+    class _FakeEngine:
+        async def get_file_stream(self, remote_path):
+            yield b"RIFF0000WAVEfmt "
+
+    monkeypatch.setattr(ef, "get_engine", lambda pid, prov: _FakeEngine())
+
+    @asynccontextmanager
+    async def _fake_ctx():
+        yield session
+
+    monkeypatch.setattr(db, "get_session_context", _fake_ctx)
+
+    final_result = {
+        "outputs": [
+            {"filename": "inline.wav", "data": b"abc", "type": "output"},
+            {"filename": "ref.wav", "subfolder": "chat_tts", "type": "output"},
+        ]
+    }
+    job = SimpleNamespace(id="job-1")
+
+    out = await jp._fetch_remote_tts_outputs(job=job, provider_id="p1", final_result=final_result)
+
+    assert len(out) == 2, "both the inline and the referenced clip must survive"
+    assert any(o.get("inline") for o in out), "the inline member was dropped"
+    assert any(o.get("relative_path") == "chat_tts/ref.wav" for o in out), "the referenced clip was dropped"

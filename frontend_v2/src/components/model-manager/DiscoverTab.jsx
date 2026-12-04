@@ -79,6 +79,7 @@ export default function DiscoverTab() {
     const [importedModel, setImportedModel] = useState(null);
     const [source, setSource] = useState(() => getSaved('source', "civitai"));
     const [installedInfoByModelId, setInstalledInfoByModelId] = useState({});
+    const [checkInstalledError, setCheckInstalledError] = useState(false);
     const [filterTypes, setFilterTypes] = useState(() => getSaved('types', []));
     const [filterSort, setFilterSort] = useState(() => getSaved('sort', ""));
     const [filterBaseModels, setFilterBaseModels] = useState(() => getSaved('baseModels', []));
@@ -128,7 +129,10 @@ export default function DiscoverTab() {
         fetchNextPage,
         hasNextPage,
         isFetching,
-        isFetchingNextPage
+        isFetchingNextPage,
+        isError,
+        error: searchError,
+        refetch: refetchSearch
     } = useCivitaiSearch(filters);
 
     const results = useMemo(() => {
@@ -190,11 +194,13 @@ export default function DiscoverTab() {
             .then((data) => {
                 if (!cancelled) {
                     setInstalledInfoByModelId(data.models || {});
+                    setCheckInstalledError(false);
                 }
             })
             .catch((error) => {
                 if (!cancelled && error.name !== 'AbortError') {
                     setInstalledInfoByModelId({});
+                    setCheckInstalledError(true);
                 }
             });
 
@@ -431,8 +437,23 @@ export default function DiscoverTab() {
                         <div key={i} className="aspect-[2/3] bg-white/5 rounded-2xl animate-pulse shadow-inner" />
                     ))}
                 </div>
+            ) : isError ? (
+                <div role="alert" className="text-center py-24 glass-panel rounded-3xl border border-red-500/20 shadow-2xl">
+                    <p className="text-xl font-bold tracking-wide text-red-400">Failed to search: {searchError?.message}</p>
+                    <button
+                        onClick={() => refetchSearch()}
+                        className="mt-6 bg-white/10 hover:bg-white/20 text-white px-6 py-2.5 rounded-2xl font-bold tracking-wide transition-all border border-white/10"
+                    >
+                        Try again
+                    </button>
+                </div>
             ) : results.length > 0 ? (
                 <div className="space-y-4 md:space-y-6">
+                    {checkInstalledError && (
+                        <div role="alert" className="text-sm text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-xl px-4 py-2">
+                            Could not check which of these models are already installed.
+                        </div>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
                         {results.map(model => (
                             <ModelCard

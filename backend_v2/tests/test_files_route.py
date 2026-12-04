@@ -466,3 +466,26 @@ def test_delete_treats_a_glob_metacharacter_as_a_name(client, tmp_path, monkeypa
 
     assert response.status_code == 404
     assert victim.exists()
+
+
+def test_thumbnail_read_does_not_scrub_references(client, monkeypatch):
+    """B3: the thumbnail read path self-heals the index by soft-deleting a
+    missing file, but it must NOT do the destructive multi-table scrub the delete
+    routes need. A thumbnail the browser could not render must never cost the user
+    StoryChapter.image_paths / Message.image_path / CollectionImage references.
+    """
+    import api.routes.files as files
+
+    calls = {}
+
+    def _fake_soft_delete(name, *args, **kwargs):
+        calls["scrub"] = kwargs.get("scrub", True)
+        return 0
+
+    monkeypatch.setattr(files, "_soft_delete_assets", _fake_soft_delete)
+    monkeypatch.setattr(files, "_resolve_asset_path", lambda *a, **k: None)
+
+    response = client.get("/api/thumbnail/medium/missing.png")
+
+    assert response.status_code == 404
+    assert calls.get("scrub") is False, "a read path must not scrub references"

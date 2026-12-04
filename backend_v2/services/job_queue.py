@@ -53,6 +53,20 @@ _NOTIFY_CHANNEL = "job_queue_wake"
 # retried every 30 s, not drift out to minutes.
 _RECONNECT_BACKOFF_SECONDS = (1.0, 2.0, 5.0, 10.0, 30.0)
 
+# Idle claim backoff ladder (seconds): after N consecutive empty claims a worker
+# waits this long before its next claim. The wait is interruptible by a real
+# enqueue/NOTIFY, so this only slows the idle poll of an idle install (each claim
+# takes a pool-wide advisory lock), never job pickup.
+_IDLE_BACKOFF_SECONDS = (1.0, 2.0, 4.0, 5.0)
+
+
+def _idle_backoff(idle_misses: int) -> float:
+    """Interruptible wait after `idle_misses` consecutive empty claims."""
+    if idle_misses <= 0:
+        return _IDLE_BACKOFF_SECONDS[0]
+    idx = min(idle_misses, len(_IDLE_BACKOFF_SECONDS) - 1)
+    return _IDLE_BACKOFF_SECONDS[idx]
+
 
 class _PgNotifyListener:
     """Dedicated thread that LISTENs on the Postgres notify channel.
@@ -579,13 +593,18 @@ class JobQueue:
                     error=str(exc),
                 )
 
-    async def _get_job_payload(self) -> tuple[str, str | None] | None:
+    async def _get_job_payload(self, idle_backoff: float = 1.0) -> tuple[str, str | None] | None:
         """Return the next (job_id, provider_id) to process.
 
         Postgres mode: claim from the DB, falling back to waiting on the
         in-process queue for a wakeup (NOTIFY from other processes, or local
         enqueue) and then re-claiming.
         SQLite mode: pop the in-process queue payload directly.
+
+        `idle_backoff` is the interruptible wait after a failed claim. A real
+        enqueue/NOTIFY still wakes it early, so a growing backoff only slows the
+        idle poll cadence (the claim takes a pool-wide advisory lock), not job
+        pickup.
         """
         if not self._use_db_claims:
             try:
@@ -610,7 +629,7 @@ class JobQueue:
             return claimed
 
         try:
-            await asyncio.wait_for(self._queue.get(), timeout=1.0)
+            await asyncio.wait_for(self._queue.get(), timeout=idle_backoff)
         except asyncio.TimeoutError:
             return None
 
@@ -743,7 +762,8 @@ class JobQueue:
     async def _worker(self, worker_id: int) -> None:
         """Worker coroutine that processes jobs from the queue."""
         logger.info("worker_started", worker_id=worker_id)
-        
+
+        idle_misses = 0
         while self._running:
             # Check if this worker has been marked for shutdown
             current_task = asyncio.current_task()
@@ -753,10 +773,16 @@ class JobQueue:
                 break
 
             try:
-                # Wait for a job with timeout to allow graceful shutdown checks
-                payload = await self._get_job_payload()
+                # Wait for a job with timeout to allow graceful shutdown checks.
+                # After consecutive idle misses, back off the (interruptible)
+                # wait so an idle install does not re-claim under the pool-wide
+                # advisory lock every second per worker. A real enqueue/NOTIFY
+                # still wakes this early, so job pickup is unaffected.
+                payload = await self._get_job_payload(idle_backoff=_idle_backoff(idle_misses))
                 if payload is None:
+                    idle_misses = min(idle_misses + 1, 3)
                     continue
+                idle_misses = 0
 
                 job_id, provider_id = payload
 

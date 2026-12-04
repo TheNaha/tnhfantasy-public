@@ -8,6 +8,7 @@
 import asyncio
 import json
 import re
+import threading
 import time
 from collections import deque
 from collections.abc import AsyncGenerator
@@ -559,15 +560,37 @@ async def _notify_cross_process(event_type: EventType, job_data: dict[str, Any])
         logger.debug("cross_process_notify_failed", channel=CROSS_PROCESS_EVENT_CHANNEL, error=str(exc))
 
 
+#: One reused autocommit connection for cross-process NOTIFY, guarded by a lock
+#: because `_notify_sync` runs on the default executor (many threads). A fresh
+#: connect+close per event meant ~60 TCP connects + auth + teardown per second
+#: per streaming reply (`update_job` emits per progress frame at 60 Hz). The
+#: connection is kept open; a closed or broken one is dropped and reconnected on
+#: the next call. Lives for the process, like the DB pool.
+_notify_conn = None
+_notify_conn_lock = threading.Lock()
+
+
 def _notify_sync(payload: str) -> None:
-    """Synchronous NOTIFY on a dedicated psycopg2 connection."""
-    conn = psycopg2.connect(database_url)
-    try:
-        conn.autocommit = True
-        with conn.cursor() as cur:
-            cur.execute(f"NOTIFY {CROSS_PROCESS_EVENT_CHANNEL}, %s", (payload,))
-    finally:
-        conn.close()
+    """Synchronous NOTIFY on a dedicated, reused psycopg2 connection."""
+    global _notify_conn
+    with _notify_conn_lock:
+        conn = _notify_conn
+        if conn is None or conn.closed:
+            conn = psycopg2.connect(database_url)
+            conn.autocommit = True
+            _notify_conn = conn
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"NOTIFY {CROSS_PROCESS_EVENT_CHANNEL}, %s", (payload,))
+        except Exception:
+            # The connection is likely broken (DB restart, idle timeout). Drop it
+            # so the next call reconnects, then re-raise for the caller to log.
+            try:
+                conn.close()
+            except Exception:
+                pass
+            _notify_conn = None
+            raise
 
 
 async def emit_provider_event(event_type: EventType, provider_id: str, data: dict[str, Any]) -> None:

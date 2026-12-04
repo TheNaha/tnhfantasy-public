@@ -307,3 +307,15 @@ class TestRawSqlStatusVocabulary:
         assert claimed_pending.claimed_at is None
         # Terminal jobs are left untouched — a finished job is not in flight.
         assert terminal.status == JobStatus.COMPLETED
+
+
+def test_idle_backoff_ladder_is_capped():
+    """P6: an idle worker backs off its (interruptible) claim wait so an idle
+    install does not re-claim under the pool-wide advisory lock every second."""
+    from services.job_queue import _idle_backoff
+
+    assert _idle_backoff(0) == 1.0
+    assert _idle_backoff(1) == 2.0
+    assert _idle_backoff(2) == 4.0
+    assert _idle_backoff(3) == 5.0
+    assert _idle_backoff(99) == 5.0, "the ladder is capped"

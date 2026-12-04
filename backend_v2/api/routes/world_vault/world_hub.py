@@ -411,17 +411,20 @@ def search_entities(
     # Bounded like every sibling search route: an unbounded ILIKE term is a
     # free full scan over five text columns on an unauthenticated route.
     q: str = Query(..., min_length=2, max_length=MAX_SEARCH_LENGTH),
-    type: str | None = Query(default=None, max_length=64, description="Filter by entity type: character, chat, story, lorebook, scenario, voice, memory"),
+    type: str | None = Query(default=None, max_length=64, description="Filter by entity type: character, chat, story, lorebook, location, scenario, voice, memory"),
     session: Session = Depends(get_session),
 ):
     """Unified search across characters, chats, stories, lorebooks, scenarios, voices."""
     pattern = func.lower(like_contains(q))
     results = []
 
-    def _add(entity_type, items, title_fn, subtitle_fn):
+    def _add(entity_type, items_fn, title_fn, subtitle_fn):
+        # `items_fn` is a thunk so a `?type=` filter skips the query entirely —
+        # otherwise all eight ILIKE scans run on every keystroke even when the
+        # caller asked for one entity type.
         if type and type != entity_type:
             return
-        for item in items:
+        for item in items_fn():
             results.append({
                 "type": entity_type,
                 "id": item.id,
@@ -430,7 +433,7 @@ def search_entities(
             })
 
     # Characters (name + description + personality)
-    _add("character", session.exec(
+    _add("character", lambda: session.exec(
         select(Character).where(
             (func.lower(Character.name).like(pattern, escape=LIKE_ESCAPE_CHAR))
             | (func.lower(Character.description).like(pattern, escape=LIKE_ESCAPE_CHAR))
@@ -438,7 +441,7 @@ def search_entities(
     ).all(), lambda c: c.name, lambda c: c.description[:100] if c.description else "")
 
     # Stories (title + description)
-    _add("story", session.exec(
+    _add("story", lambda: session.exec(
         select(Story).where(
             (func.lower(Story.title).like(pattern, escape=LIKE_ESCAPE_CHAR))
             | (func.lower(Story.description).like(pattern, escape=LIKE_ESCAPE_CHAR))
@@ -446,32 +449,32 @@ def search_entities(
     ).all(), lambda s: s.title, lambda s: s.description[:100] if s.description else "")
 
     # Chats (name)
-    _add("chat", session.exec(
+    _add("chat", lambda: session.exec(
         select(Chat).where(func.lower(Chat.name).like(pattern, escape=LIKE_ESCAPE_CHAR)).limit(10)
     ).all(), lambda c: c.name, lambda c: f"{c.chat_type}")
 
     # Lorebooks (name)
-    _add("lorebook", session.exec(
+    _add("lorebook", lambda: session.exec(
         select(Lorebook).where(func.lower(Lorebook.name).like(pattern, escape=LIKE_ESCAPE_CHAR)).limit(10)
     ).all(), lambda l: l.name, lambda l: l.description[:100] if l.description else "")
 
     # Locations (name)
-    _add("location", session.exec(
+    _add("location", lambda: session.exec(
         select(Location).where(func.lower(Location.name).like(pattern, escape=LIKE_ESCAPE_CHAR)).limit(10)
     ).all(), lambda l: l.name, lambda l: l.description[:100] if l.description else "")
 
     # Scenarios (name + prompt_template)
-    _add("scenario", session.exec(
+    _add("scenario", lambda: session.exec(
         select(Scenario).where(func.lower(Scenario.name).like(pattern, escape=LIKE_ESCAPE_CHAR)).limit(10)
     ).all(), lambda s: s.name, lambda s: s.description[:100] if s.description else "")
 
     # Voices (name)
-    _add("voice", session.exec(
+    _add("voice", lambda: session.exec(
         select(VoiceModel).where(func.lower(VoiceModel.name).like(pattern, escape=LIKE_ESCAPE_CHAR)).limit(10)
     ).all(), lambda v: v.name, lambda v: v.description[:100] if v.description else "")
 
     # Memories (content)
-    _add("memory", session.exec(
+    _add("memory", lambda: session.exec(
         select(CharacterMemory).where(func.lower(CharacterMemory.content).like(pattern, escape=LIKE_ESCAPE_CHAR)).limit(10)
     ).all(),
        lambda m: (m.content[:80] + "…") if len(m.content) > 80 else m.content,

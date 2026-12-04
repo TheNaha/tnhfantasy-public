@@ -1863,6 +1863,12 @@ function AISettings({ settings, onUpdate, onSync, onReset }) {
                                 Model ID (Optional)
                                 {llmStatus.isModelsLoading && <Loader2 size={10} className="inline ml-1 animate-spin" />}
                             </label>
+                            {llmStatus.error && (
+                                <div role="alert" className="text-xs text-red-400 mb-2 flex items-center gap-2">
+                                    <span>Could not load available models: {llmStatus.error.message}</span>
+                                    <button type="button" onClick={llmStatus.refetch} className="underline hover:text-red-300">Retry</button>
+                                </div>
+                            )}
                             <select
                                 id="llm-default-model"
                                 value={modelId}
