@@ -87,6 +87,7 @@ export function useLLMProviderStatus() {
         isLoading: providersQuery.isLoading || modelsQuery.isLoading || defaultQuery.isLoading,
         isModelsLoading: modelsQuery.isLoading || modelsQuery.isFetching,
         error: providersQuery.error ?? modelsQuery.error ?? null,
+        refetch: () => { providersQuery.refetch(); modelsQuery.refetch(); },
     };
 }
 

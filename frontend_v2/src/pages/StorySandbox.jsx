@@ -71,7 +71,7 @@ export default function StorySandbox() {
     // passed down instead of an `isErrored` boolean because the panel gates
     // five different arrays and each needs its own noun.
     const { data: worlds = [], isError: isWorldsError, error: worldsError, refetch: refetchWorlds } = useWorlds();
-    const { data: personas = [] } = usePersonas();
+    const { data: personas = [], isError: isPersonasError, error: personasError, refetch: refetchPersonas } = usePersonas();
     const { data: activeStory } = useStory(activeStoryId);
     const { data: chapters = [], isLoading: chaptersLoading, isError: isChaptersError, error: chaptersError, refetch: refetchChapters } = useStoryChapters(activeStoryId);
     const { data: lorebooks = [], isError: isLorebooksError, error: lorebooksError, refetch: refetchLorebooks } = useLorebooks();
@@ -85,7 +85,7 @@ export default function StorySandbox() {
         data: scenarios = [], isError: isScenariosError, error: scenariosError, refetch: refetchScenarios,
     } = useScenarios();
     const { data: storyImages = [], isError: isStoryImagesError, error: storyImagesError, refetch: refetchStoryImages } = useStoryImages(activeStoryId);
-    const { data: collectionsMap = {} } = useCollections('story');
+    const { data: collectionsMap = {}, isError: isCollectionsError, error: collectionsError, refetch: refetchCollections } = useCollections('story');
     // Memoised: this page re-renders on every streamed token.
     const collectionsList = useMemo(
         () => Object.values(collectionsMap).sort((a, b) => (a.name || '').localeCompare(b.name || '')),
@@ -105,6 +105,11 @@ export default function StorySandbox() {
             ['characters', 'characters', isCharactersError, charactersError, refetchCharacters],
             ['locations', 'locations', isLocationsError, locationsError, refetchLocations],
             ['scenarios', 'scenarios', isScenariosError, scenariosError, refetchScenarios],
+            // The persona and collection pickers had the same `= []`/`= {}`
+            // default and no `isError`, so a 503 showed them as "none assigned"
+            // beside work that had them (the chat surface already gates both).
+            ['personas', 'personas', isPersonasError, personasError, refetchPersonas],
+            ['collections', 'collections', isCollectionsError, collectionsError, refetchCollections],
             // The three that build a LIST an empty state is written against.
             // `stories`, `chapters` and the story's images had the same `= []`
             // default and no `isError`, so a 503 rendered "No stories yet" /
@@ -124,6 +129,8 @@ export default function StorySandbox() {
         isCharactersError, charactersError, refetchCharacters,
         isLocationsError, locationsError, refetchLocations,
         isScenariosError, scenariosError, refetchScenarios,
+        isPersonasError, personasError, refetchPersonas,
+        isCollectionsError, collectionsError, refetchCollections,
         isStoriesError, storiesError, refetchStories,
         isChaptersError, chaptersError, refetchChapters,
         isStoryImagesError, storyImagesError, refetchStoryImages,
@@ -1459,6 +1466,8 @@ export default function StorySandbox() {
                 imagesError={queryErrors.storyImages?.error}
                 onRetryImages={queryErrors.storyImages?.refetch}
                 collectionsList={collectionsList}
+                collectionsError={queryErrors.collections?.error}
+                onRetryCollections={queryErrors.collections?.refetch}
                 onSaveToCollection={handleSaveImageToCollection}
                 onClose={() => setShowGallery(false)}
             />

@@ -113,6 +113,13 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
     const [previewUrl, setPreviewUrl] = useState(null);
     const previewUrlRef = useRef(null);
     const runLLMJob = useLLMJobResult();
+    // A generation poll (description/personality/enrich) can run up to
+    // maxPolls × 1s. Without this, navigating away leaves it polling with three
+    // WS listeners registered, then setForm/setPreview on an unmounted component
+    // and a success toast for a page the user left. StorySandbox/ChatWorkspace use
+    // the same ref; the two runLLMJob calls below pass it as `isCancelled`.
+    const titlePollCancelledRef = useRef(false);
+    useEffect(() => () => { titlePollCancelledRef.current = true; }, []);
 
     const setPreview = (url) => {
         if (previewUrlRef.current) {
@@ -344,7 +351,8 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
                         { role: "system", content: sysPrompt },
                         { role: "user", content: context }
                     ]
-                }
+                },
+                isCancelled: () => titlePollCancelledRef.current
             });
             if (cancelled || !text) {
                 if (!cancelled) toast.error('Generation failed');
@@ -390,6 +398,7 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
                     ]
                 },
                 maxPolls: 180,
+                isCancelled: () => titlePollCancelledRef.current
             });
             if (cancelled) return;
             toast.dismiss(tId);

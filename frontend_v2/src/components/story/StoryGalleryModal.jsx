@@ -4,7 +4,7 @@ import { ImageIcon, X } from 'lucide-react';
 import SceneGallery from '../SceneGallery';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 
-export default React.memo(function StoryGalleryModal({ isOpen, storyTitle, images, imagesError, onRetryImages, collectionsList, onSaveToCollection, onClose }) {
+export default React.memo(function StoryGalleryModal({ isOpen, storyTitle, images, imagesError, onRetryImages, collectionsList, collectionsError, onRetryCollections, onSaveToCollection, onClose }) {
     // Escape dismisses, matching every other dialog expectation.
     // `isOpen` is the dialog's own visibility (the name <Modal>/<ModalOverlay> use). Passing a literal `true` registered a
     // permanent window keydown listener for a component that is mounted
@@ -38,6 +38,14 @@ export default React.memo(function StoryGalleryModal({ isOpen, storyTitle, image
                             </button>
                         </div>
                         <div className="flex-1 overflow-y-auto p-6 custom-scrollbar">
+                            {collectionsError && (
+                                <div role="alert" className="mb-4 text-sm text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-xl px-4 py-2 flex items-center justify-between gap-3">
+                                    <span>Could not load collections — the “Save to…” picker is empty.</span>
+                                    {onRetryCollections && (
+                                        <button onClick={onRetryCollections} className="shrink-0 underline hover:text-amber-300">Retry</button>
+                                    )}
+                                </div>
+                            )}
                             <SceneGallery
                                 title={`${storyTitle || 'Story'} gallery`}
                                 images={images}
