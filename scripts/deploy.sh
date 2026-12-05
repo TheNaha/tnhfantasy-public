@@ -110,7 +110,24 @@ check_beam() {
       fi
     done
   fi
-  note "beam needs an authenticated workspace: 'beam configure' if you have not"
+  # Strict (2026-12-06 pass 2, C3): an absent key must fail like modal's
+  # does. Previously this only printed a note and returned success, so
+  # `check beam` exited 0 unauthenticated and deploys marched into six
+  # per-deployment auth failures. `beam configure` writes its credentials
+  # to ~/.beam/config.ini (or $BEAM_CONFIG_PATH) — probe that too, so
+  # operators authenticated via the CLI do not false-fail.
+  if [[ -z "${BEAM_API_KEY:-}" ]]; then
+    local beam_cfg="${BEAM_CONFIG_PATH:-$HOME/.beam/config.ini}"
+    if [[ -f "$beam_cfg" ]] && grep -qi 'token' "$beam_cfg" 2>/dev/null; then
+      ok "beam workspace authenticated via $beam_cfg (no BEAM_API_KEY env)"
+    else
+      printf '\033[31mFAIL\033[0m  BEAM_API_KEY unset and no authenticated beam CLI config (%s)\n' "$beam_cfg"
+      note "run 'beam configure' or export BEAM_API_KEY"
+      missing=1
+    fi
+  else
+    ok "BEAM_API_KEY present"
+  fi
   return $missing
 }
 
