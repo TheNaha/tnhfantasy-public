@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import text
+from sqlalchemy import text, update
 from sqlmodel import Session, or_, select
 
 from api.deps import get_session, get_prompt_repo
@@ -247,17 +247,27 @@ def delete_prompt(prompt_id: str, session: Session = Depends(get_session), promp
 
 @router.post("/{prompt_id}/use")
 def increment_usage(prompt_id: str, session: Session = Depends(get_session), prompt_repo: PromptRepository = Depends(get_prompt_repo)):
-    """Increment usage count for a prompt (called when prompt is used)."""
-    prompt = prompt_repo.get(prompt_id)
-    if not prompt:
+    """Increment usage count for a prompt (called when prompt is used).
+
+    The increment is a single UPDATE ... SET usage_count = usage_count + 1.
+    The old read-modify-write (`prompt.usage_count += 1` on a loaded row)
+    lost updates under concurrent calls: two requests read the same value
+    and both wrote value+1.
+    """
+    stmt = (
+        update(Prompt)
+        .where(Prompt.id == prompt_id)
+        .values(usage_count=Prompt.usage_count + 1, updated_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False)
+    )
+    result = session.exec(stmt)
+    if not result.rowcount:
+        session.rollback()
         raise NotFoundError("Resource", "Prompt not found")
-    
-    prompt.usage_count += 1
-    prompt.updated_at = datetime.now(timezone.utc)
-    session.add(prompt)
     session.commit()
-    
-    return {"usage_count": prompt.usage_count}
+    session.expire_all()
+    prompt = prompt_repo.get(prompt_id)
+    return {"usage_count": prompt.usage_count if prompt else 0}
 
 
 @router.post("/import")
