@@ -1,5 +1,3 @@
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, field_validator, model_validator
 from sqlmodel import Session
@@ -10,11 +8,11 @@ from api.routes.world_vault.list_pagination import (
     set_page_headers,
     total_rows,
 )
+from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 from core.entities import Persona
-from core.exceptions import NotFoundError, ValidationError
+from core.exceptions import ValidationError
 from infrastructure.repositories.persona_repo import PersonaRepository
-from services.reference_cleanup import scrub_entity_references
 
 router = APIRouter()
 
@@ -76,13 +74,7 @@ def create_persona(
     if not (payload.name or "").strip():
         raise ValidationError("Persona name is required")
     persona = Persona(**{**payload.model_dump(), "name": payload.name.strip()})
-    now = datetime.now(timezone.utc)
-    persona.created_at = now
-    persona.updated_at = now
-    session.add(persona)
-    session.commit()
-    session.refresh(persona)
-    return persona
+    return persist_new(session, persona)
 
 
 @router.get("/{persona_id}", response_model=Persona)
@@ -90,10 +82,7 @@ def get_persona(
     persona_id: str,
     persona_repo: PersonaRepository = Depends(get_persona_repo),
 ):
-    persona = persona_repo.get(persona_id)
-    if not persona:
-        raise NotFoundError("Persona", persona_id)
-    return persona
+    return get_or_404(persona_repo.get(persona_id), "Persona", persona_id)
 
 
 @router.put("/{persona_id}", response_model=Persona)
@@ -103,20 +92,12 @@ def update_persona(
     session: Session = Depends(get_session),
     persona_repo: PersonaRepository = Depends(get_persona_repo),
 ):
-    persona = persona_repo.get(persona_id)
-    if not persona:
-        raise NotFoundError("Persona", persona_id)
-
-    update_dict = update_data.model_dump(exclude_unset=True)
-    for field in ("name", "description"):
-        if field in update_dict:
-            setattr(persona, field, update_dict[field].strip() if field == "name" else update_dict[field])
-
-    persona.updated_at = datetime.now(timezone.utc)
-    session.add(persona)
-    session.commit()
-    session.refresh(persona)
-    return persona
+    persona = get_or_404(persona_repo.get(persona_id), "Persona", persona_id)
+    return apply_update(
+        session, persona, update_data,
+        allowed={"name", "description"},
+        transforms={"name": lambda v: v.strip()},
+    )
 
 
 @router.delete("/{persona_id}")
@@ -125,12 +106,6 @@ def delete_persona(
     session: Session = Depends(get_session),
     persona_repo: PersonaRepository = Depends(get_persona_repo),
 ):
-    persona = persona_repo.get(persona_id)
-    if not persona:
-        raise NotFoundError("Persona", persona_id)
-
+    persona = get_or_404(persona_repo.get(persona_id), "Persona", persona_id)
     # Chats referencing this persona keep their per-chat strings; the link is dropped.
-    scrub_entity_references(session, "persona", persona_id)
-    session.delete(persona)
-    session.commit()
-    return {"message": "Persona deleted"}
+    return delete_entity(session, persona, kind="persona", label="Persona")
