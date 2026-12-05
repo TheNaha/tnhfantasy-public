@@ -2051,7 +2051,7 @@ class TestModalEngineLifecycle:
             result = await engine.download_file("https://example.com/a.bin", "models/checkpoints/a.bin", token="t")
         assert result["status"] == "ok"
         _, kwargs = agent_client.post.call_args
-        assert kwargs["json"] == {"url": "https://example.com/a.bin", "path": "models/checkpoints/a.bin", "token": "t"}
+        assert kwargs["json"] == {"url": "https://example.com/a.bin", "path": "models/checkpoints/a.bin", "token": "t", "preview_url": None, "metadata": None}
 
 
 # ---------------------------------------------------------------------------
