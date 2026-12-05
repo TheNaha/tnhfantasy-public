@@ -14,6 +14,7 @@ from services.provider_service import ProviderService
 logger = get_logger("provider_status_service")
 
 from infrastructure.cache import get_provider_stats_cache, invalidate_cache
+from infrastructure.db_executor import run_db
 import asyncio
 
 # The per-provider model counters the providers page and the sidebar read.
@@ -285,6 +286,89 @@ class ProviderStatusService:
             ).one()
         )
 
+    def _reconciliation_for_card(self, provider_id: str) -> dict[str, Any]:
+        """Reconciliation state on its OWN session (runs via run_db).
+
+        The stale-in-progress path persists through
+        `ProviderRepository.update` (session commit). Doing that on the
+        request session while the sync-stats branch holds it in another
+        pool thread would be concurrent Session use — two threads, one
+        unit of work, cross-branch commit flushing. A fresh session
+        here (telemetry precedent) keeps branches independent. The
+        by-id `provider_service.get_provider_reconciliation_state`
+        path is untouched for non-gather callers.
+        """
+        from infrastructure.database import get_session_sync
+        from infrastructure.repositories.provider_repo import ProviderRepository
+        from services.provider_reconciliation_service import ProviderReconciliationService
+
+        session = get_session_sync()
+        try:
+            provider = ProviderRepository(session).get(provider_id)
+            if provider is None:
+                return self.normalize_reconciliation_for_card({})
+            service = ProviderReconciliationService(ProviderRepository(session))
+            state = service.reconciliation_state_and_maybe_persist(provider)
+            return self.normalize_reconciliation_for_card(state)
+        finally:
+            session.close()
+
+    def _sync_stats_for_card(self, provider_id: str, catalog_models: int | None) -> dict[str, Any]:
+        """`get_provider_sync_stats` body on the offload pool.
+
+        Runs the GROUP BY (and catalog count fallback) off the event loop.
+        The provider row is re-read here so no detached/expired attribute
+        access crosses threads; the caller awaits this before touching the
+        session again (db_executor single-owner contract).
+        """
+        from infrastructure.repositories.provider_repo import ProviderRepository
+
+        provider = ProviderRepository(self.session).get(provider_id)
+        if provider is None:
+            return {
+                "provider_id": provider_id, "total_models": 0,
+                "stats": _empty_sync_stats(), "catalog_models": None,
+                "has_install_intent": False, "is_image_provider": False,
+            }
+        worker_type = getattr(provider, "worker_type", None) or "image"
+        serves_fn = getattr(provider, "serves", None)
+        serves_image = serves_fn("image") if callable(serves_fn) else (worker_type in ("image", "hybrid"))
+        if worker_type not in ("image", "hybrid") and not serves_image:
+            return {
+                "provider_id": provider_id, "total_models": 0,
+                "stats": _empty_sync_stats(), "catalog_models": None,
+                "has_install_intent": False, "is_image_provider": False,
+            }
+        stats_stmt = (
+            select(
+                ProviderVersionStatus.status,
+                func.count(ProviderVersionStatus.id),
+            )
+            .join(ModelFile, ProviderVersionStatus.file_id == ModelFile.id)
+            .join(ModelVersion, ModelFile.version_id == ModelVersion.id)
+            .where(
+                ModelVersion.is_enabled == True,  # noqa: E712
+                ProviderVersionStatus.provider_id == provider_id,
+            )
+            .group_by(ProviderVersionStatus.status)
+        )
+        status_counts = self.session.exec(stats_stmt).all()
+        stats = _empty_sync_stats()
+        tracked_count = 0
+        for status, count in status_counts:
+            normalized = "installed" if status == "ready" else status
+            if normalized in stats:
+                stats[normalized] += count
+            tracked_count += count
+        return {
+            "provider_id": provider_id,
+            "total_models": tracked_count,
+            "stats": stats,
+            "catalog_models": catalog_models if catalog_models is not None else self._catalog_model_count(),
+            "has_install_intent": tracked_count > 0,
+            "is_image_provider": True,
+        }
+
     async def get_provider_storage_stats(
         self,
         provider_id: str,
@@ -482,9 +566,23 @@ class ProviderStatusService:
         """Build the canonical provider status payload used by provider cards."""
         provider = provider or await self.provider_service.get_provider(provider_id)
         provider_info = provider_payload or self.provider_service._provider_to_dict(provider)
-        runtime = await resolve_provider_runtime_async(provider)
 
-        sync_status = await self.get_provider_sync_stats(provider_id, provider=provider, catalog_models=catalog_models)
+        # Gather the independent branches. Session safety (db_executor
+        # contract): no two branches may touch one Session concurrently.
+        # - runtime: to_thread, no session.
+        # - sync-stats: run_db on the request session — the ONLY branch
+        #   allowed to touch it, and only while it runs.
+        # - reconciliation: own session in-thread (it may PERSIST a stale
+        #   state via repo.update+commit; sharing the request session
+        #   would race the sync-stats branch). See _reconciliation_for_card.
+        # - deploy: in-memory dict read.
+        # Storage depends on reconciliation's output, so it runs after.
+        runtime, sync_status, reconciliation_state, deploy_state = await asyncio.gather(
+            resolve_provider_runtime_async(provider),
+            run_db(self._sync_stats_for_card, provider_id, catalog_models),
+            run_db(self._reconciliation_for_card, provider_id),
+            self.get_live_deploy_state(provider_id, provider),
+        )
         model_sync = {
             "provider_id": provider_id,
             "total_models": sync_status.get("total_models", 0),
@@ -498,13 +596,11 @@ class ProviderStatusService:
             "is_image_provider": bool(sync_status.get("is_image_provider", True)),
             "updated_at": ProviderService._utcnow_iso(),
         }
-        reconciliation_state = await self.get_live_reconciliation_state(provider_id, provider)
         storage_stats = await self.get_provider_storage_stats(
             provider_id,
             provider,
             reconciliation_state=reconciliation_state,
         )
-        deploy_state = await self.get_live_deploy_state(provider_id, provider)
         diagnostics = self.build_provider_diagnostics(
             provider_id=provider_id,
             provider_info=provider_info,
