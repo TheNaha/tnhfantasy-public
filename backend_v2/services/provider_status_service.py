@@ -343,8 +343,16 @@ class ProviderStatusService:
         provider_id: str,
         provider: Any | None = None,
     ) -> dict[str, Any]:
-        """Return the latest known reconciliation state (uses websockets for live updates)."""
-        persisted_state = await self.provider_service.get_provider_reconciliation_state(provider_id)
+        """Return the latest known reconciliation state (uses websockets for live updates).
+
+        With a provider object in hand, go straight to the reconciliation
+        service: the by-id path re-fetched the same row (`get_provider`)
+        the caller already passed in.
+        """
+        if provider is not None:
+            persisted_state = await self.provider_service.reconciliation_service.get_provider_reconciliation_state(provider)
+        else:
+            persisted_state = await self.provider_service.get_provider_reconciliation_state(provider_id)
         return self.normalize_reconciliation_for_card(persisted_state)
 
     async def get_live_deploy_state(
