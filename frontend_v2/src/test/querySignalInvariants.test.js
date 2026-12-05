@@ -14,8 +14,8 @@
  * `useGallery` on the whole filter object, `useMessages` on six positional
  * arguments — which is exactly where this rule earns its keep.
  *
- * The sweep is a *static* one, over the hooks directory, because "every
- * `queryFn`" is a claim about the whole directory and a behavioural test can only
+ * The sweep is a *static* one, over hooks/ + components/ + pages/,
+ * because "every `queryFn`" is a claim about the whole tree and a behavioural test can only
  * ever cover the hooks it thought to check. A `queryFn` that makes no request at
  * all (`queryFn: () => null` for a derived flag, `queryFn: () => []` for a
  * selector) is exempt and is named explicitly, so the exemption list cannot
@@ -28,13 +28,29 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..');
-const HOOKS = join(SRC, 'hooks');
 const read = (p) => readFileSync(p, 'utf8');
 
-const PRODUCTION_HOOKS = readdirSync(HOOKS, { withFileTypes: true })
-    .filter((e) => e.isFile() && /\.jsx?$/.test(e.name) && !/\.test\.jsx?$/.test(e.name))
-    .map((e) => e.name)
-    .sort();
+const isProductionSource = (name) => /\.jsx?$/.test(name) && !/\.test\.jsx?$/.test(name);
+
+function walk(dir, prefix = '') {
+    const out = [];
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const rel = prefix ? `${prefix}/${e.name}` : e.name;
+        if (e.isDirectory()) out.push(...walk(join(dir, e.name), rel));
+        else if (e.isFile() && isProductionSource(e.name)) out.push(rel);
+    }
+    return out;
+}
+
+// Swept directories: hooks (the original scope) PLUS components and pages —
+// the 2026-12-06 pass found 21 signal-dropping queryFns living outside
+// hooks/ that this test never saw. Paths are relative to their sweep root
+// (`hooks/useWorlds.js`, `components/...`, `pages/...`) so a name like
+// `useWorlds.js` stays unique in exemption keys.
+const SWEEP_ROOTS = ['hooks', 'components', 'pages'];
+const PRODUCTION_SOURCES = SWEEP_ROOTS
+    .flatMap((root) => walk(join(SRC, root), root).map((rel) => ({ root, rel })))
+    .sort((a, b) => a.rel.localeCompare(b.rel));
 
 /**
  * `queryFn`s that make no request, so there is nothing for a signal to abort.
@@ -42,48 +58,23 @@ const PRODUCTION_HOOKS = readdirSync(HOOKS, { withFileTypes: true })
  * exemption this test exists to prevent.
  */
 const MAKES_NO_REQUEST = {
-    'useGenerationPreflight.js': ['queryFn: () => null,'],
-    'useStreamingJobs.js': ['queryFn: () => [],'],
+    'hooks/useGenerationPreflight.js': ['queryFn: () => null,'],
+    'hooks/useStreamingJobs.js': ['queryFn: () => [],'],
 };
 
 /**
- * Request-making `queryFn`s that do not forward the signal, each with the reason.
+ * Request-making `queryFn`s that do not forward the signal: NONE.
  *
- * Every one of these is here for the same reason, and it is not a good one: the
- * hook under test is exercised by a spec in `src/components/**` or
- * `src/pages/**`, and that spec asserts the api call with
- * `toHaveBeenCalledWith(url)` — one argument. Adding `{ signal }` as the second
- * makes it a two-argument call and the assertion fails, and those files belong to
- * another workstream. Each is a request that is mounted once per id and not
- * re-keyed per keystroke, so the waste is one abandoned request per navigation
- * rather than one per character typed — which is why they are the right things
- * to leave until the specs can move with them.
- *
- * The exact specs are listed in the handoff; when one is updated to
- * `toHaveBeenCalledWith(url, expect.anything())`, delete the entry here. The
- * `names every exemption that is still needed` case below fails if one goes
- * stale, and the `never …` case below fails the moment an exemption is added
- * without a reason.
+ * The 2026-12-06 maintenance pass retired every entry this table held
+ * (the specs that asserted one-argument calls were updated to the
+ * two-argument shape in the same change), and widened the sweep from
+ * `src/hooks/**` to components and pages after finding 21 droppers
+ * there. The table stays, empty, so re-adding an exemption is a visible
+ * diff with a required reason — and the `never exempts … without saying
+ * why` case below still guards it. If you need an entry, say which spec
+ * asserts the one-argument call, then update that spec instead.
  */
-const SIGNAL_PENDING_SPEC_UPDATE = {
-    'useAssetTags.js': {
-        'assetsApi.assetTags(': 'AssetTagEditor.test.jsx asserts one argument: assetTags(id, {})',
-        'assetsApi.tagVocabulary(': 'AssetTagEditor.test.jsx asserts one argument: tagVocabulary(objectContaining({prefix}))',
-    },
-    'useWorlds.js': {
-        "api.get('/api/v2/worlds')": 'Worlds.test.jsx and RoleplayWorkspace.test.jsx assert one argument',
-        'api.get(`/api/v2/worlds/${worldId}/dashboard`)': 'Worlds.test.jsx asserts one argument',
-    },
-    'useWorldVaultSearch.js': {
-        'api.get(`${base}/${id}`)': 'RelationshipGraph.layoutReset.test.jsx asserts one argument',
-        "api.get('/api/v2/world-vault/entities')": 'RelationshipGraph.layoutReset.test.jsx asserts one argument',
-        "api.get('/api/v2/world-vault/relationships')": 'RelationshipGraph.layoutReset.test.jsx asserts one argument',
-        'api.get(`/api/v2/world-vault/graph-layout': 'RelationshipGraph.layoutReset.test.jsx asserts one argument',
-    },
-    'useSessions.js': {
-        'listSessionAssets(sessionId)': 'SessionPanel.test.jsx asserts one argument',
-    },
-};
+const SIGNAL_PENDING_SPEC_UPDATE = {};
 
 function stripComments(src) {
     let out = '';
@@ -133,8 +124,8 @@ describe('every request-making queryFn forwards the AbortSignal', () => {
         const offenders = [];
         const exemptions = [];
 
-        for (const name of PRODUCTION_HOOKS) {
-            const declared = queryFnBodies(read(join(HOOKS, name)));
+        for (const { rel: name } of PRODUCTION_SOURCES) {
+            const declared = queryFnBodies(read(join(SRC, name)));
             const noRequest = MAKES_NO_REQUEST[name] || [];
             const pending = SIGNAL_PENDING_SPEC_UPDATE[name] || {};
             let consumedNoRequest = 0;
@@ -187,7 +178,7 @@ describe('every request-making queryFn forwards the AbortSignal', () => {
         // has to go, or the next sweep quietly stops caring about a real fetcher.
         const unused = [];
         for (const [name, snippets] of Object.entries(MAKES_NO_REQUEST)) {
-            const body = queryFnBodies(read(join(HOOKS, name)))
+            const body = queryFnBodies(read(join(SRC, name)))
                 .map((b) => b.body).join('\n');
             for (const snippet of snippets) {
                 if (!body.includes(snippet)) unused.push(`${name}: ${snippet}`);
@@ -200,8 +191,8 @@ describe('every request-making queryFn forwards the AbortSignal', () => {
         // `queryFn: fetchProvidersList` looks signal-free at the call site, so
         // this is the half that would otherwise be unverifiable.
         const offenders = [];
-        for (const name of PRODUCTION_HOOKS) {
-            const code = stripComments(read(join(HOOKS, name)));
+        for (const { rel: name } of PRODUCTION_SOURCES) {
+            const code = stripComments(read(join(SRC, name)));
             const referenced = new Set(
                 [...code.matchAll(/queryFn:\s*(?:async\s*)?(\w+)\s*,/g)].map((m) => m[1]),
             );
@@ -234,7 +225,7 @@ describe('every request-making queryFn forwards the AbortSignal', () => {
         };
         const offenders = [];
         for (const [name, needle] of Object.entries(KEYSTROKE_KEYED)) {
-            const lines = stripComments(read(join(HOOKS, name))).split('\n');
+            const lines = stripComments(read(join(SRC, 'hooks', name))).split('\n');
             const at = lines.findIndex((line) => line.includes(needle));
             expect(at, `${name} never calls ${needle}`).toBeGreaterThanOrEqual(0);
             // The window starts at the call, so the same request is not
@@ -257,6 +248,7 @@ const API_MODULES = {
     'providers.js': await import('../api/providers'),
     'settingsApi.js': await import('../api/settingsApi'),
     'nodes.js': await import('../api/nodes'),
+    'models.js': await import('../api/models'),
 };
 
 describe('the api modules a queryFn reaches all accept an options argument', () => {
@@ -274,6 +266,7 @@ describe('the api modules a queryFn reaches all accept an options argument', () 
         'providers.js': ['list', 'getLoadBalancing'],
         'settingsApi.js': ['getBranding', 'getFavorites'],
         'nodes.js': ['fetchObjectInfo'],
+        'models.js': ['getStorageBreakdown', 'listTags'],
     };
 
     it('takes options on every read a queryFn uses', async () => {

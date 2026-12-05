@@ -16,6 +16,9 @@ export default function InterrogateModal({ isOpen, onClose }) {
     const [previewUrl, setPreviewUrl] = useState(null);
     const [result, setResult] = useState(null);
     const previewRef = useRef(null);
+    // Monotonic request id: drop B while A is in flight and A's slower
+    // response must not overwrite B's result (or toast for the wrong image).
+    const requestSeqRef = useRef(0);
 
     // One blob URL at a time: revoke the previous preview on replace, and the
     // last one on unmount.
@@ -35,9 +38,11 @@ export default function InterrogateModal({ isOpen, onClose }) {
 
         const formData = new FormData();
         formData.append('file', file);
+        const seq = ++requestSeqRef.current;
 
         try {
             const data = await api.post('/api/generate/interrogate', formData);
+            if (seq !== requestSeqRef.current) return;
             setResult(data);
             toast.success(
                 data.source === 'embedded_metadata'
@@ -46,9 +51,10 @@ export default function InterrogateModal({ isOpen, onClose }) {
                 { icon: '✨' }
             );
         } catch (err) {
+            if (seq !== requestSeqRef.current) return;
             toast.error(err.message || 'Failed to interrogate image');
         } finally {
-            setIsLoading(false);
+            if (seq === requestSeqRef.current) setIsLoading(false);
         }
     }, []);
 

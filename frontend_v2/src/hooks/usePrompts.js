@@ -7,9 +7,19 @@ const MIGRATION_KEY = 'prompt-library-migrated';
 const OLD_STORAGE_KEY = 'prompt-library-storage';
 
 async function migrateIfNeeded() {
-    const migrated = localStorage.getItem(MIGRATION_KEY);
+    // Storage access can throw (blocked storage); the migration must never
+    // fail the prompts query it rides inside.
+    let migrated = null;
+    let oldData = null;
+    try {
+        migrated = localStorage.getItem(MIGRATION_KEY);
+        if (migrated !== 'true') {
+            oldData = localStorage.getItem(OLD_STORAGE_KEY);
+        }
+    } catch {
+        return;
+    }
     if (migrated !== 'true') {
-        const oldData = localStorage.getItem(OLD_STORAGE_KEY);
         if (oldData) {
             try {
                 const parsed = JSON.parse(oldData);

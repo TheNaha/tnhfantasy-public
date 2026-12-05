@@ -55,7 +55,7 @@ export const useWorldVaultEntity = (type, id) => {
     const base = ENTITY_PATHS[type];
     return useQuery({
         queryKey: buildQueryKey(QUERY_KEYS.ENTITY, type, id),
-        queryFn: () => api.get(`${base}/${id}`),
+        queryFn: ({ signal }) => api.get(`${base}/${id}`, { signal }),
         enabled: !!base && !!id,
         staleTime: 60000,
         // A deleted or cross-instance id is a dead link, not a transient
@@ -70,7 +70,7 @@ export const useWorldVaultEntity = (type, id) => {
 export const useWorldVaultDashboard = () => {
     return useQuery({
         queryKey: buildQueryKey(QUERY_KEYS.DASHBOARD),
-        queryFn: () => api.get('/api/v2/world-vault/entities'),
+        queryFn: ({ signal }) => api.get('/api/v2/world-vault/entities', { signal }),
         staleTime: 60000,
     });
 };
@@ -81,7 +81,7 @@ export const useWorldVaultDashboard = () => {
 export const useWorldVaultRelationships = () => {
     return useQuery({
         queryKey: buildQueryKey(QUERY_KEYS.RELATIONSHIPS),
-        queryFn: () => api.get('/api/v2/world-vault/relationships'),
+        queryFn: ({ signal }) => api.get('/api/v2/world-vault/relationships', { signal }),
         staleTime: 60000,
     });
 };
@@ -89,7 +89,7 @@ export const useWorldVaultRelationships = () => {
 export const useGraphLayout = (name = 'default') => {
     return useQuery({
         queryKey: buildQueryKey(QUERY_KEYS.GRAPH_LAYOUT, name),
-        queryFn: () => api.get(`/api/v2/world-vault/graph-layout/?name=${encodeURIComponent(name)}`),
+        queryFn: ({ signal }) => api.get(`/api/v2/world-vault/graph-layout/?name=${encodeURIComponent(name)}`, { signal }),
         enabled: !!name,
         staleTime: 30000,
     });

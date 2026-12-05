@@ -595,7 +595,7 @@ export default function LLMStudio() {
         refetch: refetchPrompts,
     } = useQuery({
         queryKey: ['system_prompts_blocks'],
-        queryFn: () => settingsApi.getSystemPrompts(),
+        queryFn: ({ signal }) => settingsApi.getSystemPrompts({ signal }),
         staleTime: 30000,
     });
     const [promptDraft, setPromptDraft] = useState({});
@@ -609,7 +609,7 @@ export default function LLMStudio() {
     // removed.
     const { data: promptLibraryData, isError: isErrorPromptLibrary, refetch: refetchPromptLibrary } = useQuery({
         queryKey: ['system_prompt_library'],
-        queryFn: () => settingsApi.getSystemPromptLibrary(),
+        queryFn: ({ signal }) => settingsApi.getSystemPromptLibrary({ signal }),
         staleTime: 30000,
     });
     const promptLibrary = useMemo(() => promptLibraryData?.entries || [], [promptLibraryData]);

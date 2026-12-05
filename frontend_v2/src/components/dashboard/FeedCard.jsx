@@ -180,7 +180,7 @@ const FeedCard = memo(function FeedCard({
     try {
       const data = await queryClient.fetchQuery({
         queryKey: ['metadata', itemPath],
-        queryFn: () => api.get(metadataEndpoint),
+        queryFn: ({ signal }) => api.get(metadataEndpoint, { signal }),
         staleTime: Infinity, // metadata doesn't change
       });
       return data;

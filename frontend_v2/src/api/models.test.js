@@ -39,7 +39,7 @@ describe('modelsApi', () => {
     it('calls /api/v2/models/storage-breakdown for library storage stats', async () => {
         getMock.mockResolvedValue({ total_bytes: 1000, categories: [] });
         await modelsApi.getStorageBreakdown();
-        expect(getMock).toHaveBeenCalledWith('/api/v2/models/storage-breakdown');
+        expect(getMock).toHaveBeenCalledWith('/api/v2/models/storage-breakdown', {});
     });
 
 
@@ -49,7 +49,7 @@ describe('modelsApi', () => {
             getMock.mockResolvedValue(payload);
 
             await expect(modelsApi.listTags('abc-123')).resolves.toEqual(payload);
-            expect(getMock).toHaveBeenCalledWith('/api/v2/models/maintenance/abc-123/tags');
+            expect(getMock).toHaveBeenCalledWith('/api/v2/models/maintenance/abc-123/tags', {});
         });
 
         it('adds a tag with {tag} as the request body', async () => {

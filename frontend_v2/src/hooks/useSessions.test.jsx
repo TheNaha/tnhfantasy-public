@@ -127,7 +127,7 @@ describe('useSessionAssets', () => {
 
         const active = renderHook(() => useSessionAssets('a'), { wrapper });
         await waitFor(() => expect(active.result.current.data.assets).toHaveLength(1));
-        expect(apiMock.listSessionAssets).toHaveBeenCalledWith('a');
+        expect(apiMock.listSessionAssets).toHaveBeenCalledWith('a', {}, expect.objectContaining({ signal: expect.anything() }));
     });
 });
 

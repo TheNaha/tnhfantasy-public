@@ -72,7 +72,7 @@ describe('RelationshipGraph — reset layout', () => {
         try {
             renderGraph();
             await screen.findByTitle('Reset layout');
-            await waitFor(() => expect(apiMock.get).toHaveBeenCalledWith('/api/v2/world-vault/graph-layout/?name=default'));
+            await waitFor(() => expect(apiMock.get).toHaveBeenCalledWith('/api/v2/world-vault/graph-layout/?name=default', expect.objectContaining({ signal: expect.anything() })));
 
             fireEvent.click(screen.getByRole('button', { name: /reset layout/i }));
 
@@ -88,7 +88,7 @@ describe('RelationshipGraph — reset layout', () => {
     it('re-reads the layout after the delete, so the graph re-lays out on this visit', async () => {
         renderGraph();
         await screen.findByTitle('Reset layout');
-        await waitFor(() => expect(apiMock.get).toHaveBeenCalledWith('/api/v2/world-vault/graph-layout/?name=default'));
+        await waitFor(() => expect(apiMock.get).toHaveBeenCalledWith('/api/v2/world-vault/graph-layout/?name=default', expect.objectContaining({ signal: expect.anything() })));
         const readsBefore = apiMock.get.mock.calls.filter((c) => String(c[0]).includes('graph-layout')).length;
 
         apiMock.get.mockImplementation((url) => {

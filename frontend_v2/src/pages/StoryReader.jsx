@@ -17,7 +17,7 @@ export default function StoryReader() {
 
     const { data: story, isLoading: loading, isError, error } = useQuery({
         queryKey: ['published_story', token],
-        queryFn: () => api.get(`/api/v2/stories/published/${token}`),
+        queryFn: ({ signal }) => api.get(`/api/v2/stories/published/${token}`, { signal }),
         enabled: !!token,
         retry: false,
     });
@@ -195,7 +195,7 @@ export default function StoryReader() {
                             <div
                                 className="text-gray-300 leading-relaxed whitespace-pre-wrap"
                                 dangerouslySetInnerHTML={{
-                                    __html: ch.content
+                                    __html: (ch.content || '')
                                         .replace(/&/g, '&amp;')
                                         .replace(/</g, '&lt;')
                                         .replace(/>/g, '&gt;')
@@ -209,7 +209,7 @@ export default function StoryReader() {
                                     {ch.image_paths.map((img, i) => (
                                         <img
                                             key={i}
-                                            src={img.startsWith('/static') ? img : assetUrl(img)}
+                                            src={typeof img === 'string' && img.startsWith('/static') ? img : assetUrl(img)}
                                             alt={`Chapter ${ch.chapter_number} illustration`}
                                             className="rounded-lg border border-gray-700"
                                         />

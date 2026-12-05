@@ -99,7 +99,7 @@ describe('asset tag editor', () => {
         const editor = await screen.findByTestId('asset-tag-editor');
         expect(editor).toBeInTheDocument();
         await waitFor(() => {
-            expect(filesApiMock.assetTags).toHaveBeenCalledWith(ASSET_ID, {});
+            expect(filesApiMock.assetTags).toHaveBeenCalledWith(ASSET_ID, expect.objectContaining({ signal: expect.anything() }));
         });
     });
 
@@ -142,6 +142,7 @@ describe('asset tag editor', () => {
         const ruins = await screen.findByRole('button', { name: /ruins/ });
         expect(filesApiMock.tagVocabulary).toHaveBeenCalledWith(
             expect.objectContaining({ prefix: 'r' }),
+            expect.objectContaining({ signal: expect.anything() }),
         );
         // `emberfall` is in the vocabulary AND already on this image, so it is
         // filtered out of the suggestions.

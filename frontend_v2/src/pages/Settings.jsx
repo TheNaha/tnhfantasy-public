@@ -21,7 +21,7 @@ function SystemPromptsEditor() {
     const { updateCategory } = useUpdateSettings();
     const { data: blocksData, isLoading, isError, error, refetch } = useQuery({
         queryKey: ['system_prompts_blocks'],
-        queryFn: () => settingsApi.getSystemPrompts(),
+        queryFn: ({ signal }) => settingsApi.getSystemPrompts({ signal }),
         staleTime: 30000,
     });
     const [draft, setDraft] = useState({});
@@ -373,7 +373,7 @@ function setConfigPath(target, path, value) {
 function useSettingsConfig() {
     return useQuery({
         queryKey: SETTINGS_CONFIG_QUERY_KEY,
-        queryFn: () => settingsApi.get(),
+        queryFn: ({ signal }) => settingsApi.get({ signal }),
         staleTime: 30000,
     });
 }
@@ -381,7 +381,7 @@ function useSettingsConfig() {
 function useSettingsSchema() {
     return useQuery({
         queryKey: SETTINGS_SCHEMA_QUERY_KEY,
-        queryFn: () => settingsApi.getSchema(),
+        queryFn: ({ signal }) => settingsApi.getSchema({ signal }),
         staleTime: 5 * 60 * 1000,
     });
 }
@@ -689,7 +689,7 @@ function BackendSettings({ onMirroredGeneratorSettings }) {
 function ScheduledTasksPanel() {
     const { data, isLoading, isError, refetch, isFetching } = useQuery({
         queryKey: ['scheduler_status'],
-        queryFn: () => settingsApi.getSchedulerStatus(),
+        queryFn: ({ signal }) => settingsApi.getSchedulerStatus({ signal }),
         refetchInterval: 15000,
     });
 

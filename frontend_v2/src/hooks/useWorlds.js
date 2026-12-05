@@ -20,7 +20,7 @@ const WORLD_DETAIL_KEY = (id) => buildQueryKey(QUERY_KEYS.WORLDS, id);
 export const useWorlds = () => {
     return useQuery({
         queryKey: WORLDS_KEY,
-        queryFn: () => api.get('/api/v2/worlds'),
+        queryFn: ({ signal }) => api.get('/api/v2/worlds', { signal }),
     });
 };
 
@@ -35,7 +35,7 @@ export const useWorlds = () => {
 export const useWorldDashboard = (worldId) => {
     return useQuery({
         queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'dashboard'),
-        queryFn: () => api.get(`/api/v2/worlds/${worldId}/dashboard`),
+        queryFn: ({ signal }) => api.get(`/api/v2/worlds/${worldId}/dashboard`, { signal }),
         enabled: !!worldId,
     });
 };

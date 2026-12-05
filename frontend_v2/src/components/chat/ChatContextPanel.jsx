@@ -798,39 +798,13 @@ function ChatContextPanel() {
                         )}
                     </div>
 
-                    {/* KV Cache Precision & Laya Continuation */}
-                    <div className="pt-2 border-t border-white/5 space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                            <div>
-                                <label className="text-xs text-gray-300 font-medium block">KV Cache Precision</label>
-                                <span className="text-2xs text-gray-500">4-bit saves ~4GB VRAM for large contexts</span>
-                            </div>
-                            <select
-                                value={activeChat?.kv_cache_type || 'q8_0'}
-                                onChange={(e) => onChatUpdate({ kv_cache_type: e.target.value })}
-                                className="bg-gray-800 border border-white/10 rounded px-2 py-1 text-xs text-gray-200 focus:outline-none focus:border-purple-500/50"
-                            >
-                                <option value="q8_0">8-bit (q8_0 - Default)</option>
-                                <option value="q4_0">4-bit (q4_0 - Memory Saver)</option>
-                            </select>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2">
-                            <div>
-                                <label className="text-xs text-gray-300 font-medium block flex items-center gap-1.5">
-                                    <Zap size={12} className="text-amber-400" />
-                                    Smart Chained Continuation
-                                </label>
-                                <span className="text-2xs text-gray-500">Laya System 1 auto-resumes cut-off text</span>
-                            </div>
-                            <input
-                                type="checkbox"
-                                checked={activeChat?.smart_continuation !== false}
-                                onChange={(e) => onChatUpdate({ smart_continuation: e.target.checked })}
-                                className="accent-purple-500 h-4 w-4 rounded"
-                            />
-                        </div>
-                    </div>
+                    {/* KV Cache Precision / Smart Chained Continuation controls were
+                        removed (2026-12-06): UpdateChatRequest never declared
+                        kv_cache_type/smart_continuation and Chat has no such columns,
+                        so both PATCHes were silently dropped while the optimistic
+                        cache made them look applied. Wiring them end-to-end
+                        (columns + pipeline plumbing) is tracked in
+                        docs/maintenance/audit-2026-12-06.md. */}
                     <SamplingControls values={activeChat || {}} onChange={onChatUpdate} />
                     <div>
                         <div className="flex items-center justify-between mb-1.5">

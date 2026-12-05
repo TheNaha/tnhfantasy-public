@@ -82,7 +82,7 @@ describe('RoleplayWorkspace', () => {
     it('counts the worlds the real /api/v2/worlds route returns', async () => {
         renderWorkspace();
 
-        await waitFor(() => expect(mockApi.get).toHaveBeenCalledWith('/api/v2/worlds'));
+        await waitFor(() => expect(mockApi.get).toHaveBeenCalledWith('/api/v2/worlds', expect.objectContaining({ signal: expect.anything() })));
 
         // Scoped to the "Your world" count grid: the same word appears on the
         // beginner shortcut card and in the expert-tools disclosure.

@@ -155,7 +155,7 @@ const Statistics = () => {
 
     const { data, isLoading, error, refetch } = useQuery({
         queryKey: ['statistics', 'detailed', timeRange],
-        queryFn: () => api.get(`/api/statistics/detailed?timeRange=${timeRange}`),
+        queryFn: ({ signal }) => api.get(`/api/statistics/detailed?timeRange=${timeRange}`, { signal }),
         staleTime: 30000,
         refetchInterval: 120000,
     });
