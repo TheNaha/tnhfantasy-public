@@ -78,7 +78,7 @@ describe('useWorldVaultSearch', () => {
         const { wrapper } = createWrapper();
         const { result } = renderHook(() => useWorldVaultDashboard(), { wrapper });
         await waitFor(() => expect(result.current.data).toEqual({ counts: { characters: 3 } }));
-        expect(apiMock.get).toHaveBeenCalledWith('/api/v2/world-vault/entities');
+        expect(apiMock.get).toHaveBeenCalledWith('/api/v2/world-vault/entities', { signal: expect.any(AbortSignal) });
     });
 
     it('useWorldVaultRelationships fetches the relationship graph', async () => {
@@ -86,6 +86,6 @@ describe('useWorldVaultSearch', () => {
         const { wrapper } = createWrapper();
         const { result } = renderHook(() => useWorldVaultRelationships(), { wrapper });
         await waitFor(() => expect(result.current.data).toEqual({ nodes: [], edges: [] }));
-        expect(apiMock.get).toHaveBeenCalledWith('/api/v2/world-vault/relationships');
+        expect(apiMock.get).toHaveBeenCalledWith('/api/v2/world-vault/relationships', { signal: expect.any(AbortSignal) });
     });
 });

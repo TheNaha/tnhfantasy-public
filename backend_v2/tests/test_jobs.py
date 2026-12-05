@@ -113,13 +113,32 @@ def test_delete_pending_job_is_refused(client, sample_job_data):
     assert client.get(f"/api/jobs/{job_id}").status_code == 200
 
 
-def test_clear_jobs(client, sample_job_data):
-    """Test clearing all jobs."""
-    # Create some jobs
-    client.post("/api/jobs", json=sample_job_data)
-    client.post("/api/jobs", json=sample_job_data)
-    
-    # Clear all
+def test_clear_jobs(client, sample_job_data, session):
+    """Clearing removes terminal jobs; pending queued work blocks it.
+
+    The old contract deleted every row: the refusal checked only
+    ACTIVE jobs, so PENDING jobs (never displayed as running) were
+    wiped with no terminal state — destroying paid queued work.
+    """
+    from core.entities import JobStatus
+
+    job_ids = []
+    for _ in range(2):
+        created = client.post("/api/jobs", json=sample_job_data)
+        job_ids.append(created.json()["id"])
+
+    # Still PENDING: clear is refused and nothing is deleted.
+    refused = client.delete("/api/jobs")
+    assert refused.status_code == 400
+    assert client.get(f"/api/jobs/{job_ids[0]}").status_code == 200
+
+    # Drive both terminal, then clear succeeds and counts only them.
+    for job_id in job_ids:
+        row = session.get(Job, job_id)
+        row.status = JobStatus.COMPLETED
+        session.add(row)
+    session.commit()
+
     response = client.delete("/api/jobs")
     assert response.status_code == 200
     data = response.json()

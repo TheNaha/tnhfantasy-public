@@ -548,10 +548,13 @@ async def test_app_serves_requests_after_boot(client, boot):
     # Every one of them had zero callers.
     # 301 -> 302 (operations 389 -> 390) for `/api/v2/models/storage-breakdown`
     # (commit 10a01176: model manager library storage category breakdown).
-    assert len(spec["paths"]) == 302, (
+    # 302 -> 303 (operations 390 -> 391) for `/api/jobs/stats/costs`
+    # (2026-12-06: whole-table per-provider cost aggregation for the
+    # cost dashboard, which previously reduced a clamped page).
+    assert len(spec["paths"]) == 303, (
         "route count changed; if routes were added deliberately, bump this"
     )
-    assert sum(len(ops) for ops in spec["paths"].values()) == 390
+    assert sum(len(ops) for ops in spec["paths"].values()) == 391
     assert "/api/ready" in spec["paths"]
     assert not any(path.startswith("/socket.io") for path in spec["paths"])
 

@@ -75,6 +75,26 @@ class TestLorebookEntries:
         assert resp.status_code == 200, resp.text
         assert any(item["id"] == entry_id for item in resp.json())
 
+    def test_list_entries_offset_pages_the_book(self, client, session):
+        """Entries past the route's limit ceiling were unreachable with
+        limit-only paging; offset must page deterministically."""
+        lb = _seed_lorebook(session)
+        ids = []
+        for i in range(5):
+            resp = client.post(
+                f"/api/v2/lorebooks/{lb.id}/entries",
+                json={"keys": [f"k{i}"], "content": f"Entry {i}"},
+            )
+            assert resp.status_code == 200, resp.text
+            ids.append(resp.json()["id"])
+
+        page1 = client.get(f"/api/v2/lorebooks/{lb.id}/entries?limit=2&offset=0").json()
+        page2 = client.get(f"/api/v2/lorebooks/{lb.id}/entries?limit=2&offset=2").json()
+        page3 = client.get(f"/api/v2/lorebooks/{lb.id}/entries?limit=2&offset=4").json()
+        assert [e["id"] for e in page1] == ids[0:2]
+        assert [e["id"] for e in page2] == ids[2:4]
+        assert [e["id"] for e in page3] == ids[4:5]
+
     def test_search_entries(self, client, session):
         lb = _seed_lorebook(session)
         client.post(
