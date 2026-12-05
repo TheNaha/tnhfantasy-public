@@ -12,7 +12,6 @@ from infrastructure.image_processor import (
     generate_thumbnails,
     get_image_dimensions,
     get_output_path,
-    get_thumb_output_path,
     read_image_metadata,
     resize_image,
     save_image_with_metadata,
@@ -342,7 +341,7 @@ def test_thumbnail_partition_matches_the_full_size_partition(tmp_dir):
         "infrastructure.image_processor.datetime", _HostDatetime
     ):
         image_dir = get_output_path(base_dir=tmp_dir)
-        thumb_dir = get_thumb_output_path(base_dir=tmp_dir)
+        thumb_dir = get_output_path(base_dir=tmp_dir, subdir="thumb")
 
     # image_dir ends .../<y>/<m>/<d>; thumb_dir ends .../thumb/<y>/<m>/<d>.
     assert image_dir.split(os.sep)[-3:] == thumb_dir.split(os.sep)[-3:]

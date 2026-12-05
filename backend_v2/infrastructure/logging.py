@@ -248,11 +248,6 @@ def model_logger() -> structlog.BoundLogger:
     return get_logger("models")
 
 
-def download_logger() -> structlog.BoundLogger:
-    """Get logger for download-related operations."""
-    return get_logger("downloads")
-
-
 def api_logger() -> structlog.BoundLogger:
     """Get logger for API-related operations."""
     return get_logger("api")
@@ -276,16 +271,6 @@ def scheduler_logger() -> structlog.BoundLogger:
 def http_logger() -> structlog.BoundLogger:
     """Get logger for HTTP client operations."""
     return get_logger("http_client")
-
-
-def config_logger() -> structlog.BoundLogger:
-    """Get logger for configuration operations."""
-    return get_logger("config")
-
-
-def ws_logger() -> structlog.BoundLogger:
-    """Get logger for WebSocket operations."""
-    return get_logger("websocket")
 
 
 # Initialize
