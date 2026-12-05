@@ -510,16 +510,15 @@ def get_system_prompts() -> dict[str, Any]:
 async def update_system_prompts(request: SystemPromptsRequest) -> dict[str, Any]:
     """Persist edited system-prompt blocks to config.json.
 
-    Unknown keys and empty values used to be silently dropped while the
-    route still answered `{"status": "success"}` — a client could edit a
-    block that did not exist and never learn it was ignored. Now both are
-    surfaced as a 400 listing exactly what was dropped and why, and
-    nothing is persisted until every key is valid.
+    Unknown keys are rejected with a 400 listing exactly what was dropped,
+    so a client can never edit a block that does not exist and learn it was
+    ignored. An explicit empty value clears the block (falls back to its
+    default), which is how the editor's "Clear to disable" works. Nothing is
     """
     try:
         current = app_config.get_system_prompt_blocks()
         dropped = []  # keys this endpoint does not accept
-        emptied = []  # keys whose value became empty after stripping
+        cleared = []  # known keys whose value was emptied -> falls back to default
         updates = {}
         for key, value in request.blocks.items():
             if key not in SYSTEM_PROMPT_BLOCK_KEYS:
@@ -527,25 +526,23 @@ async def update_system_prompts(request: SystemPromptsRequest) -> dict[str, Any]
                 continue
             stripped = (value or "").strip()
             if not stripped:
-                emptied.append(key)
+                cleared.append(key)
+                updates[key] = None  # sentinel: remove this block, restore default
                 continue
             updates[key] = stripped
-        if dropped or emptied:
-            parts = []
-            if dropped:
-                parts.append("unknown keys: " + ", ".join(dropped))
-            if emptied:
-                parts.append("emptied: " + ", ".join(emptied))
+        if dropped:
             raise ValidationError(
-                "System-prompt update dropped "
-                + "; ".join(parts)
+                "System-prompt update dropped unknown keys: "
+                + ", ".join(dropped)
                 + ". Accepted block keys: "
                 + ", ".join(sorted(SYSTEM_PROMPT_BLOCK_KEYS)),
                 field="blocks",
             )
         merged = {**current, **updates}
+        for key in cleared:
+            merged[key] = app_config.DEFAULT_CONFIG["system_prompts"][key]
         await asyncio.to_thread(app_config.update_config, {"system_prompts": merged}, True)
-        return {"status": "success", "blocks": merged, "dropped": dropped, "emptied": emptied}
+        return {"status": "success", "blocks": merged, "dropped": dropped, "cleared": cleared}
     except ComfyError:
         raise
     except Exception as e:

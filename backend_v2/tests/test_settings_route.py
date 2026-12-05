@@ -174,9 +174,11 @@ class TestPresetsSettings:
 
 
 class TestSystemPromptsB13:
-    # B-13: unknown keys and emptied values were silently dropped while the
-    # route answered success. Now both surface as a 400 listing exactly what
-    # was dropped and why.
+    # B-13: unknown keys used to be silently dropped while the route still
+    # answered success. Now unknown keys surface as a 400 listing exactly
+    # what was dropped, and an explicit empty value clears the block (how
+    # the editor's "Clear to disable" works). Nothing is persisted until
+    # every known key is valid.
     def test_unknown_block_keys_are_rejected_with_dropped_list(self, client):
         response = client.put(
             "/api/settings/system-prompts",
@@ -188,28 +190,30 @@ class TestSystemPromptsB13:
         assert data["field"] == "blocks"
         assert "__does_not_exist__" in data["error"]
 
-    def test_emptied_block_value_is_rejected_with_dropped_list(self, client):
-        # `narrator` is a built-in block key; an empty value must not be
-        # silently stored as "".
+    def test_emptied_block_clears_the_block(self, client):
+        # `narrator` is a built-in block key; an explicit empty value clears
+        # it back to the default (removes the user override).
         response = client.put(
             "/api/settings/system-prompts",
             json={"blocks": {"narrator": "   "}},
         )
-        assert response.status_code == 400, response.text
+        assert response.status_code == 200, response.text
         data = response.json()
-        assert data["code"] == "VALIDATION_ERROR"
-        assert data["field"] == "blocks"
-        assert "narrator" in data["error"]
+        assert data["status"] == "success"
+        assert data["blocks"]["narrator"] == DEFAULT_CONFIG["system_prompts"]["narrator"]
+        assert data["cleared"] == ["narrator"]
+        assert data["dropped"] == []
 
-    def test_mixed_unknown_and_emptied_keys_all_listed(self, client):
+    def test_unknown_key_400_even_with_a_valid_block(self, client):
         response = client.put(
             "/api/settings/system-prompts",
             json={"blocks": {"__bogus__": "x", "narrator": ""}},
         )
         assert response.status_code == 400, response.text
         data = response.json()
+        assert data["code"] == "VALIDATION_ERROR"
+        assert data["field"] == "blocks"
         assert "__bogus__" in data["error"]
-        assert "narrator" in data["error"]
 
     def test_valid_block_update_still_succeeds(self, client):
         # Save + restore the built-in `narrator` value so this test does not
@@ -225,7 +229,7 @@ class TestSystemPromptsB13:
             assert data["status"] == "success"
             assert data["blocks"]["narrator"] == "You are the narrator."
             assert data["dropped"] == []
-            assert data["emptied"] == []
+            assert data["cleared"] == []
         finally:
             client.put(
                 "/api/settings/system-prompts",
