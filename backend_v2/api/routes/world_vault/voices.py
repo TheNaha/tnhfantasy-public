@@ -1,5 +1,3 @@
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, model_validator
 from sqlmodel import Session, select
@@ -14,13 +12,13 @@ from api.routes.world_vault.list_pagination import (
     set_page_headers,
     total_rows,
 )
+from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.voice_model_repo import VoiceModelRepository
 from core.entities import VoiceModel
 from core.exceptions import NotFoundError, ValidationError
 from services.job_submission_service import submit_tts_job
-from services.reference_cleanup import scrub_entity_references
-from services.world_ownership import apply_world_id, require_world
+from services.world_ownership import require_world
 
 router = APIRouter()
 
@@ -116,12 +114,7 @@ class VoiceModelCreate(BaseModel):
 def create_voice(payload: VoiceModelCreate, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
     require_world(session, payload.world_id)
     voice = VoiceModel(**payload.model_dump())
-    voice.created_at = datetime.now(timezone.utc)
-    voice.updated_at = voice.created_at
-    session.add(voice)
-    session.commit()
-    session.refresh(voice)
-    return voice
+    return persist_new(session, voice)
 
 
 # Registered BEFORE the `/{voice_id}` reads below on purpose: Starlette matches
@@ -146,33 +139,17 @@ def list_voice_presets():
 
 @router.get("/{voice_id}")
 def get_voice(voice_id: str, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
-    voice = voice_model_repo.get(voice_id)
-    if not voice:
-        raise NotFoundError("VoiceModel", voice_id)
-    return voice
+    return get_or_404(voice_model_repo.get(voice_id), "VoiceModel", voice_id)
 
 
 def _apply_voice_update(voice_id: str, update_data: VoiceModelUpdate, session: Session, voice_model_repo: VoiceModelRepository, *, strip_none: bool):
-    """Shared PUT/PATCH body. The two routes differed by one line (PATCH
-    dropped explicit nulls, PUT stored them); everything else — world
-    detach semantics included — is identical, so it lives once."""
-    voice = voice_model_repo.get(voice_id)
-    if not voice:
-        raise NotFoundError("VoiceModel", voice_id)
-
-    update_dict = update_data.model_dump(exclude_unset=True)
-    apply_world_id(session, voice, update_dict)
-    update_dict.pop("world_id", None)
-    if strip_none:
-        update_dict = {k: v for k, v in update_dict.items() if v is not None}
-    for key, value in update_dict.items():
-        setattr(voice, key, value)
-
-    voice.updated_at = datetime.now(timezone.utc)
-    session.add(voice)
-    session.commit()
-    session.refresh(voice)
-    return voice
+    """Shared PUT/PATCH body on the vault-wide tail: the two routes
+    differed by one line (PATCH dropped explicit nulls, PUT stored
+    them); world detach ordering is the helper's."""
+    voice = get_or_404(voice_model_repo.get(voice_id), "VoiceModel", voice_id)
+    return apply_update(
+        session, voice, update_data, world=True, strip_none=strip_none,
+    )
 
 
 @router.put("/{voice_id}")
@@ -187,13 +164,8 @@ def patch_voice(voice_id: str, update_data: VoiceModelUpdate, session: Session =
 
 @router.delete("/{voice_id}")
 def delete_voice(voice_id: str, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
-    voice = voice_model_repo.get(voice_id)
-    if not voice:
-        raise NotFoundError("VoiceModel", voice_id)
-    scrub_entity_references(session, "voice", voice_id)
-    session.delete(voice)
-    session.commit()
-    return {"message": "Voice model deleted"}
+    voice = get_or_404(voice_model_repo.get(voice_id), "VoiceModel", voice_id)
+    return delete_entity(session, voice, kind="voice", label="Voice model")
 
 
 @router.post("/{voice_id}/preview")
