@@ -193,16 +193,23 @@ class TestSystemPromptsB13:
     def test_emptied_block_clears_the_block(self, client):
         # `narrator` is a built-in block key; an explicit empty value clears
         # it back to the default (removes the user override).
-        response = client.put(
-            "/api/settings/system-prompts",
-            json={"blocks": {"narrator": "   "}},
-        )
-        assert response.status_code == 200, response.text
-        data = response.json()
-        assert data["status"] == "success"
-        assert data["blocks"]["narrator"] == DEFAULT_CONFIG["system_prompts"]["narrator"]
-        assert data["cleared"] == ["narrator"]
-        assert data["dropped"] == []
+        before = client.get("/api/settings/system-prompts").json()["blocks"]["narrator"]
+        try:
+            response = client.put(
+                "/api/settings/system-prompts",
+                json={"blocks": {"narrator": "   "}},
+            )
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["status"] == "success"
+            assert data["blocks"]["narrator"] == DEFAULT_CONFIG["system_prompts"]["narrator"]
+            assert data["cleared"] == ["narrator"]
+            assert data["dropped"] == []
+        finally:
+            client.put(
+                "/api/settings/system-prompts",
+                json={"blocks": {"narrator": before}},
+            )
 
     def test_unknown_key_400_even_with_a_valid_block(self, client):
         response = client.put(

@@ -64,8 +64,19 @@ def is_model_file(name: str) -> bool:
 # over 10 KiB surviving. There is no undo and no notification; the operator finds
 # out when a prompt stops applying.
 NON_MODEL_SUFFIXES = (
-    ".txt", ".yaml", ".yml", ".json", ".md", ".markdown", ".csv",
-    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
+    ".txt",
+    ".yaml",
+    ".yml",
+    ".json",
+    ".md",
+    ".markdown",
+    ".csv",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".bmp",
 )
 
 
@@ -112,22 +123,21 @@ def get_safe_path(base_dir: str, requested_path: str) -> str:
     if "\0" in requested_path:
         raise ValueError("Invalid path: null bytes are not allowed")
 
-    # Resolve both sides through realpath so symlinks inside base_dir cannot
-    # point outside it. `abspath` alone is logical only.
     logical_base = os.path.abspath(base_dir)
+    logical_path = os.path.join(logical_base, clean_path)
+    # Containment is checked on *resolved* (realpath) paths, so a symlink
+    # inside base_dir that points outside cannot be used to reach the rest
+    # of the volume. The returned path stays logical so it is consistent
+    # with DATA_ROOT (used in os.path.relpath by list-models).
     real_base = os.path.realpath(logical_base)
-    real_path = os.path.realpath(os.path.join(logical_base, clean_path))
-
-    # Check that the resolved path is inside the resolved base.
+    real_path = os.path.realpath(logical_path)
     try:
         common = os.path.commonpath([real_base, real_path])
     except ValueError:
         raise ValueError("Access denied: Path outside allowed directory")
-
     if common != real_base:
         raise ValueError("Access denied: Path outside allowed directory")
-
-    return real_path
+    return logical_path
 
 
 def determine_download_token(

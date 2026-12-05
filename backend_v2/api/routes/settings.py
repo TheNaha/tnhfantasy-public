@@ -516,10 +516,9 @@ async def update_system_prompts(request: SystemPromptsRequest) -> dict[str, Any]
     default), which is how the editor's "Clear to disable" works. Nothing is
     """
     try:
-        current = app_config.get_system_prompt_blocks()
+        raw = app_config.get_config().get("system_prompts", {}) or {}
         dropped = []  # keys this endpoint does not accept
         cleared = []  # known keys whose value was emptied -> falls back to default
-        updates = {}
         for key, value in request.blocks.items():
             if key not in SYSTEM_PROMPT_BLOCK_KEYS:
                 dropped.append(key)
@@ -527,9 +526,9 @@ async def update_system_prompts(request: SystemPromptsRequest) -> dict[str, Any]
             stripped = (value or "").strip()
             if not stripped:
                 cleared.append(key)
-                updates[key] = None  # sentinel: remove this block, restore default
+                raw.pop(key, None)  # remove override -> default applies on read
                 continue
-            updates[key] = stripped
+            raw[key] = stripped
         if dropped:
             raise ValidationError(
                 "System-prompt update dropped unknown keys: "
@@ -538,11 +537,13 @@ async def update_system_prompts(request: SystemPromptsRequest) -> dict[str, Any]
                 + ", ".join(sorted(SYSTEM_PROMPT_BLOCK_KEYS)),
                 field="blocks",
             )
-        merged = {**current, **updates}
-        for key in cleared:
-            merged[key] = app_config.DEFAULT_CONFIG["system_prompts"][key]
-        await asyncio.to_thread(app_config.update_config, {"system_prompts": merged}, True)
-        return {"status": "success", "blocks": merged, "dropped": dropped, "cleared": cleared}
+        await asyncio.to_thread(app_config.update_config, {"system_prompts": raw}, True)
+        return {
+            "status": "success",
+            "blocks": app_config.get_system_prompt_blocks(),
+            "dropped": dropped,
+            "cleared": cleared,
+        }
     except ComfyError:
         raise
     except Exception as e:

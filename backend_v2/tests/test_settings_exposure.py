@@ -7,6 +7,7 @@ not exist, omitted live settings, and — for `ai`, `generator` and
 `system_prompts` — described sections that accepted any key at all. These tests
 pin the durable invariants so neither can drift again silently.
 """
+
 import json
 from pathlib import Path
 
@@ -67,10 +68,7 @@ class TestSchemaMatchesDefaultConfig:
     """
 
     def test_every_documented_field_exists_in_default_config(self, schema):
-        missing = [
-            path for path, _ in _documented_fields(schema)
-            if not _path_exists(path)
-        ]
+        missing = [path for path, _ in _documented_fields(schema) if not _path_exists(path)]
         assert missing == []
 
     def test_every_documented_section_exists_in_default_config(self, schema):
@@ -131,9 +129,9 @@ class TestSchemaMatchesDefaultConfig:
 
     def test_every_field_has_type_description_and_default(self, schema):
         incomplete = [
-            path for path, spec in _documented_fields(schema)
-            if not {"type", "description", "default"} <= set(spec)
-            or not str(spec["description"]).strip()
+            path
+            for path, spec in _documented_fields(schema)
+            if not {"type", "description", "default"} <= set(spec) or not str(spec["description"]).strip()
         ]
         assert incomplete == []
 
@@ -190,11 +188,7 @@ class TestEnvVarOverrides:
             assert _path_exists(path), f"{path} is not a DEFAULT_CONFIG leaf"
 
     def test_schema_env_vars_match_the_config_map(self, schema):
-        documented = {
-            path: spec["env_var"]
-            for path, spec in _documented_fields(schema)
-            if "env_var" in spec
-        }
+        documented = {path: spec["env_var"] for path, spec in _documented_fields(schema) if "env_var" in spec}
         assert documented == cfg.ENV_VAR_OVERRIDES
 
     def test_job_timeout_is_annotated(self, schema):
@@ -237,10 +231,7 @@ class TestEnvVarOverrides:
 
 class TestRestartRequired:
     def test_bound_at_app_construction_fields_are_flagged(self, schema):
-        flagged = {
-            path for path, spec in _documented_fields(schema)
-            if spec.get("restart_required")
-        }
+        flagged = {path for path, spec in _documented_fields(schema) if spec.get("restart_required")}
         assert flagged == set(RESTART_REQUIRED_PATHS)
 
     def test_app_setup_reads_them_once(self):
@@ -261,22 +252,28 @@ class TestUnvalidatedSectionsRejectJunk:
     clear it. A typo now fails at the door.
     """
 
-    @pytest.mark.parametrize("payload,section,junk", [
-        ({"ai": {"totallyMadeUpKey": 42}}, "ai", "totallyMadeUpKey"),
-        ({"ai": {"maxContextToken": 4096}}, "ai", "maxContextToken"),
-        ({"generator": {"defaultCheckpoint": "x.safetensors"}}, "generator", "defaultCheckpoint"),
-        ({"jobs": {"llm": {"timeput": 30}}}, "llm", "timeput"),
-    ])
+    @pytest.mark.parametrize(
+        "payload,section,junk",
+        [
+            ({"ai": {"totallyMadeUpKey": 42}}, "ai", "totallyMadeUpKey"),
+            ({"ai": {"maxContextToken": 4096}}, "ai", "maxContextToken"),
+            ({"generator": {"defaultCheckpoint": "x.safetensors"}}, "generator", "defaultCheckpoint"),
+            ({"jobs": {"llm": {"timeput": 30}}}, "llm", "timeput"),
+        ],
+    )
     def test_junk_keys_are_refused_and_not_persisted(self, client, payload, section, junk):
         response = client.put("/api/settings", json=payload)
         assert response.status_code == 400, response.text
         assert junk in response.text
 
-    @pytest.mark.parametrize("section,junk_key", [
-        ("ai", "totallyMadeUpKey"),
-        ("generator", "defaultCheckpoint"),
-        ("system_prompts", "not_a_block"),
-    ])
+    @pytest.mark.parametrize(
+        "section,junk_key",
+        [
+            ("ai", "totallyMadeUpKey"),
+            ("generator", "defaultCheckpoint"),
+            ("system_prompts", "not_a_block"),
+        ],
+    )
     def test_junk_keys_are_refused_at_the_config_layer(self, section, junk_key):
         """`system_prompts` has no SettingsUpdate field, so test the layer below.
 
@@ -297,35 +294,40 @@ class TestUnvalidatedSectionsRejectJunk:
         assert response.status_code in (400, 422)
         assert "websocket" not in cfg.get_config()
 
-    @pytest.mark.parametrize("payload,message", [
-        ({"ai": {"temperature": 5}}, "temperature"),
-        ({"ai": {"temperature": -0.1}}, "temperature"),
-        ({"ai": {"maxContextTokens": 512}}, "maxContextTokens"),
-        ({"ai": {"maxContextTokens": 65536}}, "maxContextTokens"),
-        ({"ai": {"idleSimIntervalSeconds": 0}}, "idleSimIntervalSeconds"),
-        ({"ai": {"idleSimIntervalSeconds": -600}}, "idleSimIntervalSeconds"),
-        ({"ai": {"ragEnabled": "yes"}}, "ragEnabled"),
-        ({"ai": {"temperature": "hot"}}, "temperature"),
-        # `{"generator": {"default_checkpoint": ""}}` used to be here, pinning
-        # the behaviour that made the Settings page's "(unset — backend falls
-        # back to its compiled-in default)" option impossible to select: it
-        # could only ever be a 400. Blank is now "unset" (see
-        # `TestBlankMeansUnset` in test_config_update.py and
-        # `test_blank_default_checkpoint_means_unset`). A wrong *type* is still
-        # refused.
-        ({"generator": {"default_checkpoint": 7}}, "default_checkpoint"),
-        ({"jobs": {"llm": {"timeout": 0}}}, "timeout"),
-        ({"jobs": {"llm": {"stagger_delay": -1}}}, "stagger_delay"),
-    ])
+    @pytest.mark.parametrize(
+        "payload,message",
+        [
+            ({"ai": {"temperature": 5}}, "temperature"),
+            ({"ai": {"temperature": -0.1}}, "temperature"),
+            ({"ai": {"maxContextTokens": 512}}, "maxContextTokens"),
+            ({"ai": {"maxContextTokens": 65536}}, "maxContextTokens"),
+            ({"ai": {"idleSimIntervalSeconds": 0}}, "idleSimIntervalSeconds"),
+            ({"ai": {"idleSimIntervalSeconds": -600}}, "idleSimIntervalSeconds"),
+            ({"ai": {"ragEnabled": "yes"}}, "ragEnabled"),
+            ({"ai": {"temperature": "hot"}}, "temperature"),
+            # `{"generator": {"default_checkpoint": ""}}` used to be here, pinning
+            # the behaviour that made the Settings page's "(unset — backend falls
+            # back to its compiled-in default)" option impossible to select: it
+            # could only ever be a 400. Blank is now "unset" (see
+            # `TestBlankMeansUnset` in test_config_update.py and
+            # `test_blank_default_checkpoint_means_unset`). A wrong *type* is still
+            # refused.
+            ({"generator": {"default_checkpoint": 7}}, "default_checkpoint"),
+            ({"jobs": {"llm": {"timeout": 0}}}, "timeout"),
+            ({"jobs": {"llm": {"stagger_delay": -1}}}, "stagger_delay"),
+        ],
+    )
     def test_out_of_range_values_are_refused(self, client, payload, message):
         response = client.put("/api/settings", json=payload)
         assert response.status_code == 400, response.text
         assert message in response.text
 
-    def test_blank_system_prompt_block_is_refused(self):
-        with pytest.raises(ValueError, match="narrator"):
-            cfg.update_config({"system_prompts": {"narrator": "   "}}, persist=False)
-
+    def test_blank_system_prompt_block_clears_to_default(self):
+        # Blank means unset for system-prompt blocks (like
+        # generator.default_checkpoint): the key is removed so the compiled-in
+        # default applies on read, rather than being stored as a blank string.
+        cfg.update_config({"system_prompts": {"narrator": "   "}}, persist=False)
+        assert "narrator" not in cfg.get_config().get("system_prompts", {})
 
     def test_ranges_match_the_ui_sliders(self):
         """The Settings UI sliders and `_validate_config` must agree.
@@ -351,13 +353,18 @@ class TestUnvalidatedSectionsRejectJunk:
 
 class TestValidWritesPersist:
     def test_ai_block_round_trips(self, client):
-        response = client.put("/api/settings", json={"ai": {
-            "maxContextTokens": 8192,
-            "temperature": 1.2,
-            "ragEnabled": False,
-            "idleSimEnabled": True,
-            "idleSimIntervalSeconds": 900,
-        }})
+        response = client.put(
+            "/api/settings",
+            json={
+                "ai": {
+                    "maxContextTokens": 8192,
+                    "temperature": 1.2,
+                    "ragEnabled": False,
+                    "idleSimEnabled": True,
+                    "idleSimIntervalSeconds": 900,
+                }
+            },
+        )
         assert response.status_code == 200, response.text
         saved = cfg.get_config()["ai"]
         assert saved["maxContextTokens"] == 8192
@@ -367,10 +374,17 @@ class TestValidWritesPersist:
 
     def test_null_sampler_overrides_are_accepted(self, client):
         """The AI tab sends explicit nulls to mean "engine default"."""
-        response = client.put("/api/settings", json={"ai": {
-            "top_p": None, "max_output_tokens": None,
-            "frequency_penalty": None, "presence_penalty": None,
-        }})
+        response = client.put(
+            "/api/settings",
+            json={
+                "ai": {
+                    "top_p": None,
+                    "max_output_tokens": None,
+                    "frequency_penalty": None,
+                    "presence_penalty": None,
+                }
+            },
+        )
         assert response.status_code == 200, response.text
 
     def test_default_checkpoint_persists(self, client):
@@ -381,11 +395,16 @@ class TestValidWritesPersist:
 
     def test_image_processing_persists(self, client):
         """`image_processing` was missing from SettingsUpdate entirely."""
-        response = client.put("/api/settings", json={"image_processing": {
-            "thumbnail_quality": 75,
-            "embed_metadata_in_png": False,
-            "output_date_hierarchy": False,
-        }})
+        response = client.put(
+            "/api/settings",
+            json={
+                "image_processing": {
+                    "thumbnail_quality": 75,
+                    "embed_metadata_in_png": False,
+                    "output_date_hierarchy": False,
+                }
+            },
+        )
         assert response.status_code == 200, response.text
         saved = cfg.get_config()["image_processing"]
         assert saved["thumbnail_quality"] == 75
@@ -393,17 +412,31 @@ class TestValidWritesPersist:
         assert saved["output_date_hierarchy"] is False
 
     def test_jobs_llm_block_persists(self, client):
-        response = client.put("/api/settings", json={"jobs": {"llm": {
-            "timeout": 240, "max_retries": 4, "stagger_delay": 5.0,
-        }}})
+        response = client.put(
+            "/api/settings",
+            json={
+                "jobs": {
+                    "llm": {
+                        "timeout": 240,
+                        "max_retries": 4,
+                        "stagger_delay": 5.0,
+                    }
+                }
+            },
+        )
         assert response.status_code == 200, response.text
         assert cfg.get_config()["jobs"]["llm"]["stagger_delay"] == 5.0
 
     def test_api_block_persists(self, client):
-        response = client.put("/api/settings", json={"api": {
-            "cors_origins": ["http://localhost:5174", "https://example.test"],
-            "gzip_minimum_size": 2048,
-        }})
+        response = client.put(
+            "/api/settings",
+            json={
+                "api": {
+                    "cors_origins": ["http://localhost:5174", "https://example.test"],
+                    "gzip_minimum_size": 2048,
+                }
+            },
+        )
         assert response.status_code == 200, response.text
         assert cfg.get_config()["api"]["gzip_minimum_size"] == 2048
 
@@ -523,17 +556,22 @@ class TestSchedulerEndpoint:
             assert unknown_res.status_code == 404
         finally:
             remove_job("test_dummy_job")
+
+
 class TestJobsCleanupAndCharGenPrompts:
     def test_jobs_cleanup_section_is_gone(self, client):
         # Removed in the 2026-12-06 pass-2 sweep (inert: nothing read it);
         # SettingsUpdate is extra="forbid", so writes now 422.
-        response = client.put("/api/settings", json={
-            "jobs_cleanup": {
-                "max_age_hours": 48,
-                "auto_cleanup": True,
-                "cleanup_interval": 7200,
-            }
-        })
+        response = client.put(
+            "/api/settings",
+            json={
+                "jobs_cleanup": {
+                    "max_age_hours": 48,
+                    "auto_cleanup": True,
+                    "cleanup_interval": 7200,
+                }
+            },
+        )
         assert response.status_code == 422
         assert "jobs_cleanup" not in cfg.get_config()
 
@@ -542,12 +580,14 @@ class TestJobsCleanupAndCharGenPrompts:
         assert "charGenDescriptionPrompt" in prompts
         assert "charGenPersonalityPrompt" in prompts
 
-        put_res = client.put("/api/settings/system-prompts", json={
-            "blocks": {
-                "charGenDescriptionPrompt": "Custom test description generator prompt",
-            }
-        })
+        put_res = client.put(
+            "/api/settings/system-prompts",
+            json={
+                "blocks": {
+                    "charGenDescriptionPrompt": "Custom test description generator prompt",
+                }
+            },
+        )
         assert put_res.status_code == 200
         updated = client.get("/api/settings/system-prompts").json()["blocks"]
         assert updated["charGenDescriptionPrompt"] == "Custom test description generator prompt"
-

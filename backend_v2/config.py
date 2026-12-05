@@ -129,12 +129,10 @@ DEFAULT_CONFIG = {
             "https://comfy.lan.thenaha.my.id",
             "https://100.150.0.4",
             "http://100.150.0.4:5174",
-        ]
+        ],
     },
     "image_processing": {
-        "thumbnail_sizes": {
-            "medium": 512
-        },
+        "thumbnail_sizes": {"medium": 512},
         "thumbnail_format": "webp",
         "thumbnail_quality": 90,
         "thumbnail_directory": "thumb",
@@ -142,7 +140,7 @@ DEFAULT_CONFIG = {
         "embed_metadata_in_png": True,
         "blurhash_components_x": 4,
         "blurhash_components_y": 3,
-        "blurhash_resize_max": 64
+        "blurhash_resize_max": 64,
     },
     "generator": {
         # The single definition lives here, not in core.workflow_builder:
@@ -151,7 +149,7 @@ DEFAULT_CONFIG = {
         # core.workflow_builder imports this constant instead.
         "default_checkpoint": DEFAULT_CHECKPOINT,
         "preview_method": "auto",
-        "live_preview": True
+        "live_preview": True,
     },
     "ai": {
         "maxContextTokens": 4096,
@@ -194,27 +192,23 @@ DEFAULT_CONFIG = {
         "suggest_instruction": "CRITICAL INSTRUCTION: You must act as the USER (the person talking to the character). Based on the context, write a single short action or sentence the USER is likely to say or do next. Output ONLY the raw text without wrapping it in quotes or labels.",
         "chat_impersonate": "You are {user}, the human participant in this roleplay with {char}. Write ONE in-character message or action that {user} would realistically say or do next. Output ONLY the raw message text — no labels, no quotes around the whole reply.",
         "chat_scene_illustrate": "You are an AI scene director for a roleplay chat. Read the following recent roleplay chat context and create a visual depiction of the current scene or the main character's action. Output ONLY a highly detailed ComfyUI image prompt (comma-separated Danbooru tags: subject, pose, lighting, camera angle, style, quality tags).",
-
         # --- Interactive Story Sandbox ---
         "story_continue_default": "You are a master fiction author continuing an interactive, character-driven story. Write compelling, atmospheric prose that advances the narrative naturally. Match the established tone, tense, and POV. Describe character actions, dialogue, and environment vividly. Do not provide meta-commentary or break the fourth wall.",
         "story_action_rewrite": "You are a skilled fiction editor. Rewrite the provided passage according to the author's directive (if any). Preserve the author's voice, tense, POV, and the surrounding story's continuity. Match the surrounding prose style. Output ONLY the rewritten prose — no preamble, no quotes, no commentary.",
         "story_action_expand": "You are a skilled fiction writer. Expand the provided passage with richer detail — sensory description, character interiority, pacing beats — roughly doubling its length. Respect any author's directive. Preserve the author's voice, tense, POV, and continuity with the surrounding story. Output ONLY the expanded prose — no preamble, no quotes.",
         "story_action_summarize": "You are a concise story analyst. Summarize the provided story text into a tight synopsis (at most 150 words) capturing key events, characters, and outcome. Output ONLY the summary prose — no preamble, no bullet points unless asked.",
         "story_illustrate": "You are an AI art director for a story. Given the story chapter text, write a highly detailed ComfyUI prompt (comma-separated Danbooru tags, lighting, camera angle, subjects, mood) that captures the most vivid scene. Return ONLY the prompt text.",
-        "story_parse": "You are an AI worldbuilder. Parse the provided story text and extract the following:\n1. Characters (name, physical appearance, personality)\n2. Locations (name, description)\n3. Key Lore (important items, concepts, organizations)\n\nReturn a strictly valid JSON object in this format:\n{\n  \"characters\": [ {\"name\": \"...\", \"description\": \"...\", \"personality\": \"...\"} ],\n  \"locations\": [ {\"name\": \"...\", \"description\": \"...\"} ],\n  \"lorebooks\": [ {\"name\": \"...\", \"description\": \"...\"} ]\n}",
+        "story_parse": 'You are an AI worldbuilder. Parse the provided story text and extract the following:\n1. Characters (name, physical appearance, personality)\n2. Locations (name, description)\n3. Key Lore (important items, concepts, organizations)\n\nReturn a strictly valid JSON object in this format:\n{\n  "characters": [ {"name": "...", "description": "...", "personality": "..."} ],\n  "locations": [ {"name": "...", "description": "..."} ],\n  "lorebooks": [ {"name": "...", "description": "..."} ]\n}',
         "story_compile": "You are a literary novel editor. Given the raw roleplay transcript and scene milestones, compile and novelize this story into a cohesive, beautifully polished chapter. Write in immersive literary third-person past tense. Preserve the emotional depth, key character lines, and atmospheric details.",
-
         # --- Memory & World Vault ---
-        "memory_extraction": "You are a memory extraction assistant. Given a conversation between a user and a character, extract durable, factual memories that the character should remember for future interactions.\n\nRules:\n- Extract 1-5 memories maximum\n- Each memory should be a single, concise sentence\n- Focus on: user preferences, character relationships, important events, decisions, opinions, facts about the user\n- Do NOT include trivial greetings or small talk\n- Output ONLY a JSON array of strings, e.g. [\"memory 1\", \"memory 2\"]\n- If nothing worth remembering, output: []",
+        "memory_extraction": 'You are a memory extraction assistant. Given a conversation between a user and a character, extract durable, factual memories that the character should remember for future interactions.\n\nRules:\n- Extract 1-5 memories maximum\n- Each memory should be a single, concise sentence\n- Focus on: user preferences, character relationships, important events, decisions, opinions, facts about the user\n- Do NOT include trivial greetings or small talk\n- Output ONLY a JSON array of strings, e.g. ["memory 1", "memory 2"]\n- If nothing worth remembering, output: []',
         "world_onboarding": "You are a master World Architect. Analyze the provided character profile or concept and design a complete, cohesive world vault blueprint with world lore, key factions, primary locations, and starter scenarios. Return strictly valid JSON.",
         "world_lore_enrich": "You are a mythologist and lore archivist. Given a lorebook entry and its world context, enrich the lore entry with historical background, cultural significance, related myths, and story hooks. Return strictly valid JSON with enriched entry details.",
         "world_crossover": "You are an imaginative crossover story weaver. Given two distinct characters, their worlds, and lorebooks, design a compelling crossover scenario, encounter premise, and conflict that brings them together naturally. Return strictly valid JSON.",
         "world_tick": "You are a world simulation engine. Given the current world state, active locations, and resident character statuses, simulate the passage of time: generate world events, faction rumors, and location atmosphere shifts. Return strictly valid JSON.",
         "vision_avatar_analysis": "You are an expert anime and fantasy art analyzer. Carefully examine the character image and output a detailed description of their physical appearance, hair, eyes, expression, clothing style, accessories, and a comma-separated list of Danbooru visual tags. Return strictly valid JSON.",
-
         # --- Prompt Studio & Expansion ---
         "magic_prompt": "You are an expert AI image generation prompt engineer. Your task is to take a simple user idea and expand it into a highly detailed, comma-separated list of Danbooru-style tags and visual descriptions suitable for Stable Diffusion / ComfyUI. Include lighting, camera angles, quality modifiers (masterpiece, best quality, ultra-detailed), and specific subject details. Return ONLY the expanded prompt text, nothing else. No conversational text.",
-
         # --- Character Generator Templates ---
         "charGenDescriptionPrompt": "You are an expert character creator. Expand the provided character details into a rich, detailed background description. Return ONLY the text for the description, no markdown or extra chat.",
         "charGenPersonalityPrompt": "You are an expert character creator. Expand the provided character details into a detailed personality profile covering traits, quirks, and mannerisms. Return ONLY the text, no markdown.",
@@ -223,7 +217,7 @@ DEFAULT_CONFIG = {
         "charGenMesExamplePrompt": "You are an expert character creator. Write a few short dialogue examples showing how this character speaks. Use <START> to separate examples. Return ONLY the text, no markdown.",
         "charGenSystemPromptPrompt": "You are an expert character creator. Write a custom system prompt that instructs an AI how to play this character. Return ONLY the text, no markdown.",
         "charGenVisualTagsPrompt": "You are an expert character creator. Generate a comma-separated list of Danbooru-style visual tags that describe this character's appearance. Return ONLY the tags, no markdown.",
-        "charGenEnrichPrompt": "You are an expert character creator. Read the provided character details and fill in ALL missing fields to enrich the character profile. Output MUST be valid JSON matching exactly these keys: \"description\", \"personality\", \"scenario\", \"first_mes\", \"mes_example\", \"default_time\", \"default_location\". Do not include markdown code blocks, just raw JSON."
+        "charGenEnrichPrompt": 'You are an expert character creator. Read the provided character details and fill in ALL missing fields to enrich the character profile. Output MUST be valid JSON matching exactly these keys: "description", "personality", "scenario", "first_mes", "mes_example", "default_time", "default_location". Do not include markdown code blocks, just raw JSON.',
     },
     # The user's OWN system-prompt blocks.
     #
@@ -245,15 +239,15 @@ DEFAULT_CONFIG = {
 # ============================================================================
 class Settings(BaseSettings):
     """Application settings with environment variable support."""
-    
+
     # Database
     database_url: str = "sqlite:///./data/db/comfy.db"
-    
+
     # Worker / Job Queue (overrides from env)
     worker_poll_interval: float = 0.3
     max_concurrent_jobs: int = 5
     job_retry_delay: float = 5.0
-    
+
     # Job settings (consolidated from file config)
     #
     # These four are SHADOW values: a getter only reads them when the matching
@@ -269,11 +263,11 @@ class Settings(BaseSettings):
     job_5xx_max_retries: int = DEFAULT_CONFIG["jobs"]["5xx_max_retries"]
     job_retry_base_delay: float = DEFAULT_CONFIG["jobs"]["retry_base_delay"]
     job_retry_max_delay: float = DEFAULT_CONFIG["jobs"]["retry_max_delay"]
-    
+
     # Downloads
     download_chunk_size: int = 8192
     download_auto_remove_delay: int = 5
-    
+
     # Modal
     modal_timeout: int = 300
     modal_max_containers: int = 1
@@ -282,7 +276,7 @@ class Settings(BaseSettings):
     # were removed: three settings that nothing read, so the Settings API
     # accepted them and returned them as if they governed the vLLM provider.
     # The engine is configured through `MODAL_VLLM_*` in the provider's env.
-    
+
     # API
     # Default to frontend dev server origin. Override via COMFY_CORS_ORIGINS for production.
     # Same list as DEFAULT_CONFIG above, and it has to stay in step with it —
@@ -298,7 +292,7 @@ class Settings(BaseSettings):
     ]
     gzip_minimum_size: int = 1000
     worker_backend_url: str = "http://backend_v2:8002"
-    
+
     # Model Sync
     model_sync_interval: int = 300
     reconciliation_interval: int = 120
@@ -356,6 +350,7 @@ settings = get_settings()
 # Global configuration instance
 _config: dict[str, Any] = None
 _config_lock = threading.Lock()
+
 
 # Where the writable settings file lives.
 #
@@ -416,15 +411,15 @@ def load_config(config_path: str = None) -> dict[str, Any]:
     """
     Load configuration from JSON file.
     Creates default config.json if it doesn't exist.
-    
+
     Args:
         config_path: Optional path to config file. Defaults to backend_v2/config.json
-        
+
     Returns:
         Configuration dictionary
     """
     global _config, _config_path
-    
+
     if config_path:
         _config_path = config_path
 
@@ -433,7 +428,7 @@ def load_config(config_path: str = None) -> dict[str, Any]:
     # If config exists, load it
     if os.path.exists(_config_path):
         try:
-            with open(_config_path, 'r') as f:
+            with open(_config_path, "r") as f:
                 loaded_config = json.load(f)
                 # Merge with defaults to ensure all keys exist
                 _config = _deep_merge(DEFAULT_CONFIG.copy(), loaded_config)
@@ -495,9 +490,7 @@ def _quarantine_unreadable_config(path: str) -> str | None:
     try:
         os.replace(path, quarantine)
     except OSError as exc:
-        _cfg_logger.warning(
-            "config_quarantine_failed", path=path, error=str(exc)
-        )
+        _cfg_logger.warning("config_quarantine_failed", path=path, error=str(exc))
         return None
     _cfg_logger.warning(
         "config_quarantined",
@@ -516,7 +509,7 @@ def get_config() -> dict[str, Any]:
     """
     Get current configuration.
     Loads config if not already loaded.
-    
+
     Returns:
         Configuration dictionary
     """
@@ -556,14 +549,17 @@ def _split_unset(updates: dict[str, Any]) -> tuple[dict[str, Any], set[tuple[str
     # own system-prompt blocks, and every add, edit and remove of one was a
     # silent no-op that reported 200.
     remaining: dict[str, Any] = {
-        section: (dict(body) if isinstance(body, dict) else body)
-        for section, body in updates.items()
+        section: (dict(body) if isinstance(body, dict) else body) for section, body in updates.items()
     }
     for section, body in list(remaining.items()):
         if not isinstance(body, dict):
             continue
         for key, value in list(body.items()):
-            if (section, key) in BLANK_MEANS_UNSET and isinstance(value, str) and not value.strip():
+            if (
+                isinstance(value, str)
+                and not value.strip()
+                and ((section, key) in BLANK_MEANS_UNSET or section == "system_prompts")
+            ):
                 unset.add((section, key))
                 body.pop(key)
         if not body:
@@ -574,19 +570,19 @@ def _split_unset(updates: dict[str, Any]) -> tuple[dict[str, Any], set[tuple[str
 def update_config(updates: dict[str, Any], persist: bool = True) -> dict[str, Any]:
     """
     Update configuration with new values.
-    
+
     Args:
         updates: Dictionary with configuration updates (nested structure)
         persist: Whether to save changes to config.json
-        
+
     Returns:
         Updated configuration dictionary
-        
+
     Raises:
         ValueError: If validation fails
     """
     global _config
-    
+
     # Validate updates before applying
     # Split out the blank-means-unset leaves BEFORE validating, so "unset" is not
     # rejected by the very validator that guards against a typo'd blank.
@@ -644,7 +640,7 @@ def update_config(updates: dict[str, Any], persist: bool = True) -> dict[str, An
         except Exception as e:
             _cfg_logger.error("config_save_failed", error=str(e))
             raise
-    
+
     return _config
 
 
@@ -724,6 +720,8 @@ def resolve_default_checkpoint() -> str:
 
         return DEFAULT_CHECKPOINT
     return str(configured)
+
+
 def get_generator_preview_method() -> str:
     """Get generator preview method ('auto' for live preview, 'none' for max speed)."""
     try:
@@ -740,11 +738,11 @@ def get_generator_preview_method() -> str:
 def _deep_merge(base: dict, updates: dict) -> dict:
     """
     Deep merge two dictionaries.
-    
+
     Args:
         base: Base dictionary
         updates: Updates to merge in
-        
+
     Returns:
         Merged dictionary
     """
@@ -760,44 +758,42 @@ def _deep_merge(base: dict, updates: dict) -> dict:
 # Configurable system-prompt blocks. Defined here (the lowest-level module) so
 # validation can allow-list them; `api/routes/settings.py` re-exports the same
 # names for the /system-prompts route instead of maintaining a second list.
-SYSTEM_PROMPT_KEYS = frozenset({
-    # --- Roleplay & Core Dialogue ---
-    "roleplay_default",
-    "narrator",
-    "suggest_instruction",
-    "chat_impersonate",
-    "chat_scene_illustrate",
-
-    # --- Interactive Story Sandbox ---
-    "story_continue_default",
-    "story_action_rewrite",
-    "story_action_expand",
-    "story_action_summarize",
-    "story_illustrate",
-    "story_parse",
-    "story_compile",
-
-    # --- Memory & World Vault ---
-    "memory_extraction",
-    "world_onboarding",
-    "world_lore_enrich",
-    "world_crossover",
-    "world_tick",
-    "vision_avatar_analysis",
-
-    # --- Prompt Studio & Expansion ---
-    "magic_prompt",
-
-    # --- Character Generator Templates ---
-    "charGenDescriptionPrompt",
-    "charGenPersonalityPrompt",
-    "charGenScenarioPrompt",
-    "charGenFirstMesPrompt",
-    "charGenMesExamplePrompt",
-    "charGenSystemPromptPrompt",
-    "charGenVisualTagsPrompt",
-    "charGenEnrichPrompt",
-})
+SYSTEM_PROMPT_KEYS = frozenset(
+    {
+        # --- Roleplay & Core Dialogue ---
+        "roleplay_default",
+        "narrator",
+        "suggest_instruction",
+        "chat_impersonate",
+        "chat_scene_illustrate",
+        # --- Interactive Story Sandbox ---
+        "story_continue_default",
+        "story_action_rewrite",
+        "story_action_expand",
+        "story_action_summarize",
+        "story_illustrate",
+        "story_parse",
+        "story_compile",
+        # --- Memory & World Vault ---
+        "memory_extraction",
+        "world_onboarding",
+        "world_lore_enrich",
+        "world_crossover",
+        "world_tick",
+        "vision_avatar_analysis",
+        # --- Prompt Studio & Expansion ---
+        "magic_prompt",
+        # --- Character Generator Templates ---
+        "charGenDescriptionPrompt",
+        "charGenPersonalityPrompt",
+        "charGenScenarioPrompt",
+        "charGenFirstMesPrompt",
+        "charGenMesExamplePrompt",
+        "charGenSystemPromptPrompt",
+        "charGenVisualTagsPrompt",
+        "charGenEnrichPrompt",
+    }
+)
 
 
 # Leaf allow-lists for the sections that are written by name at their read
@@ -810,20 +806,22 @@ SYSTEM_PROMPT_KEYS = frozenset({
 # carries optional sampler overrides the frontend writes as `null` to mean
 # "engine default", plus `ttsEnabled`, which is frontend-only for now.
 SECTION_LEAF_ALLOW_LISTS: dict[str, frozenset[str]] = {
-    "ai": frozenset({
-        "maxContextTokens",
-        "temperature",
-        "ragMaxDistance",
-        "memoryExtractionEnabled",
-        "top_p",
-        "max_output_tokens",
-        "frequency_penalty",
-        "presence_penalty",
-        "ttsEnabled",
-        "ragEnabled",
-        "idleSimEnabled",
-        "idleSimIntervalSeconds",
-    }),
+    "ai": frozenset(
+        {
+            "maxContextTokens",
+            "temperature",
+            "ragMaxDistance",
+            "memoryExtractionEnabled",
+            "top_p",
+            "max_output_tokens",
+            "frequency_penalty",
+            "presence_penalty",
+            "ttsEnabled",
+            "ragEnabled",
+            "idleSimEnabled",
+            "idleSimIntervalSeconds",
+        }
+    ),
     "generator": frozenset({"default_checkpoint", "preview_method", "live_preview"}),
     "system_prompts": SYSTEM_PROMPT_KEYS,
     # Nested per-task-type block merged over the top-level job settings by
@@ -832,28 +830,32 @@ SECTION_LEAF_ALLOW_LISTS: dict[str, frozenset[str]] = {
     # Top-level sections that were previously unguarded: typos here were
     # silently deep-merged into config.json and persisted forever, removable
     # only by `reset_config`. Every DEFAULT_CONFIG leaf is listed.
-    "jobs": frozenset({
-        "max_concurrent",
-        "timeout",
-        "max_retries",
-        "5xx_max_retries",
-        "retry_base_delay",
-        "retry_max_delay",
-        "llm",
-    }),
+    "jobs": frozenset(
+        {
+            "max_concurrent",
+            "timeout",
+            "max_retries",
+            "5xx_max_retries",
+            "retry_base_delay",
+            "retry_max_delay",
+            "llm",
+        }
+    ),
     "roleplay": frozenset({"label_speakers", "narrator_prefix", "image_prefix"}),
     "api": frozenset({"gzip_minimum_size", "cors_origins"}),
-    "image_processing": frozenset({
-        "thumbnail_sizes",
-        "thumbnail_format",
-        "thumbnail_quality",
-        "thumbnail_directory",
-        "output_date_hierarchy",
-        "embed_metadata_in_png",
-        "blurhash_components_x",
-        "blurhash_components_y",
-        "blurhash_resize_max",
-    }),
+    "image_processing": frozenset(
+        {
+            "thumbnail_sizes",
+            "thumbnail_format",
+            "thumbnail_quality",
+            "thumbnail_directory",
+            "output_date_hierarchy",
+            "embed_metadata_in_png",
+            "blurhash_components_x",
+            "blurhash_components_y",
+            "blurhash_resize_max",
+        }
+    ),
 }
 
 
@@ -870,10 +872,7 @@ def _reject_unknown_leaves(section: str, body: dict[str, Any]) -> None:
     allowed = SECTION_LEAF_ALLOW_LISTS[section]
     unknown = sorted(set(body) - set(allowed))
     if unknown:
-        raise ValueError(
-            f"unknown {section} setting(s): {', '.join(unknown)}. "
-            f"Allowed: {', '.join(sorted(allowed))}"
-        )
+        raise ValueError(f"unknown {section} setting(s): {', '.join(unknown)}. Allowed: {', '.join(sorted(allowed))}")
 
 
 def _number(section: str, key: str, value: Any) -> float | None:
@@ -921,10 +920,10 @@ def _check_str(section: str, key: str, value: Any, *, allow_blank: bool = False)
 def _validate_config(config: dict[str, Any]) -> None:
     """
     Validate configuration values.
-    
+
     Args:
         config: Configuration dictionary to validate
-        
+
     Raises:
         ValueError: If validation fails
     """
@@ -950,7 +949,7 @@ def _validate_config(config: dict[str, Any]) -> None:
             _check_range("jobs.llm", "timeout", llm.get("timeout"), minimum=1)
             _check_range("jobs.llm", "max_retries", llm.get("max_retries"), minimum=0)
             _check_range("jobs.llm", "stagger_delay", llm.get("stagger_delay"), minimum=0)
-    
+
     # API validations
     if "api" in config:
         api = config["api"]
@@ -964,7 +963,7 @@ def _validate_config(config: dict[str, Any]) -> None:
             # as a CORS failure for the whole UI rather than as bad input here.
             for origin in origins:
                 _check_str("api.cors_origins", "entry", origin)
-    
+
     # Image processing validations
     if "image_processing" in config:
         img = config["image_processing"]
@@ -1055,28 +1054,19 @@ def _validate_config(config: dict[str, Any]) -> None:
             if not key:
                 raise ValueError("a system_prompt_library entry needs a key")
             if key in SYSTEM_PROMPT_KEYS:
-                raise ValueError(
-                    f"system_prompt_library key '{key}' collides with a built-in prompt block"
-                )
+                raise ValueError(f"system_prompt_library key '{key}' collides with a built-in prompt block")
             if key in seen_keys:
                 raise ValueError(f"duplicate system_prompt_library key '{key}'")
             seen_keys.add(key)
             for field in ("label", "category", "prompt"):
                 value = entry.get(field)
                 if value is not None and not isinstance(value, str):
-                    raise ValueError(
-                        f"system_prompt_library entry '{key}' field '{field}' must be a string"
-                    )
+                    raise ValueError(f"system_prompt_library entry '{key}' field '{field}' must be a string")
 
 
 # ============================================================================
 # CONVENIENCE FUNCTIONS for accessing common settings
 # ============================================================================
-
-
-
-
-
 
 
 # Jobs settings
@@ -1123,11 +1113,7 @@ def get_env_var_overrides() -> dict[str, str]:
     The settings UI reads this to render an env-overridden field read-only:
     writing it would appear to succeed while the env var kept winning.
     """
-    return {
-        path: env_name
-        for path, env_name in ENV_VAR_OVERRIDES.items()
-        if os.environ.get(env_name) is not None
-    }
+    return {path: env_name for path, env_name in ENV_VAR_OVERRIDES.items() if os.environ.get(env_name) is not None}
 
 
 def _normalize_worker_backend_url(url: str | None) -> str:
@@ -1189,12 +1175,20 @@ def get_job_5xx_max_retries(task_type: str = "image") -> int:
 
 def get_job_retry_base_delay(task_type: str = "image") -> float:
     """Get base delay for exponential backoff in seconds. Prefers env var, falls back to file config."""
-    return settings.job_retry_base_delay if _env_var_is_set("JOB_RETRY_BASE_DELAY") else _job_config(task_type)["retry_base_delay"]
+    return (
+        settings.job_retry_base_delay
+        if _env_var_is_set("JOB_RETRY_BASE_DELAY")
+        else _job_config(task_type)["retry_base_delay"]
+    )
 
 
 def get_job_retry_max_delay(task_type: str = "image") -> float:
     """Get maximum delay for exponential backoff in seconds. Prefers env var, falls back to file config."""
-    return settings.job_retry_max_delay if _env_var_is_set("JOB_RETRY_MAX_DELAY") else _job_config(task_type)["retry_max_delay"]
+    return (
+        settings.job_retry_max_delay
+        if _env_var_is_set("JOB_RETRY_MAX_DELAY")
+        else _job_config(task_type)["retry_max_delay"]
+    )
 
 
 def get_llm_failover_stagger_delay() -> float:
@@ -1239,19 +1233,15 @@ def get_system_prompt_library() -> list:
         key = str(entry.get("key") or "").strip()
         if not key:
             continue
-        out.append({
-            "key": key,
-            "label": str(entry.get("label") or key),
-            "category": str(entry.get("category") or "Custom"),
-            "prompt": str(entry.get("prompt") or ""),
-        })
+        out.append(
+            {
+                "key": key,
+                "label": str(entry.get("label") or key),
+                "category": str(entry.get("category") or "Custom"),
+                "prompt": str(entry.get("prompt") or ""),
+            }
+        )
     return out
-
-
-
-
-
-
 
 
 def get_worker_backend_url() -> str:
@@ -1263,19 +1253,6 @@ def get_worker_backend_url() -> str:
         else get_config()["api"].get("worker_backend_url", default_url)
     )
     return _normalize_worker_backend_url(configured_url)
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # API settings
@@ -1301,12 +1278,6 @@ def get_gzip_minimum_size() -> int:
         except (TypeError, ValueError):
             pass
     return max(0, int(settings.gzip_minimum_size))
-
-
-
-
-
-
 
 
 # Image processing settings
