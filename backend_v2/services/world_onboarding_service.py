@@ -3019,14 +3019,8 @@ async def compile_chat_to_story(
     return await run_db(_compile_persist, session, prims, llm_parsed, title)
 
 
-async def run_world_tick(
-    session: Session,
-    *,
-    world_id: str,
-    time_advance_label: str = "+1 Day",
-    active_chat_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Simulate off-screen NPC autonomy and living-world events across `world_id`."""
+def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str):
+    """Sync pre-phase of run_world_tick (runs via run_db)."""
     world = session.get(World, world_id)
     if not world:
         raise NotFoundError("World", world_id)
@@ -3043,18 +3037,24 @@ async def run_world_tick(
         "2-4 off-screen autonomous NPC actions or world rumors. Return ONLY valid JSON:\n"
         '`{"events": [{"actor": "...", "location": "...", "event": "...", "rumor": "..."}], "new_time_of_day": "..."}`'
     )
-    llm_parsed, engine_used = await _run_llm_json(
-        session,
-        kind="world_tick",
-        system_prompt=tick_prompt,
-        user_content=(
+    return {
+        "world": world, "characters": characters, "char_names": char_names,
+        "loc_names": loc_names, "tick_prompt": tick_prompt,
+        "user_content": (
             f"World: {world.name} — {(world.description or '')[:400]}\n"
             f"Time Advance: {time_advance_label}\n"
             f"Characters in World: {', '.join(char_names)}\n"
             f"Locations in World: {', '.join(loc_names)}"
         ),
-        max_output_tokens=500,
-    )
+    }
+
+
+def _world_tick_persist(session: Session, prims: dict, llm_parsed, engine_used, time_advance_label, active_chat_id):
+    """Sync post-phase of run_world_tick (runs via run_db)."""
+    world = prims["world"]
+    characters = prims["characters"]
+    char_names = prims["char_names"]
+    loc_names = prims["loc_names"]
 
     events: List[Dict[str, Any]] = []
     if llm_parsed and isinstance(llm_parsed.get("events"), list):
@@ -3129,6 +3129,30 @@ async def run_world_tick(
         "engine_used": engine_used,
         "state_snapshot": updated_snapshot,
     }
+
+
+async def run_world_tick(
+    session: Session,
+    *,
+    world_id: str,
+    time_advance_label: str = "+1 Day",
+    active_chat_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Simulate off-screen NPC autonomy and living-world events across `world_id`."""
+    from infrastructure.db_executor import run_db
+
+    prims = await run_db(_world_tick_prepare, session, world_id, time_advance_label)
+    llm_parsed, engine_used = await _run_llm_json(
+        session,
+        kind="world_tick",
+        system_prompt=prims["tick_prompt"],
+        user_content=prims["user_content"],
+        max_output_tokens=500,
+    )
+    return await run_db(
+        _world_tick_persist, session, prims, llm_parsed, engine_used,
+        time_advance_label, active_chat_id,
+    )
 
 
 async def analyze_image_to_state(
