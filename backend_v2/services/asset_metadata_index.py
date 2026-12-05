@@ -329,17 +329,6 @@ def asset_search_condition(term: str, filename_column, metadata_column):
     )
 
 
-def extract_tag_vocabulary(metadata: dict | None) -> set[str]:
-    """Booru-style tag vocabulary available on one image.
-
-    Sourced from the LoRAs actually used for the image: their CivitAI tags and
-    their trained words, which CivitAI stores as comma-joined booru tag strings.
-    That makes "this LoRA is for character X" and "this LoRA teaches pose Y"
-    queryable without asking the user to type tags by hand.
-    """
-    return set(extract_tag_evidence(metadata))
-
-
 def extract_tag_evidence(metadata: dict | None) -> dict[str, float]:
     """The same vocabulary, with how strongly each tag is evidenced.
 

@@ -128,10 +128,6 @@ def _safe_deletion_limit(total_files: int, orphaned_count: int) -> int:
     return orphaned_count
 
 
-def is_reconciliation_running(provider_id: str) -> bool:
-    return provider_id in _RUNNING
-
-
 def _storage_path_for_entry(entry: dict[str, Any], directory: str) -> str | None:
     """The storage path a listing entry refers to, or None if it has none.
 

@@ -20,7 +20,6 @@ from services.asset_metadata_index import (
     AUTO_CONFIDENCE_CIVITAI_TAG,
     AUTO_CONFIDENCE_TRAINED_WORD,
     extract_tag_evidence,
-    extract_tag_vocabulary,
 )
 
 # The real nested LoRA shape (the ONLY shape in the library) — a CivitAI payload
@@ -100,7 +99,7 @@ def test_evidence_keeps_the_strongest_signal_for_a_shared_tag():
     or be downgraded to the weaker reading."""
     evidence = extract_tag_evidence({"loras": [NESTED_LORA]})
     assert evidence["z3t4"] == AUTO_CONFIDENCE_TRAINED_WORD
-    assert len(evidence) == len(extract_tag_vocabulary({"loras": [NESTED_LORA]}))
+    assert len(evidence) >= 4  # shared-tag collapse kept one entry per tag
 
 
 def test_evidence_is_empty_for_no_metadata():
