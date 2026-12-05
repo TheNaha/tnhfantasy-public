@@ -6,6 +6,16 @@ import { reportError } from './useWorldVaultResource';
 const MIGRATION_KEY = 'prompt-library-migrated';
 const OLD_STORAGE_KEY = 'prompt-library-storage';
 
+// Writes can throw independently of reads (quota/blocked storage); the
+// migration runs inside the prompts queryFn, so a throw there must not
+// fail the listing.
+function safeSet(key, value) {
+    try { localStorage.setItem(key, value); } catch { /* storage unavailable */ }
+}
+function safeRemove(key) {
+    try { localStorage.removeItem(key); } catch { /* storage unavailable */ }
+}
+
 async function migrateIfNeeded() {
     // Storage access can throw (blocked storage); the migration must never
     // fail the prompts query it rides inside.
@@ -39,14 +49,14 @@ async function migrateIfNeeded() {
 
                     await promptsApi.importPrompts(promptsToMigrate);
                 }
-                localStorage.setItem(MIGRATION_KEY, 'true');
-                localStorage.removeItem(OLD_STORAGE_KEY);
+                safeSet(MIGRATION_KEY, 'true');
+                safeRemove(OLD_STORAGE_KEY);
             } catch (e) {
                 console.warn('[PromptStore] Migration failed:', e);
-                localStorage.setItem(MIGRATION_KEY, 'failed');
+                safeSet(MIGRATION_KEY, 'failed');
             }
         } else {
-            localStorage.setItem(MIGRATION_KEY, 'true');
+            safeSet(MIGRATION_KEY, 'true');
         }
     }
 }

@@ -892,6 +892,6 @@ async def delete_job(
 
 @router.delete("")
 def delete_all_jobs(service: JobService = Depends(get_job_service)):
-    """Delete all jobs."""
+    """Delete terminal jobs (refused while pending/active jobs exist)."""
     count = service.clear_all_jobs()
     return {"status": "success", "deleted": count}

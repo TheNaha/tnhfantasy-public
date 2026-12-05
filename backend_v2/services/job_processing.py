@@ -1374,8 +1374,9 @@ async def _fetch_remote_tts_outputs(
     async def _build_inline(arts):
         if not arts:
             return []
-        audio_arts = [a for a in arts if a in inline_audio]
-        image_arts = [a for a in arts if a not in inline_audio]
+        audio_ids = {id(a) for a in inline_audio}
+        audio_arts = [a for a in arts if id(a) in audio_ids]
+        image_arts = [a for a in arts if id(a) not in audio_ids]
         built = []
         if image_arts:
             built.extend(await asyncio.to_thread(build_job_outputs, job, image_arts, provider_id))

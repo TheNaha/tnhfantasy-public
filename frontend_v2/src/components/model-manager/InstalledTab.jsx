@@ -343,8 +343,10 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
         );
     }, [storageBreakdown, activeCategoryMeta, category]);
 
-    const activeCategoryBytes = activeCategoryData ? activeCategoryData.total_bytes : totalStorageBytes;
-    const activeCategoryModelCount = activeCategoryData ? activeCategoryData.total_models : filteredFiles.length;
+    // On breakdown error the category line must not fall back to the
+    // filtered subset either (same subset-as-total defect as the headline).
+    const activeCategoryBytes = storageBreakdownIsError ? null : (activeCategoryData ? activeCategoryData.total_bytes : totalStorageBytes);
+    const activeCategoryModelCount = storageBreakdownIsError ? null : (activeCategoryData ? activeCategoryData.total_models : filteredFiles.length);
 
     const loading = isFetching && !isFetchingNextPage;
     const loadingMore = isFetchingNextPage;
@@ -547,7 +549,7 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
                                         </span>
                                     </>
                                 )}
-                                {activeCategoryMeta && (
+                                {activeCategoryMeta && activeCategoryBytes !== null && (
                                     <span className="text-xs font-normal text-blue-400/90 pl-1 border-l border-white/10">
                                         {activeCategoryMeta.label}: {formatBytes(activeCategoryBytes)} ({activeCategoryModelCount} models{filteredFiles.length !== activeCategoryModelCount ? ` • ${filteredFiles.length} visible` : ''})
                                     </span>

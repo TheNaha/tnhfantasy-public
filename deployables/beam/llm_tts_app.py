@@ -913,10 +913,15 @@ async def _synthesise(command: str, text: str, voice: str, language: str) -> Dic
 
     # Bounded read: the clip rides back inline on the websocket (Beam dialects
     # have no file store — see BeamTTSEngine.get_file_stream), so an unbounded
-    # read here would put an arbitrarily large file on the wire. The backend
-    # re-checks against its own 128 MiB fetch cap; this is the producer-side
-    # ceiling (64 MiB, matching the other TTS engines' inbound cap).
-    max_bytes = int(os.getenv("BEAM_TTS_MAX_INLINE_BYTES", str(64 * 1024 * 1024)))
+    # read here would put an arbitrarily large file on the wire. The binding
+    # ceiling is the BACKEND's websocket receive cap (WS_MAX_SIZE_MB, default
+    # 20 MiB in beam_engine.py): base64 inflates ~4/3, so a 12 MiB payload is
+    # ~16 MiB on the wire — inside the default with envelope headroom. A clip
+    # over this fails the synthesis loudly here instead of dying as an
+    # oversized WS frame at the backend. Raise BEAM_TTS_MAX_INLINE_BYTES only
+    # together with the backend's WS_MAX_SIZE_MB. (The backend also re-checks
+    # decoded bytes against its 128 MiB fetch cap in _fetch_remote_tts_outputs.)
+    max_bytes = int(os.getenv("BEAM_TTS_MAX_INLINE_BYTES", str(12 * 1024 * 1024)))
     try:
         async with aiofiles.open(out_path, "rb") as handle:
             payload = await handle.read(max_bytes + 1)
