@@ -879,11 +879,19 @@ class ModalLlamaCPPEngine(InProcessEngine):
         default_model: str = "default-model",
         default_rp_model: str = "rp",
         default_util_model: str = "util",
+        hf_token: Optional[str] = None,
+        civitai_token: Optional[str] = None,
         **kwargs: Any,
     ):
         super().__init__(provider_id)
         self.token_id = token_id.strip()
         self.token_secret = token_secret.strip()
+        # Download credentials for gated weights, mirroring ModalEngine:
+        # without these, determine_download_token(url) had nothing to pick
+        # from and gated HF/Civitai downloads failed auth on this transport
+        # while the same URL worked via the image engine.
+        self.hf_token = hf_token or os.getenv("HF_TOKEN", "")
+        self.civitai_token = civitai_token or os.getenv("CIVITAI_TOKEN", "")
         self.default_model = default_model
         self.default_rp_model = default_rp_model
         self.default_util_model = default_util_model
@@ -1057,7 +1065,7 @@ class ModalLlamaCPPEngine(InProcessEngine):
     def download_token_for_url(self, url: str) -> Optional[str]:
         from .base import determine_download_token
 
-        return determine_download_token(url)
+        return determine_download_token(url, self.hf_token, self.civitai_token)
 
     async def download_file(
         self,
