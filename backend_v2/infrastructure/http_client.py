@@ -45,28 +45,6 @@ _known_provider_hosts: frozenset[str] | None = None
 _known_provider_hosts_at: float = 0.0
 
 
-def publish_provider_host(host: str) -> None:
-    """Add a host to the published set, at the moment we resolve it.
-
-    The resolver knows for certain that the address it just produced is one of
-    our providers. The database may not agree yet: a container id changes on every
-    recreate and only reaches `discovery_url` when the worker's next discovery
-    heartbeat writes it. Publishing here removes that window, which was a real
-    401 on every job dispatched in the seconds after a provider was recreated.
-    """
-    global _known_provider_hosts
-    host = (host or "").strip().lower()
-    # `None` is the published "could not tell" state (see line 40), and
-    # `host in None` raises. The only caller sits in a bare
-    # `except Exception: pass`, so after any failed read every publish raised and
-    # was silently discarded — the host was never learned and the token decision
-    # fell back to "could not tell, attach anyway" on every request.
-    known = _known_provider_hosts or frozenset()
-    if not host or host in known:
-        return
-    _known_provider_hosts = frozenset({*known, host})
-
-
 def _is_provider_management_path(url: str) -> bool:
     path = urlparse(url).path.rstrip("/")
     return any(path.endswith(suffix) for suffix in _PROVIDER_MANAGEMENT_PATHS)
@@ -348,7 +326,3 @@ async def post(url: str, **kwargs) -> httpx.Response:
     return await client.post(url, **kwargs)
 
 
-async def post_json(url: str, data: dict, **kwargs) -> httpx.Response:
-    """Make a POST request with JSON body using the pooled client."""
-    client = get_http_client()
-    return await client.post(url, json=data, **kwargs)
