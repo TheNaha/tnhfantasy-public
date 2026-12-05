@@ -155,8 +155,18 @@ def decrypt_credentials(stored: Any) -> dict[str, Any]:
 
     from cryptography.fernet import Fernet, InvalidToken
 
+    token = stored[ENVELOPE_KEY]
+    if not isinstance(token, str):
+        # `is_encrypted` only checks that the key is present, so a tampered or
+        # legacy row like {"__enc__": 123} would reach `.encode` and raise
+        # AttributeError — a 500 where every other malformed envelope is a
+        # CredentialDecryptionError the routes already handle.
+        raise CredentialDecryptionError(
+            "these credentials are stored in a malformed envelope; re-enter them "
+            "in the Providers UI"
+        )
     try:
-        raw = Fernet(_derive_key(secret)).decrypt(stored[ENVELOPE_KEY].encode("ascii"))
+        raw = Fernet(_derive_key(secret)).decrypt(token.encode("ascii"))
     except InvalidToken as exc:
         # Indistinguishable between "wrong key" and "row was tampered with", and
         # Fernet deliberately does not separate them. Both need a human, so both

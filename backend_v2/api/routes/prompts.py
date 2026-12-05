@@ -15,11 +15,12 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import text
 from sqlmodel import Session, or_, select
 
 from api.deps import get_session, get_prompt_repo
+from api.routes.world_vault.update_guards import reject_explicit_null
 from core.entities import Prompt
 from core.exceptions import ComfyError, NotFoundError, ProviderError
 from core.sql_search import LIKE_ESCAPE_CHAR, like_contains
@@ -34,7 +35,7 @@ router = APIRouter(prefix="/api/prompts", tags=["prompts"])
 # Ceiling on any `search`/`q`/`query` term this module accepts, in characters.
 # The routes below ILIKE it against application-owned text, and the reader is
 # unauthenticated, so an unbounded term is a free full scan.
-MAX_SEARCH_LENGTH = 200
+from core.sql_search import MAX_SEARCH_LENGTH
 
 
 
@@ -59,6 +60,13 @@ class PromptUpdate(BaseModel):
     tags: list[str] | None = None
     favorite: bool | None = None
     settings: dict | None = None
+
+    @model_validator(mode="after")
+    def _reject_null_required(self):
+        # `name` and `text` are NOT NULL; an explicit null reached `setattr`
+        # and then `commit()` as an IntegrityError (500).
+        reject_explicit_null(self, ("name", "text"))
+        return self
 
 
 class PromptBulkImport(BaseModel):

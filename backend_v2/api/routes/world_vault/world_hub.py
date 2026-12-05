@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlmodel import Session, select, func
 
 from api.deps import get_session
-from api.routes.world_vault.lorebooks import MAX_SEARCH_LENGTH
+from core.sql_search import MAX_SEARCH_LENGTH
 from core.sql_search import LIKE_ESCAPE_CHAR, like_contains
 from core.entities import (
     Character, Chat, Lorebook, LorebookEntry,

@@ -543,3 +543,41 @@ class TestModelRepositoryV2StorageBreakdown:
         lora_cat = next(c for c in breakdown["categories"] if c["directory"] == "loras")
         assert lora_cat["total_bytes"] == 1024 * 1024
         assert lora_cat["percentage"] == 33.3
+
+
+class TestGetModelsForResync:
+    """A NULL description is not "Auto-discovered".
+
+    `description` is nullable, and `NULL NOT LIKE '%Auto-discovered%'` is NULL
+    (not TRUE), so the old predicate silently excluded every model with no
+    description from the resync candidate set.
+    """
+
+    def _seed(self, session, name, description, civitai_id=1):
+        model = ModelV2(
+            name=name,
+            type="Checkpoint",
+            directory="checkpoints",
+            description=description,
+            civitai_model_id=civitai_id,
+        )
+        session.add(model)
+        session.commit()
+        return model
+
+    def test_null_description_is_a_candidate(self, repo, session):
+        model = self._seed(session, "NoDesc", None)
+        ids = {m.id for m in repo.get_models_for_resync()}
+        assert model.id in ids
+
+    def test_real_description_is_a_candidate(self, repo, session):
+        model = self._seed(session, "Real", "a real model")
+        assert model.id in {m.id for m in repo.get_models_for_resync()}
+
+    def test_auto_discovered_is_excluded(self, repo, session):
+        model = self._seed(session, "Auto", "Auto-discovered from CivitAI")
+        assert model.id not in {m.id for m in repo.get_models_for_resync()}
+
+    def test_without_civitai_id_is_excluded(self, repo, session):
+        model = self._seed(session, "Local", None, civitai_id=None)
+        assert model.id not in {m.id for m in repo.get_models_for_resync()}

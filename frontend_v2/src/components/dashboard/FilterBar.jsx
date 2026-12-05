@@ -1,6 +1,7 @@
 import { useState, useEffect, useId, memo } from 'react';
 import { Search, X, SlidersHorizontal } from 'lucide-react';
 import { useDebouncedValue } from '../../hooks/useDebounce';
+import { safeSetItem } from '../../utils/safeStorage';
 // ⚡ Bolt: Wrap FilterBar in React.memo to prevent unnecessary re-renders when parent dashboard updates
 export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isInsightsOpen, onToggleInsights, activeFilterCount = 0, totalMatched }) {
     const [localFilters, setLocalFilters] = useState(filters);
@@ -75,7 +76,7 @@ export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isIn
                                 if (sortVal === 'random') {
                                     const savedSeed = localStorage.getItem('gallery_random_seed');
                                     const seed = savedSeed || Math.random().toString(36).substring(2, 10);
-                                    if (!savedSeed) localStorage.setItem('gallery_random_seed', seed);
+                                    if (!savedSeed) safeSetItem('gallery_random_seed', seed);
                                     sortVal = 'random:' + seed;
                                 }
                                 const newFilters = { ...localFilters, sort: sortVal };
@@ -98,7 +99,7 @@ export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isIn
                                 value={localFilters.sort.split(':')[1] || ''}
                                 onChange={(e) => {
                                     const newSeed = e.target.value;
-                                    localStorage.setItem('gallery_random_seed', newSeed);
+                                    safeSetItem('gallery_random_seed', newSeed);
                                     const newFilters = { ...localFilters, sort: 'random:' + newSeed };
                                     setLocalFilters(newFilters);
                                     onFilterChange(newFilters);
@@ -108,7 +109,7 @@ export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isIn
                             <button
                                 onClick={() => {
                                     const newSeed = Math.random().toString(36).substring(2, 10);
-                                    localStorage.setItem('gallery_random_seed', newSeed);
+                                    safeSetItem('gallery_random_seed', newSeed);
                                     const newFilters = { ...localFilters, sort: 'random:' + newSeed };
                                     setLocalFilters(newFilters);
                                     onFilterChange(newFilters);

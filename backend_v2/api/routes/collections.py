@@ -17,10 +17,11 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from sqlmodel import Session
 
 from api.deps import get_collection_repo, get_session
+from api.routes.world_vault.update_guards import reject_explicit_null
 from api.routes.world_vault.list_pagination import MAX_PAGE_SIZE, set_page_headers
 from core.entities import Collection, CollectionImage
 from core.exceptions import NotFoundError
@@ -43,6 +44,13 @@ class CollectionUpdate(BaseModel):
     name: str | None = None
     color: str | None = None
     description: str | None = None
+
+    @model_validator(mode="after")
+    def _reject_null_required(self):
+        # `name` is NOT NULL; an explicit null reached `setattr` and then
+        # `commit()` as an IntegrityError (500).
+        reject_explicit_null(self, ("name",))
+        return self
 
 
 class AddImages(BaseModel):

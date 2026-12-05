@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
+
+from api.routes.world_vault.update_guards import reject_explicit_null
 
 from api.deps import get_session, get_world_repo
 from api.routes.world_vault.list_pagination import (
@@ -27,6 +29,13 @@ class WorldCreate(BaseModel):
 class WorldUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
+
+    @model_validator(mode="after")
+    def _reject_null_required(self):
+        # `name` is NOT NULL; an explicit null reached `setattr` and then
+        # `commit()` as an IntegrityError (500).
+        reject_explicit_null(self, ("name",))
+        return self
 
 
 @router.get("")

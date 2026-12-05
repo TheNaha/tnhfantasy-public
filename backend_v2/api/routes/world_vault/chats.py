@@ -83,7 +83,7 @@ MAX_CHAT_PAGE_SIZE = 200
 # Ceiling on the chat-list `q` search term, in characters. An ILIKE against the
 # chat table's title and character names; unbounded before, and the reader is
 # unauthenticated.
-MAX_SEARCH_LENGTH = 200
+from core.sql_search import MAX_SEARCH_LENGTH
 
 # Distinguishes "no world_id in this PATCH" from "detach from the world".
 _WORLD_ID_UNSET = object()

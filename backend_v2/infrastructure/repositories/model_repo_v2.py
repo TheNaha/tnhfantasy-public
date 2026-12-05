@@ -1697,9 +1697,19 @@ class ModelRepositoryV2:
         return self.session.exec(stmt).all()
 
     def get_models_for_resync(self, include_relations: bool = True) -> list[ModelV2]:
+        # `description` is nullable, and `NULL NOT LIKE …` is NULL (not TRUE),
+        # so a bare `not_like` silently excluded every model with no
+        # description from resync. A NULL description is not "Auto-discovered".
+        from sqlmodel import or_
+
         stmt = select(ModelV2) \
             .where(ModelV2.civitai_model_id != None) \
-            .where(ModelV2.description.not_like("%Auto-discovered%"))
+            .where(
+                or_(
+                    ModelV2.description.is_(None),
+                    ModelV2.description.not_like("%Auto-discovered%"),
+                )
+            )
             
         if include_relations:
             stmt = stmt.options(selectinload(ModelV2.versions).selectinload(ModelVersion.files))

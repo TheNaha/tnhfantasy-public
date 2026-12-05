@@ -1369,7 +1369,17 @@ async def _fetch_remote_tts_outputs(
     except Exception as exc:
         logger.warning("provider_engine_resolution_failed", provider_id=provider_id, error=str(exc))
     if not (engine and hasattr(engine, "get_file_stream")):
-        return []
+        # The referenced clips cannot be fetched, but the inline ones are
+        # already paid for and built above — returning [] would drop them too
+        # and fail the whole job. Deliver what we have and say so.
+        if inline_outputs:
+            logger.warning(
+                "tts_engine_unavailable_partial_outputs",
+                provider_id=provider_id,
+                inline_count=len(inline_outputs),
+                artifact_count=len(artifacts),
+            )
+        return list(inline_outputs)
 
     fetched: list[dict[str, Any]] = list(inline_outputs)
     for artifact in artifacts:

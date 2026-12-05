@@ -607,7 +607,7 @@ export default function LLMStudio() {
     // The user's OWN prompt blocks. The built-in ones are a fixed set the
     // code looks up by name; these are a list, so they can be added and
     // removed.
-    const { data: promptLibraryData } = useQuery({
+    const { data: promptLibraryData, isError: isErrorPromptLibrary, refetch: refetchPromptLibrary } = useQuery({
         queryKey: ['system_prompt_library'],
         queryFn: () => settingsApi.getSystemPromptLibrary(),
         staleTime: 30000,
@@ -1990,6 +1990,14 @@ export default function LLMStudio() {
                             </div>
 
                             {/* Prompt Cards Grid / List */}
+                            {isErrorPromptLibrary && (
+                                <div role="alert" className="mx-4 mt-2 text-xs text-red-300">
+                                    Could not load your prompt library.{' '}
+                                    <button type="button" onClick={() => refetchPromptLibrary()} className="underline hover:text-red-200">
+                                        Retry
+                                    </button>
+                                </div>
+                            )}
                             {isLoadingPrompts ? (
                                 <div className="p-8 text-center text-gray-500 text-xs">
                                     <RefreshCw size={18} className="animate-spin mx-auto mb-2 text-purple-400" />

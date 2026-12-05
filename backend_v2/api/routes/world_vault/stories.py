@@ -7,7 +7,9 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, Query, Response, UploadFile, File, Form
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from api.routes.world_vault.update_guards import reject_explicit_null
 from PIL import Image, ImageDraw, ImageFont
 from sqlmodel import Session, delete, select
 
@@ -194,6 +196,17 @@ class UpdateStoryRequest(BaseModel):
     presence_penalty: float | None = None
     pov: str | None = None
     word_count_goal: int | None = None
+
+    @model_validator(mode="after")
+    def _reject_null_required(self):
+        # `title`, `is_archived` and the three id lists are NOT NULL columns;
+        # an explicit null reached `setattr` and then `commit()` as an
+        # IntegrityError (500) on an unauthenticated route.
+        reject_explicit_null(
+            self,
+            ("title", "character_ids", "lorebook_ids", "location_ids", "is_archived"),
+        )
+        return self
 
 
 def ensure_beat_ids(chapter: StoryChapter) -> bool:

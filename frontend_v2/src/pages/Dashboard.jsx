@@ -25,6 +25,7 @@ import {
     useMoveImagesBetweenCollections
 } from '../hooks/useCollections';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import { safeSetItem } from '../utils/safeStorage';
 import { hasOpenEscapeDialog } from '../hooks/useEscapeKey';
 import { useDashboardModals } from '../hooks/useDashboardModals';
 import { useDashboardSelection } from '../hooks/useDashboardSelection';
@@ -168,7 +169,7 @@ export default function Dashboard() {
     });
 
     useEffect(() => {
-        localStorage.setItem('dashboard_filters', JSON.stringify(filters));
+        safeSetItem('dashboard_filters', JSON.stringify(filters));
     }, [filters]);
     const { confirm } = useConfirmation();
 

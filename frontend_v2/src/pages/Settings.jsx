@@ -10,6 +10,7 @@ import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { useSettings, useUpdateSettings, GALLERY_VIEW_MODES } from '../store/settingsStore';
 import { useGeneratorStore } from '../store/generatorStore';
 import { useBranding, useSaveBranding } from '../hooks/useBranding';
+import { QueryErrorState } from '../components/common/QueryState';
 import { useLLMProviderStatus, useLLMRouting, useLLMCatalog, useLLMRuntimeDefaults, useSetLLMDefault } from '../hooks/useLLMProviderStatus';
 import useProvidersPageData from '../hooks/useProvidersPageData';
 import React, { useCallback, useEffect, useRef } from 'react';
@@ -18,7 +19,7 @@ import React, { useCallback, useEffect, useRef } from 'react';
 function SystemPromptsEditor() {
     const queryClient = useQueryClient();
     const { updateCategory } = useUpdateSettings();
-    const { data: blocksData, isLoading } = useQuery({
+    const { data: blocksData, isLoading, isError, error, refetch } = useQuery({
         queryKey: ['system_prompts_blocks'],
         queryFn: () => settingsApi.getSystemPrompts(),
         staleTime: 30000,
@@ -74,6 +75,8 @@ function SystemPromptsEditor() {
         { key: 'charGenVisualTagsPrompt', label: 'Visual Tags Prompt', desc: 'System prompt for generating Danbooru-style appearance tags' },
         { key: 'charGenEnrichPrompt', label: 'Profile Enrichment Prompt', desc: 'System prompt for generating and enriching full character JSON profile' },
     ];
+
+    if (isError) return <QueryErrorState noun="system prompts" error={error} onRetry={refetch} />;
 
     if (isLoading) return <div className="text-xs text-gray-500">Loading prompts…</div>;
 
@@ -547,7 +550,7 @@ function ServerConfigControl({ field, spec, value, onChange, envVar, disabled })
 
 function BackendSettings({ onMirroredGeneratorSettings }) {
     const queryClient = useQueryClient();
-    const { data: configResponse, isLoading } = useSettingsConfig();
+    const { data: configResponse, isLoading, isError, error, refetch } = useSettingsConfig();
     const { data: schemaResponse } = useSettingsSchema();
     const [draft, setDraft] = useState(null);
     const [saving, setSaving] = useState(false);
@@ -594,6 +597,14 @@ function BackendSettings({ onMirroredGeneratorSettings }) {
             setSaving(false);
         }
     };
+
+    if (isError) {
+        return (
+            <div className="p-6">
+                <QueryErrorState noun="backend settings" error={error} onRetry={refetch} />
+            </div>
+        );
+    }
 
     if (isLoading || !draft) {
         return (
@@ -1293,7 +1304,7 @@ function ServerCheckpointSelect({ installed, loading, onMirror }) {
 
 function ServerLivePreviewToggle({ onUpdate, localSetting }) {
     const queryClient = useQueryClient();
-    const { data: configResponse, isLoading } = useSettingsConfig();
+    const { data: configResponse, isLoading, isError, refetch } = useSettingsConfig();
     const [saving, setSaving] = useState(false);
 
     const gen = configResponse?.settings?.generator || {};
@@ -1327,6 +1338,17 @@ function ServerLivePreviewToggle({ onUpdate, localSetting }) {
         }
     };
 
+
+    if (isError) {
+        return (
+            <div role="alert" className="text-xs text-red-300 flex items-center gap-2">
+                <span>Could not load the preview setting.</span>
+                <button type="button" onClick={() => refetch()} className="underline hover:text-red-200">
+                    Retry
+                </button>
+            </div>
+        );
+    }
 
     if (isLoading) {
         return <div className="text-xs text-gray-500">Loading preview setting...</div>;

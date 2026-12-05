@@ -307,7 +307,7 @@ function SessionSplitPicker({ session, onCancel, onDone }) {
  */
 function SessionImagePicker({ session, onCancel }) {
     const { data, isLoading, error } = useSessionAssets(session.id);
-    const { data: galleryData, isLoading: galleryLoading } = useGallery({ sort: 'date_desc' });
+    const { data: galleryData, isLoading: galleryLoading, isError: galleryError, refetch: refetchGallery } = useGallery({ sort: 'date_desc' });
     const addMutation = useAddSessionAssets();
     const removeMutation = useRemoveSessionAsset();
     const [actionError, setActionError] = useState('');
@@ -413,10 +413,16 @@ function SessionImagePicker({ session, onCancel }) {
                     <h4 className="text-xs font-bold uppercase tracking-widest text-gray-500 mb-2">
                         Add from your library
                     </h4>
-                    {galleryLoading && (
+                    {galleryError ? (
+                        <p role="alert" className="text-sm text-red-300">
+                            Could not load your library.{' '}
+                            <button type="button" onClick={() => refetchGallery()} className="underline hover:text-red-200">
+                                Retry
+                            </button>
+                        </p>
+                    ) : galleryLoading ? (
                         <p className="text-sm text-gray-400">Loading your library…</p>
-                    )}
-                    {!galleryLoading && candidates.length === 0 && (
+                    ) : candidates.length === 0 && (
                         <p className="text-sm text-gray-500">
                             Nothing left to add — the most recent images are all in this session.
                         </p>

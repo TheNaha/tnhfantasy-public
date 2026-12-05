@@ -31,7 +31,7 @@ router = APIRouter()
 
 MAX_LOCATION_IMAGE_BYTES = MAX_AVATAR_SIZE_MB * 1024 * 1024
 # Ceiling on the location search term, in characters.
-MAX_SEARCH_LENGTH = 200
+from core.sql_search import MAX_SEARCH_LENGTH
 
 
 class LocationCreate(BaseModel):

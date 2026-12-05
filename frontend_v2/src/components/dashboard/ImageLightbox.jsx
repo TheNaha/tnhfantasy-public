@@ -583,6 +583,7 @@ export default memo(function ImageLightbox({
                                                 onClick={async () => {
                                                     const ok = await copyToClipboard(metadata.prompt);
                                                     if (ok) toast.success('Prompt copied');
+                                                    else toast.error('Failed to copy prompt');
                                                 }}
                                                 aria-label="Copy prompt text"
                                                 className="text-2xs text-gray-400 hover:text-white flex items-center gap-1 transition-colors"
@@ -603,6 +604,7 @@ export default memo(function ImageLightbox({
                                                 onClick={async () => {
                                                     const ok = await copyToClipboard(metadata.negativePrompt);
                                                     if (ok) toast.success('Negative prompt copied');
+                                                    else toast.error('Failed to copy negative prompt');
                                                 }}
                                                 aria-label="Copy negative prompt text"
                                                 className="text-2xs text-gray-400 hover:text-white flex items-center gap-1 transition-colors"

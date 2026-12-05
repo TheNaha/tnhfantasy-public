@@ -1,11 +1,12 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from sqlalchemy import func
 from sqlmodel import Session, select
 
 from api.deps import get_session, get_character_memory_repo, get_character_repo
+from api.routes.world_vault.update_guards import reject_explicit_null
 from api.routes.world_vault.pagination import set_pagination_headers
 from infrastructure.logging import get_logger
 from infrastructure.repositories.character_memory_repo import CharacterMemoryRepository
@@ -19,7 +20,7 @@ router = APIRouter()
 # Ceiling on any `search`/`q`/`query` term this module accepts, in characters.
 # The routes below ILIKE it against application-owned text, and the reader is
 # unauthenticated, so an unbounded term is a free full scan.
-MAX_SEARCH_LENGTH = 200
+from core.sql_search import MAX_SEARCH_LENGTH
 
 
 # Row caps. `GET /api/v2/memories` was a bare `SELECT` over the whole
@@ -55,6 +56,13 @@ class MemoryUpdate(BaseModel):
     tags: list[str] | None = None
     importance: int | None = None
     last_accessed_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def _reject_null_required(self):
+        # `content` is NOT NULL; an explicit null reached `setattr` and then
+        # `commit()` as an IntegrityError (500).
+        reject_explicit_null(self, ("content",))
+        return self
 
 
 @router.get("")
