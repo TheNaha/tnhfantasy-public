@@ -2864,13 +2864,8 @@ def commit_chat_to_world_canon(
     }
 
 
-async def compile_chat_to_story(
-    session: Session,
-    *,
-    chat_id: str,
-    title: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Compile a roleplay chat + Statekeeper timeline + generated images into a Story Sandbox chapter."""
+def _compile_prepare(session: Session, chat_id: str):
+    """Sync pre-phase of compile_chat_to_story (runs via run_db)."""
     chat = session.get(Chat, chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
@@ -2911,7 +2906,6 @@ async def compile_chat_to_story(
 
     raw_transcript = "\n\n".join(transcript_lines)
     # Try novelizing via RP LLM if online; otherwise format as clean literary prose
-    novelized_prose = ""
     if raw_transcript:
         blocks = app_config.get_system_prompt_blocks() or {}
         compile_prompt = blocks.get("story_compile") or (
@@ -2919,19 +2913,27 @@ async def compile_chat_to_story(
             "into cohesive, atmospheric third-person novel prose while preserving key dialogue and "
             "emotional beats. Return ONLY valid JSON: `{\"chapter_title\": \"...\", \"prose\": \"...\"}`"
         )
-        llm_parsed, _ = await _run_llm_json(
-            session,
-            kind="story_compile",
-            system_prompt=compile_prompt,
-            user_content=f"Character: {char_name}\nCounterpart: {user_name}\nLocation: {chat.story_location or 'Unknown'}\n\nTranscript:\n{raw_transcript[:5000]}",
-            max_output_tokens=1500,
-            temperature=0.4,
-        )
+    return {
+        "chat": chat, "messages": messages, "char_name": char_name,
+        "user_name": user_name, "beats": beats,
+        "raw_transcript": raw_transcript, "compile_prompt": compile_prompt,
+        "story_location": chat.story_location,
+    }
+
+
+def _compile_persist(session: Session, prims: dict, llm_parsed, title: Optional[str]):
+    """Sync post-phase of compile_chat_to_story (runs via run_db)."""
+    chat = prims["chat"]
+    messages = prims["messages"]
+    char_name = prims["char_name"]
+    user_name = prims["user_name"]
+    beats = prims["beats"]
+    if prims["raw_transcript"]:
         if llm_parsed and llm_parsed.get("prose"):
             novelized_prose = str(llm_parsed["prose"]).strip()
-            chapter_title = str(llm_parsed.get("chapter_title") or f"Chapter 1: {chat.story_location or 'The Encounter'}").strip()
+            chapter_title = str(llm_parsed.get("chapter_title") or f"Chapter 1: {prims['story_location'] or 'The Encounter'}").strip()
         else:
-            chapter_title = f"Chapter 1: {chat.story_location or 'The Encounter'}"
+            chapter_title = f"Chapter 1: {prims['story_location'] or 'The Encounter'}"
             prose_parts: List[str] = []
             for msg in messages:
                 content = (msg.content or "").strip()
@@ -2947,8 +2949,7 @@ async def compile_chat_to_story(
             novelized_prose = "\n\n".join(prose_parts)
     else:
         chapter_title = "Chapter 1: Opening"
-        novelized_prose = f"*A story beginning at {chat.story_location or 'the crossroads'} with {char_name}.*"
-
+        novelized_prose = f"*A story beginning at {prims['story_location'] or 'the crossroads'} with {char_name}.*"
     now = datetime.now(timezone.utc)
     story_title = (title or "").strip() or chat.name or f"Chronicle of {char_name}"
     char_ids = [chat.character_id] if chat.character_id else []
@@ -2993,6 +2994,29 @@ async def compile_chat_to_story(
         "chapter_title": chapter.title,
         "beats_count": len(beats),
     }
+
+
+async def compile_chat_to_story(
+    session: Session,
+    *,
+    chat_id: str,
+    title: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Compile a roleplay chat + Statekeeper timeline + generated images into a Story Sandbox chapter."""
+    from infrastructure.db_executor import run_db
+
+    prims = await run_db(_compile_prepare, session, chat_id)
+    llm_parsed = None
+    if prims["raw_transcript"]:
+        llm_parsed, _ = await _run_llm_json(
+            session,
+            kind="story_compile",
+            system_prompt=prims["compile_prompt"],
+            user_content=f"Character: {prims['char_name']}\nCounterpart: {prims['user_name']}\nLocation: {prims['story_location'] or 'Unknown'}\n\nTranscript:\n{prims['raw_transcript'][:5000]}",
+            max_output_tokens=1500,
+            temperature=0.4,
+        )
+    return await run_db(_compile_persist, session, prims, llm_parsed, title)
 
 
 async def run_world_tick(
