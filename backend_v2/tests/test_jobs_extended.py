@@ -45,6 +45,32 @@ class TestJobsRouteExtended:
         response = client.get("/api/jobs/stats/summary")
         assert response.status_code == 200
 
+    def test_get_provider_costs_aggregates_whole_table(self, client, session):
+        """F-11: the dashboard reduced the newest clamped page (200) and
+        labelled it global. The aggregation must cover every row."""
+        from datetime import datetime, timedelta, timezone
+
+        t0 = datetime.now(timezone.utc)
+        session.add_all([
+            Job(task_type="image", status=JobStatus.COMPLETED, provider_id="p1",
+                estimated_cost_cents=150, started_at=t0, completed_at=t0 + timedelta(seconds=30)),
+            Job(task_type="image", status=JobStatus.FAILED, provider_id="p1",
+                estimated_cost_cents=None),
+            Job(task_type="tts", status=JobStatus.COMPLETED, provider_id=None,
+                estimated_cost_cents=50),
+        ])
+        session.commit()
+
+        response = client.get("/api/jobs/stats/costs")
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["totals"] == {"jobs": 3, "completed": 2, "failed": 1, "cost_cents": 200}
+        by_id = {p["provider_id"]: p for p in data["providers"]}
+        assert by_id["p1"]["jobs"] == 2
+        assert by_id["p1"]["cost_cents"] == 150
+        assert abs(by_id["p1"]["avg_duration_seconds"] - 30.0) < 1.0
+        assert by_id["unassigned"]["avg_duration_seconds"] is None
+
     def test_get_job_by_id(self, client, sample_job_data):
         create_response = client.post("/api/generate", json=sample_job_data)
         job_id = create_response.json()["id"]

@@ -406,6 +406,17 @@ def get_job_stats(service: JobService = Depends(get_job_service)):
     return service.get_job_stats()
 
 
+@router.get("/stats/costs")
+def get_provider_costs(service: JobService = Depends(get_job_service)):
+    """Per-provider cost/job totals over the whole jobs table.
+
+    Additive sibling of `/stats/summary`. The cost dashboard reduced
+    the newest clamped page client-side and labelled it global; this
+    aggregates server-side in one GROUP BY instead.
+    """
+    return service.get_provider_cost_summary()
+
+
 @router.get("/failed")
 async def list_failed_jobs(
     limit: int = 25,

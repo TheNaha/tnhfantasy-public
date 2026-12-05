@@ -29,46 +29,28 @@ export default function ProviderCostDashboard() {
         // the World Vault namespace that no jobs writer or invalidator ever
         // touches. The 60 s refetchInterval was the only thing refreshing it.
         queryKey: ['jobs', 'cost-dashboard'],
-        queryFn: ({ signal }) => api.get('/api/jobs', { params: { limit: 1000 }, signal }),
+        // Server-side per-provider aggregation over the whole table.
+        // This used to fetch the newest page (limit=1000, silently
+        // clamped to 200 by the list route) and reduce it here, so the
+        // "Total" cards showed the newest 200 jobs as if global.
+        queryFn: ({ signal }) => api.get('/api/jobs/stats/costs', { signal }),
         refetchInterval: 60000,
     });
-    const jobs = useMemo(() => (Array.isArray(jobsData) ? jobsData : (jobsData?.jobs || [])), [jobsData]);
+    const byProvider = useMemo(() => (jobsData?.providers || []).map((p) => ({
+        id: p.provider_id,
+        name: p.provider_id,
+        jobs: p.jobs,
+        completed: p.completed,
+        failed: p.failed,
+        costCents: p.cost_cents,
+        avgDurationSeconds: p.avg_duration_seconds,
+    })), [jobsData]);
 
-    // Group by provider
-    const byProvider = useMemo(() => {
-        const map = new Map();
-        for (const job of jobs) {
-            const pid = job.provider_id || 'unassigned';
-            if (!map.has(pid)) {
-                map.set(pid, {
-                    id: pid,
-                    name: pid,
-                    jobs: 0,
-                    completed: 0,
-                    failed: 0,
-                    costCents: 0,
-                    totalDurationMs: 0,
-                    durations: [],
-                });
-            }
-            const p = map.get(pid);
-            p.jobs++;
-            if (job.status === 'completed') p.completed++;
-            else if (job.status === 'failed') p.failed++;
-            if (job.estimated_cost_cents) p.costCents += job.estimated_cost_cents;
-            if (job.started_at && job.completed_at) {
-                const d = new Date(job.completed_at).getTime() - new Date(job.started_at).getTime();
-                p.totalDurationMs += d;
-                p.durations.push(d);
-            }
-        }
-        return Array.from(map.values());
-    }, [jobs]);
-
-    const totalCost = byProvider.reduce((sum, p) => sum + p.costCents, 0);
-    const totalJobs = byProvider.reduce((sum, p) => sum + p.jobs, 0);
-    const totalCompleted = byProvider.reduce((sum, p) => sum + p.completed, 0);
-    const totalFailed = byProvider.reduce((sum, p) => sum + p.failed, 0);
+    const totals = jobsData?.totals || {};
+    const totalCost = totals.cost_cents || 0;
+    const totalJobs = totals.jobs || 0;
+    const totalCompleted = totals.completed || 0;
+    const totalFailed = totals.failed || 0;
 
     if (isLoading) {
         return (
@@ -151,8 +133,8 @@ export default function ProviderCostDashboard() {
                         </thead>
                         <tbody className="divide-y divide-white/5">
                             {byProvider.map((p) => {
-                                const avgDuration = p.durations.length > 0
-                                    ? (p.totalDurationMs / p.durations.length / 1000).toFixed(1) + 's'
+                                const avgDuration = p.avgDurationSeconds != null
+                                    ? p.avgDurationSeconds.toFixed(1) + 's'
                                     : '—';
                                 return (
                                     <tr key={p.id} className="hover:bg-white/5 transition-colors">

@@ -14,7 +14,7 @@
     "",
     "Changing a model means editing this file and redeploying:",
     "    modal deploy deployables/modal/llm/app.py",
-    "    python -m modal_llm.app urls   # refresh the URL manifest",
+    "    (There is no `python -m modal_llm.app`: app.py moved to deployables/ in 2026-10; the URL manifest lives in the model entries below.)",
     "",
     "`fallback` order is per role: first = primary, last = deepest backup. The",
     "router only ever uses the first *reachable* entry, so reordering this list",

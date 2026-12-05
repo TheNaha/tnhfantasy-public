@@ -1261,6 +1261,19 @@ class JobService:
         # Default estimate if not enough data
         return 30.0
     
+    def get_provider_cost_summary(self) -> dict:
+        """Per-provider cost/job totals for the cost dashboard (F-11)."""
+        providers = self.repo.provider_cost_summary()
+        return {
+            "providers": providers,
+            "totals": {
+                "jobs": sum(p["jobs"] for p in providers),
+                "completed": sum(p["completed"] for p in providers),
+                "failed": sum(p["failed"] for p in providers),
+                "cost_cents": sum(p["cost_cents"] for p in providers),
+            },
+        }
+
     def get_job_stats(self) -> dict[str, int]:
         """Get job counts by status."""
         stats = self.repo.count_by_status()

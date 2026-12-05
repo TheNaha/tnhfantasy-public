@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import json
 from collections.abc import Sequence
 
-from sqlalchemy import func, text
+from sqlalchemy import case, func, text
 from sqlmodel import Session, col, delete, select, update
 
 from core.dtos import JobQueueItem
@@ -384,6 +384,60 @@ class JobRepository:
         """
         stmt = select(func.count()).select_from(Job).where(Job.status.in_(statuses))
         return int(self.session.scalar(stmt) or 0)
+
+    def provider_cost_summary(self) -> list[dict]:
+        """Per-provider job/cost totals over the WHOLE jobs table.
+
+        One GROUP BY. The cost dashboard used to fetch the newest page
+        (limit 1000, silently clamped to 200 by the list route) and
+        reduce it client-side, so its "Total Cost / Total Jobs" cards
+        showed the newest 200 jobs while labelled global.
+        """
+        completed = JobStatus.COMPLETED.value
+        failed = JobStatus.FAILED.value
+        # Duration in seconds: EXTRACT(EPOCH ...) is Postgres-only; the
+        # SQLite test pool has julianday() instead (day differences).
+        dialect_name = (self.session.get_bind().dialect.name or "").lower()
+        if dialect_name.startswith("postgres"):
+            duration_expr = func.extract("epoch", Job.completed_at - Job.started_at)
+        else:
+            duration_expr = (func.julianday(Job.completed_at) - func.julianday(Job.started_at)) * 86400.0
+        stmt = (
+            select(
+                Job.provider_id,
+                func.count().label("jobs"),
+                func.sum(case((Job.status == completed, 1), else_=0)).label("completed"),
+                func.sum(case((Job.status == failed, 1), else_=0)).label("failed"),
+                func.coalesce(func.sum(Job.estimated_cost_cents), 0).label("cost_cents"),
+                func.sum(
+                    case(
+                        (Job.started_at.is_not(None) & Job.completed_at.is_not(None), 1),
+                        else_=0,
+                    )
+                ).label("timed"),
+                func.sum(
+                    case(
+                        (Job.started_at.is_not(None) & Job.completed_at.is_not(None),
+                         duration_expr),
+                        else_=0,
+                    )
+                ).label("duration_seconds"),
+            )
+            .group_by(Job.provider_id)
+            .order_by(func.coalesce(func.sum(Job.estimated_cost_cents), 0).desc())
+        )
+        rows = self.session.exec(stmt).all()
+        return [
+            {
+                "provider_id": provider_id or "unassigned",
+                "jobs": int(jobs or 0),
+                "completed": int(completed_n or 0),
+                "failed": int(failed_n or 0),
+                "cost_cents": int(cost or 0),
+                "avg_duration_seconds": (float(duration) / int(timed)) if timed else None,
+            }
+            for provider_id, jobs, completed_n, failed_n, cost, timed, duration in rows
+        ]
 
     def count_by_status(self) -> dict[str, int]:
         """Get count of jobs by status using efficient GROUP BY query."""
