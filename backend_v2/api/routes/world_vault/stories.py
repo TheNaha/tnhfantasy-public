@@ -946,7 +946,7 @@ def update_story(
         "is_archived",
         "max_agentic_depth",
         "max_agentic_images",
-"persona_id",
+        "persona_id",
         "persona_name",
         "persona_description",
         "temperature",
@@ -1049,14 +1049,15 @@ def delete_story(
     # (scrub first, then chapter deletions).
     def _scrub_then_chapters(s, story_row):
         scrub_entity_references(s, "story", story_row.id)
-        chapters = s.exec(
-            select(StoryChapter).where(StoryChapter.story_id == story_row.id)
-        ).all()
+        chapters = s.exec(select(StoryChapter).where(StoryChapter.story_id == story_row.id)).all()
         for ch in chapters:
             s.delete(ch)
 
     return delete_entity(
-        session, story, kind=None, label="Story",
+        session,
+        story,
+        kind=None,
+        label="Story",
         pre_delete=_scrub_then_chapters,
     )
 
@@ -1208,8 +1209,7 @@ def delete_chapter(
         s.exec(delete(StoryBeat).where(StoryBeat.chapter_id == ch.id))
         s.exec(delete(StoryChapterRevision).where(StoryChapterRevision.chapter_id == ch.id))
 
-    return delete_entity(session, chapter, kind=None, label="Chapter",
-                         pre_delete=_delete_beats_revisions)
+    return delete_entity(session, chapter, kind=None, label="Chapter", pre_delete=_delete_beats_revisions)
 
 
 @router.post("/{story_id}/chapters/{chapter_id}/continue")

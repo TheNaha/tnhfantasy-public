@@ -121,17 +121,17 @@ query validation, so they are recorded once here.
   `ge=1` (and a `le` ceiling), so an out-of-range value is a FastAPI **422**.
   `PATCH /api/v2/sessions/{session_id}` likewise rejects a blank or explicit-null
   `name` with **422**; omitting `name` leaves it alone.
-- **Agentic budgets** — `max_agentic_depth`, `max_agentic_images` and
-  `max_agentic_narrations` on the chat and story create/update models
-  (`POST`/`PATCH /api/v2/chats…` and `/api/v2/stories…`) accept `0`–`10`
+- **Agentic budgets** — `max_agentic_depth` and `max_agentic_images` on the
+  chat and story create/update models (`POST`/`PATCH /api/v2/chats…` and
+  `/api/v2/stories…`) accept `0`–`10`
   (`MAX_AGENTIC_OVERRIDE`, the widest the UI sliders offer) and answer **422**
-  outside it. `max_agentic_depth` and `max_agentic_images` are read by the
-  orchestrator (the agentic-loop bound) and the image-spend gate, so the bound at
-  the request edge is what stops one PATCH from raising a chat's paid inference
-  ceiling; `0` still means "off" for the image budget.
-  `max_agentic_narrations` is stored and bounded but **read by nothing** — a
-  vestigial column kept because removing it is a public-contract change
-  (`docs/maintenance/audit-2026-11-22.md` §6.1).
+  outside it. Both are read by the orchestrator (the agentic-loop bound) and
+  the image-spend gate, so the bound at the request edge is what stops one
+  PATCH from raising a chat's paid inference ceiling; `0` still means "off"
+  for the image budget.
+  `max_agentic_narrations` was removed (migration 117): narrate_scene was
+  never a costed tool, so the column guarded nothing, and "Allow narration"
+  is the real switch.
 - **Upstream failure vs bad request** — `POST /api/prompts/magic` answers **502**
   (`ProviderError`) when the LLM job fails upstream (timeout, provider gone) and
   **422** on a malformed body. A bare `ComfyError` here used to answer 500, which
