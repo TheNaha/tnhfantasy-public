@@ -116,6 +116,47 @@ class TestCopyAssetDoesNotMoveTheOriginal:
         )
         assert client.get(f"/api/v2/assets/{asset_id}/file").status_code == 200
 
+    def _seed_collision(self, sandbox_dirs, session, rel="copy-probe/shot.png", payload=b"other-bytes"):
+        from core.entities import Asset
+
+        path = sandbox_dirs["output"] / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        other = Asset(
+            relative_path=rel,
+            filename="shot.png",
+            workspace="copy-probe",
+            generated_at=datetime.now(timezone.utc),
+        )
+        session.add(other)
+        session.commit()
+        session.refresh(other)
+        return other, path
+
+    def test_copy_refuses_an_existing_destination(self, client, seeded_asset, sandbox_dirs, session):
+        """Copy truncated the destination with open(..., "wb") and
+        upsert_asset overwrote that asset's row — silent destruction of
+        a different file's bytes."""
+        _other, dest = self._seed_collision(sandbox_dirs, session)
+        resp = client.post(
+            f"/api/v2/assets/{seeded_asset}/move",
+            json={"workspace": "copy-probe", "copy_file": True},
+        )
+        assert resp.status_code == 400, resp.text  # ValidationError -> 400 in this API
+        assert dest.read_bytes() == b"other-bytes"
+
+    def test_move_refuses_an_existing_destination(self, client, seeded_asset, sandbox_dirs, session):
+        """os.rename overwrote the destination just as silently."""
+        _other, dest = self._seed_collision(sandbox_dirs, session, rel="move-probe/shot.png")
+        resp = client.post(
+            f"/api/v2/assets/{seeded_asset}/move",
+            json={"workspace": "move-probe", "copy_file": False},
+        )
+        assert resp.status_code == 400, resp.text  # ValidationError -> 400 in this API
+        assert dest.read_bytes() == b"other-bytes"
+        # And the source was not consumed by a refused move.
+        assert (sandbox_dirs["output"] / "default/shot.png").exists()
+
     def test_a_move_really_does_move(self, client, seeded_asset, sandbox_dirs):
         """The other half of the pair: the fix must not have disabled moving.
 

@@ -911,9 +911,15 @@ async def _synthesise(command: str, text: str, voice: str, language: str) -> Dic
             f"{stderr.decode('utf-8', 'replace')[-400:]}"
         )
 
+    # Bounded read: the clip rides back inline on the websocket (Beam dialects
+    # have no file store — see BeamTTSEngine.get_file_stream), so an unbounded
+    # read here would put an arbitrarily large file on the wire. The backend
+    # re-checks against its own 128 MiB fetch cap; this is the producer-side
+    # ceiling (64 MiB, matching the other TTS engines' inbound cap).
+    max_bytes = int(os.getenv("BEAM_TTS_MAX_INLINE_BYTES", str(64 * 1024 * 1024)))
     try:
         async with aiofiles.open(out_path, "rb") as handle:
-            payload = await handle.read()
+            payload = await handle.read(max_bytes + 1)
     except OSError as exc:
         # The command reported success and wrote nothing. Reporting success here
         # is how a job finalises green with no clip on it.
@@ -927,12 +933,27 @@ async def _synthesise(command: str, text: str, voice: str, language: str) -> Dic
         # hardened against empty-as-success; this path was missed.
         raise RuntimeError(f"TTS command produced an empty file at {out_path}")
 
+    if len(payload) > max_bytes:
+        raise RuntimeError(
+            f"TTS command produced {len(payload)}+ bytes at {out_path}, over the "
+            f"{max_bytes}-byte inline limit for the Beam TTS transport"
+        )
+
+    import base64
+
+    # Inline bytes, not a volume path: the Beam TTS dialect has no file
+    # endpoint for the backend to fetch from (the engine's get_file_stream
+    # raises by design), so a path-only descriptor finalised green with
+    # zero audio. `data` is the base64 shape `_fetch_remote_tts_outputs` /
+    # `build_job_outputs` already consume for inline artefacts.
     return {
         "path": f"{TTS_DIR}/{filename}",
         "filename": filename,
         "voice": voice,
         "language": language,
         "bytes": len(payload),
+        "data": base64.b64encode(payload).decode("ascii"),
+        "type": "audio",
     }
 
 

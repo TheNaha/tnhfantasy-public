@@ -93,6 +93,33 @@ def test_patch_voice(client, session, voice_model):
     assert data["preview_text"] == "New preview text"
 
 
+def test_create_preset_voice_with_voice_preset(client, session):
+    """The preset picker sends `voice_preset`; create declared
+    extra="forbid" without the field, so picking a preset 422ed."""
+    response = client.post("/api/v2/voices", json={
+        "name": "Preset Voice",
+        "type": "qwen3_preset",
+        "voice_preset": "friendly",
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["voice_preset"] == "friendly"
+
+
+def test_update_voice_preset_round_trips(client, session, voice_model):
+    """Update also lacked the field and silently dropped it."""
+    response = client.put(f"/api/v2/voices/{voice_model.id}", json={"voice_preset": "calm"})
+    assert response.status_code == 200
+    assert response.json()["voice_preset"] == "calm"
+
+
+def test_patch_voice_still_ignores_explicit_nulls(client, session, voice_model):
+    """The PUT/PATCH dedupe must preserve the one-line difference:
+    PATCH strips nulls (leave alone), PUT stores them."""
+    response = client.patch(f"/api/v2/voices/{voice_model.id}", json={"description": None})
+    assert response.status_code == 200
+    assert response.json()["description"] == voice_model.description
+
+
 def test_delete_voice(client, session, voice_model):
     response = client.delete(f"/api/v2/voices/{voice_model.id}")
     assert response.status_code == 200

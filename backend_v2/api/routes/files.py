@@ -1368,6 +1368,16 @@ def _move_asset_sync(asset_id: str, body: MoveAssetRequest) -> dict:
         )
         target_path = get_safe_path(OUTPUT_DIR, target_rel)
 
+        # An existing destination is another asset's bytes (or an orphaned
+        # file): the copy branch truncated it with open(..., "wb") and the
+        # move branch's os.rename overwrote it, then upsert_asset replaced
+        # that row's metadata. Refuse instead of destroying it.
+        if target_path != source_path and os.path.exists(target_path):
+            raise ValidationError(
+                f"Destination already exists: {target_rel}",
+                field="workspace",
+            )
+
         if body.copy_file:
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
             # Streamed in chunks. `src.read()` with no argument materialises the

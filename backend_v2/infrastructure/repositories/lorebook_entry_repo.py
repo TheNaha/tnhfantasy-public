@@ -8,7 +8,7 @@ class LorebookEntryRepository:
         self.session = session
 
     def list_by_lorebook(
-        self, lorebook_id: str, limit: int | None = None
+        self, lorebook_id: str, limit: int | None = None, offset: int = 0
     ) -> list[LorebookEntry]:
         """A lorebook's entries, oldest first, deterministically.
 
@@ -35,6 +35,8 @@ class LorebookEntryRepository:
             .where(LorebookEntry.lorebook_id == lorebook_id)
             .order_by(LorebookEntry.created_at, LorebookEntry.id)
         )
+        if offset:
+            stmt = stmt.offset(offset)
         if limit is not None:
             stmt = stmt.limit(limit)
         return self.session.exec(stmt).all()

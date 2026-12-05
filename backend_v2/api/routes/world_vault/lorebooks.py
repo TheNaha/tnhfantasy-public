@@ -248,6 +248,9 @@ def reindex_lorebook(
 def list_entries(
     lorebook_id: str,
     limit: int = Query(default=LOREBOOK_ENTRY_PAGE_DEFAULT_LIMIT, ge=1, le=LOREBOOK_ENTRY_PAGE_MAX_LIMIT),
+    # Additive page offset: with limit-only paging, entries past the
+    # 2000 ceiling were unreachable through the API at all.
+    offset: int = Query(default=0, ge=0),
     session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo), lorebook_entry_repo: LorebookEntryRepository = Depends(get_lorebook_entry_repo), ):
     """List a lorebook's entries, oldest first.
 
@@ -262,7 +265,7 @@ def list_entries(
     # make "deleted" look like "empty".
     if not lorebook_repo.get(lorebook_id):
         raise NotFoundError("Lorebook", lorebook_id)
-    return lorebook_entry_repo.list_by_lorebook(lorebook_id, limit=limit)
+    return lorebook_entry_repo.list_by_lorebook(lorebook_id, limit=limit, offset=offset)
 
 @router.post("/{lorebook_id}/entries", response_model=LorebookEntry)
 def create_entry(
