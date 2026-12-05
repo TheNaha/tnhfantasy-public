@@ -6,6 +6,7 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from api.deps import get_session, get_character_memory_repo, get_character_repo
+from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 from api.routes.world_vault.pagination import set_pagination_headers
 from infrastructure.logging import get_logger
@@ -211,7 +212,7 @@ def create_memory(memory_in: MemoryCreate, session: Session = Depends(get_sessio
         updated_at=datetime.now(timezone.utc),
     )
 
-    # Generate embedding via EmbeddingService
+    # Generate embedding via EmbeddingService (assigned pre-commit, as before)
     from services.embedding_service import get_embedding_service
     try:
         emb_svc = get_embedding_service()
@@ -229,31 +230,21 @@ def create_memory(memory_in: MemoryCreate, session: Session = Depends(get_sessio
             error=str(exc),
         )
 
-    session.add(mem)
-    session.commit()
-    session.refresh(mem)
-    return mem
+    return persist_new(session, mem, stamp=False)
 
 
 @router.get("/{memory_id}")
 def get_memory(memory_id: str, session: Session = Depends(get_session), character_memory_repo: CharacterMemoryRepository = Depends(get_character_memory_repo)):
-    mem = character_memory_repo.get(memory_id)
-    if not mem:
-        raise NotFoundError("CharacterMemory", memory_id)
-    return mem
+    return get_or_404(character_memory_repo.get(memory_id), "CharacterMemory", memory_id)
 
 
 @router.put("/{memory_id}")
 def update_memory(memory_id: str, update_data: MemoryUpdate, session: Session = Depends(get_session), character_memory_repo: CharacterMemoryRepository = Depends(get_character_memory_repo)):
-    mem = character_memory_repo.get(memory_id)
-    if not mem:
-        raise NotFoundError("CharacterMemory", memory_id)
+    mem = get_or_404(character_memory_repo.get(memory_id), "CharacterMemory", memory_id)
 
-    update_dict = update_data.model_dump(exclude_unset=True)
-    for key, value in update_dict.items():
-        setattr(mem, key, value)
-
-    if "content" in update_dict:
+    def _regen_embedding(s, entity, data):
+        if "content" not in data:
+            return
         # Content changed — regenerate the embedding so semantic search
         # never matches against stale vectors.
         #
@@ -269,33 +260,25 @@ def update_memory(memory_id: str, update_data: MemoryUpdate, session: Session = 
             from services.embedding_service import get_embedding_service
 
             emb_svc = get_embedding_service()
-            mem.embedding = emb_svc.generate_embedding(mem.content)
+            entity.embedding = emb_svc.generate_embedding(entity.content)
         except Exception as exc:
-            # `mem.embedding` is deliberately left exactly as it was — including
-            # when it was already None, which is the "nothing to lose" case and
-            # needs no assignment at all.
+            # `entity.embedding` is deliberately left exactly as it was —
+            # including when it was already None, which is the "nothing to
+            # lose" case and needs no assignment at all.
             logger.warning(
                 "memory_embedding_regeneration_failed",
-                memory_id=mem.id,
-                kept_existing_embedding=mem.embedding is not None,
+                memory_id=entity.id,
+                kept_existing_embedding=entity.embedding is not None,
                 error=str(exc),
             )
 
-    mem.updated_at = datetime.now(timezone.utc)
-    session.add(mem)
-    session.commit()
-    session.refresh(mem)
-    return mem
+    return apply_update(session, mem, update_data, after_add=_regen_embedding)
 
 
 @router.delete("/{memory_id}")
 def delete_memory(memory_id: str, session: Session = Depends(get_session), character_memory_repo: CharacterMemoryRepository = Depends(get_character_memory_repo)):
-    mem = character_memory_repo.get(memory_id)
-    if not mem:
-        raise NotFoundError("CharacterMemory", memory_id)
-    session.delete(mem)
-    session.commit()
-    return {"message": "Memory deleted"}
+    mem = get_or_404(character_memory_repo.get(memory_id), "CharacterMemory", memory_id)
+    return delete_entity(session, mem, kind=None, label="Memory")
 
 
 @router.get("/search/semantic")
