@@ -190,12 +190,14 @@ class TestRemoteAgentVRAMEndpoints:
         assert resp.status_code == 401
 
     def test_list_upstream_models_returns_ready_when_idle(self, client):
+        # C2 (2026-12-06 pass 2): no fabricated {"id": "default"} when the
+        # upstream is idle and nothing resolves — an honest empty list.
         resp = client.get("/v1/models", headers={"Authorization": "Bearer test-secret-token"})
         assert resp.status_code == 200
         data = resp.json()
         assert data.get("object") == "list"
         assert isinstance(data.get("data"), list)
-        assert any(m.get("id") == "default" for m in data.get("data", []))
+        assert not any(m.get("id") == "default" for m in data.get("data", []))
 
     def test_resolve_model_path_generic_and_fallback(self, tmp_path, monkeypatch):
         ram_dir = tmp_path / "ram_cache"
