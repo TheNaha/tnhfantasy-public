@@ -1,4 +1,5 @@
 """Tests for api/routes/settings.py"""
+
 from unittest.mock import patch
 
 from config import DEFAULT_CONFIG
@@ -106,6 +107,7 @@ class TestSettingsReset:
 class TestBrandingSettings:
     def test_get_branding(self, client, tmp_path):
         import api.routes.settings as settings_mod
+
         branding_path = str(tmp_path / "branding.json")
         with patch.object(settings_mod, "BRANDING_CONFIG_PATH", branding_path):
             response = client.get("/api/settings/branding")
@@ -113,6 +115,7 @@ class TestBrandingSettings:
 
     def test_get_branding_has_app_name(self, client, tmp_path):
         import api.routes.settings as settings_mod
+
         branding_path = str(tmp_path / "branding.json")
         with patch.object(settings_mod, "BRANDING_CONFIG_PATH", branding_path):
             response = client.get("/api/settings/branding")
@@ -121,6 +124,7 @@ class TestBrandingSettings:
 
     def test_post_branding(self, client, tmp_path):
         import api.routes.settings as settings_mod
+
         branding_path = str(tmp_path / "branding.json")
         payload = {"appName": "My ComfyUI", "logoUrl": "/logo.png", "faviconUrl": "/favicon.ico"}
         with patch.object(settings_mod, "BRANDING_CONFIG_PATH", branding_path):
@@ -129,6 +133,7 @@ class TestBrandingSettings:
 
     def test_post_branding_returns_updated(self, client, tmp_path):
         import api.routes.settings as settings_mod
+
         branding_path = str(tmp_path / "branding.json")
         payload = {"appName": "Custom App", "logoUrl": "/logo.png", "faviconUrl": "/favicon.ico"}
         with patch.object(settings_mod, "BRANDING_CONFIG_PATH", branding_path):
@@ -166,3 +171,63 @@ class TestPresetsSettings:
         response = client.get("/api/settings/presets")
         data = response.json()
         assert isinstance(data, (list, dict))
+
+
+class TestSystemPromptsB13:
+    # B-13: unknown keys and emptied values were silently dropped while the
+    # route answered success. Now both surface as a 400 listing exactly what
+    # was dropped and why.
+    def test_unknown_block_keys_are_rejected_with_dropped_list(self, client):
+        response = client.put(
+            "/api/settings/system-prompts",
+            json={"blocks": {"__does_not_exist__": "anything"}},
+        )
+        assert response.status_code == 400, response.text
+        data = response.json()
+        assert data["code"] == "VALIDATION_ERROR"
+        assert data["field"] == "blocks"
+        assert "__does_not_exist__" in data["error"]
+
+    def test_emptied_block_value_is_rejected_with_dropped_list(self, client):
+        # `narrator` is a built-in block key; an empty value must not be
+        # silently stored as "".
+        response = client.put(
+            "/api/settings/system-prompts",
+            json={"blocks": {"narrator": "   "}},
+        )
+        assert response.status_code == 400, response.text
+        data = response.json()
+        assert data["code"] == "VALIDATION_ERROR"
+        assert data["field"] == "blocks"
+        assert "narrator" in data["error"]
+
+    def test_mixed_unknown_and_emptied_keys_all_listed(self, client):
+        response = client.put(
+            "/api/settings/system-prompts",
+            json={"blocks": {"__bogus__": "x", "narrator": ""}},
+        )
+        assert response.status_code == 400, response.text
+        data = response.json()
+        assert "__bogus__" in data["error"]
+        assert "narrator" in data["error"]
+
+    def test_valid_block_update_still_succeeds(self, client):
+        # Save + restore the built-in `narrator` value so this test does not
+        # mutate shared config.json for the rest of the suite.
+        before = client.get("/api/settings/system-prompts").json()["blocks"]["narrator"]
+        try:
+            response = client.put(
+                "/api/settings/system-prompts",
+                json={"blocks": {"narrator": "You are the narrator."}},
+            )
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["status"] == "success"
+            assert data["blocks"]["narrator"] == "You are the narrator."
+            assert data["dropped"] == []
+            assert data["emptied"] == []
+        finally:
+            client.put(
+                "/api/settings/system-prompts",
+                json={"blocks": {"narrator": before}},
+            )

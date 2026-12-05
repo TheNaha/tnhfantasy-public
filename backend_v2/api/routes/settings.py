@@ -40,6 +40,7 @@ _library_write_lock = asyncio.Lock()
 # APPLICATION SETTINGS (from v1 config management)
 # ============================================================================
 
+
 # Plain `def` on purpose, not `async def`: nothing in this handler awaits,
 # so as `async def` it ran on the event loop and its DB/disk work blocked
 # every other request for the duration. FastAPI runs a plain `def` handler in
@@ -48,15 +49,12 @@ _library_write_lock = asyncio.Lock()
 def get_settings() -> dict[str, Any]:
     """
     Get current application settings.
-    
+
     Returns:
         Current configuration dictionary
     """
     try:
-        return {
-            "status": "success",
-            "settings": app_config.get_config()
-        }
+        return {"status": "success", "settings": app_config.get_config()}
     except ComfyError:
         raise
     except Exception as e:
@@ -126,7 +124,7 @@ def get_settings_schema() -> dict[str, Any]:
                     ),
                     "min": 1,
                     "max": 10,
-                    "default": _default("jobs.max_concurrent")
+                    "default": _default("jobs.max_concurrent"),
                 },
                 "timeout": {
                     "type": "integer",
@@ -138,7 +136,7 @@ def get_settings_schema() -> dict[str, Any]:
                     "min": 60,
                     "max": 86400,
                     "default": _default("jobs.timeout"),
-                    "env_var": app_config.ENV_VAR_OVERRIDES["jobs.timeout"]
+                    "env_var": app_config.ENV_VAR_OVERRIDES["jobs.timeout"],
                 },
                 "max_retries": {
                     "type": "integer",
@@ -146,7 +144,7 @@ def get_settings_schema() -> dict[str, Any]:
                     "min": 0,
                     "max": 10,
                     "default": _default("jobs.max_retries"),
-                    "env_var": app_config.ENV_VAR_OVERRIDES["jobs.max_retries"]
+                    "env_var": app_config.ENV_VAR_OVERRIDES["jobs.max_retries"],
                 },
                 "retry_base_delay": {
                     "type": "number",
@@ -154,7 +152,7 @@ def get_settings_schema() -> dict[str, Any]:
                     "min": 0.1,
                     "max": 600,
                     "default": _default("jobs.retry_base_delay"),
-                    "env_var": app_config.ENV_VAR_OVERRIDES["jobs.retry_base_delay"]
+                    "env_var": app_config.ENV_VAR_OVERRIDES["jobs.retry_base_delay"],
                 },
                 "retry_max_delay": {
                     "type": "number",
@@ -162,7 +160,7 @@ def get_settings_schema() -> dict[str, Any]:
                     "min": 1,
                     "max": 3600,
                     "default": _default("jobs.retry_max_delay"),
-                    "env_var": app_config.ENV_VAR_OVERRIDES["jobs.retry_max_delay"]
+                    "env_var": app_config.ENV_VAR_OVERRIDES["jobs.retry_max_delay"],
                 },
                 # Per-task-type overrides merged over the values above by
                 # config._job_config; dotted keys keep the schema flat and
@@ -172,23 +170,23 @@ def get_settings_schema() -> dict[str, Any]:
                     "description": "LLM job timeout override (seconds)",
                     "min": 10,
                     "max": 3600,
-                    "default": _default("jobs.llm.timeout")
+                    "default": _default("jobs.llm.timeout"),
                 },
                 "llm.max_retries": {
                     "type": "integer",
                     "description": "LLM job retry override",
                     "min": 0,
                     "max": 10,
-                    "default": _default("jobs.llm.max_retries")
+                    "default": _default("jobs.llm.max_retries"),
                 },
                 "llm.stagger_delay": {
                     "type": "number",
                     "description": "Seconds to wait before failing over to the next LLM provider",
                     "min": 0,
                     "max": 60,
-                    "default": _default("jobs.llm.stagger_delay")
-                }
-            }
+                    "default": _default("jobs.llm.stagger_delay"),
+                },
+            },
         },
         "image_processing": {
             "description": "Image thumbnail and BlurHash processing configuration",
@@ -196,47 +194,47 @@ def get_settings_schema() -> dict[str, Any]:
                 "thumbnail_sizes": {
                     "type": "object",
                     "description": "Thumbnail size definitions {name: max_dimension}",
-                    "default": _default("image_processing.thumbnail_sizes")
+                    "default": _default("image_processing.thumbnail_sizes"),
                 },
                 "thumbnail_quality": {
                     "type": "integer",
                     "description": "Encoder quality for generated thumbnails (1-100)",
                     "min": 1,
                     "max": 100,
-                    "default": _default("image_processing.thumbnail_quality")
+                    "default": _default("image_processing.thumbnail_quality"),
                 },
                 "output_date_hierarchy": {
                     "type": "boolean",
                     "description": "Write outputs into YYYY/MM/DD folders instead of one flat directory",
-                    "default": _default("image_processing.output_date_hierarchy")
+                    "default": _default("image_processing.output_date_hierarchy"),
                 },
                 "embed_metadata_in_png": {
                     "type": "boolean",
                     "description": "Write generation parameters into the output file's metadata",
-                    "default": _default("image_processing.embed_metadata_in_png")
+                    "default": _default("image_processing.embed_metadata_in_png"),
                 },
                 "blurhash_components_x": {
                     "type": "integer",
                     "description": "BlurHash X components (higher = more detail)",
                     "min": 1,
                     "max": 9,
-                    "default": _default("image_processing.blurhash_components_x")
+                    "default": _default("image_processing.blurhash_components_x"),
                 },
                 "blurhash_components_y": {
                     "type": "integer",
                     "description": "BlurHash Y components (higher = more detail)",
                     "min": 1,
                     "max": 9,
-                    "default": _default("image_processing.blurhash_components_y")
+                    "default": _default("image_processing.blurhash_components_y"),
                 },
                 "blurhash_resize_max": {
                     "type": "integer",
                     "description": "Max dimension for BlurHash generation (smaller = faster)",
                     "min": 16,
                     "max": 1000,
-                    "default": _default("image_processing.blurhash_resize_max")
-                }
-            }
+                    "default": _default("image_processing.blurhash_resize_max"),
+                },
+            },
         },
         "roleplay": {
             "description": "How a stored chat message becomes an LLM turn — see services.context_builder.llm_turn_for",
@@ -244,19 +242,19 @@ def get_settings_schema() -> dict[str, Any]:
                 "label_speakers": {
                     "type": "boolean",
                     "description": "Prefix each speaking turn with the character's name. Noise in a single-character chat, the only thing distinguishing two assistant turns in a group one",
-                    "default": _default("roleplay.label_speakers")
+                    "default": _default("roleplay.label_speakers"),
                 },
                 "narrator_prefix": {
                     "type": "string",
                     "description": "Label on a narrator turn. It must not be sent as role:system — on a provider that folds every system message into the system prompt, that moves the narration out of its place in the dialogue",
-                    "default": _default("roleplay.narrator_prefix")
+                    "default": _default("roleplay.narrator_prefix"),
                 },
                 "image_prefix": {
                     "type": "string",
                     "description": "Label on an image turn, so the model knows an illustration happened where it happened. Empty means send it unlabelled",
-                    "default": _default("roleplay.image_prefix")
-                }
-            }
+                    "default": _default("roleplay.image_prefix"),
+                },
+            },
         },
         "api": {
             "description": "API server configuration",
@@ -265,7 +263,7 @@ def get_settings_schema() -> dict[str, Any]:
                     "type": "array",
                     "description": "Allowed CORS origins",
                     "default": _default("api.cors_origins"),
-                    "env_var": app_config.ENV_VAR_OVERRIDES["api.cors_origins"]
+                    "env_var": app_config.ENV_VAR_OVERRIDES["api.cors_origins"],
                 },
                 "gzip_minimum_size": {
                     "type": "integer",
@@ -273,9 +271,9 @@ def get_settings_schema() -> dict[str, Any]:
                     "min": 0,
                     "max": 100000,
                     "default": _default("api.gzip_minimum_size"),
-                    "env_var": app_config.ENV_VAR_OVERRIDES["api.gzip_minimum_size"]
-                }
-            }
+                    "env_var": app_config.ENV_VAR_OVERRIDES["api.gzip_minimum_size"],
+                },
+            },
         },
         # These two are writable and present in config.json, and `SettingsUpdate`
         # accepts them — but they were not documented here at all, so a UI built
@@ -293,7 +291,7 @@ def get_settings_schema() -> dict[str, Any]:
                         "name one (agentic image generation, story illustrations, model "
                         "availability checks)"
                     ),
-                    "default": _default("generator.default_checkpoint")
+                    "default": _default("generator.default_checkpoint"),
                 },
                 "preview_method": {
                     "type": "string",
@@ -311,8 +309,8 @@ def get_settings_schema() -> dict[str, Any]:
                         "preview_method='none' for maximum generation speed."
                     ),
                     "default": _default("generator.live_preview"),
-                }
-            }
+                },
+            },
         },
         "ai": {
             "description": "LLM / assistant behaviour",
@@ -322,14 +320,14 @@ def get_settings_schema() -> dict[str, Any]:
                     "description": "Context window budget for chat replies",
                     "min": 1024,
                     "max": 32768,
-                    "default": _default("ai.maxContextTokens")
+                    "default": _default("ai.maxContextTokens"),
                 },
                 "temperature": {
                     "type": "number",
                     "description": "Sampling temperature for LLM replies",
                     "min": 0,
                     "max": 2,
-                    "default": _default("ai.temperature")
+                    "default": _default("ai.temperature"),
                 },
                 "ragEnabled": {
                     "type": "boolean",
@@ -338,7 +336,7 @@ def get_settings_schema() -> dict[str, Any]:
                         "While off, retrieval returns nothing at all — it does not degrade "
                         "to a recency-based fallback."
                     ),
-                    "default": _default("ai.ragEnabled")
+                    "default": _default("ai.ragEnabled"),
                 },
                 "ragMaxDistance": {
                     "type": "number",
@@ -349,29 +347,29 @@ def get_settings_schema() -> dict[str, Any]:
                     ),
                     "min": 0.0,
                     "max": 2.0,
-                    "default": _default("ai.ragMaxDistance")
+                    "default": _default("ai.ragMaxDistance"),
                 },
                 "memoryExtractionEnabled": {
                     "type": "boolean",
                     "description": "Whether chat replies enqueue background LLM calls to extract character memories",
-                    "default": _default("ai.memoryExtractionEnabled")
+                    "default": _default("ai.memoryExtractionEnabled"),
                 },
                 "idleSimEnabled": {
                     "type": "boolean",
                     "description": "Let dormant chats receive proactive in-character messages",
-                    "default": _default("ai.idleSimEnabled")
+                    "default": _default("ai.idleSimEnabled"),
                 },
                 "idleSimIntervalSeconds": {
                     "type": "integer",
                     "description": "Seconds between idle-simulation updates",
                     "min": 30,
                     "max": 86400,
-                    "default": _default("ai.idleSimIntervalSeconds")
-                }
-            }
-        }
+                    "default": _default("ai.idleSimIntervalSeconds"),
+                },
+            },
+        },
     }
-    
+
     return {
         "status": "success",
         "schema": _annotate_writability(_annotate_restart_requirements(schema)),
@@ -447,6 +445,7 @@ class SettingsUpdate(BaseModel):
     {"message": "No settings to update"}`. A control that reports success while
     changing nothing is worse than one that fails.
     """
+
     model_config = ConfigDict(extra="forbid")
 
     jobs: dict[str, Any] | None = None
@@ -464,28 +463,20 @@ class SettingsUpdate(BaseModel):
 async def update_settings(updates: SettingsUpdate) -> dict[str, Any]:
     """
     Update application settings.
-    
+
     Args:
         updates: SettingsUpdate with configuration updates
-        
+
     Returns:
         Updated configuration
     """
     try:
         filtered = {k: v for k, v in updates.model_dump(exclude_none=True).items() if v is not None}
         if not filtered:
-            return {
-                "status": "success",
-                "message": "No settings to update",
-                "settings": app_config.get_config()
-            }
-        
+            return {"status": "success", "message": "No settings to update", "settings": app_config.get_config()}
+
         updated_config = await asyncio.to_thread(app_config.update_config, filtered, True)
-        return {
-            "status": "success",
-            "message": "Settings updated successfully",
-            "settings": updated_config
-        }
+        return {"status": "success", "message": "Settings updated successfully", "settings": updated_config}
     except ValueError as e:
         raise ValidationError(str(e))
     except ComfyError:
@@ -498,9 +489,12 @@ async def update_settings(updates: SettingsUpdate) -> dict[str, Any]:
 # allow-list for `system_prompts` cannot disagree about what a prompt block is.
 SYSTEM_PROMPT_BLOCK_KEYS = app_config.SYSTEM_PROMPT_KEYS
 
+
 class SystemPromptsRequest(BaseModel):
     """Update the configurable system-prompt blocks."""
+
     blocks: dict[str, str]
+
 
 # Plain `def` on purpose, not `async def`: nothing in this handler awaits,
 # so as `async def` it ran on the event loop and its DB/disk work blocked
@@ -511,22 +505,47 @@ def get_system_prompts() -> dict[str, Any]:
     """Return all configurable system-prompt blocks (roleplay, narrator, suggest)."""
     return {"blocks": app_config.get_system_prompt_blocks()}
 
+
 @router.put("/system-prompts")
 async def update_system_prompts(request: SystemPromptsRequest) -> dict[str, Any]:
-    """Persist edited system-prompt blocks to config.json."""
+    """Persist edited system-prompt blocks to config.json.
+
+    Unknown keys and empty values used to be silently dropped while the
+    route still answered `{"status": "success"}` — a client could edit a
+    block that did not exist and never learn it was ignored. Now both are
+    surfaced as a 400 listing exactly what was dropped and why, and
+    nothing is persisted until every key is valid.
+    """
     try:
-        async with _library_write_lock:
-            current = app_config.get_system_prompt_blocks()
-            updates = {}
-            for key, value in request.blocks.items():
-                if key not in SYSTEM_PROMPT_BLOCK_KEYS:
-                    continue
-                stripped = (value or "").strip()
-                if stripped:
-                    updates[key] = stripped
-            merged = {**current, **updates}
-            await asyncio.to_thread(app_config.update_config, {"system_prompts": merged}, True)
-        return {"status": "success", "blocks": merged}
+        current = app_config.get_system_prompt_blocks()
+        dropped = []  # keys this endpoint does not accept
+        emptied = []  # keys whose value became empty after stripping
+        updates = {}
+        for key, value in request.blocks.items():
+            if key not in SYSTEM_PROMPT_BLOCK_KEYS:
+                dropped.append(key)
+                continue
+            stripped = (value or "").strip()
+            if not stripped:
+                emptied.append(key)
+                continue
+            updates[key] = stripped
+        if dropped or emptied:
+            parts = []
+            if dropped:
+                parts.append("unknown keys: " + ", ".join(dropped))
+            if emptied:
+                parts.append("emptied: " + ", ".join(emptied))
+            raise ValidationError(
+                "System-prompt update dropped "
+                + "; ".join(parts)
+                + ". Accepted block keys: "
+                + ", ".join(sorted(SYSTEM_PROMPT_BLOCK_KEYS)),
+                field="blocks",
+            )
+        merged = {**current, **updates}
+        await asyncio.to_thread(app_config.update_config, {"system_prompts": merged}, True)
+        return {"status": "success", "blocks": merged, "dropped": dropped, "emptied": emptied}
     except ComfyError:
         raise
     except Exception as e:
@@ -579,15 +598,15 @@ async def create_system_prompt_library_entry(entry: SystemPromptLibraryEntry) ->
             entries = app_config.get_system_prompt_library()
             if any(e["key"] == key for e in entries):
                 raise ValidationError(f"A prompt block with key '{key}' already exists.")
-            entries.append({
-                "key": key,
-                "label": entry.label.strip(),
-                "category": (entry.category or "Custom").strip(),
-                "prompt": entry.prompt.strip(),
-            })
-            await asyncio.to_thread(
-                app_config.update_config, {"system_prompt_library": entries}, True
+            entries.append(
+                {
+                    "key": key,
+                    "label": entry.label.strip(),
+                    "category": (entry.category or "Custom").strip(),
+                    "prompt": entry.prompt.strip(),
+                }
             )
+            await asyncio.to_thread(app_config.update_config, {"system_prompt_library": entries}, True)
         return {"status": "success", "entry": entries[-1], "entries": entries}
     except ComfyError:
         raise
@@ -596,9 +615,7 @@ async def create_system_prompt_library_entry(entry: SystemPromptLibraryEntry) ->
 
 
 @router.put("/system-prompts/library/{key}")
-async def update_system_prompt_library_entry(
-    key: str, entry: SystemPromptLibraryEntry
-) -> dict[str, Any]:
+async def update_system_prompt_library_entry(key: str, entry: SystemPromptLibraryEntry) -> dict[str, Any]:
     """Edit one of the user's own system-prompt blocks."""
     try:
         target = _library_key(key)
@@ -617,9 +634,7 @@ async def update_system_prompt_library_entry(
             found["label"] = entry.label.strip()
             found["category"] = (entry.category or "Custom").strip()
             found["prompt"] = entry.prompt.strip()
-            await asyncio.to_thread(
-                app_config.update_config, {"system_prompt_library": entries}, True
-            )
+            await asyncio.to_thread(app_config.update_config, {"system_prompt_library": entries}, True)
         return {"status": "success", "entry": found, "entries": entries}
     except ComfyError:
         raise
@@ -633,17 +648,13 @@ async def delete_system_prompt_library_entry(key: str) -> dict[str, Any]:
     try:
         target = _library_key(key)
         if target in SYSTEM_PROMPT_BLOCK_KEYS:
-            raise ValidationError(
-                f"'{target}' is a built-in prompt block and cannot be removed here."
-            )
+            raise ValidationError(f"'{target}' is a built-in prompt block and cannot be removed here.")
         async with _library_write_lock:
             entries = app_config.get_system_prompt_library()
             remaining = [e for e in entries if e["key"] != target]
             if len(remaining) == len(entries):
                 raise NotFoundError("System prompt block", key)
-            await asyncio.to_thread(
-                app_config.update_config, {"system_prompt_library": remaining}, True
-            )
+            await asyncio.to_thread(app_config.update_config, {"system_prompt_library": remaining}, True)
         return {"status": "success", "entries": remaining}
     except ComfyError:
         raise
@@ -655,17 +666,13 @@ async def delete_system_prompt_library_entry(key: str) -> dict[str, Any]:
 async def reset_settings() -> dict[str, Any]:
     """
     Reset all settings to defaults.
-    
+
     Returns:
         Default configuration
     """
     try:
         default_config = await asyncio.to_thread(app_config.reset_config)
-        return {
-            "status": "success",
-            "message": "Settings reset to defaults",
-            "settings": default_config
-        }
+        return {"status": "success", "message": "Settings reset to defaults", "settings": default_config}
     except ComfyError:
         raise
     except Exception as e:
@@ -678,20 +685,17 @@ async def reset_settings() -> dict[str, Any]:
 
 BRANDING_CONFIG_PATH = os.path.join(os.environ.get("DATA_DIR", "/data"), "branding.json")
 
+
 def get_branding_config() -> dict[str, Any]:
     """Load branding configuration from JSON file."""
-    default_branding = {
-        "appName": "TNH-Comfy",
-        "logoUrl": "/logo.png",
-        "faviconUrl": "/favicon.ico"
-    }
-    
+    default_branding = {"appName": "TNH-Comfy", "logoUrl": "/logo.png", "faviconUrl": "/favicon.ico"}
+
     # Ensure data directory exists
     os.makedirs(os.path.dirname(BRANDING_CONFIG_PATH), exist_ok=True)
-    
+
     if os.path.exists(BRANDING_CONFIG_PATH):
         try:
-            with open(BRANDING_CONFIG_PATH, 'r') as f:
+            with open(BRANDING_CONFIG_PATH, "r") as f:
                 return json.load(f)
         except Exception as e:
             logger.error("branding_config_load_failed", error=str(e))
@@ -735,11 +739,7 @@ async def get_branding():
 @router.post("/branding")
 async def update_branding(request: BrandingRequest):
     """Update branding settings."""
-    config = {
-        "appName": request.appName,
-        "logoUrl": request.logoUrl,
-        "faviconUrl": request.faviconUrl
-    }
+    config = {"appName": request.appName, "logoUrl": request.logoUrl, "faviconUrl": request.faviconUrl}
     await asyncio.to_thread(save_branding_config, config)
     return {"status": "success", "branding": config}
 
@@ -750,11 +750,12 @@ async def update_branding(request: BrandingRequest):
 
 FAVORITES_CONFIG_PATH = os.path.join(os.environ.get("DATA_DIR", "/data"), "favorites.json")
 
+
 def get_favorites_list() -> list:
     os.makedirs(os.path.dirname(FAVORITES_CONFIG_PATH), exist_ok=True)
     if os.path.exists(FAVORITES_CONFIG_PATH):
         try:
-            with open(FAVORITES_CONFIG_PATH, 'r') as f:
+            with open(FAVORITES_CONFIG_PATH, "r") as f:
                 favorites = json.load(f)
         except Exception as e:
             # Same shape as `get_branding_config`, which logs here; this one was
@@ -769,6 +770,7 @@ def get_favorites_list() -> list:
         # could never be rewritten. Same dead end as a corrupt one.
         return favorites if isinstance(favorites, list) else []
     return []
+
 
 def save_favorites_list(favorites: list):
     directory = os.path.dirname(FAVORITES_CONFIG_PATH)
@@ -787,17 +789,21 @@ def save_favorites_list(favorites: list):
             pass
         raise
 
+
 class FavoritesRequest(BaseModel):
     favorites: list[str]
+
 
 @router.get("/favorites")
 async def get_favorites():
     return {"status": "success", "favorites": await asyncio.to_thread(get_favorites_list)}
 
+
 @router.post("/favorites")
 async def update_favorites(request: FavoritesRequest):
     await asyncio.to_thread(save_favorites_list, request.favorites)
     return {"status": "success", "favorites": request.favorites}
+
 
 # Plain `def` on purpose, not `async def`: nothing in this handler awaits,
 # so as `async def` it ran on the event loop and its DB/disk work blocked
@@ -807,6 +813,7 @@ async def update_favorites(request: FavoritesRequest):
 def start_session():
     """Start a session (for compatibility)."""
     return {"status": "ready"}
+
 
 # Plain `def` on purpose, not `async def`: nothing in this handler awaits,
 # so as `async def` it ran on the event loop and its DB/disk work blocked
@@ -829,21 +836,21 @@ PRESETS = [
         "type": "checkpoints",
         "filename": "Nova-Anime-XL_v13.0.safetensors",
         "url": "https://civitai.com/api/download/models/2392184?type=Model&format=SafeTensor&size=pruned&fp=fp16",
-        "description": "High quality anime style (SDXL)."
+        "description": "High quality anime style (SDXL).",
     },
     {
         "name": "Pony Diffusion V6 XL",
         "type": "checkpoints",
         "filename": "PonyDiffusionV6XL.safetensors",
         "url": "https://civitai.com/api/download/models/290640?type=Model&format=SafeTensor&size=pruned&fp=fp16",
-        "description": "Versatile, high quality art style (SDXL)."
+        "description": "Versatile, high quality art style (SDXL).",
     },
     {
         "name": "WAI-illustrious-SDXL v15",
         "type": "checkpoints",
         "filename": "WAI-illustrious-SDXL-v15.safetensors",
         "url": "https://civitai.com/api/download/models/2167369?type=Model&format=SafeTensor&size=pruned&fp=fp16",
-        "description": "Illustrious style (SDXL)."
+        "description": "Illustrious style (SDXL).",
     },
     # Upscalers
     {
@@ -851,14 +858,14 @@ PRESETS = [
         "type": "upscale_models",
         "filename": "4x-UltraSharp.pth",
         "url": "https://huggingface.co/lokCX/4x-Ultrasharp/resolve/main/4x-UltraSharp.pth",
-        "description": "General purpose upscaler, high detail."
+        "description": "General purpose upscaler, high detail.",
     },
     {
         "name": "4x_foolhardy_Remacri",
         "type": "upscale_models",
         "filename": "4x_foolhardy_Remacri.pth",
         "url": "https://huggingface.co/uwg/upscaler/resolve/main/ESRGAN/4x_foolhardy_Remacri.pth",
-        "description": "Balanced upscaler with good detail."
+        "description": "Balanced upscaler with good detail.",
     },
     # LoRAs
     {
@@ -866,7 +873,7 @@ PRESETS = [
         "type": "loras",
         "filename": "DetailTweakerXL.safetensors",
         "url": "https://civitai.com/api/download/models/135867?type=Model&format=SafeTensor",
-        "description": "Add or remove detail from your generations."
+        "description": "Add or remove detail from your generations.",
     },
 ]
 
@@ -875,23 +882,22 @@ PRESETS = [
 def get_presets(session: Session = Depends(get_session)):
     """Returns a list of curated models with installation status."""
     from api.deps import get_model_repo_v2
+
     repo = get_model_repo_v2(session)
-    
-    preset_filenames = [p['filename'] for p in PRESETS]
+
+    preset_filenames = [p["filename"] for p in PRESETS]
     installed_filenames = set(repo.get_existing_filenames(preset_filenames))
-    
+
     presets = []
     for preset in PRESETS:
-        presets.append({
-            **preset,
-            "installed": preset['filename'] in installed_filenames
-        })
-    
+        presets.append({**preset, "installed": preset["filename"] in installed_filenames})
+
     return {"presets": presets}
- 
- 
+
+
 class SchedulerJobUpdateRequest(BaseModel):
     """Request body for updating a scheduled job's interval or pause state."""
+
     interval_seconds: int | None = None
     paused: bool | None = None
 
@@ -924,6 +930,7 @@ def get_scheduler_status() -> dict[str, Any]:
 def run_scheduler_job(job_id: str) -> dict[str, Any]:
     """Trigger an immediate background run of a scheduled job."""
     from infrastructure.scheduler import trigger_job_now
+
     return trigger_job_now(job_id)
 
 
@@ -934,9 +941,9 @@ def patch_scheduler_job(
 ) -> dict[str, Any]:
     """Dynamically adjust execution interval or pause/resume a scheduled job."""
     from infrastructure.scheduler import update_scheduled_job
+
     return update_scheduled_job(
         job_id,
         interval_seconds=payload.interval_seconds,
         paused=payload.paused,
     )
-
