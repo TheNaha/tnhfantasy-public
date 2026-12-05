@@ -277,10 +277,9 @@ def create_entry(
     except Exception as exc:
         logger.warning("lorebook_entry_embedding_failed", entry_id=entry.id or "new", error=str(exc))
         
-    session.add(entry)
-    session.commit()
-    session.refresh(entry)
-    return entry
+    # stamp=False: entries never stamped explicitly (model defaults),
+    # matching the original body.
+    return persist_new(session, entry, stamp=False)
 
 @router.put("/{lorebook_id}/entries/{entry_id}", response_model=LorebookEntry)
 def update_entry(
@@ -343,9 +342,7 @@ def delete_entry(lorebook_id: str, entry_id: str, session: Session = Depends(get
     if not entry or entry.lorebook_id != lorebook_id:
         raise NotFoundError("LorebookEntry", entry_id)
 
-    session.delete(entry)
-    session.commit()
-    return {"message": "Entry deleted"}
+    return delete_entity(session, entry, kind=None, label="Entry")
 
 
 @router.post("/{lorebook_id}/entries/bulk-delete")
