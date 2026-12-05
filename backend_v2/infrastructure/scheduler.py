@@ -9,7 +9,6 @@ import time
 from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from infrastructure.logging import scheduler_logger
@@ -405,54 +404,6 @@ def add_interval_job(
     logger.info("job_scheduled", job_id=job_id, interval_seconds=interval_seconds)
 
 
-def add_cron_job(
-    func: Callable,
-    cron_expr: str,
-    job_id: str,
-    misfire_grace_time: int = 60,
-    **kwargs
-):
-    """
-    Add a job that runs on a cron schedule.
-    
-    Args:
-        func: Function to run (can be async)
-        cron_expr: Cron expression (e.g., "0 * * * *" for hourly)
-        job_id: Unique identifier for the job
-        **kwargs: Additional arguments passed to func
-        
-    Cron format: minute hour day month day_of_week
-        "0 2 * * *" = Daily at 2 AM
-        "*/15 * * * *" = Every 15 minutes
-        "0 0 * * 0" = Weekly on Sunday at midnight
-    """
-    scheduler = get_scheduler()
-    
-    if scheduler.get_job(job_id):
-        scheduler.remove_job(job_id)
-    
-    # Parse cron expression
-    parts = cron_expr.split()
-    trigger = CronTrigger(
-        minute=parts[0] if len(parts) > 0 else '*',
-        hour=parts[1] if len(parts) > 1 else '*',
-        day=parts[2] if len(parts) > 2 else '*',
-        month=parts[3] if len(parts) > 3 else '*',
-        day_of_week=parts[4] if len(parts) > 4 else '*',
-    )
-    
-    scheduler.add_job(
-        _guarded(func, job_id),
-        trigger=trigger,
-        id=job_id,
-        kwargs=kwargs,
-        replace_existing=True,
-        coalesce=True,
-        max_instances=1,
-        misfire_grace_time=misfire_grace_time,
-    )
-    
-    logger.info("cron_job_scheduled", job_id=job_id, cron_expr=cron_expr)
 
 
 def remove_job(job_id: str):

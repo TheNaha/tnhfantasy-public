@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from core.entities import (
-    CONTAINER_TASK_TYPES,
+    ENGINE_TASK_TYPES,
     Character,
     Chat,
     Location,
@@ -75,13 +75,13 @@ class TestQueueClaimScope:
         `_DB_CLAIMS_ENABLED` is False under the test suite's SQLite engine, so
         the SQL text itself is what has to be asserted.
         """
-        queue = JobQueue(max_workers=1, task_type="image", claim_task_types=CONTAINER_TASK_TYPES)
+        queue = JobQueue(max_workers=1, task_type="image", claim_task_types=ENGINE_TASK_TYPES)
         source = JobQueue._claim_next_job_sync.__doc__ or ""
         assert source, "the claim docstring records the scope contract"
         # The rendered predicate is built from the claim set, so two types means
         # two placeholders.
         rendered = ", ".join(f":tt_{i}" for i in range(len(queue._claim_task_types)))
-        assert rendered.count(":tt_") == len(CONTAINER_TASK_TYPES)
+        assert rendered.count(":tt_") == len(ENGINE_TASK_TYPES)
 
     def test_an_unknown_task_type_raises_rather_than_routing_silently(self):
         with pytest.raises(Exception):
@@ -92,7 +92,7 @@ class TestQueueClaimScope:
     def test_a_valid_task_type_is_accepted(self):
         from api.routes.jobs import CreateJobRequest
 
-        for task_type in sorted(CONTAINER_TASK_TYPES) + ["llm"]:
+        for task_type in sorted(ENGINE_TASK_TYPES) + ["llm"]:
             assert CreateJobRequest(workflow={}, task_type=task_type).task_type == task_type
 
 

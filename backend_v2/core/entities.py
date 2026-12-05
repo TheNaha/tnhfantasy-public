@@ -103,12 +103,11 @@ VALID_CATEGORIES = {CATEGORY_IMAGE, CATEGORY_LLM, CATEGORY_TTS, CATEGORY_HYBRID}
 
 #: Categories whose workloads run as a ComfyUI graph — model files, a workflow
 #: dict, node-level progress. The remaining category (`llm`) is a plain HTTP
-#: protocol endpoint. Kept under its old name because providers/crud.py and
-#: tests reference it; it is a *category* set, not an engine-type set, and TTS
-#: belongs to it for the reason above.
+#: protocol endpoint. It is a *category* set, not an engine-type set, and TTS
+#: belongs to it for the reason above. (The `CONTAINER_TASK_TYPES` alias was
+#: removed in the 2026-12-06 pass-2 sweep: no production caller remained.)
 ENGINE_TASK_TYPES = {CATEGORY_IMAGE, CATEGORY_TTS}
 COMFY_CATEGORIES = {CATEGORY_IMAGE, CATEGORY_TTS, CATEGORY_HYBRID}
-CONTAINER_TASK_TYPES = ENGINE_TASK_TYPES  # backward-compat alias
 
 #: Which task types each category's job pool may claim. One category, one pool,
 #: one claim set — a job can only be served by the category that owns it, so
