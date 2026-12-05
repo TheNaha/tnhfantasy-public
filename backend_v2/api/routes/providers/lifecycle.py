@@ -17,7 +17,7 @@ from api.deps import (
     get_session,
 )
 from core.entities import Provider
-from core.exceptions import ComfyError, NotFoundError, ValidationError
+from core.exceptions import ComfyError, NotFoundError, ServiceUnavailableError, ValidationError
 from infrastructure.http_client import get_http_client
 from infrastructure.logging import api_logger
 from infrastructure.repositories.model_repo_v2 import ModelRepositoryV2
@@ -193,33 +193,49 @@ async def remove_model_from_provider(
 
     storage_path = f"models/{normalized_directory}/{filename}"
 
+    # Strict (2026-12-06 pass 2, C1): the delete must be CONFIRMED before
+    # the DB flips to pending. Previously every failure mode (no engine,
+    # falsy return, exception, non-in-process runtime) only logged a
+    # warning and then flipped the status and answered success — the
+    # bytes stayed on the worker, resurfaced on reconcile, and the
+    # caller was told the delete worked. Sidecar failures still only
+    # log (debug): the main file is the contract.
     from services.provider_runtime import resolve_provider_runtime_async
     runtime = await resolve_provider_runtime_async(provider)
-    if getattr(runtime, "mode", "") == "in_process":
-        from services.engines.engine_factory import get_engine
-
-        engine = get_engine(provider_id, provider)
-        if engine is None:
-            logger.warning("provider_model_delete_no_engine", provider_id=provider_id, path=storage_path)
-        else:
-            try:
-                deleted = await engine.delete_file(storage_path)
-                if not deleted:
-                    logger.warning("provider_model_delete_not_confirmed", provider_id=provider_id, path=storage_path)
-                for suffix in (".json", ".preview.png", ".sha256"):
-                    try:
-                        await engine.delete_file(storage_path + suffix)
-                    except Exception as sidecar_exc:
-                        logger.debug("provider_sidecar_delete_failed", path=storage_path + suffix, error=str(sidecar_exc))
-            except Exception as exc:
-                logger.warning("provider_model_delete_failed", provider_id=provider_id, path=storage_path, error=str(exc))
-    else:
-        logger.warning(
-            "provider_model_delete_no_engine",
-            provider_id=provider_id,
-            path=storage_path,
-            mode=getattr(runtime, "mode", ""),
+    if getattr(runtime, "mode", "") != "in_process":
+        raise ServiceUnavailableError(
+            f"Provider {provider_id} has no in-process engine to delete "
+            f"{storage_path} from (mode={getattr(runtime, 'mode', '')!r}); "
+            "the file was NOT deleted and its status was not changed.",
+            service="provider_model_delete",
         )
+    from services.engines.engine_factory import get_engine
+
+    engine = get_engine(provider_id, provider)
+    if engine is None:
+        raise ServiceUnavailableError(
+            f"No engine could be built for provider {provider_id}; "
+            f"{storage_path} was NOT deleted and its status was not changed.",
+            service="provider_model_delete",
+        )
+    try:
+        deleted = await engine.delete_file(storage_path)
+    except Exception as exc:
+        raise ServiceUnavailableError(
+            f"Deleting {storage_path} from provider {provider_id} failed: {exc}",
+            service="provider_model_delete",
+        ) from exc
+    if not deleted:
+        raise ServiceUnavailableError(
+            f"Provider {provider_id} did not confirm deletion of {storage_path}; "
+            "its status was not changed.",
+            service="provider_model_delete",
+        )
+    for suffix in (".json", ".preview.png", ".sha256"):
+        try:
+            await engine.delete_file(storage_path + suffix)
+        except Exception as sidecar_exc:
+            logger.debug("provider_sidecar_delete_failed", path=storage_path + suffix, error=str(sidecar_exc))
 
     await asyncio.to_thread(
         service.update_provider_file_status,

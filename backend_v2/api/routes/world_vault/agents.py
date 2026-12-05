@@ -21,6 +21,7 @@ from api.routes.world_vault.list_pagination import (
     set_page_headers,
     total_rows,
 )
+from api.routes.world_vault.crud_tails import delete_entity
 import config as app_config
 from core.entities import AgentProfile, AgentPromptVariant
 from core.exceptions import NotFoundError, ValidationError
@@ -385,21 +386,26 @@ def delete_agent(
     if profile.is_builtin:
         raise ValidationError(f"Agent '{profile.slug}' is built-in and cannot be deleted.")
 
-    # Variants are owned by the profile; delete them first so the FK holds on
-    # SQLite (where a missing ON DELETE CASCADE would otherwise surface as an
-    # IntegrityError only in tests that enable foreign keys).
-    variants = session.exec(
-        select(AgentPromptVariant).where(AgentPromptVariant.agent_id == profile.id)
-    ).all()
-    for variant in variants:
-        session.delete(variant)
-    # Flush the child deletes before the parent: SQLModel defines the FK but no
-    # relationship, so the unit of work does not know the rows must go first.
-    session.flush()
+    def _delete_variants(s, prof):
+        # Variants are owned by the profile; delete them first so the FK
+        # holds on SQLite (where a missing ON DELETE CASCADE would
+        # otherwise surface as an IntegrityError only in tests that
+        # enable foreign keys).
+        variants = s.exec(
+            select(AgentPromptVariant).where(AgentPromptVariant.agent_id == prof.id)
+        ).all()
+        for variant in variants:
+            s.delete(variant)
+        # Flush the child deletes before the parent: SQLModel defines the
+        # FK but no relationship, so the unit of work does not know the
+        # rows must go first.
+        s.flush()
 
-    session.delete(profile)
-    session.commit()
-    return {"deleted": True, "id": profile.id, "slug": profile.slug}
+    return delete_entity(
+        session, profile, kind=None, label="AgentProfile",
+        pre_delete=_delete_variants,
+        result={"deleted": True, "id": profile.id, "slug": profile.slug},
+    )
 
 
 @router.get("/{agent_id}/variants", response_model=List[AgentPromptVariant])
@@ -523,6 +529,7 @@ def activate_agent_variant(
 
     activate_variant(session, variant)
     variant.updated_at = datetime.now(timezone.utc)
+    session.add(variant)
     session.commit()
     session.refresh(variant)
     return variant
@@ -538,9 +545,10 @@ def delete_agent_variant(
     profile = _get_agent_or_404(session, agent_id)
     variant = _get_variant_or_404(session, profile, variant_id)
 
-    session.delete(variant)
-    session.commit()
-    return {"deleted": True, "id": variant.id, "slug": variant.slug}
+    return delete_entity(
+        session, variant, kind=None, label="AgentPromptVariant",
+        result={"deleted": True, "id": variant.id, "slug": variant.slug},
+    )
 
 
 @router.post("/simulate", response_model=Dict[str, Any])

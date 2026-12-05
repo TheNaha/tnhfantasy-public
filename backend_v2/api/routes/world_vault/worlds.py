@@ -1,8 +1,7 @@
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, model_validator
 
+from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 
 from api.deps import get_session, get_world_repo
@@ -13,7 +12,6 @@ from api.routes.world_vault.list_pagination import (
 )
 from infrastructure.repositories.world_repo import WorldRepository
 from core.entities import Character, Chat, Location, Lorebook, Scenario, Story, VoiceModel, World
-from core.exceptions import NotFoundError
 from services.world_ownership import MEMBER_TABLES, detach_world, members_of
 from sqlalchemy import func
 from sqlmodel import Session, select
@@ -80,10 +78,7 @@ def list_worlds(
 
 @router.get("/{world_id}")
 def get_world(world_id: str, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)):
-    world = world_repo.get(world_id)
-    if not world:
-        raise NotFoundError("World", world_id)
-    return world
+    return get_or_404(world_repo.get(world_id), "World", world_id)
 
 
 @router.post("", response_model=World)
@@ -102,12 +97,7 @@ def create_world(world_in: WorldCreate, session: Session = Depends(get_session),
         name=world_in.name,
         description=world_in.description,
     )
-    world.created_at = datetime.now(timezone.utc)
-    world.updated_at = world.created_at
-    session.add(world)
-    session.commit()
-    session.refresh(world)
-    return world
+    return persist_new(session, world)
 
 
 @router.put("/{world_id}", response_model=World)
@@ -118,34 +108,23 @@ def update_world(world_id: str, update_data: WorldUpdate, session: Session = Dep
     member's own route through `link_to_world`. Editing it from the world side
     is what let the old index and the FKs disagree.
     """
-    world = world_repo.get(world_id)
-    if not world:
-        raise NotFoundError("World", world_id)
-
-    update_dict = update_data.model_dump(exclude_unset=True)
-    for key, value in update_dict.items():
-        setattr(world, key, value)
-
-    world.updated_at = datetime.now(timezone.utc)
-    session.add(world)
-    session.commit()
-    session.refresh(world)
-    return world
+    world = get_or_404(world_repo.get(world_id), "World", world_id)
+    return apply_update(session, world, update_data)
 
 
 @router.delete("/{world_id}")
 def delete_world(world_id: str, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)):
-    world = world_repo.get(world_id)
-    if not world:
-        raise NotFoundError("World", world_id)
+    world = get_or_404(world_repo.get(world_id), "World", world_id)
     # `world_id` has no ON DELETE clause on any member table, so deleting the
     # world without clearing them left members pointing at a row that no longer
     # existed — including the lorebooks and locations that are merged into every
     # prompt built for a chat that lives in that world.
-    detach_world(session, world_id)
-    session.delete(world)
-    session.commit()
-    return {"message": "World deleted"}
+    # kind=None + detach pre_delete, NOT scrub kind "world": the scrub
+    # additionally drops graph nodes/edges (see crud_tails docstring).
+    return delete_entity(
+        session, world, kind=None, label="World",
+        pre_delete=lambda s, w: detach_world(s, w.id),
+    )
 
 
 @router.get("/{world_id}/dashboard")
@@ -156,9 +135,7 @@ def get_world_dashboard(world_id: str, session: Session = Depends(get_session), 
     `world_id` on each member, which is the same indexed lookup and cannot
     desync from the roster the world page shows.
     """
-    world = world_repo.get(world_id)
-    if not world:
-        raise NotFoundError("World", world_id)
+    world = get_or_404(world_repo.get(world_id), "World", world_id)
 
     characters = members_of(session, world_id, Character)
     stories = members_of(session, world_id, Story)

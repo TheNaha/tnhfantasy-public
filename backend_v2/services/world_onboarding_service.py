@@ -641,7 +641,10 @@ async def analyze_card_for_onboarding(
 
     is_png = file_bytes[:8] == b"\x89PNG\r\n\x1a\n"
     try:
-        char_data, avatar_bytes, _archive_members = parse_card_file(file_bytes, filename or "card.png")
+        # Parsing (incl. PNG decode) is CPU work; keep it off the loop.
+        char_data, avatar_bytes, _archive_members = await asyncio.to_thread(
+            parse_card_file, file_bytes, filename or "card.png"
+        )
     except CardParseError as exc:
         raise ValidationError(str(exc)) from exc
 
@@ -670,7 +673,7 @@ async def analyze_existing_character_for_onboarding(
     if not character:
         raise NotFoundError("Character", character_id)
 
-    avatar_bytes = _read_file_bytes(character.avatar_path)
+    avatar_bytes = await asyncio.to_thread(_read_file_bytes, character.avatar_path)
 
     char_data = character.model_dump()
     if character.embedded_lorebook_id:
@@ -2864,13 +2867,8 @@ def commit_chat_to_world_canon(
     }
 
 
-async def compile_chat_to_story(
-    session: Session,
-    *,
-    chat_id: str,
-    title: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Compile a roleplay chat + Statekeeper timeline + generated images into a Story Sandbox chapter."""
+def _compile_prepare(session: Session, chat_id: str):
+    """Sync pre-phase of compile_chat_to_story (runs via run_db)."""
     chat = session.get(Chat, chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
@@ -2911,7 +2909,6 @@ async def compile_chat_to_story(
 
     raw_transcript = "\n\n".join(transcript_lines)
     # Try novelizing via RP LLM if online; otherwise format as clean literary prose
-    novelized_prose = ""
     if raw_transcript:
         blocks = app_config.get_system_prompt_blocks() or {}
         compile_prompt = blocks.get("story_compile") or (
@@ -2919,19 +2916,27 @@ async def compile_chat_to_story(
             "into cohesive, atmospheric third-person novel prose while preserving key dialogue and "
             "emotional beats. Return ONLY valid JSON: `{\"chapter_title\": \"...\", \"prose\": \"...\"}`"
         )
-        llm_parsed, _ = await _run_llm_json(
-            session,
-            kind="story_compile",
-            system_prompt=compile_prompt,
-            user_content=f"Character: {char_name}\nCounterpart: {user_name}\nLocation: {chat.story_location or 'Unknown'}\n\nTranscript:\n{raw_transcript[:5000]}",
-            max_output_tokens=1500,
-            temperature=0.4,
-        )
+    return {
+        "chat": chat, "messages": messages, "char_name": char_name,
+        "user_name": user_name, "beats": beats,
+        "raw_transcript": raw_transcript, "compile_prompt": compile_prompt,
+        "story_location": chat.story_location,
+    }
+
+
+def _compile_persist(session: Session, prims: dict, llm_parsed, title: Optional[str]):
+    """Sync post-phase of compile_chat_to_story (runs via run_db)."""
+    chat = prims["chat"]
+    messages = prims["messages"]
+    char_name = prims["char_name"]
+    user_name = prims["user_name"]
+    beats = prims["beats"]
+    if prims["raw_transcript"]:
         if llm_parsed and llm_parsed.get("prose"):
             novelized_prose = str(llm_parsed["prose"]).strip()
-            chapter_title = str(llm_parsed.get("chapter_title") or f"Chapter 1: {chat.story_location or 'The Encounter'}").strip()
+            chapter_title = str(llm_parsed.get("chapter_title") or f"Chapter 1: {prims['story_location'] or 'The Encounter'}").strip()
         else:
-            chapter_title = f"Chapter 1: {chat.story_location or 'The Encounter'}"
+            chapter_title = f"Chapter 1: {prims['story_location'] or 'The Encounter'}"
             prose_parts: List[str] = []
             for msg in messages:
                 content = (msg.content or "").strip()
@@ -2947,8 +2952,7 @@ async def compile_chat_to_story(
             novelized_prose = "\n\n".join(prose_parts)
     else:
         chapter_title = "Chapter 1: Opening"
-        novelized_prose = f"*A story beginning at {chat.story_location or 'the crossroads'} with {char_name}.*"
-
+        novelized_prose = f"*A story beginning at {prims['story_location'] or 'the crossroads'} with {char_name}.*"
     now = datetime.now(timezone.utc)
     story_title = (title or "").strip() or chat.name or f"Chronicle of {char_name}"
     char_ids = [chat.character_id] if chat.character_id else []
@@ -2995,14 +2999,31 @@ async def compile_chat_to_story(
     }
 
 
-async def run_world_tick(
+async def compile_chat_to_story(
     session: Session,
     *,
-    world_id: str,
-    time_advance_label: str = "+1 Day",
-    active_chat_id: Optional[str] = None,
+    chat_id: str,
+    title: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Simulate off-screen NPC autonomy and living-world events across `world_id`."""
+    """Compile a roleplay chat + Statekeeper timeline + generated images into a Story Sandbox chapter."""
+    from infrastructure.db_executor import run_db
+
+    prims = await run_db(_compile_prepare, session, chat_id)
+    llm_parsed = None
+    if prims["raw_transcript"]:
+        llm_parsed, _ = await _run_llm_json(
+            session,
+            kind="story_compile",
+            system_prompt=prims["compile_prompt"],
+            user_content=f"Character: {prims['char_name']}\nCounterpart: {prims['user_name']}\nLocation: {prims['story_location'] or 'Unknown'}\n\nTranscript:\n{prims['raw_transcript'][:5000]}",
+            max_output_tokens=1500,
+            temperature=0.4,
+        )
+    return await run_db(_compile_persist, session, prims, llm_parsed, title)
+
+
+def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str):
+    """Sync pre-phase of run_world_tick (runs via run_db)."""
     world = session.get(World, world_id)
     if not world:
         raise NotFoundError("World", world_id)
@@ -3019,18 +3040,24 @@ async def run_world_tick(
         "2-4 off-screen autonomous NPC actions or world rumors. Return ONLY valid JSON:\n"
         '`{"events": [{"actor": "...", "location": "...", "event": "...", "rumor": "..."}], "new_time_of_day": "..."}`'
     )
-    llm_parsed, engine_used = await _run_llm_json(
-        session,
-        kind="world_tick",
-        system_prompt=tick_prompt,
-        user_content=(
+    return {
+        "world": world, "characters": characters, "char_names": char_names,
+        "loc_names": loc_names, "tick_prompt": tick_prompt,
+        "user_content": (
             f"World: {world.name} — {(world.description or '')[:400]}\n"
             f"Time Advance: {time_advance_label}\n"
             f"Characters in World: {', '.join(char_names)}\n"
             f"Locations in World: {', '.join(loc_names)}"
         ),
-        max_output_tokens=500,
-    )
+    }
+
+
+def _world_tick_persist(session: Session, prims: dict, llm_parsed, engine_used, time_advance_label, active_chat_id):
+    """Sync post-phase of run_world_tick (runs via run_db)."""
+    world = prims["world"]
+    characters = prims["characters"]
+    char_names = prims["char_names"]
+    loc_names = prims["loc_names"]
 
     events: List[Dict[str, Any]] = []
     if llm_parsed and isinstance(llm_parsed.get("events"), list):
@@ -3107,14 +3134,38 @@ async def run_world_tick(
     }
 
 
-async def analyze_image_to_state(
+async def run_world_tick(
     session: Session,
     *,
-    chat_id: str,
-    image_path: Optional[str] = None,
-    image_base64: Optional[str] = None,
+    world_id: str,
+    time_advance_label: str = "+1 Day",
+    active_chat_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Reverse Vision ('Image-to-State'): Read an image and sync outfit, mood, activity, and location into `state_snapshot`."""
+    """Simulate off-screen NPC autonomy and living-world events across `world_id`."""
+    from infrastructure.db_executor import run_db
+
+    prims = await run_db(_world_tick_prepare, session, world_id, time_advance_label)
+    llm_parsed, engine_used = await _run_llm_json(
+        session,
+        kind="world_tick",
+        system_prompt=prims["tick_prompt"],
+        user_content=prims["user_content"],
+        max_output_tokens=500,
+    )
+    return await run_db(
+        _world_tick_persist, session, prims, llm_parsed, engine_used,
+        time_advance_label, active_chat_id,
+    )
+
+
+def _vision_prepare(session: Session, chat_id: str, image_path, image_base64):
+    """Sync pre-phase of analyze_image_to_state, minus the file read.
+
+    Returns (prims, target_path): prims carries everything the vision
+    await and the post-phase need; target_path (path-input only) is for
+    the caller's already-offloaded _read_file_bytes. Raises the same
+    ValidationError for a bad base64 payload as the original body.
+    """
     chat = session.get(Chat, chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
@@ -3146,21 +3197,23 @@ async def analyze_image_to_state(
         if not target_path and character and character.avatar_path:
             target_path = character.avatar_path
 
-        raw_bytes = await asyncio.to_thread(_read_file_bytes, target_path)
-        if image_path and not raw_bytes:
-            # The caller asked for a specific image and it could not be read
-            # (missing, too large, not a regular file). Falling through to the
-            # heuristic inference answered 200 with fabricated outfit/mood
-            # values and told the UI the sync had happened.
-            raise ValidationError("Could not read the requested image")
-
-    vision_res, vision_used = await _analyze_avatar_with_vision(
-        session,
-        avatar_bytes=raw_bytes,
-        char_name=char_name,
-        char_description=fallback_caption or (character.description if character else ""),
-        use_vision=True,
+    return (
+        {
+            "chat": chat, "character": character, "char_name": char_name,
+            "raw_bytes": raw_bytes if image_base64 else None,
+            "fallback_caption": fallback_caption,
+            "char_description": fallback_caption or (character.description if character else ""),
+        },
+        locals().get("target_path") if not image_base64 else None,
     )
+
+
+def _vision_persist(session: Session, prims: dict, vision_res, vision_used):
+    """Sync post-phase of analyze_image_to_state (runs via run_db)."""
+    chat = prims["chat"]
+    character = prims["character"]
+    char_name = prims["char_name"]
+    fallback_caption = prims["fallback_caption"]
 
     snap = snapshot_copy(chat.state_snapshot)
     outfit = (
@@ -3210,6 +3263,36 @@ async def analyze_image_to_state(
         "story_location": chat.story_location,
         "state_snapshot": chat.state_snapshot,
     }
+
+
+async def analyze_image_to_state(
+    session: Session,
+    *,
+    chat_id: str,
+    image_path: Optional[str] = None,
+    image_base64: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Reverse Vision ('Image-to-State'): Read an image and sync outfit, mood, activity, and location into `state_snapshot`."""
+    from infrastructure.db_executor import run_db
+
+    prims, target_path = await run_db(_vision_prepare, session, chat_id, image_path, image_base64)
+    raw_bytes = prims["raw_bytes"]
+    if not image_base64:
+        raw_bytes = await asyncio.to_thread(_read_file_bytes, target_path)
+        if image_path and not raw_bytes:
+            # The caller asked for a specific image and it could not be read
+            # (missing, too large, not a regular file). Falling through to the
+            # heuristic inference answered 200 with fabricated outfit/mood
+            # values and told the UI the sync had happened.
+            raise ValidationError("Could not read the requested image")
+    vision_res, vision_used = await _analyze_avatar_with_vision(
+        session,
+        avatar_bytes=raw_bytes,
+        char_name=prims["char_name"],
+        char_description=prims["char_description"],
+        use_vision=True,
+    )
+    return await run_db(_vision_persist, session, prims, vision_res, vision_used)
 
 
 def fast_travel_chat(

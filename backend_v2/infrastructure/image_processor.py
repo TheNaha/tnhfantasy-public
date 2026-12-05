@@ -80,11 +80,6 @@ def get_output_path(base_dir: str = None, subdir: str = None, user_id: str = Non
     return date_path
 
 
-def get_thumb_output_path(base_dir: str = None, user_id: str = "default_user", workspace: str = "main") -> str:
-    """Thumbnails mirror the partitioned layout under a `thumb` subdir."""
-    return get_output_path(base_dir=base_dir, subdir="thumb", user_id=user_id, workspace=workspace)
-
-
 def save_image_with_metadata(image: Image.Image, path: str, metadata: dict) -> str:
     """
     Save PNG with embedded JSON metadata in text chunks.
@@ -430,33 +425,6 @@ def process_directory(directory: str, pattern: str = "*.png", skip_existing: boo
             logger.error("image_processing_failed", filename=base_name, error=str(e))
     
     return processed
-
-
-def cleanup_thumbnails(directory: str) -> int:
-    """
-    Remove all generated thumbnails from a directory.
-    
-    Args:
-        directory: Directory to clean
-        
-    Returns:
-        Number of files removed
-    """
-    import glob
-    
-    removed = 0
-    
-    # Find all thumbnail files
-    for pattern in ['*.thumb.png', '*.medium.png', '*.thumb.jpg', '*.medium.jpg']:
-        for filepath in glob.glob(os.path.join(directory, pattern)):
-            try:
-                os.remove(filepath)
-                removed += 1
-                logger.info("thumbnail_removed", path=filepath)
-            except Exception as e:
-                logger.error("thumbnail_remove_failed", path=filepath, error=str(e))
-    
-    return removed
 
 
 if __name__ == "__main__":

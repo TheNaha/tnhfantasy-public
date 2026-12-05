@@ -5,7 +5,6 @@ import pytest
 
 import infrastructure.scheduler as sched_module
 from infrastructure.scheduler import (
-    add_cron_job,
     add_interval_job,
     get_jobs_status,
     get_scheduler,
@@ -130,39 +129,6 @@ class TestAddIntervalJob:
         assert job is not None
         now = datetime.now(job.next_run_time.tzinfo)
         assert job.next_run_time <= now + timedelta(seconds=5)
-
-
-class TestAddCronJob:
-    async def test_add_cron_job(self):
-        start_scheduler()
-
-        async def dummy():
-            pass
-
-        add_cron_job(dummy, "0 * * * *", "cron-job-1")
-        scheduler = get_scheduler()
-        assert scheduler.get_job("cron-job-1") is not None
-
-    async def test_replaces_existing_cron_job(self):
-        start_scheduler()
-
-        async def dummy():
-            pass
-
-        add_cron_job(dummy, "0 * * * *", "cron-job-1")
-        add_cron_job(dummy, "0 0 * * *", "cron-job-1")
-        scheduler = get_scheduler()
-        assert scheduler.get_job("cron-job-1") is not None
-
-    async def test_cron_with_kwargs(self):
-        start_scheduler()
-
-        async def dummy(value=None):
-            pass
-
-        add_cron_job(dummy, "*/15 * * * *", "cron-job-2", value="test")
-        scheduler = get_scheduler()
-        assert scheduler.get_job("cron-job-2") is not None
 
 
 class TestRemoveJob:

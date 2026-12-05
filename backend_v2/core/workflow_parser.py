@@ -166,46 +166,6 @@ def extract_models_from_workflow(workflow: dict[str, Any]) -> dict[str, list[str
     return {dir_name: sorted(list(files)) for dir_name, files in result.items()}
 
 
-def get_all_required_files(workflow: dict[str, Any]) -> list[tuple[str, str]]:
-    """
-    Get all required model files as a flat list of (directory, filename) tuples.
-    
-    Args:
-        workflow: ComfyUI workflow dictionary
-        
-    Returns:
-        List of (directory, filename) tuples
-    """
-    models = extract_models_from_workflow(workflow)
-    result = []
-    
-    for directory, filenames in models.items():
-        for filename in filenames:
-            result.append((directory, filename))
-    
-    return result
-
-
-def get_required_storage_paths(workflow: dict[str, Any]) -> list[str]:
-    """
-    Get all required model files as storage paths.
-    
-    Args:
-        workflow: ComfyUI workflow dictionary
-        
-    Returns:
-        List of storage paths like "models/checkpoints/model.safetensors"
-    """
-    models = extract_models_from_workflow(workflow)
-    result = []
-    
-    for directory, filenames in models.items():
-        for filename in filenames:
-            result.append(f"models/{directory}/{filename}")
-    
-    return result
-
-
 def extract_sampler_scheduler_from_workflow(
     workflow: dict[str, Any],
 ) -> tuple[str | None, str | None]:

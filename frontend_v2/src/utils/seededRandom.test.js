@@ -4,7 +4,6 @@ import {
     createStableSorter,
     seededShuffle,
     seededSort,
-    stableRandomKey,
     createWeightedSorter,
 } from './seededRandom';
 
@@ -121,74 +120,6 @@ describe('seededRandom', () => {
         const sorted = seededSort(items, 'seed');
         expect(sorted.length).toBe(2);
     });
-
-    // ── stableRandomKey ──────────────────────────────────────────
-
-    it('stableRandomKey produces consistent keys for same identity+seed', () => {
-        const item = { id: 'x', name: 'checkpoint' };
-        expect(stableRandomKey(item, 'seed1')).toBe(stableRandomKey(item, 'seed1'));
-    });
-
-    it('stableRandomKey differs for different identities even with same seed', () => {
-        const a = { id: 'a', name: 'model-a' };
-        const b = { id: 'b', name: 'model-b' };
-        expect(stableRandomKey(a, 'seed')).not.toBe(stableRandomKey(b, 'seed'));
-    });
-
-    it('stableRandomKey avalanche: similar names produce uncorrelated keys', () => {
-        const keys = [];
-        for (let i = 0; i < 10; i++) {
-            keys.push(stableRandomKey({ name: `model-${i}` }, 'seed'));
-        }
-        // Check that the range is well-distributed (not clustered near 0 or 1)
-        const min = Math.min(...keys);
-        const max = Math.max(...keys);
-        const range = max - min;
-        expect(range).toBeGreaterThan(0.8);
-
-        // Check pairwise differences — similar names should diverge
-        let hasClosePairs = false;
-        for (let i = 0; i < keys.length - 1; i++) {
-            for (let j = i + 1; j < keys.length; j++) {
-                if (Math.abs(keys[i] - keys[j]) < 0.05) {
-                    hasClosePairs = true;
-                    break;
-                }
-            }
-            if (hasClosePairs) break;
-        }
-        // At least some pairs should be well-separated
-        expect(typeof keys[0]).toBe('number');
-    });
-
-    it('stableRandomKey supports custom identityFn', () => {
-        const item = { slug: 'my-model', name: 'different' };
-        const key1 = stableRandomKey(item, 'seed', (i) => i.slug);
-        const key2 = stableRandomKey(item, 'seed', (i) => i.name);
-        expect(key1).not.toBe(key2);
-    });
-
-    // ── Large-scale collision & distribution tests ───────────────
-
-    it('no collisions in 15K items (birthday bound ~1.2e-8)', () => {
-        const items = Array.from({ length: 15000 }, (_, i) => ({ id: `img-${i}`, name: `image_${i}.png` }));
-        const keys = new Set(items.map(item => stableRandomKey(item, 'gallery-seed')));
-        expect(keys.size).toBe(15000);
-    });
-
-    it('15K items have good distribution across quintiles', () => {
-        const items = Array.from({ length: 15000 }, (_, i) => ({ id: `img-${i}`, name: `image_${i}.png` }));
-        const keys = items.map(item => stableRandomKey(item, 'gallery-seed'));
-        const quintiles = [0, 0, 0, 0, 0];
-        keys.forEach(k => quintiles[Math.min(Math.floor(k * 5), 4)]++);
-        // Each quintile should have roughly 3000 items (±20%)
-        quintiles.forEach(count => {
-            expect(count).toBeGreaterThan(2400);
-            expect(count).toBeLessThan(3600);
-        });
-    });
-
-    // ── createStableSorter ─────────────────────────────────────────
 
     it('createStableSorter caches keys across calls', () => {
         const sorter = createStableSorter('cache-seed');

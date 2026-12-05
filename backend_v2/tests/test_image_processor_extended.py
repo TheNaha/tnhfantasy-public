@@ -7,7 +7,6 @@ import pytest
 from PIL import Image
 
 from infrastructure.image_processor import (
-    cleanup_thumbnails,
     encode_blurhash,
     process_directory,
     process_image,
@@ -150,30 +149,3 @@ class TestProcessDirectory:
         assert result == []
 
 
-class TestCleanupThumbnails:
-    def test_removes_thumbnails(self, tmp_dir):
-        # Create thumbnail files
-        create_png(tmp_dir, "image.thumb.png")
-        create_png(tmp_dir, "image.medium.png")
-
-        removed = cleanup_thumbnails(tmp_dir)
-        assert removed == 2
-        assert not os.path.exists(os.path.join(tmp_dir, "image.thumb.png"))
-        assert not os.path.exists(os.path.join(tmp_dir, "image.medium.png"))
-
-    def test_leaves_original_files(self, tmp_dir):
-        original = create_png(tmp_dir, "original.png")
-        cleanup_thumbnails(tmp_dir)
-        assert os.path.exists(original)
-
-    def test_empty_directory(self, tmp_dir):
-        removed = cleanup_thumbnails(tmp_dir)
-        assert removed == 0
-
-    def test_removes_jpg_thumbnails(self, tmp_dir):
-        path = os.path.join(tmp_dir, "image.thumb.jpg")
-        img = Image.new("RGB", (50, 50))
-        img.save(path, format="JPEG")
-
-        removed = cleanup_thumbnails(tmp_dir)
-        assert removed == 1

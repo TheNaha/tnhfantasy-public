@@ -262,19 +262,9 @@ of the request path or the deploy path.
   (first re-read asset metadata from PNG files, then reindex the refreshed DB
   rows), `--output-dir` (the PNG tree; read only together with `--from-png`),
   `--database-url`, `--dry-run`.
-- `backfill_download_urls.py` — Backfills download URLs. Takes
-  `--database-url` and reads `CIVITAI_TOKEN`. Its SQLite source defaults to
-  `sqlite:///./data/db/comfy.db`, matching `backend_v2/config.py` — the script
-  says in a comment that it must, because a path that does not exist makes it
-  create an empty file, find zero rows and exit 0. Pass the URL explicitly when
-  your data lives elsewhere.
-- `clean_preview_cache.py` — Scans the preview cache (`COMFY_PREVIEW_CACHE_DIR`,
-  default `backend_v2/data/preview_cache`) and deletes corrupted image files.
-  Runs immediately (no arguments).
-- `benchmark_statistics.py` — Times detailed-statistics generation twice (cold,
-  then with the cache warm) over 200 synthetic images, each carrying a job
-  metadata blob, in `backend_v2/test_output_stats`, which it deletes when the
-  timing block finishes. Runs immediately (no arguments).
+(The `backfill_download_urls.py`, `clean_preview_cache.py` and
+`benchmark_statistics.py` one-offs were deleted in the 2026-12-06
+pass-2 sweep — orphaned, referenced from nothing.)
 
 ### Undocumented helper with a CLI
 
@@ -297,6 +287,6 @@ of the request path or the deploy path.
   `POST /api/v2/providers/{provider_id}/worker-token`; see
   `docs/architecture.md` for the protocol.
 
-`migrate_unet_models.py`, `clean_preview_cache.py` and `benchmark_statistics.py`
-ignore arguments and run immediately on invocation (no `--help`); the others
+`migrate_unet_models.py`
+ignores arguments and runs immediately on invocation (no `--help`); the others
 parse arguments through `argparse` and print `--help`.

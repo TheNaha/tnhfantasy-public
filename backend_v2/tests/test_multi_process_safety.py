@@ -145,12 +145,13 @@ class TestMigrationLock:
 
 
 class TestSchedulerGuard:
-    def test_both_job_kinds_are_wrapped(self):
-        """A guard on interval jobs only leaves the cron jobs exposed."""
+    def test_interval_jobs_are_wrapped(self):
+        """Interval jobs are the only registration kind left (cron deleted
+        in the 2026-12-06 pass-2 sweep); the guard must wrap them."""
 
-        from infrastructure.scheduler import add_cron_job, add_interval_job
+        from infrastructure.scheduler import add_interval_job
 
-        for fn in (add_interval_job, add_cron_job):
+        for fn in (add_interval_job,):
             assert "_guarded(func, job_id)" in _code_only(fn), (
                 f"{fn.__name__} registers the raw function"
             )

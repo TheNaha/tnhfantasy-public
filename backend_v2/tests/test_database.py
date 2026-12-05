@@ -520,12 +520,6 @@ class TestEngine:
         with db_module.engine.connect() as conn:
             assert conn is not None
 
-    def test_create_test_engine(self):
-        """Test that create_test_engine creates an in-memory engine."""
-        engine = db_module.create_test_engine()
-        assert str(engine.url) == "sqlite://"
-        assert isinstance(engine.pool, StaticPool)
-
 
 class TestMigration089FoldContainerConfig:
     def _providers_table(self, conn):

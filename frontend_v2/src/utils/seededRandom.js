@@ -73,15 +73,6 @@ function keyFor(identityStr, seedStr) {
 }
 
 /** One-off key for a single item (no caching). */
-export function stableRandomKey(item, seedStr, identityFn = defaultIdentity) {
-    return keyFor(identityFn(item), seedStr);
-}
-
-/**
- * One-off stable sort. Computes keys fresh each call — fine for
- * occasional sorts, but prefer `createStableSorter` if you're re-sorting
- * the same list repeatedly (e.g. on every render).
- */
 export function seededSort(items, seedStr, identityFn = defaultIdentity) {
     return items
         .map((item) => [keyFor(identityFn(item), seedStr), item])

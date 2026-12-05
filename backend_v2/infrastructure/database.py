@@ -341,12 +341,3 @@ async def get_session_context():
         session.close()
 
 
-# For testing - create in-memory database
-def create_test_engine():
-    """Create an in-memory SQLite engine for testing."""
-    from sqlalchemy.pool import StaticPool
-    return create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )

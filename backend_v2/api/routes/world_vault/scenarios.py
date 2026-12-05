@@ -1,5 +1,3 @@
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, model_validator
 from sqlmodel import Session
@@ -11,10 +9,10 @@ from api.routes.world_vault.list_pagination import (
     set_page_headers,
     total_rows,
 )
+from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.scenario_repo import ScenarioRepository
-from services.reference_cleanup import scrub_entity_references
-from services.world_ownership import apply_world_id, require_world
+from services.world_ownership import require_world
 from core.entities import Scenario, Chat, Story
 from core.exceptions import NotFoundError
 
@@ -91,56 +89,25 @@ def list_scenarios(
 def create_scenario(payload: ScenarioCreate, session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):
     require_world(session, payload.world_id)
     scenario = Scenario(**payload.model_dump())
-    scenario.created_at = datetime.now(timezone.utc)
-    scenario.updated_at = scenario.created_at
-    session.add(scenario)
-    session.commit()
-    session.refresh(scenario)
-    return scenario
+    return persist_new(session, scenario)
 
 @router.get("/{scenario_id}", response_model=Scenario)
 def get_scenario(scenario_id: str, session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):
-    scenario = scenario_repo.get(scenario_id)
-    if not scenario:
-        raise NotFoundError("Scenario", scenario_id)
-    return scenario
+    return get_or_404(scenario_repo.get(scenario_id), "Scenario", scenario_id)
 
 @router.put("/{scenario_id}", response_model=Scenario)
 def update_scenario(scenario_id: str, update_data: ScenarioUpdate, session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):
-    scenario = scenario_repo.get(scenario_id)
-    if not scenario:
-        raise NotFoundError("Scenario", scenario_id)
-    
-    update_dict = update_data.model_dump(exclude_unset=True)
-    apply_world_id(session, scenario, update_dict)
-    update_dict.pop("world_id", None)
-    if "name" in update_dict:
-        scenario.name = update_dict["name"]
-    if "description" in update_dict:
-        scenario.description = update_dict["description"]
-    if "prompt_template" in update_dict:
-        scenario.prompt_template = update_dict["prompt_template"]
-    if "default_checkpoint" in update_dict:
-        scenario.default_checkpoint = update_dict["default_checkpoint"]
-    if "default_voice_profile" in update_dict:
-        scenario.default_voice_profile = update_dict["default_voice_profile"]
-        
-    scenario.updated_at = datetime.now(timezone.utc)
-    session.add(scenario)
-    session.commit()
-    session.refresh(scenario)
-    return scenario
+    scenario = get_or_404(scenario_repo.get(scenario_id), "Scenario", scenario_id)
+    return apply_update(
+        session, scenario, update_data, world=True,
+        allowed={"name", "description", "prompt_template",
+                 "default_checkpoint", "default_voice_profile"},
+    )
 
 @router.delete("/{scenario_id}")
 def delete_scenario(scenario_id: str, session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):
-    scenario = scenario_repo.get(scenario_id)
-    if not scenario:
-        raise NotFoundError("Scenario", scenario_id)
-    
-    scrub_entity_references(session, "scenario", scenario_id)
-    session.delete(scenario)
-    session.commit()
-    return {"message": "Scenario deleted"}
+    scenario = get_or_404(scenario_repo.get(scenario_id), "Scenario", scenario_id)
+    return delete_entity(session, scenario, kind="scenario", label="Scenario")
 
 
 class ApplyScenarioRequest(BaseModel):

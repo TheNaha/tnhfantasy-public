@@ -16,12 +16,6 @@ class TestModelCatalogAndRegistry:
         assert "huggingface.co" in artemis["download_url"]
         assert artemis["gguf"] == "TheDrummer_Artemis-31B-v1.2-Q5_K_M.gguf"
 
-    def test_distinct_primaries(self):
-        reg = load()
-        distinct = reg.distinct_primaries()
-        assert len(distinct) >= 1
-        assert any(d.id == reg.primary("rp").id for d in distinct)
-
     def test_active_models_storage_and_router_resolution(self, tmp_path, monkeypatch):
         fake_cfg = tmp_path / "llm_config.json"
         monkeypatch.setattr("services.llm_config._CONFIG_PATH", str(fake_cfg))

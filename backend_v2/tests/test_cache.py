@@ -8,11 +8,8 @@ from infrastructure.cache import (
     _model_cache,
     _search_cache,
     _stats_cache,
-    cache_model,
-    cache_search,
     cache_stats,
     cached,
-    get_cache_stats,
     invalidate_cache,
 )
 
@@ -170,54 +167,19 @@ def test_invalidate_specific_key():
     invalidate_cache("stats", key)
     assert key not in _stats_cache
 
-def test_get_cache_stats():
-    """Test retrieval of cache statistics."""
-    # Ensure empty state
-    invalidate_cache("all")
-
-    stats = get_cache_stats()
-    assert stats["stats"]["size"] == 0
-    assert stats["model"]["size"] == 0
-
-    @cached("stats")
-    def func(x): return x
-
-    func(1)
-
-    stats = get_cache_stats()
-    assert stats["stats"]["size"] == 1
-    assert stats["stats"]["maxsize"] == _stats_cache.maxsize
-    assert stats["stats"]["ttl"] == _stats_cache.ttl
-
 def test_convenience_decorators():
-    """Test the convenience decorators (cache_stats, etc.)."""
+    """Test the live convenience decorator (cache_stats)."""
 
     mock_stats = Mock(return_value="stats")
     @cache_stats
     def stats_func():
         return mock_stats()
 
-    mock_model = Mock(return_value="model")
-    @cache_model
-    def model_func():
-        return mock_model()
-
-    mock_search = Mock(return_value="search")
-    @cache_search
-    def search_func():
-        return mock_search()
-
     # Execute
     stats_func()
-    model_func()
-    search_func()
 
     # Verify call counts (sanity check)
     assert mock_stats.call_count == 1
-    assert mock_model.call_count == 1
-    assert mock_search.call_count == 1
 
     # Verify correct caches used
     assert len(_stats_cache) == 1
-    assert len(_model_cache) == 1
-    assert len(_search_cache) == 1

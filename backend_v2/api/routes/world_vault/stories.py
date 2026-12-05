@@ -9,6 +9,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Header, Query, Response, UploadFile, File, Form
 from pydantic import BaseModel, Field, model_validator
 
+from api.routes.world_vault.crud_tails import delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 from PIL import Image, ImageDraw, ImageFont
 from sqlmodel import Session, delete, select
@@ -156,7 +157,6 @@ class CreateStoryRequest(BaseModel):
     memory: str | None = None
     max_agentic_depth: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
-    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     pov: str | None = None
     word_count_goal: int | None = None
 
@@ -180,7 +180,6 @@ class UpdateStoryRequest(BaseModel):
     # rejected, it is silently absent, which is how "Autonomous Illustration ->
     # 0" came back 200 and did nothing.
     max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
-    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     # Who the reader character is. On the schema as well as the allow-list,
     # because `model_dump(exclude_unset=True)` can only forward a field the
     # request model declares — and an undeclared one is silently absent rather
@@ -366,7 +365,6 @@ def create_story(
         memory=req.memory,
         max_agentic_depth=req.max_agentic_depth,
         max_agentic_images=req.max_agentic_images,
-        max_agentic_narrations=req.max_agentic_narrations,
         pov=req.pov,
         word_count_goal=req.word_count_goal,
     )
@@ -394,10 +392,7 @@ def create_story(
 def get_story(
     story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)
 ):
-    story = story_repo.get(story_id)
-    if not story:
-        raise NotFoundError("Story", story_id)
-    return story
+    return get_or_404(story_repo.get(story_id), "Story", story_id)
 
 
 @router.get("/{story_id}/export")
@@ -951,8 +946,7 @@ def update_story(
         "is_archived",
         "max_agentic_depth",
         "max_agentic_images",
-        "max_agentic_narrations",
-        "persona_id",
+"persona_id",
         "persona_name",
         "persona_description",
         "temperature",
@@ -1045,21 +1039,26 @@ def reorder_chapters(
 def delete_story(
     story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)
 ):
-    story = story_repo.get(story_id)
-    if not story:
-        raise NotFoundError("Story", story_id)
+    story = get_or_404(story_repo.get(story_id), "Story", story_id)
 
     # Beats, revisions, asset tags and the graph node all go through here, so
     # the chapter cascade stays beside them — `story_beats.chapter_id` and
     # `story_chapter_revisions.story_id` are bare VARCHAR columns with no FK,
     # which is why nothing else would have cleaned them up for us.
-    scrub_entity_references(session, "story", story_id)
-    chapters = session.exec(select(StoryChapter).where(StoryChapter.story_id == story_id)).all()
-    for ch in chapters:
-        session.delete(ch)
-    session.delete(story)
-    session.commit()
-    return {"message": "Story deleted"}
+    # kind=None + scrub inside pre_delete preserves the original order
+    # (scrub first, then chapter deletions).
+    def _scrub_then_chapters(s, story_row):
+        scrub_entity_references(s, "story", story_row.id)
+        chapters = s.exec(
+            select(StoryChapter).where(StoryChapter.story_id == story_row.id)
+        ).all()
+        for ch in chapters:
+            s.delete(ch)
+
+    return delete_entity(
+        session, story, kind=None, label="Story",
+        pre_delete=_scrub_then_chapters,
+    )
 
 
 @router.get("/{story_id}/chapters", response_model=list[StoryChapter])
@@ -1110,13 +1109,7 @@ def create_chapter(
     max_chapter = story_chapter_repo.get_max_chapter_number(story_id)
     chapter.chapter_number = max_chapter.chapter_number + 1 if max_chapter else 1
     chapter.story_id = story_id
-    chapter.created_at = datetime.now(timezone.utc)
-    chapter.updated_at = chapter.created_at
-
-    session.add(chapter)
-    session.commit()
-    session.refresh(chapter)
-    return chapter
+    return persist_new(session, chapter)
 
 
 @router.get("/{story_id}/chapters/{chapter_id}", response_model=StoryChapter)
@@ -1211,11 +1204,12 @@ def delete_chapter(
     # migration 092 the rows were instead orphaned under a chapter id that a
     # later chapter could reuse. The story-delete path already removes beats
     # (`reference_cleanup.py`); this route did not.
-    session.exec(delete(StoryBeat).where(StoryBeat.chapter_id == chapter_id))
-    session.exec(delete(StoryChapterRevision).where(StoryChapterRevision.chapter_id == chapter_id))
-    session.delete(chapter)
-    session.commit()
-    return {"message": "Chapter deleted"}
+    def _delete_beats_revisions(s, ch):
+        s.exec(delete(StoryBeat).where(StoryBeat.chapter_id == ch.id))
+        s.exec(delete(StoryChapterRevision).where(StoryChapterRevision.chapter_id == ch.id))
+
+    return delete_entity(session, chapter, kind=None, label="Chapter",
+                         pre_delete=_delete_beats_revisions)
 
 
 @router.post("/{story_id}/chapters/{chapter_id}/continue")

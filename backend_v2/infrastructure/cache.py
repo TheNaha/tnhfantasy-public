@@ -228,35 +228,6 @@ def invalidate_cache(cache_name: str = "stats", key: str | None = None):
         logger.debug("cache_key_invalidated", cache_name=cache_name, key=key)
 
 
-def get_cache_stats() -> dict:
-    """Get statistics about cache usage."""
-    return {
-        "stats": {
-            "size": len(_stats_cache),
-            "maxsize": _stats_cache.maxsize,
-            "ttl": _stats_cache.ttl,
-        },
-        "model": {
-            "size": len(_model_cache),
-            "maxsize": _model_cache.maxsize,
-            "ttl": _model_cache.ttl,
-        },
-        "search": {
-            "size": len(_search_cache),
-            "maxsize": _search_cache.maxsize,
-            "ttl": _search_cache.ttl,
-        },
-        "lru": {
-            "size": len(_lru_cache),
-            "maxsize": _lru_cache.maxsize,
-        },
-        "provider_stats": {
-            "size": len(_provider_stats_cache),
-            "maxsize": _provider_stats_cache.maxsize,
-            "ttl": _provider_stats_cache.ttl,
-        }
-    }
-
 def get_provider_stats_cache() -> TTLCache:
     """Get direct access to provider stats cache for manual TTL management."""
     return _provider_stats_cache
@@ -271,11 +242,3 @@ def cache_stats(func: Callable) -> Callable:
     return cached("stats")(func)
 
 
-def cache_model(func: Callable) -> Callable:
-    """Shorthand decorator for model metadata caching (10 min TTL)."""
-    return cached("model")(func)
-
-
-def cache_search(func: Callable) -> Callable:
-    """Shorthand decorator for search results caching (2 min TTL)."""
-    return cached("search")(func)

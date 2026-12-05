@@ -14,6 +14,7 @@ from services.provider_service import ProviderService
 logger = get_logger("provider_status_service")
 
 from infrastructure.cache import get_provider_stats_cache, invalidate_cache
+from infrastructure.db_executor import run_db
 import asyncio
 
 # The per-provider model counters the providers page and the sidebar read.
@@ -121,7 +122,8 @@ class ProviderStatusService:
         return {
             "provider_id": provider_id,
             "total": int(total_value),
-            "by_directory": by_directory,
+            # Copy: this dict may alias the caller's reconciliation state.
+            "by_directory": dict(by_directory),
         }
 
     async def get_provider_sync_status(self, provider_id: str) -> dict[str, Any]:
@@ -178,44 +180,7 @@ class ProviderStatusService:
             "models": models,
         }
 
-    async def get_provider_sync_stats(
-        self,
-        provider_id: str,
-        provider: Any | None = None,
-    ) -> dict[str, Any]:
-        """Aggregated per-provider model sync counts using SQL GROUP BY.
-
-        Corrected semantics — every number below is scoped to ``provider_id``:
-
-        ``total_models``
-            Number of model files this provider has an install record for
-            (``ProviderVersionStatus`` rows). It is NOT the size of the model
-            catalog. It used to be: the query had no provider filter, so all
-            five providers reported the same global total (521 on the live
-            instance), including ``llm-local``, an LLM worker with no image
-            models at all.
-        ``stats``
-            Counts of this provider's rows by status. ``pending`` used to be
-            computed as ``global_total - this_provider's rows``, so a provider
-            with zero rows claimed the entire catalog was queued on it. It is
-            now just the number of this provider's own rows in ``pending`` —
-            0 when nothing has been assigned to it.
-        ``catalog_models``
-            The global count of enabled model files, under a name that says so.
-        ``has_install_intent``
-            Whether this provider has any install record at all. A provider with
-            ``False`` should be rendered as "not managing models", not as
-            "N queued".
-
-        An LLM or TTS provider reports all zeros: neither installs image models,
-        so any number here would be fiction. The check was `worker_type ==
-        "llm"` only, so a TTS provider fell through to the image branch and its
-        card claimed to be tracking the whole 525-model image catalogue — live
-        proof on the running stack, `tts-modal-hp196` reporting
-        `"is_image_provider": true, "catalog_models": 525, "total_models": 0`.
-        """
-        if provider is None:
-            provider = await self.provider_service.get_provider(provider_id)
+    def _sync_stats_core(self, provider_id: str, provider: Any, catalog_models: int | None) -> dict[str, Any]:
         worker_type = getattr(provider, "worker_type", None) or "image"
         serves_fn = getattr(provider, "serves", None)
         serves_image = serves_fn("image") if callable(serves_fn) else (worker_type in ("image", "hybrid"))
@@ -262,10 +227,52 @@ class ProviderStatusService:
             "provider_id": provider_id,
             "total_models": tracked_count,
             "stats": stats,
-            "catalog_models": self._catalog_model_count(),
+            "catalog_models": catalog_models if catalog_models is not None else self._catalog_model_count(),
             "has_install_intent": tracked_count > 0,
             "is_image_provider": True,
         }
+
+
+    async def get_provider_sync_stats(
+        self,
+        provider_id: str,
+        provider: Any | None = None,
+        catalog_models: int | None = None,
+    ) -> dict[str, Any]:
+        """Aggregated per-provider model sync counts using SQL GROUP BY.
+
+        Corrected semantics — every number below is scoped to ``provider_id``:
+
+        ``total_models``
+            Number of model files this provider has an install record for
+            (``ProviderVersionStatus`` rows). It is NOT the size of the model
+            catalog. It used to be: the query had no provider filter, so all
+            five providers reported the same global total (521 on the live
+            instance), including ``llm-local``, an LLM worker with no image
+            models at all.
+        ``stats``
+            Counts of this provider's rows by status. ``pending`` used to be
+            computed as ``global_total - this_provider's rows``, so a provider
+            with zero rows claimed the entire catalog was queued on it. It is
+            now just the number of this provider's own rows in ``pending`` —
+            0 when nothing has been assigned to it.
+        ``catalog_models``
+            The global count of enabled model files, under a name that says so.
+        ``has_install_intent``
+            Whether this provider has any install record at all. A provider with
+            ``False`` should be rendered as "not managing models", not as
+            "N queued".
+
+        An LLM or TTS provider reports all zeros: neither installs image models,
+        so any number here would be fiction. The check was `worker_type ==
+        "llm"` only, so a TTS provider fell through to the image branch and its
+        card claimed to be tracking the whole 525-model image catalogue — live
+        proof on the running stack, `tts-modal-hp196` reporting
+        `"is_image_provider": true, "catalog_models": 525, "total_models": 0`.
+        """
+        if provider is None:
+            provider = await self.provider_service.get_provider(provider_id)
+        return self._sync_stats_core(provider_id, provider, catalog_models)
 
     def _catalog_model_count(self) -> int:
         """Global count of enabled model files (labelled `catalog_models`).
@@ -282,6 +289,46 @@ class ProviderStatusService:
                 .where(ModelVersion.is_enabled == True)  # noqa: E712
             ).one()
         )
+
+    def _reconciliation_for_card(self, provider_id: str) -> dict[str, Any]:
+        """Reconciliation state on its OWN session (runs via run_db).
+
+        The stale-in-progress path persists through
+        `ProviderRepository.update` (session commit). Doing that on the
+        request session while the sync-stats branch holds it in another
+        pool thread would be concurrent Session use — two threads, one
+        unit of work, cross-branch commit flushing. A fresh session
+        here (telemetry precedent) keeps branches independent. The
+        by-id `provider_service.get_provider_reconciliation_state`
+        path is untouched for non-gather callers.
+        """
+        from infrastructure.database import get_session_sync
+        from infrastructure.repositories.provider_repo import ProviderRepository
+        from services.provider_reconciliation_service import ProviderReconciliationService
+
+        session = get_session_sync()
+        try:
+            provider = ProviderRepository(session).get(provider_id)
+            if provider is None:
+                return self.normalize_reconciliation_for_card({})
+            service = ProviderReconciliationService(ProviderRepository(session))
+            state = service.reconciliation_state_and_maybe_persist(provider)
+            return self.normalize_reconciliation_for_card(state)
+        finally:
+            session.close()
+
+    def _sync_stats_for_card(self, provider_id: str, catalog_models: int | None) -> dict[str, Any]:
+        """Sync-stats via the shared core on the offload pool (see gather note)."""
+        from infrastructure.repositories.provider_repo import ProviderRepository
+
+        provider = ProviderRepository(self.session).get(provider_id)
+        if provider is None:
+            return {
+                "provider_id": provider_id, "total_models": 0,
+                "stats": _empty_sync_stats(), "catalog_models": None,
+                "has_install_intent": False, "is_image_provider": False,
+            }
+        return self._sync_stats_core(provider_id, provider, catalog_models)
 
     async def get_provider_storage_stats(
         self,
@@ -303,11 +350,12 @@ class ProviderStatusService:
         _modal_stats_cache = get_provider_stats_cache()
         
         if state_payload:
-            _modal_stats_cache[cache_key] = state_payload
-            return state_payload
+            _modal_stats_cache[cache_key] = dict(state_payload, by_directory=dict(state_payload.get("by_directory") or {}))
+            return dict(state_payload, by_directory=dict(state_payload.get("by_directory") or {}))
 
         if cache_key in _modal_stats_cache:
-            return _modal_stats_cache[cache_key]
+            cached_payload = _modal_stats_cache[cache_key]
+            return dict(cached_payload, by_directory=dict(cached_payload.get("by_directory") or {}))
 
         # Fall back to querying the database directly
         try:
@@ -325,8 +373,8 @@ class ProviderStatusService:
                 "by_directory": {},
             }
             _modal_stats_cache = get_provider_stats_cache()
-            _modal_stats_cache[cache_key] = result
-            return result
+            _modal_stats_cache[cache_key] = dict(result, by_directory=dict(result["by_directory"]))
+            return dict(result, by_directory=dict(result["by_directory"]))
         except Exception as exc:
             logger.error(
                 "provider_storage_stats_fetch_failed",
@@ -340,8 +388,16 @@ class ProviderStatusService:
         provider_id: str,
         provider: Any | None = None,
     ) -> dict[str, Any]:
-        """Return the latest known reconciliation state (uses websockets for live updates)."""
-        persisted_state = await self.provider_service.get_provider_reconciliation_state(provider_id)
+        """Return the latest known reconciliation state (uses websockets for live updates).
+
+        With a provider object in hand, go straight to the reconciliation
+        service: the by-id path re-fetched the same row (`get_provider`)
+        the caller already passed in.
+        """
+        if provider is not None:
+            persisted_state = await self.provider_service.reconciliation_service.get_provider_reconciliation_state(provider)
+        else:
+            persisted_state = await self.provider_service.get_provider_reconciliation_state(provider_id)
         return self.normalize_reconciliation_for_card(persisted_state)
 
     async def get_live_deploy_state(
@@ -466,13 +522,28 @@ class ProviderStatusService:
         *,
         provider_payload: dict[str, Any] | None = None,
         provider: Any | None = None,
+        catalog_models: int | None = None,
     ) -> dict[str, Any]:
         """Build the canonical provider status payload used by provider cards."""
         provider = provider or await self.provider_service.get_provider(provider_id)
         provider_info = provider_payload or self.provider_service._provider_to_dict(provider)
-        runtime = await resolve_provider_runtime_async(provider)
 
-        sync_status = await self.get_provider_sync_stats(provider_id, provider=provider)
+        # Gather the independent branches. Session safety (db_executor
+        # contract): no two branches may touch one Session concurrently.
+        # - runtime: to_thread, no session.
+        # - sync-stats: run_db on the request session — the ONLY branch
+        #   allowed to touch it, and only while it runs.
+        # - reconciliation: own session in-thread (it may PERSIST a stale
+        #   state via repo.update+commit; sharing the request session
+        #   would race the sync-stats branch). See _reconciliation_for_card.
+        # - deploy: in-memory dict read.
+        # Storage depends on reconciliation's output, so it runs after.
+        runtime, sync_status, reconciliation_state, deploy_state = await asyncio.gather(
+            resolve_provider_runtime_async(provider),
+            run_db(self._sync_stats_for_card, provider_id, catalog_models),
+            run_db(self._reconciliation_for_card, provider_id),
+            self.get_live_deploy_state(provider_id, provider),
+        )
         model_sync = {
             "provider_id": provider_id,
             "total_models": sync_status.get("total_models", 0),
@@ -486,13 +557,11 @@ class ProviderStatusService:
             "is_image_provider": bool(sync_status.get("is_image_provider", True)),
             "updated_at": ProviderService._utcnow_iso(),
         }
-        reconciliation_state = await self.get_live_reconciliation_state(provider_id, provider)
         storage_stats = await self.get_provider_storage_stats(
             provider_id,
             provider,
             reconciliation_state=reconciliation_state,
         )
-        deploy_state = await self.get_live_deploy_state(provider_id, provider)
         diagnostics = self.build_provider_diagnostics(
             provider_id=provider_id,
             provider_info=provider_info,
@@ -632,6 +701,7 @@ class ProviderStatusService:
         *,
         provider_payload: dict[str, Any] | None = None,
         provider: Any | None = None,
+        catalog_models: int | None = None,
     ) -> dict[str, Any]:
         """Build the canonical provider record returned by /api/providers."""
         provider = provider or await self.provider_service.get_provider(provider_id)
@@ -640,6 +710,7 @@ class ProviderStatusService:
             provider_id,
             provider_payload=base_payload,
             provider=provider,
+            catalog_models=catalog_models,
         )
 
         return {
@@ -692,11 +763,17 @@ class ProviderStatusService:
         """
         providers = providers if providers is not None else await self.provider_service.list_providers()
 
+        # The catalog count is provider-independent; computing it per
+        # provider (its docstring claimed once-per-build) made a 5-provider
+        # list pay 5 identical global COUNTs on the loop.
+        catalog_models = self._catalog_model_count()
+
         async def _build(provider: dict[str, Any], provider_id: str) -> dict[str, Any]:
             try:
                 return await self.build_provider_record(
                     provider_id,
                     provider_payload=provider,
+                    catalog_models=catalog_models,
                 )
             except Exception as exc:
                 logger.warning("provider_record_failed", provider_id=provider_id, error=str(exc))

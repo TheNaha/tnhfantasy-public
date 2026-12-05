@@ -243,14 +243,6 @@ class MetricsManager:
     def set_active_jobs(self, count: int):
         JOBS_ACTIVE.set(count)
 
-    def track_provider_request(self, provider_id: str, status: str, duration: float = None):
-        PROVIDER_REQUESTS_TOTAL.labels(provider_id=provider_id, status=status).inc()
-        if duration is not None:
-            PROVIDER_REQUEST_DURATION_SECONDS.labels(provider_id=provider_id).observe(duration)
-
-    def track_provider_failure(self, provider_id: str, error_type: str):
-        PROVIDER_FAILURES_TOTAL.labels(provider_id=provider_id, error_type=error_type).inc()
-
     def track_cache_hit(self, cache_name: str):
         CACHE_HITS_TOTAL.labels(cache_name=cache_name).inc()
 
@@ -259,32 +251,6 @@ class MetricsManager:
 
     def set_cache_size(self, cache_name: str, size: int):
         CACHE_SIZE.labels(cache_name=cache_name).set(size)
-
-    def track_db_operation(self, operation: str, duration: float = None):
-        DB_OPERATIONS_TOTAL.labels(operation=operation).inc()
-        if duration is not None:
-            DB_OPERATION_DURATION_SECONDS.labels(operation=operation).observe(duration)
-
-    def track_db_error(self, operation: str):
-        DB_ERRORS_TOTAL.labels(operation=operation).inc()
-
-    def track_download(self, status: str):
-        DOWNLOADS_TOTAL.labels(status=status).inc()
-
-    def set_active_downloads(self, count: int):
-        DOWNLOADS_ACTIVE.set(count)
-
-    def set_models_total(self, count: int):
-        MODELS_TOTAL.set(count)
-
-    def track_model_sync(self, status: str):
-        MODEL_SYNC_TOTAL.labels(status=status).inc()
-
-    def set_websocket_connections(self, count: int):
-        WEBSOCKET_CONNECTIONS.set(count)
-
-    def track_scheduler_task(self, task_id: str, status: str):
-        SCHEDULER_TASKS_TOTAL.labels(task_id=task_id, status=status).inc()
 
     def generate_metrics(self) -> bytes:
         """Generate Prometheus metrics output."""

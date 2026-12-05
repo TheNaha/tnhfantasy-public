@@ -4,17 +4,14 @@ from infrastructure.logging import (
     api_logger,
     cache_logger,
     compact_renderer,
-    config_logger,
     configure_logging,
     db_logger,
-    download_logger,
     get_logger,
     http_logger,
     job_logger,
     model_logger,
     provider_logger,
     scheduler_logger,
-    ws_logger,
 )
 
 
@@ -62,10 +59,6 @@ class TestConvenienceLoggers:
         logger = model_logger()
         assert logger is not None
 
-    def test_download_logger(self):
-        logger = download_logger()
-        assert logger is not None
-
     def test_api_logger(self):
         logger = api_logger()
         assert logger is not None
@@ -85,15 +78,6 @@ class TestConvenienceLoggers:
     def test_http_logger(self):
         logger = http_logger()
         assert logger is not None
-
-    def test_config_logger(self):
-        logger = config_logger()
-        assert logger is not None
-
-    def test_ws_logger(self):
-        logger = ws_logger()
-        assert logger is not None
-
 
 class TestConfigureLogging:
     def test_configure_default(self):

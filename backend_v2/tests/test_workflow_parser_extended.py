@@ -2,8 +2,6 @@
 from core.workflow_parser import (
     MODEL_LOADER_NODES,
     extract_models_from_workflow,
-    get_all_required_files,
-    get_required_storage_paths,
 )
 
 
@@ -124,45 +122,3 @@ class TestWorkflowParserEdgeCases:
         result = extract_models_from_workflow(workflow)
         assert "upscale_models" in result
 
-    def test_get_all_required_files_empty_workflow(self):
-        """Test get_all_required_files with empty workflow."""
-        result = get_all_required_files({})
-        assert result == []
-
-    def test_get_all_required_files_multiple(self):
-        """Test get_all_required_files with multiple models."""
-        workflow = {
-            "1": {
-                "class_type": "CheckpointLoaderSimple",
-                "inputs": {"ckpt_name": "model.safetensors"}
-            },
-            "2": {
-                "class_type": "LoraLoader",
-                "inputs": {"lora_name": "style.safetensors"}
-            }
-        }
-        result = get_all_required_files(workflow)
-        assert len(result) == 2
-        assert ("checkpoints", "model.safetensors") in result
-        assert ("loras", "style.safetensors") in result
-
-    def test_get_required_storage_paths_empty_workflow(self):
-        """Test get_required_storage_paths with empty workflow."""
-        result = get_required_storage_paths({})
-        assert result == []
-
-    def test_get_required_storage_paths_multiple(self):
-        """Test get_required_storage_paths with multiple models."""
-        workflow = {
-            "1": {
-                "class_type": "CheckpointLoaderSimple",
-                "inputs": {"ckpt_name": "model.safetensors"}
-            },
-            "2": {
-                "class_type": "VAELoader",
-                "inputs": {"vae_name": "vae.safetensors"}
-            }
-        }
-        result = get_required_storage_paths(workflow)
-        assert "models/checkpoints/model.safetensors" in result
-        assert "models/vae/vae.safetensors" in result

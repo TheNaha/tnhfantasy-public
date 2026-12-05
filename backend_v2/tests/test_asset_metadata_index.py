@@ -15,7 +15,6 @@ import pytest
 
 from services.asset_metadata_index import (
     MAX_MODEL_TAGS,
-    extract_tag_vocabulary,
     normalise_checkpoints,
     normalise_loras,
     normalise_model_reference,
@@ -230,20 +229,6 @@ class TestRobustness:
             {"name": "x.safetensors", "display_name": "<b>Eta</b>"}, kind="lora"
         )
         assert out["display_name"] == "Eta"
-
-
-class TestTagVocabulary:
-    def test_harvests_from_lora_tags_and_trained_words(self):
-        vocab = extract_tag_vocabulary({"loras": [NESTED_LORA]})
-        # from metadata.tags
-        assert "z3t4" in vocab
-        # from the comma-joined trainedWords
-        assert "blonde hair" in vocab
-        assert "gold trim" in vocab
-
-    def test_empty_metadata_yields_nothing(self):
-        assert extract_tag_vocabulary({}) == set()
-        assert extract_tag_vocabulary(None) == set()
 
 
 class TestIndexAssetLorasDeduplicates:

@@ -1787,8 +1787,14 @@ if WORKER_MODE in ("llm", "hybrid"):
                     return resp.status, resp.read(), resp.headers.get("Content-Type", "")
             except Exception:
                 # Upstream llama-server is in idle/standby JIT mode.
-                # Discover available GGUF models so health checks and model listings see the worker as ready!
-                models_data = [{"id": "default", "object": "model", "owned_by": "remote_agent"}]
+                # Strict (2026-12-06 pass 2, C2): report only models that
+                # actually resolve. The old fallback fabricated
+                # {"id": "default"}, which made health probes report a
+                # sleeping worker ready and discovery list a phantom
+                # model. An empty list is the honest answer here; the
+                # backend's health probe treats no-models as not-ready
+                # until the worker wakes and serves its real catalogue.
+                models_data = []
                 try:
                     from vram_manager import get_vram_manager
                     vmgr = get_vram_manager()

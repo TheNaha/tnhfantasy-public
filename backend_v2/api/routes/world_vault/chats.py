@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import String, cast, delete, func, or_
 from sqlmodel import Session, select
 
+from api.routes.world_vault.crud_tails import delete_entity, get_or_404
 from api.routes.world_vault.list_pagination import set_page_headers
 from api.deps import get_session, get_chat_repo, get_message_repo, get_character_repo, get_location_repo, get_story_repo, get_job_service
 from infrastructure.repositories.chat_repo import ChatRepository
@@ -17,7 +18,6 @@ from infrastructure.repositories.message_repo import MessageRepository, thread_s
 from infrastructure.repositories.character_repo import CharacterRepository
 from infrastructure.repositories.location_repo import LocationRepository
 from infrastructure.repositories.story_repo import StoryRepository
-from services.reference_cleanup import scrub_entity_references
 from core.entities import (
     ACTIVE_JOB_STATUSES,
     Chat,
@@ -213,7 +213,6 @@ class UpdateChatRequest(BaseModel):
     # means the two budget sliders looked live and reverted on every refetch,
     # while the chat silently ran on the global `MAX_AGENTIC_*` defaults.
     max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
-    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     # Whether the Illustrator may author the scene's generation PARAMETERS
     # (sampler, resolution, steps, LoRA) as well as its prompt, and how much
     # scene authoring this chat may spend. Off by default: the prompt-text
@@ -278,7 +277,6 @@ class CreateChatRequest(BaseModel):
     # budget could not be given one later without a PUT, which is a worse way
     # to start than editing it.
     max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
-    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     idle_sim_enabled: bool = False
     persona_id: str | None = None
     director_enabled: bool = True
@@ -836,7 +834,6 @@ def create_chat(req: CreateChatRequest, session: Session = Depends(get_session),
         active_lorebook_ids=active_lorebook_ids,
         max_agentic_depth=req.max_agentic_depth,
         max_agentic_images=req.max_agentic_images,
-        max_agentic_narrations=req.max_agentic_narrations,
         idle_sim_enabled=req.idle_sim_enabled,
         persona_id=req.persona_id,
         director_enabled=req.director_enabled,
@@ -886,26 +883,17 @@ def create_chat(req: CreateChatRequest, session: Session = Depends(get_session),
 
 @router.get("/{chat_id}", response_model=Chat)
 def get_chat(chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)):
-    chat = chat_repo.get(chat_id)
-    if not chat:
-        raise NotFoundError("Chat", chat_id)
-    return chat
+    return get_or_404(chat_repo.get(chat_id), "Chat", chat_id)
 
 @router.delete("/{chat_id}")
 def delete_chat(chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)):
-    chat = chat_repo.get(chat_id)
-    if not chat:
-        raise NotFoundError("Chat", chat_id)
-
+    chat = get_or_404(chat_repo.get(chat_id), "Chat", chat_id)
     # Deletes the messages first, as a direct SQL DELETE plus a flush, so the
     # FK constraint is satisfied before the chat row goes: the ORM unit of work
     # can reorder `session.delete()` calls and issue the chat DELETE ahead of the
     # message DELETEs, which `messages_chat_id_fkey` then rejects. It also drops
     # the world-graph node, which the route's own copy of this never could.
-    scrub_entity_references(session, "chat", chat_id)
-    session.delete(chat)
-    session.commit()
-    return {"message": "Chat deleted"}
+    return delete_entity(session, chat, kind="chat", label="Chat")
 
 
 @router.get("/{chat_id}/messages", response_model=list[Message])

@@ -103,12 +103,11 @@ VALID_CATEGORIES = {CATEGORY_IMAGE, CATEGORY_LLM, CATEGORY_TTS, CATEGORY_HYBRID}
 
 #: Categories whose workloads run as a ComfyUI graph — model files, a workflow
 #: dict, node-level progress. The remaining category (`llm`) is a plain HTTP
-#: protocol endpoint. Kept under its old name because providers/crud.py and
-#: tests reference it; it is a *category* set, not an engine-type set, and TTS
-#: belongs to it for the reason above.
+#: protocol endpoint. It is a *category* set, not an engine-type set, and TTS
+#: belongs to it for the reason above. (The `CONTAINER_TASK_TYPES` alias was
+#: removed in the 2026-12-06 pass-2 sweep: no production caller remained.)
 ENGINE_TASK_TYPES = {CATEGORY_IMAGE, CATEGORY_TTS}
 COMFY_CATEGORIES = {CATEGORY_IMAGE, CATEGORY_TTS, CATEGORY_HYBRID}
-CONTAINER_TASK_TYPES = ENGINE_TASK_TYPES  # backward-compat alias
 
 #: Which task types each category's job pool may claim. One category, one pool,
 #: one claim set — a job can only be served by the category that owns it, so
@@ -1369,12 +1368,9 @@ class Chat(SQLModel, table=True):
     # image is a side effect the user may not have wanted at all — so raising
     # the image cap must not silently lower the narration cap.
     #
-    # VESTIGIAL. The narration tool was never part of `AGENTIC_TOOLS`, so this
-    # budget guarded nothing. The column is kept (dropping it is a schema and
-    # API break for a value nobody sets) but the control that wrote it was
-    # removed from the chat panel — "Allow narration" is the real switch, and
-    # the narrator speaks as a Laya-routed turn rather than as a per-reply tool.
-    max_agentic_narrations: int | None = Field(default=None)
+    # (The per-chat narration budget column was removed in migration 117:
+    # it guarded nothing — the narration tool was never in AGENTIC_TOOLS —
+    # and "Allow narration" is the real switch.)
     # Provenance: this chat was started FROM that story.
     #
     # The other direction lives on `Story.chat_id` (a story exported FROM a
@@ -1758,8 +1754,7 @@ class Story(SQLModel, table=True):
     max_agentic_depth: int | None = Field(default=None)
     # Per-story agentic image budget. See `Chat.max_agentic_images`.
     max_agentic_images: int | None = Field(default=None)
-    # Per-story narration budget. See `Chat.max_agentic_narrations` (vestigial).
-    max_agentic_narrations: int | None = Field(default=None)
+    # (Per-story narration budget removed with the chat one, migration 117.)
     # Provenance: this story was exported FROM that chat.
     #
     # The other direction lives on `Chat.story_id` (a chat started from a

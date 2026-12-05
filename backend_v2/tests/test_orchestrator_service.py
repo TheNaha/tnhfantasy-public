@@ -410,18 +410,19 @@ def test_the_default_budget_is_not_the_depth_cap():
 
 def test_budget_remaining_defaults_to_two_images():
     from services.orchestrator_service import (
+        IMAGE_TOOL_NAME,
         MAX_AGENTIC_IMAGES_PER_EXCHANGE,
-        image_budget_remaining,
+        tool_budget_remaining,
     )
 
-    assert image_budget_remaining({}) == MAX_AGENTIC_IMAGES_PER_EXCHANGE
-    assert image_budget_remaining(None) == MAX_AGENTIC_IMAGES_PER_EXCHANGE
+    assert tool_budget_remaining(IMAGE_TOOL_NAME, {}) == MAX_AGENTIC_IMAGES_PER_EXCHANGE
+    assert tool_budget_remaining(IMAGE_TOOL_NAME, None) == MAX_AGENTIC_IMAGES_PER_EXCHANGE
 
 
 def test_budget_remaining_is_never_negative():
-    from services.orchestrator_service import image_budget_remaining
+    from services.orchestrator_service import IMAGE_TOOL_NAME, tool_budget_remaining
 
-    assert image_budget_remaining({"agentic_image_jobs": 99}) == 0
+    assert tool_budget_remaining(IMAGE_TOOL_NAME, {"agentic_image_jobs": 99}) == 0
 
 
 def test_an_explicit_zero_means_no_images_rather_than_unset():
@@ -431,24 +432,24 @@ def test_an_explicit_zero_means_no_images_rather_than_unset():
     0. If falsiness were the unset test, the 0 would fall through to the global
     default and they would get two images anyway.
     """
-    from services.orchestrator_service import get_max_agentic_images, image_budget_remaining
+    from services.orchestrator_service import IMAGE_TOOL_NAME, get_tool_max, tool_budget_remaining
 
     class _Entity:
         max_agentic_images = 0
 
-    assert get_max_agentic_images(_Entity()) == 0
-    assert image_budget_remaining({}, _Entity()) == 0
+    assert get_tool_max(IMAGE_TOOL_NAME, _Entity()) == 0
+    assert tool_budget_remaining(IMAGE_TOOL_NAME, {}, _Entity()) == 0
 
 
 def test_entity_override_beats_metadata_and_global_default():
-    from services.orchestrator_service import get_max_agentic_images
+    from services.orchestrator_service import IMAGE_TOOL_NAME, get_tool_max
 
     class _Entity:
         max_agentic_images = 1
 
-    assert get_max_agentic_images(_Entity(), {"max_agentic_images": 7}) == 1
-    assert get_max_agentic_images(None, {"max_agentic_images": 7}) == 7
-    assert get_max_agentic_images(None, None) != 7
+    assert get_tool_max(IMAGE_TOOL_NAME, _Entity(), {"max_agentic_images": 7}) == 1
+    assert get_tool_max(IMAGE_TOOL_NAME, None, {"max_agentic_images": 7}) == 7
+    assert get_tool_max(IMAGE_TOOL_NAME, None, None) != 7
 
 
 def test_budget_is_carried_across_hops_not_reset_per_hop():

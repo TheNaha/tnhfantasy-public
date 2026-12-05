@@ -54,11 +54,6 @@ DEFAULT_CHECKPOINT = "sd_xl_base_1.0.safetensors"
 DEFAULT_USER_ID_FALLBACK = "default_user"
 
 DEFAULT_CONFIG = {
-    "worker": {
-        "poll_interval": 0.3,
-        "retry_delay": 5,
-        "poll_limit": 50
-    },
     "jobs": {
         # `default_limit` and `max_in_memory` are GONE (2026-10-21).
         #
@@ -92,12 +87,6 @@ DEFAULT_CONFIG = {
             "stagger_delay": 2.0,
         },
     },
-    "model_sync": {
-        "interval": 300,
-        "retry_delay": 10,
-        "reconciliation_interval": 120
-    },
-
     # How a stored chat message becomes an LLM turn. See
     # `services.context_builder.llm_turn_for` for why these exist as settings
     # rather than as code: the mapping is what decides whether the model can
@@ -120,21 +109,6 @@ DEFAULT_CONFIG = {
         # happened rather than not at all.
         "image_prefix": "[Scene]",
     },
-    "downloads": {
-        "chunk_size": 8192,
-        "auto_remove_delay": 5
-    },
-        "modal": {
-            "timeout": 300,
-            "max_containers": 1,
-            "scaledown_window": 5,
-            # No `vllm` block. It held gpu_type / timeout_seconds /
-            # max_model_len and nothing ever read it — not
-            # `infrastructure/providers/modal_config.py`, not the validator
-            # below, not any route — so an operator could set it in `config.json`
-            # and see no effect. The LLM Modal engine reads its own
-            # `MODAL_VLLM_*` environment variables instead.
-        },
     "api": {
         "gzip_minimum_size": 1000,
         # Every origin this stack is actually reached on. The port is not
@@ -156,11 +130,6 @@ DEFAULT_CONFIG = {
             "https://100.150.0.4",
             "http://100.150.0.4:5174",
         ]
-    },
-    "jobs_cleanup": {
-        "max_age_hours": 24,
-        "auto_cleanup": False,
-        "cleanup_interval": 3600
     },
     "image_processing": {
         "thumbnail_sizes": {
@@ -863,7 +832,6 @@ SECTION_LEAF_ALLOW_LISTS: dict[str, frozenset[str]] = {
     # Top-level sections that were previously unguarded: typos here were
     # silently deep-merged into config.json and persisted forever, removable
     # only by `reset_config`. Every DEFAULT_CONFIG leaf is listed.
-    "worker": frozenset({"poll_interval", "retry_delay", "poll_limit"}),
     "jobs": frozenset({
         "max_concurrent",
         "timeout",
@@ -873,12 +841,8 @@ SECTION_LEAF_ALLOW_LISTS: dict[str, frozenset[str]] = {
         "retry_max_delay",
         "llm",
     }),
-    "model_sync": frozenset({"interval", "retry_delay", "reconciliation_interval"}),
     "roleplay": frozenset({"label_speakers", "narrator_prefix", "image_prefix"}),
-    "downloads": frozenset({"chunk_size", "auto_remove_delay"}),
-    "modal": frozenset({"timeout", "max_containers", "scaledown_window"}),
     "api": frozenset({"gzip_minimum_size", "cors_origins"}),
-    "jobs_cleanup": frozenset({"max_age_hours", "auto_cleanup", "cleanup_interval"}),
     "image_processing": frozenset({
         "thumbnail_sizes",
         "thumbnail_format",
@@ -964,16 +928,6 @@ def _validate_config(config: dict[str, Any]) -> None:
     Raises:
         ValueError: If validation fails
     """
-    # Worker validations
-    if "worker" in config:
-        worker = config["worker"]
-        if "poll_interval" in worker and worker["poll_interval"] <= 0:
-            raise ValueError("worker.poll_interval must be > 0")
-        if "retry_delay" in worker and worker["retry_delay"] < 0:
-            raise ValueError("worker.retry_delay must be >= 0")
-        if "poll_limit" in worker and worker["poll_limit"] <= 0:
-            raise ValueError("worker.poll_limit must be > 0")
-    
     # Jobs validations
     if "jobs" in config:
         jobs = config["jobs"]
@@ -997,34 +951,6 @@ def _validate_config(config: dict[str, Any]) -> None:
             _check_range("jobs.llm", "max_retries", llm.get("max_retries"), minimum=0)
             _check_range("jobs.llm", "stagger_delay", llm.get("stagger_delay"), minimum=0)
     
-    # Model sync validations
-    if "model_sync" in config:
-        sync = config["model_sync"]
-        if "interval" in sync and sync["interval"] <= 0:
-            raise ValueError("model_sync.interval must be > 0")
-        if "retry_delay" in sync and sync["retry_delay"] < 0:
-            raise ValueError("model_sync.retry_delay must be >= 0")
-    
-
-    
-    # Download validations
-    if "downloads" in config:
-        downloads = config["downloads"]
-        if "chunk_size" in downloads and downloads["chunk_size"] <= 0:
-            raise ValueError("downloads.chunk_size must be > 0")
-        if "auto_remove_delay" in downloads and downloads["auto_remove_delay"] < 0:
-            raise ValueError("downloads.auto_remove_delay must be >= 0")
-    
-    # Modal validations
-    if "modal" in config:
-        modal = config["modal"]
-        if "timeout" in modal and modal["timeout"] <= 0:
-            raise ValueError("modal.timeout must be > 0")
-        if "max_containers" in modal and modal["max_containers"] <= 0:
-            raise ValueError("modal.max_containers must be > 0")
-        if "scaledown_window" in modal and modal["scaledown_window"] < 0:
-            raise ValueError("modal.scaledown_window must be >= 0")
-    
     # API validations
     if "api" in config:
         api = config["api"]
@@ -1038,15 +964,6 @@ def _validate_config(config: dict[str, Any]) -> None:
             # as a CORS failure for the whole UI rather than as bad input here.
             for origin in origins:
                 _check_str("api.cors_origins", "entry", origin)
-    
-    # Jobs cleanup validations
-    if "jobs_cleanup" in config:
-        cleanup = config["jobs_cleanup"]
-        if "max_age_hours" in cleanup and cleanup["max_age_hours"] <= 0:
-            raise ValueError("jobs_cleanup.max_age_hours must be > 0")
-        if "cleanup_interval" in cleanup and cleanup["cleanup_interval"] <= 0:
-            raise ValueError("jobs_cleanup.cleanup_interval must be > 0")
-        _check_bool("jobs_cleanup", "auto_cleanup", cleanup.get("auto_cleanup"))
     
     # Image processing validations
     if "image_processing" in config:
@@ -1156,20 +1073,10 @@ def _validate_config(config: dict[str, Any]) -> None:
 # CONVENIENCE FUNCTIONS for accessing common settings
 # ============================================================================
 
-# Worker settings
-def get_worker_poll_interval() -> float:
-    """Get worker poll interval in seconds."""
-    return get_config()["worker"]["poll_interval"]
 
 
-def get_worker_retry_delay() -> int:
-    """Get worker retry delay in seconds."""
-    return get_config()["worker"]["retry_delay"]
 
 
-def get_worker_poll_limit() -> int:
-    """Get worker poll limit."""
-    return get_config()["worker"]["poll_limit"]
 
 
 # Jobs settings
@@ -1341,20 +1248,10 @@ def get_system_prompt_library() -> list:
     return out
 
 
-# Model sync settings
-def get_model_sync_interval() -> int:
-    """Get model sync interval in seconds."""
-    return get_config()["model_sync"]["interval"]
 
 
-def get_model_sync_retry_delay() -> int:
-    """Get model sync retry delay in seconds."""
-    return get_config()["model_sync"]["retry_delay"]
 
 
-def get_reconciliation_interval() -> int:
-    """Get reconciliation interval in seconds."""
-    return get_config()["model_sync"]["reconciliation_interval"]
 
 
 def get_worker_backend_url() -> str:
@@ -1371,31 +1268,14 @@ def get_worker_backend_url() -> str:
 
 
 
-# Download settings
-def get_download_chunk_size() -> int:
-    """Get download chunk size in bytes."""
-    return get_config()["downloads"]["chunk_size"]
 
 
-def get_download_auto_remove_delay() -> int:
-    """Get download auto-remove delay in seconds."""
-    return get_config()["downloads"]["auto_remove_delay"]
 
 
-# Modal settings
-def get_modal_timeout() -> int:
-    """Get Modal timeout in seconds."""
-    return get_config()["modal"]["timeout"]
 
 
-def get_modal_max_containers() -> int:
-    """Get Modal max containers."""
-    return get_config()["modal"]["max_containers"]
 
 
-def get_modal_scaledown_window() -> int:
-    """Get Modal scaledown window in seconds."""
-    return get_config()["modal"]["scaledown_window"]
 
 
 # API settings
@@ -1423,20 +1303,10 @@ def get_gzip_minimum_size() -> int:
     return max(0, int(settings.gzip_minimum_size))
 
 
-# Jobs cleanup settings
-def get_jobs_cleanup_max_age() -> int:
-    """Get max age for job cleanup in hours."""
-    return get_config()["jobs_cleanup"]["max_age_hours"]
 
 
-def get_jobs_cleanup_auto() -> bool:
-    """Get whether auto cleanup is enabled."""
-    return get_config()["jobs_cleanup"]["auto_cleanup"]
 
 
-def get_jobs_cleanup_interval() -> int:
-    """Get cleanup interval in seconds."""
-    return get_config()["jobs_cleanup"]["cleanup_interval"]
 
 
 # Image processing settings

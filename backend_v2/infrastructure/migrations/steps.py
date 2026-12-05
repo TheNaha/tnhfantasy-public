@@ -34,21 +34,21 @@ def _verify_required_columns(conn, table_name: str, required_columns: set[str]) 
     columns = _get_table_columns(conn, table_name)
     missing = sorted(required_columns - columns)
     if missing:
-        raise RuntimeError(
-            f"Schema verification failed for {table_name}: missing columns {', '.join(missing)}"
-        )
+        raise RuntimeError(f"Schema verification failed for {table_name}: missing columns {', '.join(missing)}")
 
 
 def _ensure_schema_migrations_table(conn) -> None:
     """Create the schema migration tracking table if it does not exist."""
 
-    conn.execute(text("""
+    conn.execute(
+        text("""
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version TEXT PRIMARY KEY,
             description TEXT NOT NULL,
             applied_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
-    """))
+    """)
+    )
 
 
 def _get_applied_migrations(conn) -> set[str]:
@@ -66,9 +66,7 @@ def _record_migration(conn, step: MigrationStep) -> None:
     """Record a successfully applied migration step."""
 
     conn.execute(
-        text(
-            "INSERT INTO schema_migrations (version, description) VALUES (:version, :description)"
-        ),
+        text("INSERT INTO schema_migrations (version, description) VALUES (:version, :description)"),
         {"version": step.version, "description": step.description},
     )
 
@@ -102,12 +100,14 @@ def _migration_setup_prompts_fts(conn) -> bool:
         logger.info("migration_fts_skipped", reason="prompts_table_missing")
         return False
 
-    conn.execute(text("""
+    conn.execute(
+        text("""
         CREATE VIRTUAL TABLE IF NOT EXISTS prompts_fts USING fts5(
             name, text, negative, description, tags,
             content='prompts', content_rowid='id'
         )
-    """))
+    """)
+    )
     logger.info("migration_fts_created", table="prompts_fts")
 
     fts_triggers = [
@@ -152,9 +152,7 @@ def _migration_add_provider_status_provider_id(conn) -> bool:
     columns = {col["name"] for col in inspector.get_columns("provider_version_status")}
 
     if "provider_id" not in columns:
-        conn.execute(
-            text("ALTER TABLE provider_version_status ADD COLUMN provider_id TEXT")
-        )
+        conn.execute(text("ALTER TABLE provider_version_status ADD COLUMN provider_id TEXT"))
         logger.info(
             "migration_column_added",
             table="provider_version_status",
@@ -162,12 +160,14 @@ def _migration_add_provider_status_provider_id(conn) -> bool:
         )
 
     if "provider_name" in columns:
-        conn.execute(text("""
+        conn.execute(
+            text("""
                 UPDATE provider_version_status
                 SET provider_id = provider_name
                 WHERE (provider_id IS NULL OR provider_id = '')
                   AND provider_name IS NOT NULL
-                """))
+                """)
+        )
 
     conn.execute(
         text(
@@ -197,21 +197,27 @@ def _migration_normalize_legacy_job_statuses(conn) -> bool:
     if "jobs" not in inspector.get_table_names():
         return False
 
-    conn.execute(text("""
+    conn.execute(
+        text("""
             UPDATE jobs
             SET status = 'pending'
             WHERE status = 'queued'
-            """))
-    conn.execute(text("""
+            """)
+    )
+    conn.execute(
+        text("""
             UPDATE jobs
             SET status = 'generating'
             WHERE status = 'processing'
-            """))
-    conn.execute(text("""
+            """)
+    )
+    conn.execute(
+        text("""
             UPDATE jobs
             SET status = 'generating'
             WHERE status = 'running'
-            """))
+            """)
+    )
     logger.info("migration_job_statuses_normalized")
     return True
 
@@ -249,11 +255,13 @@ def _migrate_models_to_v2(conn) -> bool:
     logger.info("migration_v2_start", v1_count=v1_count)
 
     # Fetch all V1 models
-    result = conn.execute(text("""
+    result = conn.execute(
+        text("""
         SELECT id, name, directory, url, source, metadata_, provider_statuses, 
                created_at, updated_at
         FROM models
-    """))
+    """)
+    )
 
     migrated = 0
     for row in result:
@@ -343,9 +351,7 @@ def _migrate_models_to_v2(conn) -> bool:
 
             # Determine trained words from version
             trained_words = version_data.get("trainedWords", [])
-            trained_words_json = (
-                json.dumps(trained_words) if trained_words else None
-            )
+            trained_words_json = json.dumps(trained_words) if trained_words else None
 
             conn.execute(
                 text("""
@@ -374,9 +380,7 @@ def _migrate_models_to_v2(conn) -> bool:
 
             # Get version ID
             version_result = conn.execute(
-                text(
-                    "SELECT id FROM model_versions WHERE civitai_version_id = :vid"
-                ),
+                text("SELECT id FROM model_versions WHERE civitai_version_id = :vid"),
                 {"vid": civitai_version_id},
             )
             version_id = version_result.scalar()
@@ -414,9 +418,7 @@ def _migrate_models_to_v2(conn) -> bool:
                     {
                         "version_id": version_id,
                         "civitai_file_id": file_data.get("id"),
-                        "original_filename": file_data.get(
-                            "name", "model.safetensors"
-                        ),
+                        "original_filename": file_data.get("name", "model.safetensors"),
                         "storage_filename": storage_filename,
                         "size_kb": file_data.get("sizeKB", 0),
                         "format": file_data.get("metadata", {}).get("format"),
@@ -432,9 +434,7 @@ def _migrate_models_to_v2(conn) -> bool:
 
             # Get primary file ID for provider status migration
             file_result = conn.execute(
-                text(
-                    "SELECT id FROM model_files WHERE version_id = :vid AND is_primary = 1"
-                ),
+                text("SELECT id FROM model_files WHERE version_id = :vid AND is_primary = 1"),
                 {"vid": version_id},
             )
             file_id = file_result.scalar()
@@ -494,9 +494,7 @@ def _migrate_models_to_v2(conn) -> bool:
                         "type": img_data.get("type", "image"),
                         "nsfw_level": img_data.get("nsfwLevel", 1),
                         "has_meta": img_data.get("hasMeta", False),
-                        "has_positive_prompt": img_data.get(
-                            "hasPositivePrompt", False
-                        ),
+                        "has_positive_prompt": img_data.get("hasPositivePrompt", False),
                         "sort_order": i,
                     },
                 )
@@ -504,9 +502,7 @@ def _migrate_models_to_v2(conn) -> bool:
             migrated += 1
 
         except Exception as e:
-            logger.error(
-                "migration_v2_model_error", model_name=row[1], error=str(e)
-            )
+            logger.error("migration_v2_model_error", model_name=row[1], error=str(e))
             continue
 
     logger.info("migration_v2_complete", migrated=migrated)
@@ -520,18 +516,22 @@ def _migration_create_deleted_file_tombstones(conn) -> bool:
     if "deleted_file_tombstones" in inspector.get_table_names():
         return False
 
-    conn.execute(text("""
+    conn.execute(
+        text("""
         CREATE TABLE IF NOT EXISTS deleted_file_tombstones (
             storage_path TEXT PRIMARY KEY,
             original_model_id INTEGER,
             original_filename TEXT,
             deleted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
-    """))
-    conn.execute(text("""
+    """)
+    )
+    conn.execute(
+        text("""
         CREATE INDEX IF NOT EXISTS idx_tombstone_deleted_at
         ON deleted_file_tombstones (deleted_at)
-    """))
+    """)
+    )
     logger.info("migration_created_table", table="deleted_file_tombstones")
     return True
 
@@ -552,6 +552,7 @@ def _migration_add_job_task_type(conn) -> bool:
     _verify_required_columns(conn, "jobs", {"task_type"})
     return True
 
+
 def _migration_add_provider_worker_type(conn) -> bool:
     """Ensure providers table includes worker_type column."""
 
@@ -568,6 +569,7 @@ def _migration_add_provider_worker_type(conn) -> bool:
     _verify_required_columns(conn, "providers", {"worker_type"})
     return True
 
+
 def _migration_add_collection_character_id(conn) -> bool:
     """Ensure collections table includes character_id column for character-scoped galleries."""
 
@@ -583,6 +585,7 @@ def _migration_add_collection_character_id(conn) -> bool:
 
     _verify_required_columns(conn, "collections", {"character_id"})
     return True
+
 
 def _migration_normalize_chat_type_defaults(conn) -> bool:
     """Normalize chat_type values: migrate legacy 'roleplay' to 'chat'."""
@@ -618,6 +621,7 @@ def _migration_add_collection_workspace(conn) -> bool:
     _verify_required_columns(conn, "collections", {"workspace"})
     return True
 
+
 def _migration_add_chat_persona_name(conn) -> bool:
     """Add persona_name column to chats table."""
     inspector = inspect(conn)
@@ -632,6 +636,7 @@ def _migration_add_chat_persona_name(conn) -> bool:
 
     _verify_required_columns(conn, "chats", {"persona_name"})
     return True
+
 
 def _migration_add_chat_story_time_location(conn) -> bool:
     """Add story_time and story_location columns to chats table."""
@@ -655,6 +660,7 @@ def _migration_add_chat_story_time_location(conn) -> bool:
     _verify_required_columns(conn, "chats", {"story_time", "story_location"})
     return applied
 
+
 def _migration_add_character_default_time_location(conn) -> bool:
     """Add default_time and default_location columns to characters table."""
     inspector = inspect(conn)
@@ -676,6 +682,7 @@ def _migration_add_character_default_time_location(conn) -> bool:
 
     _verify_required_columns(conn, "characters", {"default_time", "default_location"})
     return applied
+
 
 def _migration_add_character_alternate_greetings(conn) -> bool:
     """Add alternate_greetings column to characters table."""
@@ -869,15 +876,15 @@ def _migration_add_story_memory(conn) -> bool:
     inspector = inspect(conn)
     if "stories" not in inspector.get_table_names():
         return False
-        
+
     cols = _get_table_columns(conn, "stories")
     touched = False
-    
+
     if "memory" not in cols:
         conn.execute(text("ALTER TABLE stories ADD COLUMN memory TEXT DEFAULT NULL"))
         logger.info("migration_column_added", table="stories", column="memory")
         touched = True
-        
+
     _verify_required_columns(conn, "stories", {"memory"})
     return touched
 
@@ -903,19 +910,13 @@ def _migration_json_to_jsonb(conn) -> bool:
             continue
         existing = {c["name"] for c in inspector.get_columns(table)}
         for col in sorted(cols & existing):
-            conn.execute(text(
-                f'ALTER TABLE {table} ALTER COLUMN {col} TYPE JSONB USING {col}::jsonb'
-            ))
+            conn.execute(text(f"ALTER TABLE {table} ALTER COLUMN {col} TYPE JSONB USING {col}::jsonb"))
             logger.info("migration_column_type", table=table, column=col, new_type="jsonb")
             touched = True
 
     # GIN indexes for JSONB containment/query access
-    conn.execute(text(
-        "CREATE INDEX IF NOT EXISTS ix_jobs_metadata_gin ON jobs USING gin (metadata_)"
-    ))
-    conn.execute(text(
-        "CREATE INDEX IF NOT EXISTS ix_messages_metadata_gin ON messages USING gin (message_metadata)"
-    ))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jobs_metadata_gin ON jobs USING gin (metadata_)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_messages_metadata_gin ON messages USING gin (message_metadata)"))
     return touched
 
 
@@ -935,18 +936,22 @@ def _migration_add_jobs_claimed_at(conn) -> bool:
         if conn.dialect.name == "postgresql":
             existing_indexes = {index["name"] for index in inspector.get_indexes("jobs")}
             if "ix_jobs_claim" not in existing_indexes:
-                conn.execute(text(
-                    "CREATE INDEX IF NOT EXISTS ix_jobs_claim "
-                    "ON jobs (task_type, status) WHERE status = 'PENDING' AND claimed_at IS NULL"
-                ))
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_jobs_claim "
+                        "ON jobs (task_type, status) WHERE status = 'PENDING' AND claimed_at IS NULL"
+                    )
+                )
         return True
 
     if conn.dialect.name == "postgresql":
         conn.execute(text("ALTER TABLE jobs ADD COLUMN claimed_at TIMESTAMPTZ"))
-        conn.execute(text(
-            "CREATE INDEX IF NOT EXISTS ix_jobs_claim "
-            "ON jobs (task_type, status) WHERE status = 'PENDING' AND claimed_at IS NULL"
-        ))
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_jobs_claim "
+                "ON jobs (task_type, status) WHERE status = 'PENDING' AND claimed_at IS NULL"
+            )
+        )
     else:
         conn.execute(text("ALTER TABLE jobs ADD COLUMN claimed_at DATETIME"))
     logger.info("migration_claimed_at_added", table="jobs")
@@ -1036,13 +1041,13 @@ def _migration_add_jobs_prompt_fts(conn) -> bool:
     if "prompt_tsv" in existing:
         return False
 
-    conn.execute(text(
-        "ALTER TABLE jobs ADD COLUMN prompt_tsv tsvector "
-        "GENERATED ALWAYS AS (to_tsvector('english', COALESCE(metadata_->>'prompt', ''))) STORED"
-    ))
-    conn.execute(text(
-        "CREATE INDEX IF NOT EXISTS ix_jobs_prompt_tsv ON jobs USING gin (prompt_tsv)"
-    ))
+    conn.execute(
+        text(
+            "ALTER TABLE jobs ADD COLUMN prompt_tsv tsvector "
+            "GENERATED ALWAYS AS (to_tsvector('english', COALESCE(metadata_->>'prompt', ''))) STORED"
+        )
+    )
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jobs_prompt_tsv ON jobs USING gin (prompt_tsv)"))
     logger.info("migration_prompt_fts_added", table="jobs")
     return True
 
@@ -1067,7 +1072,7 @@ def _migration_add_asset_generated_at(conn) -> bool:
 
 
 def _migration_backfill_message_kind(conn) -> bool:
-    """    Backfill `kind` for messages created before the kind column existed.
+    """Backfill `kind` for messages created before the kind column existed.
 
     Migration 030 added the column but left legacy rows at kind=NULL. This
     backfills by role so the UI can render narrator/image/tool kinds distinctly:
@@ -1132,20 +1137,14 @@ def _migration_backfill_message_kind(conn) -> bool:
         role_predicate = ":role"
 
     result = conn.execute(
-        text(
-            "UPDATE messages SET kind = 'narrator' "
-            f"WHERE kind IS NULL AND {role_predicate}"
-        ).bindparams(
+        text(f"UPDATE messages SET kind = 'narrator' WHERE kind IS NULL AND {role_predicate}").bindparams(
             role=roles["system"]
         )
     )
     if result.rowcount:
         logger.info("migration_backfilled_kind", role="system", rows=result.rowcount)
     result = conn.execute(
-        text(
-            "UPDATE messages SET kind = 'user' "
-            f"WHERE kind IS NULL AND {role_predicate}"
-        ).bindparams(
+        text(f"UPDATE messages SET kind = 'user' WHERE kind IS NULL AND {role_predicate}").bindparams(
             role=roles["user"]
         )
     )
@@ -1153,19 +1152,13 @@ def _migration_backfill_message_kind(conn) -> bool:
         logger.info("migration_backfilled_kind", role="user", rows=result.rowcount)
     if is_postgres:
         result = conn.execute(
-            text(
-                "UPDATE messages SET kind = 'char' "
-                f"WHERE kind IS NULL AND {role_predicate}"
-            ).bindparams(
+            text(f"UPDATE messages SET kind = 'char' WHERE kind IS NULL AND {role_predicate}").bindparams(
                 role=roles["char"]
             )
         )
     else:
         result = conn.execute(
-            text(
-                "UPDATE messages SET kind = 'char' "
-                "WHERE kind IS NULL AND role IN ('assistant', 'char')"
-            )
+            text("UPDATE messages SET kind = 'char' WHERE kind IS NULL AND role IN ('assistant', 'char')")
         )
     if result.rowcount:
         logger.info("migration_backfilled_kind", role="char", rows=result.rowcount)
@@ -1184,20 +1177,13 @@ def _migration_add_asset_relative_path_unique(conn) -> bool:
     inspector = inspect(conn)
     if "assets" not in inspector.get_table_names():
         return False
-    existing = {
-        idx["name"]
-        for idx in inspector.get_indexes("assets")
-        if idx.get("unique")
-    } | {
-        cons["name"]
-        for cons in inspector.get_unique_constraints("assets")
+    existing = {idx["name"] for idx in inspector.get_indexes("assets") if idx.get("unique")} | {
+        cons["name"] for cons in inspector.get_unique_constraints("assets")
     }
     if "uq_assets_relative_path" in existing:
         logger.info("migration_asset_relative_path_unique_skipped", reason="already_exists")
         return True
-    conn.execute(
-        text("CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_relative_path ON assets (relative_path)")
-    )
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_relative_path ON assets (relative_path)"))
     logger.info("migration_asset_relative_path_unique_applied")
     return True
 
@@ -1216,9 +1202,7 @@ def _migration_normalize_message_kind_case(conn) -> bool:
     columns = {col["name"] for col in inspector.get_columns("messages")}
     if "kind" not in columns:
         return False
-    result = conn.execute(
-        text("UPDATE messages SET kind = lower(kind) WHERE kind IS NOT NULL AND kind <> lower(kind)")
-    )
+    result = conn.execute(text("UPDATE messages SET kind = lower(kind) WHERE kind IS NOT NULL AND kind <> lower(kind)"))
     if result.rowcount:
         logger.info("migration_normalized_message_kind_case", rows=result.rowcount)
     return True
@@ -1274,46 +1258,39 @@ def _migration_add_data_integrity_constraints(conn) -> bool:
 
     jobs_cols = {c["name"] for c in inspector.get_columns("jobs")}
     if "progress" in jobs_cols:
-        conn.execute(text(
-            "ALTER TABLE jobs DROP CONSTRAINT IF EXISTS chk_jobs_progress"
-        ))
-        conn.execute(text(
-            "ALTER TABLE jobs ADD CONSTRAINT chk_jobs_progress "
-            "CHECK (progress >= 0 AND progress <= 100)"
-        ))
+        conn.execute(text("ALTER TABLE jobs DROP CONSTRAINT IF EXISTS chk_jobs_progress"))
+        conn.execute(
+            text("ALTER TABLE jobs ADD CONSTRAINT chk_jobs_progress CHECK (progress >= 0 AND progress <= 100)")
+        )
     if "overall_progress" in jobs_cols:
-        conn.execute(text(
-            "ALTER TABLE jobs DROP CONSTRAINT IF EXISTS chk_jobs_overall_progress"
-        ))
-        conn.execute(text(
-            "ALTER TABLE jobs ADD CONSTRAINT chk_jobs_overall_progress "
-            "CHECK (overall_progress >= 0 AND overall_progress <= 100)"
-        ))
+        conn.execute(text("ALTER TABLE jobs DROP CONSTRAINT IF EXISTS chk_jobs_overall_progress"))
+        conn.execute(
+            text(
+                "ALTER TABLE jobs ADD CONSTRAINT chk_jobs_overall_progress "
+                "CHECK (overall_progress >= 0 AND overall_progress <= 100)"
+            )
+        )
 
     if "providers" in tables:
-        conn.execute(text(
-            "ALTER TABLE providers DROP CONSTRAINT IF EXISTS chk_providers_worker_type"
-        ))
-        conn.execute(text(
-            "ALTER TABLE providers ADD CONSTRAINT chk_providers_worker_type "
-            "CHECK (worker_type IN ('image', 'llm'))"
-        ))
+        conn.execute(text("ALTER TABLE providers DROP CONSTRAINT IF EXISTS chk_providers_worker_type"))
+        conn.execute(
+            text(
+                "ALTER TABLE providers ADD CONSTRAINT chk_providers_worker_type CHECK (worker_type IN ('image', 'llm'))"
+            )
+        )
 
     if "collections" in tables:
-        conn.execute(text(
-            "DROP INDEX IF EXISTS uq_collections_global_name"
-        ))
-        conn.execute(text(
-            "CREATE UNIQUE INDEX uq_collections_global_name "
-            "ON collections (name) WHERE character_id IS NULL"
-        ))
-        conn.execute(text(
-            "DROP INDEX IF EXISTS uq_collections_character_name"
-        ))
-        conn.execute(text(
-            "CREATE UNIQUE INDEX uq_collections_character_name "
-            "ON collections (character_id, name) WHERE character_id IS NOT NULL"
-        ))
+        conn.execute(text("DROP INDEX IF EXISTS uq_collections_global_name"))
+        conn.execute(
+            text("CREATE UNIQUE INDEX uq_collections_global_name ON collections (name) WHERE character_id IS NULL")
+        )
+        conn.execute(text("DROP INDEX IF EXISTS uq_collections_character_name"))
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX uq_collections_character_name "
+                "ON collections (character_id, name) WHERE character_id IS NOT NULL"
+            )
+        )
 
     logger.info("migration_data_integrity_constraints_added")
     return True
@@ -1327,18 +1304,22 @@ def _migration_add_composite_indexes(conn) -> bool:
     if "messages" in tables:
         columns = {col["name"] for col in inspector.get_columns("messages")}
         if "chat_id" in columns and "created_at" in columns:
-            conn.execute(text("""
+            conn.execute(
+                text("""
                 CREATE INDEX IF NOT EXISTS idx_message_chat_created
                 ON messages (chat_id, created_at)
-            """))
+            """)
+            )
 
     if "stories" in tables:
         columns = {col["name"] for col in inspector.get_columns("stories")}
         if "updated_at" in columns:
-            conn.execute(text("""
+            conn.execute(
+                text("""
                 CREATE INDEX IF NOT EXISTS idx_story_updated
                 ON stories (updated_at)
-            """))
+            """)
+            )
 
     logger.info("migration_composite_indexes_added")
     return True
@@ -1364,7 +1345,8 @@ def _migration_add_job_typed_columns(conn) -> bool:
             logger.info("migration_column_added", table="jobs", column=col_name)
 
     if "workspace" in columns or "character_id" in columns or "story_id" in columns or "source" in columns:
-        conn.execute(text("""
+        conn.execute(
+            text("""
             UPDATE jobs
             SET workspace = COALESCE(workspace, metadata_->>'workspace'),
                 character_id = COALESCE(character_id, metadata_->>'character_id'),
@@ -1372,7 +1354,8 @@ def _migration_add_job_typed_columns(conn) -> bool:
                 source = COALESCE(source, metadata_->>'source')
             WHERE metadata_ IS NOT NULL
               AND (workspace IS NULL OR character_id IS NULL OR story_id IS NULL OR source IS NULL)
-        """))
+        """)
+        )
         logger.info("migration_job_typed_columns_backfilled")
 
     for col_name in ("workspace", "character_id", "story_id", "source"):
@@ -1877,11 +1860,6 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             apply_fn=_migration_092_revisions_carry_beats,
         ),
         MigrationStep(
-            version="093_agentic_narration_budget",
-            description="Add chats.max_agentic_narrations and stories.max_agentic_narrations (nullable, global default when null) so narrate_scene has the per-exchange cost cap generate_image got in 091 — a narration is a whole extra LLM completion the model chooses to spend",
-            apply_fn=_migration_093_agentic_narration_budget,
-        ),
-        MigrationStep(
             version="094_story_persona",
             description="Add stories.persona_id / persona_name / persona_description (nullable) so a story resolves who the reader character is the way a chat does — the world, the cast and the narrator all knew, and the protagonist was anonymous",
             apply_fn=_migration_094_story_persona,
@@ -1996,6 +1974,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Create the world_edges (source_entity_type, source_entity_id) and (target_entity_type, target_entity_id) indexes that 099 only created on a database where the table did not already exist, so every fresh install was missing them",
             apply_fn=_migration_116_world_edge_composite_indexes,
         ),
+        MigrationStep(
+            version="117_drop_agentic_narration_budget",
+            description="Drop chats.max_agentic_narrations and stories.max_agentic_narrations (added in 093). The narration tool was never in AGENTIC_TOOLS and 'Allow narration' is the real switch, so the columns guarded nothing and nothing reads them. Guarded on column presence so re-running is a no-op.",
+            apply_fn=_migration_117_drop_agentic_narration_budget,
+        ),
     ]
 
 
@@ -2010,39 +1993,41 @@ def _migration_110_voice_model_schema_update(conn) -> bool:
     inspector = inspect(conn)
     if "voice_models" not in inspector.get_table_names():
         return False
-    
+
     columns = {col["name"] for col in inspector.get_columns("voice_models")}
     applied = False
-    
+
     # Add voice_preset column
     if "voice_preset" not in columns:
         conn.execute(text("ALTER TABLE voice_models ADD COLUMN voice_preset VARCHAR DEFAULT NULL"))
         logger.info("migration_column_added", table="voice_models", column="voice_preset")
         applied = True
-    
+
     # Add voice_style column
     if "voice_style" not in columns:
         conn.execute(text("ALTER TABLE voice_models ADD COLUMN voice_style VARCHAR DEFAULT NULL"))
         logger.info("migration_column_added", table="voice_models", column="voice_style")
         applied = True
-    
+
     # Add source column
     if "source" not in columns:
         conn.execute(text("ALTER TABLE voice_models ADD COLUMN source VARCHAR DEFAULT 'design'"))
         logger.info("migration_column_added", table="voice_models", column="source")
         applied = True
-    
+
     # Update existing rows: type='xtts' -> 'qwen3_tts'
-    conn.execute(text("""
+    conn.execute(
+        text("""
         UPDATE voice_models
         SET type = 'qwen3_tts'
         WHERE type = 'xtts'
-    """))
+    """)
+    )
     updated = conn.execute(text("SELECT COUNT(*) FROM voice_models WHERE type = 'qwen3_tts'")).scalar()
     if updated:
         logger.info("migration_voice_type_updated", count=updated)
         applied = True
-    
+
     _verify_required_columns(conn, "voice_models", {"voice_preset", "voice_style", "source"})
     return applied
 
@@ -2068,7 +2053,8 @@ def _migration_111_remote_agent_ws_connections(conn) -> bool:
     now_expr = "NOW()" if is_postgres else "CURRENT_TIMESTAMP"
     json_type = "JSONB" if is_postgres else "JSON"
 
-    conn.execute(text(f"""
+    conn.execute(
+        text(f"""
         CREATE TABLE IF NOT EXISTS provider_ws_connections (
             provider_id VARCHAR PRIMARY KEY,
             backend_host VARCHAR NOT NULL,
@@ -2077,8 +2063,10 @@ def _migration_111_remote_agent_ws_connections(conn) -> bool:
             connected_at {ts_type} NOT NULL DEFAULT {now_expr},
             last_heartbeat {ts_type} NOT NULL DEFAULT {now_expr}
         )
-    """))
-    conn.execute(text(f"""
+    """)
+    )
+    conn.execute(
+        text(f"""
         CREATE TABLE IF NOT EXISTS worker_dispatch_outbox (
             id VARCHAR PRIMARY KEY,
             provider_id VARCHAR NOT NULL,
@@ -2087,8 +2075,10 @@ def _migration_111_remote_agent_ws_connections(conn) -> bool:
             created_at {ts_type} NOT NULL DEFAULT {now_expr},
             claimed_at {ts_type}
         )
-    """))
-    conn.execute(text(f"""
+    """)
+    )
+    conn.execute(
+        text(f"""
         CREATE TABLE IF NOT EXISTS worker_dispatch_result (
             job_id VARCHAR PRIMARY KEY,
             status VARCHAR NOT NULL,
@@ -2096,8 +2086,11 @@ def _migration_111_remote_agent_ws_connections(conn) -> bool:
             error TEXT,
             created_at {ts_type} NOT NULL DEFAULT {now_expr}
         )
-    """))
-    logger.info("migration_tables_created", tables="provider_ws_connections, worker_dispatch_outbox, worker_dispatch_result")
+    """)
+    )
+    logger.info(
+        "migration_tables_created", tables="provider_ws_connections, worker_dispatch_outbox, worker_dispatch_result"
+    )
     _verify_required_columns(
         conn,
         "provider_ws_connections",
@@ -2135,11 +2128,7 @@ def _migration_112_download_progress_tracking(conn) -> bool:
         ("eta_seconds", "INTEGER"),
     ):
         if column not in columns:
-            conn.execute(
-                text(
-                    f"ALTER TABLE provider_version_status ADD COLUMN {column} {ddl}"
-                )
-            )
+            conn.execute(text(f"ALTER TABLE provider_version_status ADD COLUMN {column} {ddl}"))
             logger.info(
                 "migration_column_added",
                 table="provider_version_status",
@@ -2166,9 +2155,7 @@ def _migration_113_location_map_coordinates(conn) -> bool:
     columns = _get_table_columns(conn, "locations")
     for column, ddl in (("map_x", "REAL"), ("map_y", "REAL")):
         if column not in columns:
-            conn.execute(
-                text(f"ALTER TABLE locations ADD COLUMN {column} {ddl}")
-            )
+            conn.execute(text(f"ALTER TABLE locations ADD COLUMN {column} {ddl}"))
             logger.info(
                 "migration_column_added",
                 table="locations",
@@ -2195,9 +2182,7 @@ def _migration_114_job_cost_tracking(conn) -> bool:
     columns = _get_table_columns(conn, "jobs")
     for column, ddl in (("estimated_cost_cents", "INTEGER"), ("cost_currency", "VARCHAR DEFAULT 'USD'")):
         if column not in columns:
-            conn.execute(
-                text(f"ALTER TABLE jobs ADD COLUMN {column} {ddl}")
-            )
+            conn.execute(text(f"ALTER TABLE jobs ADD COLUMN {column} {ddl}"))
             logger.info(
                 "migration_column_added",
                 table="jobs",
@@ -2345,9 +2330,7 @@ def _migration_090_world_membership_fks(conn) -> bool:
     # exists takes the app down at startup, every boot, with an error that
     # names the index rather than the ordering that caused it.
     for table, _column, _label in members:
-        conn.execute(text(
-            f"CREATE INDEX IF NOT EXISTS ix_{table}_world_id ON {table} (world_id)"
-        ))
+        conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_world_id ON {table} (world_id)"))
 
     if "worlds" not in tables:
         return False
@@ -2364,12 +2347,13 @@ def _migration_090_world_membership_fks(conn) -> bool:
     # Oldest world first, so an entity appearing in two arrays lands in the one
     # that was created first rather than whichever row the planner happened to
     # visit last.
-    world_rows = conn.execute(text(
-        "SELECT id, " + ", ".join(arrays) + " FROM worlds "
-        "ORDER BY created_at NULLS LAST, id"
-        if conn.dialect.name == "postgresql"
-        else "SELECT id, " + ", ".join(arrays) + " FROM worlds ORDER BY id"
-    )).all()
+    world_rows = conn.execute(
+        text(
+            "SELECT id, " + ", ".join(arrays) + " FROM worlds ORDER BY created_at NULLS LAST, id"
+            if conn.dialect.name == "postgresql"
+            else "SELECT id, " + ", ".join(arrays) + " FROM worlds ORDER BY id"
+        )
+    ).all()
 
     def _as_list(raw):
         """Normalise a JSON column to a list of ids.
@@ -2398,14 +2382,16 @@ def _migration_090_world_membership_fks(conn) -> bool:
         for (table, _column, label), raw in zip(members, values):
             ids = _as_list(raw)
             if ids is None:
-                logger.warning("migration_090_unparseable_array",
-                               table="worlds", world_id=world_id, column=_column)
+                logger.warning("migration_090_unparseable_array", table="worlds", world_id=world_id, column=_column)
                 continue
             for entity_id in ids:
-                updated = conn.execute(
-                    text(f"UPDATE {table} SET world_id = :wid WHERE id = :id AND world_id IS NULL"),
-                    {"wid": world_id, "id": entity_id},
-                ).rowcount or 0
+                updated = (
+                    conn.execute(
+                        text(f"UPDATE {table} SET world_id = :wid WHERE id = :id AND world_id IS NULL"),
+                        {"wid": world_id, "id": entity_id},
+                    ).rowcount
+                    or 0
+                )
                 if updated:
                     moved += 1
         logger.info("migration_090_world_migrated", world_id=world_id)
@@ -2463,9 +2449,7 @@ def _migration_091_agentic_image_budget(conn) -> bool:
         cols = {c["name"] for c in inspect(conn).get_columns(table)}
         if "max_agentic_images" in cols:
             continue
-        conn.execute(
-            text(f"ALTER TABLE {table} ADD COLUMN max_agentic_images INTEGER")
-        )
+        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN max_agentic_images INTEGER"))
         logger.info("migration_column_added", table=table, column="max_agentic_images")
         added = True
     if not added:
@@ -2495,9 +2479,7 @@ def _ensure_revision_beats_column(conn, *, repairing: bool) -> bool:
     if "beats" in cols:
         logger.info("migration_noop", note="story_chapter_revisions.beats already present")
         return True
-    conn.execute(
-        text("ALTER TABLE story_chapter_revisions ADD COLUMN beats JSON DEFAULT '[]'")
-    )
+    conn.execute(text("ALTER TABLE story_chapter_revisions ADD COLUMN beats JSON DEFAULT '[]'"))
     if repairing:
         # 092 is already recorded applied, so reaching the ALTER from here means
         # the volume drifted; say so loudly instead of logging a first-time add.
@@ -2529,43 +2511,6 @@ def _migration_092_revisions_carry_beats(conn) -> bool:
     "the chapter had no beats".
     """
     return _ensure_revision_beats_column(conn, repairing=False)
-
-
-def _migration_093_agentic_narration_budget(conn) -> bool:
-    """Give `narrate_scene` a per-exchange budget alongside the image one.
-
-    `MAX_AGENTIC_DEPTH` bounds how many times the model may think; it does not
-    bound what it spends. `generate_image` was callable once per hop with
-    nothing in the way, so a single reply could chain five paid image jobs while
-    the user asked for one — that was `091`. `narrate_scene` had the same hole
-    and it was the worse of the two: a narration is always a whole extra LLM
-    completion, it is the tool the model is most likely to reach for, and it had
-    no cap at all. So the most expensive discretionary decision in the loop was
-    also the only unbounded one.
-
-    A separate column, not a share of `max_agentic_images`: raising the image cap
-    must not silently lower the narration cap, because the two are answering
-    different questions. No backfill — null reads as the global default, which is
-    what these chats had before.
-    """
-    from sqlalchemy import inspect, text
-
-    added = False
-    for table in ("chats", "stories"):
-        tables = inspect(conn).get_table_names()
-        if table not in tables:
-            continue
-        cols = {c["name"] for c in inspect(conn).get_columns(table)}
-        if "max_agentic_narrations" in cols:
-            continue
-        conn.execute(
-            text(f"ALTER TABLE {table} ADD COLUMN max_agentic_narrations INTEGER")
-        )
-        logger.info("migration_column_added", table=table, column="max_agentic_narrations")
-        added = True
-    if not added:
-        logger.info("migration_noop", note="agentic narration budget already present")
-    return True
 
 
 def _migration_094_story_persona(conn) -> bool:
@@ -2627,7 +2572,8 @@ def _migration_095_beats_as_rows(conn) -> bool:
     tables = inspect(conn).get_table_names()
     if "story_beats" not in tables:
         if conn.dialect.name == "postgresql":
-            conn.execute(text("""
+            conn.execute(
+                text("""
                 CREATE TABLE story_beats (
                     id VARCHAR PRIMARY KEY,
                     chapter_id VARCHAR NOT NULL,
@@ -2643,9 +2589,11 @@ def _migration_095_beats_as_rows(conn) -> bool:
                     extra JSONB NOT NULL DEFAULT '{}',
                     created_at TIMESTAMP
                 )
-            """))
+            """)
+            )
         else:
-            conn.execute(text("""
+            conn.execute(
+                text("""
                 CREATE TABLE story_beats (
                     id VARCHAR PRIMARY KEY,
                     chapter_id VARCHAR NOT NULL,
@@ -2661,13 +2609,10 @@ def _migration_095_beats_as_rows(conn) -> bool:
                     extra JSON NOT NULL DEFAULT '{}',
                     created_at TIMESTAMP
                 )
-            """))
-        conn.execute(text(
-            "CREATE INDEX IF NOT EXISTS ix_story_beats_chapter_id ON story_beats (chapter_id)"
-        ))
-        conn.execute(text(
-            "CREATE INDEX IF NOT EXISTS idx_beat_chapter_position ON story_beats (chapter_id, position)"
-        ))
+            """)
+            )
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_story_beats_chapter_id ON story_beats (chapter_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_beat_chapter_position ON story_beats (chapter_id, position)"))
         logger.info("migration_table_created", table="story_beats")
 
     if "story_chapters" not in tables:
@@ -2684,9 +2629,7 @@ def _migration_095_beats_as_rows(conn) -> bool:
         # partially-migrated database is not re-seeded on the next boot.
         return True
 
-    rows = conn.execute(
-        text("SELECT id, beats FROM story_chapters WHERE beats IS NOT NULL")
-    ).all()
+    rows = conn.execute(text("SELECT id, beats FROM story_chapters WHERE beats IS NOT NULL")).all()
 
     inserted = 0
     for chapter_id, raw in rows:
@@ -2706,10 +2649,18 @@ def _migration_095_beats_as_rows(conn) -> bool:
             # Everything the JSON carried that is not a column of its own goes to
             # `extra`, so nothing is lost by the move.
             extra = {
-                k: v for k, v in beat.items()
-                if k not in {
-                    "id", "parent_beat_id", "role", "content", "audio_path",
-                    "source_job_id", "alternates", "active_index",
+                k: v
+                for k, v in beat.items()
+                if k
+                not in {
+                    "id",
+                    "parent_beat_id",
+                    "role",
+                    "content",
+                    "audio_path",
+                    "source_job_id",
+                    "alternates",
+                    "active_index",
                 }
             }
             conn.execute(
@@ -2767,7 +2718,8 @@ def _migration_073_create_asset_tags(conn) -> bool:
     inspector = inspect(conn)
     if "asset_tags" not in set(inspector.get_table_names()):
         ts = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "TIMESTAMP"
-        conn.execute(text(f"""
+        conn.execute(
+            text(f"""
             CREATE TABLE IF NOT EXISTS asset_tags (
                 id VARCHAR NOT NULL PRIMARY KEY,
                 asset_id VARCHAR NOT NULL,
@@ -2776,16 +2728,14 @@ def _migration_073_create_asset_tags(conn) -> bool:
                 confidence DOUBLE PRECISION,
                 created_at {ts} NOT NULL
             )
-        """))
+        """)
+        )
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_tag ON asset_tags (asset_id, tag)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_asset_tags_tag ON asset_tags (tag)"))
         logger.info("migration_table_created", table="asset_tags")
 
     if conn.dialect.name == "postgresql":
-        conn.execute(text(
-            "CREATE INDEX IF NOT EXISTS idx_asset_tag_prefix "
-            "ON asset_tags (tag varchar_pattern_ops)"
-        ))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_asset_tag_prefix ON asset_tags (tag varchar_pattern_ops)"))
         logger.info("migration_index_created", table="asset_tags", index="idx_asset_tag_prefix")
     return True
 
@@ -2808,7 +2758,8 @@ def _migration_072_create_asset_loras(conn) -> bool:
     """
     inspector = inspect(conn)
     if "asset_loras" not in set(inspector.get_table_names()):
-        conn.execute(text("""
+        conn.execute(
+            text("""
             CREATE TABLE IF NOT EXISTS asset_loras (
                 id VARCHAR NOT NULL PRIMARY KEY,
                 asset_id VARCHAR NOT NULL,
@@ -2817,8 +2768,11 @@ def _migration_072_create_asset_loras(conn) -> bool:
                 strength DOUBLE PRECISION,
                 created_at TIMESTAMP NOT NULL
             )
-        """))
-        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_lora ON asset_loras (asset_id, civitai_model_id)"))
+        """)
+        )
+        conn.execute(
+            text("CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_lora ON asset_loras (asset_id, civitai_model_id)")
+        )
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_asset_lora_civitai ON asset_loras (civitai_model_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_asset_lora_model ON asset_loras (model_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_asset_lora_asset_id ON asset_loras (asset_id)"))
@@ -2855,14 +2809,10 @@ def _migration_071_add_model_tag_source(conn) -> bool:
     if "source" in existing:
         return False
 
-    conn.execute(text(
-        "ALTER TABLE model_tags ADD COLUMN source VARCHAR(32) NOT NULL DEFAULT 'civitai'"
-    ))
+    conn.execute(text("ALTER TABLE model_tags ADD COLUMN source VARCHAR(32) NOT NULL DEFAULT 'civitai'"))
     # Belt and braces for engines that do not backfill a NOT NULL DEFAULT:
     # Postgres 11+ fills the column from the default above.
-    conn.execute(text(
-        "UPDATE model_tags SET source = 'civitai' WHERE source IS NULL OR source = ''"
-    ))
+    conn.execute(text("UPDATE model_tags SET source = 'civitai' WHERE source IS NULL OR source = ''"))
     _verify_required_columns(conn, "model_tags", {"source"})
     logger.info("migration_column_added", table="model_tags", column="source")
     return True
@@ -2904,7 +2854,8 @@ def _migration_070_create_sessions(conn) -> bool:
         # TIMESTAMPTZ on Postgres to match what SQLModel emits for a tz-aware
         # `datetime` field; plain TIMESTAMP on SQLite, which has neither.
         ts = "TIMESTAMP WITH TIME ZONE" if is_postgres else "TIMESTAMP"
-        conn.execute(text(f"""
+        conn.execute(
+            text(f"""
             CREATE TABLE IF NOT EXISTS sessions (
                 id VARCHAR NOT NULL PRIMARY KEY,
                 user_id VARCHAR NOT NULL DEFAULT 'default_user',
@@ -2922,7 +2873,8 @@ def _migration_070_create_sessions(conn) -> bool:
                 updated_at {ts} NOT NULL,
                 deleted_at {ts}
             )
-        """))
+        """)
+        )
         for stmt in (
             "CREATE INDEX IF NOT EXISTS ix_sessions_user_id ON sessions (user_id)",
             "CREATE INDEX IF NOT EXISTS ix_sessions_signature ON sessions (user_id, signature)",
@@ -2937,14 +2889,16 @@ def _migration_070_create_sessions(conn) -> bool:
         logger.info("migration_table_created", table="sessions")
 
     if "session_assets" not in existing_tables:
-        conn.execute(text("""
+        conn.execute(
+            text("""
             CREATE TABLE IF NOT EXISTS session_assets (
                 id VARCHAR NOT NULL PRIMARY KEY,
                 session_id VARCHAR NOT NULL,
                 asset_id VARCHAR NOT NULL,
                 added_at TIMESTAMP NOT NULL
             )
-        """))
+        """)
+        )
         conn.execute(text("CREATE INDEX IF NOT EXISTS uq_session_asset ON session_assets (session_id, asset_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_session_assets_session_id ON session_assets (session_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_session_assets_asset_id ON session_assets (asset_id)"))
@@ -2955,10 +2909,12 @@ def _migration_070_create_sessions(conn) -> bool:
     # thing here that has to run on every database, including a fresh one where
     # the tables above were already made from the entities.
     if "assets" in existing_tables:
-        conn.execute(text(
-            "CREATE INDEX IF NOT EXISTS ix_assets_seed_lookup "
-            "ON assets (user_id, seed) WHERE seed IS NOT NULL AND seed != 0"
-        ))
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_assets_seed_lookup "
+                "ON assets (user_id, seed) WHERE seed IS NOT NULL AND seed != 0"
+            )
+        )
         logger.info("migration_index_created", table="assets", index="ix_assets_seed_lookup")
 
     # Deliberately True even when nothing changed: `run_migrations` records the
@@ -2997,10 +2953,7 @@ def _migration_065_index_jobs_metadata_chat_id(conn) -> bool:
         return False
 
     conn.execute(
-        text(
-            "CREATE INDEX IF NOT EXISTS ix_jobs_metadata_chat_id "
-            "ON jobs (((metadata_->>'chat_id')::varchar))"
-        )
+        text("CREATE INDEX IF NOT EXISTS ix_jobs_metadata_chat_id ON jobs (((metadata_->>'chat_id')::varchar))")
     )
     return True
 
@@ -3023,9 +2976,7 @@ def _migration_049_seed_starter_pack(conn) -> bool:
             # not yet run 055 (`column "sort_order" does not exist`); fresh
             # databases only survived because create_all() happened to run
             # first.  Detect it instead of assuming.
-            has_sort_order = "sort_order" in {
-                col["name"] for col in inspector.get_columns("characters")
-            }
+            has_sort_order = "sort_order" in {col["name"] for col in inspector.get_columns("characters")}
             columns = (
                 "id, name, description, personality, scenario, first_mes, "
                 "system_prompt, visual_tags, created_at, updated_at"
@@ -3035,9 +2986,7 @@ def _migration_049_seed_starter_pack(conn) -> bool:
                 ":system_prompt, :visual_tags, :created_at, :updated_at"
             )
             if has_sort_order:
-                columns = columns.replace(
-                    "visual_tags,", "visual_tags, sort_order,"
-                )
+                columns = columns.replace("visual_tags,", "visual_tags, sort_order,")
                 values = values.replace(":visual_tags,", ":visual_tags, 0,")
             conn.execute(
                 text(f"""
@@ -3049,7 +2998,7 @@ def _migration_049_seed_starter_pack(conn) -> bool:
                     "description": "A wandering bard with a silver tongue, a stolen lute, and a map to places that should not exist.",
                     "personality": "Warm, witty, and disarmingly honest about everything except her own past. She deflects serious questions with songs and terrible puns.",
                     "scenario": "You meet Lyra in a roadside tavern during a storm. She is already three songs in and has decided you are interesting.",
-                    "first_mes": "The tavern door slams shut behind you, and a voice rings out over the crackling fire: \"Ah, a fresh face! Don't tell me—you're here to hear the tale of the Sunken Bell.\" Lyra grins and pats the stool beside her. \"Sit. The storm isn't going anywhere, and neither am I.\"",
+                    "first_mes": 'The tavern door slams shut behind you, and a voice rings out over the crackling fire: "Ah, a fresh face! Don\'t tell me—you\'re here to hear the tale of the Sunken Bell." Lyra grins and pats the stool beside her. "Sit. The storm isn\'t going anywhere, and neither am I."',
                     "system_prompt": "Lyra Vale is a storyteller first and a fighter a distant second. She speaks in vivid, musical prose, loves wordplay, and knows a suspicious amount about the Old Royalties. She will happily chat, flirt, bicker, or spin tall tales — but she never quite answers who taught her that one song.",
                     "visual_tags": '["bard","fantasy","silver hair","lute"]',
                     "created_at": now,
@@ -3117,12 +3066,14 @@ def _migration_049_seed_starter_pack(conn) -> bool:
                     # is where migration 089 put it for every pre-existing row
                     # anyway, so a fresh seed and a migrated one converge on
                     # the same record.
-                    "config": json.dumps({
-                        "seeded": True,
-                        "discovered": True,
-                        "api_base": "http://localhost:11434/v1",
-                        "container_name": "tnhfantasy-llm-local",
-                    }),
+                    "config": json.dumps(
+                        {
+                            "seeded": True,
+                            "discovered": True,
+                            "api_base": "http://localhost:11434/v1",
+                            "container_name": "tnhfantasy-llm-local",
+                        }
+                    ),
                 },
             )
             seeded = True
@@ -3143,7 +3094,8 @@ def _migration_040_create_voice_models(conn) -> bool:
         logger.info("migration_voice_models_skipped", reason="characters_table_missing")
         return False
 
-    conn.execute(text("""
+    conn.execute(
+        text("""
         CREATE TABLE voice_models (
             id VARCHAR PRIMARY KEY,
             name VARCHAR NOT NULL,
@@ -3157,7 +3109,8 @@ def _migration_040_create_voice_models(conn) -> bool:
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
-    """))
+    """)
+    )
 
     if conn.dialect.name == "postgresql":
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_voice_models_character ON voice_models(character_id)"))
@@ -3178,7 +3131,8 @@ def _migration_041_create_character_memories(conn) -> bool:
         return False
 
     if conn.dialect.name == "postgresql":
-        conn.execute(text("""
+        conn.execute(
+            text("""
             CREATE TABLE character_memories (
                 id VARCHAR PRIMARY KEY,
                 character_id VARCHAR NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
@@ -3190,15 +3144,19 @@ def _migration_041_create_character_memories(conn) -> bool:
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
-        """))
+        """)
+        )
         conn.execute(text("CREATE INDEX idx_character_memories_char ON character_memories(character_id)"))
-        conn.execute(text(
-            "CREATE INDEX idx_character_memories_embedding ON character_memories "
-            "USING hnsw (embedding vector_cosine_ops)"
-        ))
+        conn.execute(
+            text(
+                "CREATE INDEX idx_character_memories_embedding ON character_memories "
+                "USING hnsw (embedding vector_cosine_ops)"
+            )
+        )
     else:
         # SQLite fallback — store embedding as JSON array
-        conn.execute(text("""
+        conn.execute(
+            text("""
             CREATE TABLE character_memories (
                 id VARCHAR PRIMARY KEY,
                 character_id VARCHAR NOT NULL,
@@ -3210,7 +3168,8 @@ def _migration_041_create_character_memories(conn) -> bool:
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
-        """))
+        """)
+        )
         conn.execute(text("CREATE INDEX idx_character_memories_char ON character_memories(character_id)"))
 
     logger.info("migration_character_memories_created")
@@ -3238,21 +3197,18 @@ def _migration_042_add_branching_and_expressions(conn) -> bool:
         if conn.dialect.name == "postgresql" and "parent_id" in columns:
             foreign_keys = inspector.get_foreign_keys("messages")
             has_parent_fk = any(
-                fk.get("referred_table") == "messages"
-                and fk.get("constrained_columns") == ["parent_id"]
+                fk.get("referred_table") == "messages" and fk.get("constrained_columns") == ["parent_id"]
                 for fk in foreign_keys
             )
             if not has_parent_fk:
-                conn.execute(text(
-                    "ALTER TABLE messages ADD CONSTRAINT fk_messages_parent "
-                    "FOREIGN KEY (parent_id) REFERENCES messages(id)"
-                ))
-        conn.execute(text(
-            "CREATE INDEX IF NOT EXISTS idx_message_parent ON messages(parent_id)"
-        ))
-        conn.execute(text(
-            "CREATE INDEX IF NOT EXISTS idx_message_branch ON messages(chat_id, branch_id)"
-        ))
+                conn.execute(
+                    text(
+                        "ALTER TABLE messages ADD CONSTRAINT fk_messages_parent "
+                        "FOREIGN KEY (parent_id) REFERENCES messages(id)"
+                    )
+                )
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_message_parent ON messages(parent_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_message_branch ON messages(chat_id, branch_id)"))
 
     if "characters" in set(inspector.get_table_names()):
         touched = True
@@ -3291,10 +3247,12 @@ def _migration_043_add_story_publishing_fields(conn) -> bool:
 
     # Unique index on published_token (only where not null)
     if conn.dialect.name == "postgresql":
-        conn.execute(text(
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_stories_published_token "
-            "ON stories (published_token) WHERE is_published"
-        ))
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_stories_published_token "
+                "ON stories (published_token) WHERE is_published"
+            )
+        )
 
     return touched
 
@@ -3307,7 +3265,11 @@ def _migration_044_add_character_voice_model_fk(conn) -> bool:
 
     columns = {col["name"] for col in inspector.get_columns("characters")}
     if "voice_model_id" not in columns:
-        conn.execute(text("ALTER TABLE characters ADD COLUMN voice_model_id VARCHAR REFERENCES voice_models(id) ON DELETE SET NULL"))
+        conn.execute(
+            text(
+                "ALTER TABLE characters ADD COLUMN voice_model_id VARCHAR REFERENCES voice_models(id) ON DELETE SET NULL"
+            )
+        )
         logger.info("migration_column_added", table="characters", column="voice_model_id")
         return True
     return False
@@ -3322,7 +3284,8 @@ def _migration_045_create_locations(conn) -> bool:
         return False
 
     if conn.dialect.name == "postgresql":
-        conn.execute(text("""
+        conn.execute(
+            text("""
             CREATE TABLE locations (
                 id VARCHAR PRIMARY KEY,
                 name VARCHAR NOT NULL,
@@ -3333,11 +3296,13 @@ def _migration_045_create_locations(conn) -> bool:
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
-        """))
+        """)
+        )
         conn.execute(text("CREATE INDEX idx_locations_name ON locations(name)"))
         conn.execute(text("CREATE INDEX idx_locations_tags ON locations USING GIN (tags)"))
     else:
-        conn.execute(text("""
+        conn.execute(
+            text("""
             CREATE TABLE locations (
                 id VARCHAR PRIMARY KEY,
                 name VARCHAR NOT NULL,
@@ -3348,7 +3313,8 @@ def _migration_045_create_locations(conn) -> bool:
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
-        """))
+        """)
+        )
         conn.execute(text("CREATE INDEX idx_locations_name ON locations(name)"))
 
     logger.info("migration_locations_created")
@@ -3364,7 +3330,8 @@ def _migration_046_create_campaigns(conn) -> bool:
         return False
 
     if conn.dialect.name == "postgresql":
-        conn.execute(text("""
+        conn.execute(
+            text("""
             CREATE TABLE campaigns (
                 id VARCHAR PRIMARY KEY,
                 name VARCHAR NOT NULL,
@@ -3376,10 +3343,12 @@ def _migration_046_create_campaigns(conn) -> bool:
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
-        """))
+        """)
+        )
         conn.execute(text("CREATE INDEX idx_campaigns_name ON campaigns(name)"))
     else:
-        conn.execute(text("""
+        conn.execute(
+            text("""
             CREATE TABLE campaigns (
                 id VARCHAR PRIMARY KEY,
                 name VARCHAR NOT NULL,
@@ -3391,7 +3360,8 @@ def _migration_046_create_campaigns(conn) -> bool:
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
-        """))
+        """)
+        )
         conn.execute(text("CREATE INDEX idx_campaigns_name ON campaigns(name)"))
 
     logger.info("migration_campaigns_created")
@@ -3418,10 +3388,12 @@ def _migration_047_add_chat_location_id(conn) -> bool:
     if conn.dialect.name == "postgresql":
         conn.execute(text("ALTER TABLE chats ADD COLUMN location_id VARCHAR"))
         conn.execute(text("CREATE INDEX idx_chats_location_id ON chats(location_id)"))
-        conn.execute(text(
-            "ALTER TABLE chats ADD CONSTRAINT fk_chats_location_id "
-            "FOREIGN KEY (location_id) REFERENCES locations(id)"
-        ))
+        conn.execute(
+            text(
+                "ALTER TABLE chats ADD CONSTRAINT fk_chats_location_id "
+                "FOREIGN KEY (location_id) REFERENCES locations(id)"
+            )
+        )
     else:
         conn.execute(text("ALTER TABLE chats ADD COLUMN location_id VARCHAR"))
         conn.execute(text("CREATE INDEX idx_chats_location_id ON chats(location_id)"))
@@ -3540,6 +3512,7 @@ def _migration_add_chat_idle_sim_enabled(conn) -> bool:
     _verify_required_columns(conn, "chats", {"idle_sim_enabled"})
     return True
 
+
 def _migration_054_add_jobstatus_retrying(conn) -> bool:
     """Add the 'RETRYING' label to the Postgres jobstatus enum.
 
@@ -3592,7 +3565,8 @@ def _migration_056_add_graph_layouts(conn) -> bool:
     if "graph_layouts" in inspector.get_table_names():
         return False
 
-    conn.execute(text("""
+    conn.execute(
+        text("""
         CREATE TABLE graph_layouts (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL DEFAULT 'default',
@@ -3603,14 +3577,17 @@ def _migration_056_add_graph_layouts(conn) -> bool:
             created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
-    """))
+    """)
+    )
     conn.execute(text("CREATE INDEX idx_graph_layout_name ON graph_layouts (name)"))
     conn.execute(text("CREATE INDEX idx_graph_layout_entity_type ON graph_layouts (entity_type)"))
     conn.execute(text("CREATE INDEX idx_graph_layout_entity_id ON graph_layouts (entity_id)"))
-    conn.execute(text("""
+    conn.execute(
+        text("""
         CREATE UNIQUE INDEX idx_graph_layout_name_entity
         ON graph_layouts (name, entity_type, entity_id)
-    """))
+    """)
+    )
     logger.info("migration_table_created", table="graph_layouts")
     return True
 
@@ -3684,14 +3661,23 @@ def _migration_059_add_story_chapter_revisions(conn) -> bool:
         if conn.dialect.name == "postgresql":
             foreign_keys = inspector.get_foreign_keys("story_chapter_revisions")
             if not any(fk.get("constrained_columns") == ["chapter_id"] for fk in foreign_keys):
-                conn.execute(text("ALTER TABLE story_chapter_revisions ADD CONSTRAINT fk_revision_chapter FOREIGN KEY (chapter_id) REFERENCES story_chapters(id) ON DELETE CASCADE"))
+                conn.execute(
+                    text(
+                        "ALTER TABLE story_chapter_revisions ADD CONSTRAINT fk_revision_chapter FOREIGN KEY (chapter_id) REFERENCES story_chapters(id) ON DELETE CASCADE"
+                    )
+                )
                 changed = True
             if not any(fk.get("constrained_columns") == ["story_id"] for fk in foreign_keys):
-                conn.execute(text("ALTER TABLE story_chapter_revisions ADD CONSTRAINT fk_revision_story FOREIGN KEY (story_id) REFERENCES stories(id) ON DELETE CASCADE"))
+                conn.execute(
+                    text(
+                        "ALTER TABLE story_chapter_revisions ADD CONSTRAINT fk_revision_story FOREIGN KEY (story_id) REFERENCES stories(id) ON DELETE CASCADE"
+                    )
+                )
                 changed = True
         return changed
 
-    conn.execute(text("""
+    conn.execute(
+        text("""
         CREATE TABLE story_chapter_revisions (
             id TEXT PRIMARY KEY,
             chapter_id TEXT NOT NULL REFERENCES story_chapters(id) ON DELETE CASCADE,
@@ -3701,7 +3687,8 @@ def _migration_059_add_story_chapter_revisions(conn) -> bool:
             word_count INTEGER NOT NULL DEFAULT 0,
             created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
-    """))
+    """)
+    )
     conn.execute(text("CREATE INDEX idx_revision_chapter_id ON story_chapter_revisions (chapter_id)"))
     conn.execute(text("CREATE INDEX idx_revision_story_id ON story_chapter_revisions (story_id)"))
     logger.info("migration_table_created", table="story_chapter_revisions")
@@ -3713,7 +3700,8 @@ def _migration_061_add_personas_and_chat_persona_fields(conn) -> bool:
     inspector = inspect(conn)
     changed = False
     if "personas" not in inspector.get_table_names():
-        conn.execute(text("""
+        conn.execute(
+            text("""
             CREATE TABLE personas (
                 id TEXT PRIMARY KEY,
                 name VARCHAR NOT NULL,
@@ -3721,13 +3709,18 @@ def _migration_061_add_personas_and_chat_persona_fields(conn) -> bool:
                 created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
-        """))
+        """)
+        )
         conn.execute(text("CREATE INDEX ix_personas_name ON personas (name)"))
         logger.info("migration_table_created", table="personas")
         changed = True
     if "chats" in inspector.get_table_names():
         existing = {col["name"] for col in inspector.get_columns("chats")}
-        for column, sql_type in (("persona_id", "VARCHAR"), ("authors_note", "TEXT"), ("authors_note_depth", "INTEGER")):
+        for column, sql_type in (
+            ("persona_id", "VARCHAR"),
+            ("authors_note", "TEXT"),
+            ("authors_note_depth", "INTEGER"),
+        ):
             if column in existing:
                 continue
             conn.execute(text(f"ALTER TABLE chats ADD COLUMN {column} {sql_type}"))
@@ -3791,17 +3784,19 @@ def _migration_063_repair_postgres_constraints(conn) -> bool:
             return
         foreign_keys = inspector.get_foreign_keys(table)
         if any(
-            fk.get("constrained_columns") == [column]
-            and fk.get("referred_table") == referenced_table
+            fk.get("constrained_columns") == [column] and fk.get("referred_table") == referenced_table
             for fk in foreign_keys
         ):
             return
-        orphan_count = conn.execute(
-            text(
-                f"SELECT COUNT(*) FROM {table} WHERE {column} IS NOT NULL "
-                f"AND {column} NOT IN (SELECT id FROM {referenced_table})"
-            )
-        ).scalar() or 0
+        orphan_count = (
+            conn.execute(
+                text(
+                    f"SELECT COUNT(*) FROM {table} WHERE {column} IS NOT NULL "
+                    f"AND {column} NOT IN (SELECT id FROM {referenced_table})"
+                )
+            ).scalar()
+            or 0
+        )
         if orphan_count:
             logger.warning(
                 "migration_constraint_skipped",
@@ -3810,10 +3805,12 @@ def _migration_063_repair_postgres_constraints(conn) -> bool:
                 orphan_count=orphan_count,
             )
             return
-        conn.execute(text(
-            f"ALTER TABLE {table} ADD CONSTRAINT {constraint_name} "
-            f"FOREIGN KEY ({column}) REFERENCES {referenced_table}(id)"
-        ))
+        conn.execute(
+            text(
+                f"ALTER TABLE {table} ADD CONSTRAINT {constraint_name} "
+                f"FOREIGN KEY ({column}) REFERENCES {referenced_table}(id)"
+            )
+        )
         changed = True
 
     add_fk("messages", "parent_id", "messages", "fk_messages_parent")
@@ -3881,17 +3878,19 @@ def _migration_064_add_character_card_metadata(conn) -> bool:
     if conn.dialect.name == "postgresql" and "lorebooks" in tables:
         foreign_keys = inspector.get_foreign_keys("characters")
         already_linked = any(
-            fk.get("constrained_columns") == ["embedded_lorebook_id"]
-            and fk.get("referred_table") == "lorebooks"
+            fk.get("constrained_columns") == ["embedded_lorebook_id"] and fk.get("referred_table") == "lorebooks"
             for fk in foreign_keys
         )
         if not already_linked:
-            orphans = conn.execute(
-                text(
-                    "SELECT COUNT(*) FROM characters WHERE embedded_lorebook_id IS NOT NULL "
-                    "AND embedded_lorebook_id NOT IN (SELECT id FROM lorebooks)"
-                )
-            ).scalar() or 0
+            orphans = (
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM characters WHERE embedded_lorebook_id IS NOT NULL "
+                        "AND embedded_lorebook_id NOT IN (SELECT id FROM lorebooks)"
+                    )
+                ).scalar()
+                or 0
+            )
             if orphans:
                 logger.warning(
                     "migration_constraint_skipped",
@@ -3900,14 +3899,15 @@ def _migration_064_add_character_card_metadata(conn) -> bool:
                     orphan_count=orphans,
                 )
             else:
-                conn.execute(text(
-                    "ALTER TABLE characters ADD CONSTRAINT fk_characters_embedded_lorebook "
-                    "FOREIGN KEY (embedded_lorebook_id) REFERENCES lorebooks(id)"
-                ))
+                conn.execute(
+                    text(
+                        "ALTER TABLE characters ADD CONSTRAINT fk_characters_embedded_lorebook "
+                        "FOREIGN KEY (embedded_lorebook_id) REFERENCES lorebooks(id)"
+                    )
+                )
                 changed = True
 
     return changed
-
 
 
 def _migration_066_add_asset_duration_seconds(conn) -> bool:
@@ -4138,12 +4138,14 @@ def _migration_074_add_job_enqueued_at(conn) -> bool:
     # otherwise be followed by a backfill that raises and, because the runner
     # re-raises on the first failing step, bricks startup.
     if {"created_at", "status"} <= existing:
-        conn.execute(text("""
+        conn.execute(
+            text("""
             UPDATE jobs
             SET enqueued_at = created_at
             WHERE enqueued_at IS NULL
               AND status = 'PENDING'
-        """))
+        """)
+        )
         logger.info("migration_backfilled", table="jobs", column="enqueued_at")
     else:
         logger.info(
@@ -4191,11 +4193,13 @@ def _migration_075_index_asset_gallery_timestamp(conn) -> bool:
     if "assets" not in inspector.get_table_names():
         return False
 
-    conn.execute(text("""
+    conn.execute(
+        text("""
         CREATE INDEX IF NOT EXISTS ix_assets_gallery_ts
         ON assets (coalesce(generated_at, created_at))
         WHERE deleted_at IS NULL
-    """))
+    """)
+    )
     logger.info("migration_index_created", table="assets", index="ix_assets_gallery_ts")
     return True
 
@@ -4307,8 +4311,15 @@ def _migration_077_campaigns_to_worlds(conn) -> bool:
         legacy_rows = conn.execute(text("SELECT count(*) FROM campaigns")).scalar() or 0
         if legacy_rows:
             shared = [
-                "id", "name", "description", "character_ids", "location_ids",
-                "story_ids", "chat_ids", "created_at", "updated_at",
+                "id",
+                "name",
+                "description",
+                "character_ids",
+                "location_ids",
+                "story_ids",
+                "chat_ids",
+                "created_at",
+                "updated_at",
             ]
             conn.execute(
                 text(
@@ -4317,9 +4328,7 @@ def _migration_077_campaigns_to_worlds(conn) -> bool:
                     "WHERE id NOT IN (SELECT id FROM worlds)"
                 )
             )
-            logger.info(
-                "migration_campaign_rows_moved", table="campaigns", rows=legacy_rows
-            )
+            logger.info("migration_campaign_rows_moved", table="campaigns", rows=legacy_rows)
         conn.execute(text("DROP TABLE campaigns"))
         logger.info("migration_table_dropped", table="campaigns", reason="renamed_to_worlds")
         tables.discard("campaigns")
@@ -4353,9 +4362,7 @@ def _migration_077_campaigns_to_worlds(conn) -> bool:
         if "world_id" not in cols:
             conn.execute(text(f"ALTER TABLE {table} ADD COLUMN world_id VARCHAR"))
             logger.info("migration_column_added", table=table, column="world_id")
-        conn.execute(
-            text(f"CREATE INDEX IF NOT EXISTS ix_{table}_world_id ON {table} (world_id)")
-        )
+        conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_world_id ON {table} (world_id)"))
 
     return True
 
@@ -4403,10 +4410,7 @@ def _migration_078_provider_worker_type_tts(conn) -> bool:
     # Idempotent: only rewrite when the current definition does not already
     # allow `tts`, so a re-run is a no-op rather than a needless table rewrite.
     row = conn.execute(
-        text(
-            "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
-            "WHERE conname = 'chk_providers_worker_type'"
-        )
+        text("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'chk_providers_worker_type'")
     ).fetchone()
     if row and "'tts'" in str(row[0]):
         return True
@@ -4417,10 +4421,7 @@ def _migration_078_provider_worker_type_tts(conn) -> bool:
     rejected = [
         r[0]
         for r in conn.execute(
-            text(
-                "SELECT DISTINCT worker_type FROM providers "
-                "WHERE worker_type NOT IN ('image', 'llm', 'tts')"
-            )
+            text("SELECT DISTINCT worker_type FROM providers WHERE worker_type NOT IN ('image', 'llm', 'tts')")
         ).all()
     ]
     if rejected:
@@ -4430,9 +4431,7 @@ def _migration_078_provider_worker_type_tts(conn) -> bool:
             note="the new CHECK will reject these rows; they must be corrected first",
         )
 
-    conn.execute(
-        text("ALTER TABLE providers DROP CONSTRAINT IF EXISTS chk_providers_worker_type")
-    )
+    conn.execute(text("ALTER TABLE providers DROP CONSTRAINT IF EXISTS chk_providers_worker_type"))
     conn.execute(
         text(
             "ALTER TABLE providers ADD CONSTRAINT chk_providers_worker_type "
@@ -4476,9 +4475,7 @@ def _migration_079_character_lorebook_ids(conn) -> bool:
     columns = {col["name"] for col in inspector.get_columns("characters")}
     if "lorebook_ids" not in columns:
         col_type = "JSONB" if conn.dialect.name == "postgresql" else "JSON"
-        conn.execute(text(
-            f"ALTER TABLE characters ADD COLUMN lorebook_ids {col_type} DEFAULT '[]'"
-        ))
+        conn.execute(text(f"ALTER TABLE characters ADD COLUMN lorebook_ids {col_type} DEFAULT '[]'"))
         logger.info("migration_column_added", table="characters", column="lorebook_ids")
 
     _verify_required_columns(conn, "characters", {"lorebook_ids"})
@@ -4539,10 +4536,7 @@ def _equivalent_index_exists(conn, ddl: str) -> bool:
         return False
 
     rows = conn.execute(
-        text(
-            "SELECT indexdef FROM pg_indexes "
-            "WHERE schemaname = 'public' AND tablename = :t"
-        ),
+        text("SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = :t"),
         {"t": candidate.split(":", 1)[0]},
     ).all()
     for (definition,) in rows:
@@ -4576,9 +4570,7 @@ def _migration_080_recreate_absent_indexes(conn) -> bool:
                 conn.execute(text(statement))
             return True
         except Exception as exc:
-            logger.warning(
-                "migration_080_index_failed", statement=statement[:140], error=str(exc)
-            )
+            logger.warning("migration_080_index_failed", statement=statement[:140], error=str(exc))
             return False
 
     def ensure(name: str, ddl: str) -> None:
@@ -4713,10 +4705,12 @@ def _migration_081_operator_class_indexes(conn) -> bool:
 
     try:
         with conn.begin_nested():
-            conn.execute(text(
-                "CREATE INDEX IF NOT EXISTS " + name + " ON character_memories "
-                "USING hnsw (embedding vector_cosine_ops)"
-            ))
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS " + name + " ON character_memories "
+                    "USING hnsw (embedding vector_cosine_ops)"
+                )
+            )
     except Exception as exc:
         # An old pgvector without HNSW support, or a table too small to index.
         # Logged rather than raised: a missing index degrades a search, it does
@@ -4815,7 +4809,12 @@ _DUPLICATE_INDEX_TWINS = (
     ("sessions", "ix_sessions_user_updated", "idx_session_user_updated", ("user_id", "updated_at")),
     # Superseded by the composite that leads with the same column.
     ("provider_version_status", "ix_provider_version_status_file_id", "idx_file_provider_id_unique", ("file_id",)),
-    ("provider_version_status", "ix_provider_version_status_provider_id", "idx_provider_status_provider_id", ("provider_id",)),
+    (
+        "provider_version_status",
+        "ix_provider_version_status_provider_id",
+        "idx_provider_status_provider_id",
+        ("provider_id",),
+    ),
     ("provider_version_status", "idx_provider_status_legacy", "idx_provider_status_provider_id", ("provider_id",)),
 )
 
@@ -4941,9 +4940,7 @@ def _migration_084_restore_model_files_civitai_file_id_index(conn) -> bool:
 
     try:
         with conn.begin_nested():
-            conn.execute(text(
-                f"CREATE INDEX IF NOT EXISTS {name} ON model_files (civitai_file_id)"
-            ))
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON model_files (civitai_file_id)"))
     except Exception as exc:
         # Leaving the column un-indexed degrades one lookup. Failing startup over
         # it would be worse.
@@ -4984,10 +4981,12 @@ def _migration_085_hot_table_covering_indexes(conn) -> bool:
     if conn.dialect.name == "postgresql" and "lorebook_entries" in tables:
         try:
             with conn.begin_nested():
-                conn.execute(text(
-                    "CREATE INDEX IF NOT EXISTS idx_lorebook_entries_embedding ON lorebook_entries "
-                    "USING hnsw (embedding vector_cosine_ops)"
-                ))
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS idx_lorebook_entries_embedding ON lorebook_entries "
+                        "USING hnsw (embedding vector_cosine_ops)"
+                    )
+                )
             applied = True
         except Exception as exc:
             logger.warning("migration_085_lorebook_vector_index_failed", error=str(exc))
@@ -5018,13 +5017,9 @@ def _migration_086_fix_asset_tags_tag_index(conn) -> bool:
     try:
         with conn.begin_nested():
             if "tag" in columns:
-                conn.execute(
-                    text("CREATE INDEX IF NOT EXISTS idx_asset_tags_tag_covering ON asset_tags (tag)")
-                )
+                conn.execute(text("CREATE INDEX IF NOT EXISTS idx_asset_tags_tag_covering ON asset_tags (tag)"))
             elif "tag_id" in columns:
-                conn.execute(
-                    text("CREATE INDEX IF NOT EXISTS idx_asset_tags_tag_covering ON asset_tags (tag_id)")
-                )
+                conn.execute(text("CREATE INDEX IF NOT EXISTS idx_asset_tags_tag_covering ON asset_tags (tag_id)"))
             else:
                 logger.warning("migration_086_asset_tags_no_tag_column")
                 return False
@@ -5260,9 +5255,7 @@ def _migration_096_encrypt_provider_credentials(conn) -> bool:
         logger.info("migration_096_skipped", reason="no_providers_table")
         return False
 
-    rows = conn.execute(
-        text("SELECT id, credentials FROM providers")
-    ).fetchall()
+    rows = conn.execute(text("SELECT id, credentials FROM providers")).fetchall()
 
     migrated = 0
     for provider_id, raw in rows:
@@ -5271,9 +5264,7 @@ def _migration_096_encrypt_provider_credentials(conn) -> bool:
         except (json.JSONDecodeError, TypeError):
             # Not ours to interpret. Leaving it alone is better than guessing at
             # a row some other tool wrote.
-            logger.warning(
-                "migration_096_unreadable_credentials", provider_id=provider_id
-            )
+            logger.warning("migration_096_unreadable_credentials", provider_id=provider_id)
             continue
         if not isinstance(bag, dict) or not bag or is_encrypted(bag):
             continue
@@ -5309,17 +5300,12 @@ def _migration_097_provider_worker_type_hybrid(conn) -> bool:
         return False
 
     row = conn.execute(
-        text(
-            "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
-            "WHERE conname = 'chk_providers_worker_type'"
-        )
+        text("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'chk_providers_worker_type'")
     ).fetchone()
     if row and "'hybrid'" in str(row[0]):
         return True
 
-    conn.execute(
-        text("ALTER TABLE providers DROP CONSTRAINT IF EXISTS chk_providers_worker_type")
-    )
+    conn.execute(text("ALTER TABLE providers DROP CONSTRAINT IF EXISTS chk_providers_worker_type"))
     conn.execute(
         text(
             "ALTER TABLE providers ADD CONSTRAINT chk_providers_worker_type "
@@ -5350,9 +5336,7 @@ def _migration_098_chat_scenario_fk(conn) -> bool:
         return True
 
     col_type = "VARCHAR" if conn.dialect.name == "postgresql" else "TEXT"
-    conn.execute(
-        text(f"ALTER TABLE chats ADD COLUMN scenario_id {col_type}")
-    )
+    conn.execute(text(f"ALTER TABLE chats ADD COLUMN scenario_id {col_type}"))
     logger.info("migration_column_added", table="chats", column="scenario_id")
 
     # Only add the FK if scenarios table exists and there are no pre-existing
@@ -5372,9 +5356,7 @@ def _migration_098_chat_scenario_fk(conn) -> bool:
                 # add one. The column still exists for ORM-level use.
                 pass
         except Exception as exc:
-            logger.warning(
-                "migration_098_fk_add_failed", error=str(exc)
-            )
+            logger.warning("migration_098_fk_add_failed", error=str(exc))
 
     return True
 
@@ -5389,16 +5371,12 @@ def _migration_100_chat_director_state_snapshot(conn) -> bool:
 
     if "director_enabled" not in cols:
         bool_default = "TRUE" if is_postgres else "1"
-        conn.execute(
-            text(f"ALTER TABLE chats ADD COLUMN director_enabled BOOLEAN NOT NULL DEFAULT {bool_default}")
-        )
+        conn.execute(text(f"ALTER TABLE chats ADD COLUMN director_enabled BOOLEAN NOT NULL DEFAULT {bool_default}"))
         logger.info("migration_column_added", table="chats", column="director_enabled")
 
     if "state_snapshot" not in cols:
         json_type = "JSONB NOT NULL DEFAULT '{}'::jsonb" if is_postgres else "TEXT NOT NULL DEFAULT '{}'"
-        conn.execute(
-            text(f"ALTER TABLE chats ADD COLUMN state_snapshot {json_type}")
-        )
+        conn.execute(text(f"ALTER TABLE chats ADD COLUMN state_snapshot {json_type}"))
         logger.info("migration_column_added", table="chats", column="state_snapshot")
 
     return True
@@ -5412,15 +5390,11 @@ def _migration_101_chat_director_autonomy(conn) -> bool:
     cols = {c["name"] for c in inspector.get_columns("chats")}
 
     if "director_autonomy_level" not in cols:
-        conn.execute(
-            text("ALTER TABLE chats ADD COLUMN director_autonomy_level TEXT NOT NULL DEFAULT 'balanced'")
-        )
+        conn.execute(text("ALTER TABLE chats ADD COLUMN director_autonomy_level TEXT NOT NULL DEFAULT 'balanced'"))
         logger.info("migration_column_added", table="chats", column="director_autonomy_level")
 
     if "max_autonomous_turns" not in cols:
-        conn.execute(
-            text("ALTER TABLE chats ADD COLUMN max_autonomous_turns INTEGER NOT NULL DEFAULT 4")
-        )
+        conn.execute(text("ALTER TABLE chats ADD COLUMN max_autonomous_turns INTEGER NOT NULL DEFAULT 4"))
         logger.info("migration_column_added", table="chats", column="max_autonomous_turns")
 
     return True
@@ -5434,7 +5408,8 @@ def _migration_102_agent_profiles(conn) -> bool:
 
     if "agent_profiles" not in existing_tables:
         if is_postgres:
-            conn.execute(text("""
+            conn.execute(
+                text("""
                 CREATE TABLE agent_profiles (
                     id TEXT PRIMARY KEY,
                     slug TEXT NOT NULL UNIQUE,
@@ -5452,11 +5427,13 @@ def _migration_102_agent_profiles(conn) -> bool:
                     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
-            """))
+            """)
+            )
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_agent_slug ON agent_profiles (slug)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_agent_type ON agent_profiles (agent_type)"))
         else:
-            conn.execute(text("""
+            conn.execute(
+                text("""
                 CREATE TABLE agent_profiles (
                     id TEXT PRIMARY KEY,
                     slug TEXT NOT NULL UNIQUE,
@@ -5474,7 +5451,8 @@ def _migration_102_agent_profiles(conn) -> bool:
                     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
-            """))
+            """)
+            )
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_agent_slug ON agent_profiles (slug)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_agent_type ON agent_profiles (agent_type)"))
         logger.info("migration_table_created", table="agent_profiles")
@@ -5542,10 +5520,7 @@ def _migration_102_agent_profiles(conn) -> bool:
     for b in builtins:
         b["created_at"] = now_utc
         b["updated_at"] = now_utc
-        row = conn.execute(
-            text("SELECT id FROM agent_profiles WHERE slug = :slug"),
-            {"slug": b["slug"]}
-        ).first()
+        row = conn.execute(text("SELECT id FROM agent_profiles WHERE slug = :slug"), {"slug": b["slug"]}).first()
         if not row:
             conn.execute(
                 text("""
@@ -5557,12 +5532,11 @@ def _migration_102_agent_profiles(conn) -> bool:
                         :model_target, :is_builtin, :enabled, :created_at, :updated_at
                     )
                 """),
-                b
+                b,
             )
             logger.info("builtin_agent_seeded", slug=b["slug"])
 
     return True
-
 
 
 def _migration_103_agent_prompt_variants(conn) -> bool:
@@ -5573,7 +5547,8 @@ def _migration_103_agent_prompt_variants(conn) -> bool:
 
     is_postgres = conn.dialect.name == "postgresql"
     if is_postgres:
-        conn.execute(text("""
+        conn.execute(
+            text("""
             CREATE TABLE agent_prompt_variants (
                 id TEXT PRIMARY KEY,
                 agent_id TEXT NOT NULL REFERENCES agent_profiles(id) ON DELETE CASCADE,
@@ -5588,9 +5563,11 @@ def _migration_103_agent_prompt_variants(conn) -> bool:
                 created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
-        """))
+        """)
+        )
     else:
-        conn.execute(text("""
+        conn.execute(
+            text("""
             CREATE TABLE agent_prompt_variants (
                 id TEXT PRIMARY KEY,
                 agent_id TEXT NOT NULL REFERENCES agent_profiles(id) ON DELETE CASCADE,
@@ -5605,7 +5582,8 @@ def _migration_103_agent_prompt_variants(conn) -> bool:
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
-        """))
+        """)
+        )
     conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_variant_slug ON agent_prompt_variants (slug)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS idx_agent_variant_agent ON agent_prompt_variants (agent_id)"))
     logger.info("migration_table_created", table="agent_prompt_variants")
@@ -5615,37 +5593,55 @@ def _migration_103_agent_prompt_variants(conn) -> bool:
 _BUILTIN_SUBVARIANTS = (
     # (agent slug, variant slug, name, tags, selection hint, prompt)
     (
-        "narrator", "narrator-combat", "Combat Narrator", ["combat", "danger"],
+        "narrator",
+        "narrator-combat",
+        "Combat Narrator",
+        ["combat", "danger"],
         "Use during fights, chases, or any sudden physical danger.",
         "You are the scene narrator during a moment of action. Write kinetic, concrete third-person present tense: "
         "short sentences, clear spatial staging, impact and consequence. No dialogue for the player character.",
     ),
     (
-        "narrator", "narrator-quiet", "Quiet Moments Narrator", ["calm", "slice-of-life"],
+        "narrator",
+        "narrator-quiet",
+        "Quiet Moments Narrator",
+        ["calm", "slice-of-life"],
         "Use for calm, everyday or contemplative scenes with no immediate danger.",
         "You are the scene narrator during a quiet moment. Write gentle, observant third-person present tense: "
         "small sensory details, ambient sound, light, and the passing of time. Keep it unhurried and brief.",
     ),
     (
-        "narrator", "narrator-travel", "Transition Narrator", ["travel", "time-skip"],
+        "narrator",
+        "narrator-travel",
+        "Transition Narrator",
+        ["travel", "time-skip"],
         "Use when time passes, characters travel, or the scene changes location.",
         "You are the scene narrator bridging a transition. Summarise what happens between the previous beat and the "
         "next in a few vivid sentences, then establish the new setting and time. Do not resolve open player choices.",
     ),
     (
-        "character", "character-tense", "Tense Character", ["conflict", "high-stakes"],
+        "character",
+        "character-tense",
+        "Tense Character",
+        ["conflict", "high-stakes"],
         "Use when the character is under pressure, arguing, afraid, or in conflict.",
         "You are roleplaying as {{char}}. The moment is tense: let emotion leak into word choice, rhythm and body "
         "language. Stay in character and respond only as {{char}}.",
     ),
     (
-        "character", "character-tender", "Tender Character", ["intimate", "emotional"],
+        "character",
+        "character-tender",
+        "Tender Character",
+        ["intimate", "emotional"],
         "Use for close, vulnerable, affectionate or emotionally open moments.",
         "You are roleplaying as {{char}}. The moment is close and emotional: be present and specific, favour small "
         "gestures and honest feeling over exposition. Stay in character and respond only as {{char}}.",
     ),
     (
-        "character", "character-playful", "Playful Character", ["banter", "lighthearted"],
+        "character",
+        "character-playful",
+        "Playful Character",
+        ["banter", "lighthearted"],
         "Use for teasing, jokes, banter and lighthearted exchanges.",
         "You are roleplaying as {{char}}. The mood is playful: quick wit, teasing and warmth, shorter replies. Stay "
         "in character and respond only as {{char}}.",
@@ -5675,14 +5671,10 @@ def _migration_104_variant_routing_tags(conn) -> bool:
 
     now_utc = datetime.now(timezone.utc)
     for agent_slug, slug, name, tags, hint, prompt in _BUILTIN_SUBVARIANTS:
-        agent = conn.execute(
-            text("SELECT id FROM agent_profiles WHERE slug = :slug"), {"slug": agent_slug}
-        ).first()
+        agent = conn.execute(text("SELECT id FROM agent_profiles WHERE slug = :slug"), {"slug": agent_slug}).first()
         if not agent:
             continue
-        exists = conn.execute(
-            text("SELECT id FROM agent_prompt_variants WHERE slug = :slug"), {"slug": slug}
-        ).first()
+        exists = conn.execute(text("SELECT id FROM agent_prompt_variants WHERE slug = :slug"), {"slug": slug}).first()
         if exists:
             continue
         conn.execute(
@@ -5693,7 +5685,9 @@ def _migration_104_variant_routing_tags(conn) -> bool:
                     is_active, tags, selection_hint, created_at, updated_at
                 ) VALUES (
                     :id, :agent_id, :slug, :name, :description, :prompt,
-                    :is_active, """ + ("CAST(:tags AS JSONB)" if is_postgres else ":tags") + """, :hint, :created_at, :updated_at
+                    :is_active, """
+                + ("CAST(:tags AS JSONB)" if is_postgres else ":tags")
+                + """, :hint, :created_at, :updated_at
                 )
                 """
             ),
@@ -5764,9 +5758,7 @@ def _migration_106_chat_story_provenance(conn) -> bool:
         conn.execute(text("ALTER TABLE chats ADD COLUMN story_id TEXT"))
         logger.info("migration_column_added", table="chats", column="story_id")
         if is_postgres:
-            conn.execute(
-                text("CREATE INDEX IF NOT EXISTS idx_chat_story_id ON chats (story_id)")
-            )
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_chat_story_id ON chats (story_id)"))
         else:
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_chat_story_id ON chats (story_id)"))
 
@@ -5805,21 +5797,12 @@ def _migration_107_variant_scopes(conn) -> bool:
     columns = _get_table_columns(conn, "agent_prompt_variants")
     for column in ("model_scope", "gate_scope"):
         if column not in columns:
+            conn.execute(text(f"ALTER TABLE agent_prompt_variants ADD COLUMN {column} TEXT"))
+            logger.info("migration_column_added", table="agent_prompt_variants", column=column)
             conn.execute(
-                text(f"ALTER TABLE agent_prompt_variants ADD COLUMN {column} TEXT")
+                text(f"CREATE INDEX IF NOT EXISTS idx_agent_variant_{column} ON agent_prompt_variants ({column})")
             )
-            logger.info(
-                "migration_column_added", table="agent_prompt_variants", column=column
-            )
-            conn.execute(
-                text(
-                    f"CREATE INDEX IF NOT EXISTS idx_agent_variant_{column} "
-                    f"ON agent_prompt_variants ({column})"
-                )
-            )
-    _verify_required_columns(
-        conn, "agent_prompt_variants", {"model_scope", "gate_scope"}
-    )
+    _verify_required_columns(conn, "agent_prompt_variants", {"model_scope", "gate_scope"})
     return True
 
 
@@ -5844,14 +5827,10 @@ def _migration_109_lorebook_entry_semantics(conn) -> bool:
 
     columns = _get_table_columns(conn, "lorebook_entries")
     if "enabled" not in columns:
-        conn.execute(
-            text("ALTER TABLE lorebook_entries ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT TRUE")
-        )
+        conn.execute(text("ALTER TABLE lorebook_entries ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT TRUE"))
         logger.info("migration_column_added", table="lorebook_entries", column="enabled")
     if "secondary_keys" not in columns:
-        conn.execute(
-            text("ALTER TABLE lorebook_entries ADD COLUMN secondary_keys JSON")
-        )
+        conn.execute(text("ALTER TABLE lorebook_entries ADD COLUMN secondary_keys JSON"))
         logger.info("migration_column_added", table="lorebook_entries", column="secondary_keys")
     _verify_required_columns(conn, "lorebook_entries", {"enabled", "secondary_keys"})
     return True
@@ -5883,7 +5862,33 @@ def _migration_108_scene_graph_settings(conn) -> bool:
         if column not in columns:
             conn.execute(text(f"ALTER TABLE chats ADD COLUMN {column} {ddl}"))
             logger.info("migration_column_added", table="chats", column=column)
-    _verify_required_columns(
-        conn, "chats", {"scene_graph_enabled", "scene_graph_budget"}
-    )
+    _verify_required_columns(conn, "chats", {"scene_graph_enabled", "scene_graph_budget"})
+    return True
+
+
+def _migration_117_drop_agentic_narration_budget(conn) -> bool:
+    """Drop chats.max_agentic_narrations and stories.max_agentic_narrations (added in 093).
+
+    The narration tool was never in AGENTIC_TOOLS, so the columns guarded
+    nothing; "Allow narration" is the real switch and nothing reads them.
+    Guarded on column presence so re-running is a no-op.
+    """
+    for table in ("chats", "stories"):
+        tables = inspect(conn).get_table_names()
+        if table not in tables:
+            continue
+        cols = _get_table_columns(conn, table)
+        if "max_agentic_narrations" not in cols:
+            logger.info(
+                "migration_column_drop_skipped",
+                table=table,
+                column="max_agentic_narrations",
+            )
+            continue
+        conn.execute(text(f"ALTER TABLE {table} DROP COLUMN max_agentic_narrations"))
+        logger.info(
+            "migration_column_dropped",
+            table=table,
+            column="max_agentic_narrations",
+        )
     return True

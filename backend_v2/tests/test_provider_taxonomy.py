@@ -22,7 +22,6 @@ from core.entities import (
 from services.engines.registry import (
     ENGINE_SPECS,
     PROVIDER_MATRIX,
-    TRANSPORTS,
     matrix_cells,
     resolve_provider_type,
     resolve_transport,
@@ -32,7 +31,7 @@ from services.engines.registry import (
 class TestTheMatrix:
     def test_all_sixteen_cells_are_declared(self):
         """4 categories x 4 transports, all present — including the empty ones."""
-        assert set(PROVIDER_MATRIX) == set(TRANSPORTS)
+        assert set(PROVIDER_MATRIX) == {'modal', 'beam', 'remote', 'direct'}
         for transport, columns in PROVIDER_MATRIX.items():
             assert set(columns) == VALID_CATEGORIES, (
                 f"transport {transport!r} does not declare every category"
@@ -52,7 +51,7 @@ class TestTheMatrix:
         """A spec that is not in the matrix is a provider the UI cannot place."""
         for type_id, spec in ENGINE_SPECS.items():
             transport = spec.get("transport")
-            assert transport in TRANSPORTS, f"{type_id} has transport {transport!r}"
+            assert transport in PROVIDER_MATRIX, f"{type_id} has transport {transport!r}"
             assert spec.get("category") in VALID_CATEGORIES
             # The matrix and the spec agree on which cell this type occupies.
             from services.engines.registry import _cell_provider_types
@@ -237,12 +236,12 @@ class TestTheSchemasEndpointServesTheGrid:
             )
 
     def test_every_engine_advertises_its_transport(self):
-        from services.engines.registry import ENGINE_SPECS, TRANSPORTS, ui_schemas
+        from services.engines.registry import ENGINE_SPECS, PROVIDER_MATRIX, ui_schemas
 
         schemas = ui_schemas()
         assert set(schemas) == set(ENGINE_SPECS)
         for type_id, schema in schemas.items():
-            assert schema["transport"] in TRANSPORTS, (
+            assert schema["transport"] in PROVIDER_MATRIX, (
                 f"{type_id} does not advertise a transport, so the UI cannot "
                 "group it into the grid"
             )

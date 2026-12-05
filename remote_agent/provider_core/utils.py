@@ -88,6 +88,10 @@ def get_safe_path(base_dir: str, requested_path: str) -> str:
     """
     Resolve and validate a path to prevent directory traversal.
 
+    Containment is checked on *resolved* (realpath) paths, so a symlink
+    inside ``base_dir`` that points outside can no longer be used to reach
+    the rest of the volume. Returns the resolved absolute path.
+
     Args:
         base_dir: The trusted base directory.
         requested_path: The user-provided path component.
@@ -102,26 +106,28 @@ def get_safe_path(base_dir: str, requested_path: str) -> str:
     # backslashes so Windows-style traversal cannot slip past the checks below.
     clean_path = requested_path.lstrip("/\\").replace("\\", "/")
 
-    # Resolve full path
     if not clean_path.strip() or clean_path.strip("/") == "":
         raise ValueError("Invalid path: path cannot be empty")
 
     if "\0" in requested_path:
         raise ValueError("Invalid path: null bytes are not allowed")
 
+    # Resolve both sides through realpath so symlinks inside base_dir cannot
+    # point outside it. `abspath` alone is logical only.
     logical_base = os.path.abspath(base_dir)
-    logical_path = os.path.abspath(os.path.join(logical_base, clean_path))
+    real_base = os.path.realpath(logical_base)
+    real_path = os.path.realpath(os.path.join(logical_base, clean_path))
 
-    # Check if the resolved path starts with the base path (prevent directory traversal)
+    # Check that the resolved path is inside the resolved base.
     try:
-        common = os.path.commonpath([logical_base, logical_path])
+        common = os.path.commonpath([real_base, real_path])
     except ValueError:
         raise ValueError("Access denied: Path outside allowed directory")
 
-    if common != logical_base:
+    if common != real_base:
         raise ValueError("Access denied: Path outside allowed directory")
 
-    return logical_path
+    return real_path
 
 
 def determine_download_token(

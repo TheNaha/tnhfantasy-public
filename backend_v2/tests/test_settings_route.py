@@ -1,4 +1,5 @@
 """Tests for api/routes/settings.py"""
+
 from unittest.mock import patch
 
 from config import DEFAULT_CONFIG
@@ -20,10 +21,13 @@ class TestSettingsGet:
         assert "settings" in data
         assert isinstance(data["settings"], dict)
 
-    def test_get_settings_has_worker(self, client):
+    def test_removed_inert_sections_are_absent(self, client):
+        # worker/model_sync/downloads/modal/jobs_cleanup were removed in
+        # the 2026-12-06 pass-2 sweep (inert: nothing read them).
         response = client.get("/api/settings")
         data = response.json()
-        assert "worker" in data["settings"]
+        for section in ("worker", "model_sync", "downloads", "modal", "jobs_cleanup"):
+            assert section not in data["settings"], section
 
     def test_get_settings_has_jobs(self, client):
         response = client.get("/api/settings")
@@ -36,17 +40,18 @@ class TestSettingsSchema:
         response = client.get("/api/settings/schema")
         assert response.status_code == 200
 
-    def test_schema_has_worker(self, client):
+    def test_schema_has_no_removed_inert_sections(self, client):
         response = client.get("/api/settings/schema")
         data = response.json()
         schema = data.get("schema", data)
-        assert "worker" in schema
+        for section in ("worker", "model_sync", "downloads", "modal", "jobs_cleanup"):
+            assert section not in schema, section
 
-    def test_schema_worker_has_fields(self, client):
+    def test_schema_jobs_has_fields(self, client):
         response = client.get("/api/settings/schema")
         data = response.json()
         schema = data.get("schema", data)
-        assert "fields" in schema["worker"]
+        assert "fields" in schema["jobs"]
 
     def test_schema_has_jobs(self, client):
         response = client.get("/api/settings/schema")
@@ -57,18 +62,18 @@ class TestSettingsSchema:
 
 class TestSettingsPut:
     def test_update_settings(self, client):
-        update = {"worker": {"poll_interval": 1.0}}
+        update = {"jobs": {"timeout": 7200}}
         response = client.put("/api/settings", json=update)
         assert response.status_code == 200
 
     def test_update_settings_has_status(self, client):
-        update = {"worker": {"poll_limit": 30}}
+        update = {"jobs": {"max_retries": 5}}
         response = client.put("/api/settings", json=update)
         data = response.json()
         assert data["status"] == "success"
 
     def test_update_invalid_settings(self, client):
-        update = {"worker": {"poll_interval": -1}}
+        update = {"jobs": {"timeout": -1}}
         response = client.put("/api/settings", json=update)
         assert response.status_code == 400
 
@@ -90,18 +95,19 @@ class TestSettingsReset:
 
     def test_reset_restores_defaults(self, client):
         # First update
-        client.put("/api/settings", json={"worker": {"poll_interval": 5.0}})
+        client.put("/api/settings", json={"jobs": {"timeout": 5}})
         # Then reset
         client.post("/api/settings/reset")
         # Check defaults restored
         response = client.get("/api/settings")
         data = response.json()
-        assert data["settings"]["worker"]["poll_interval"] == DEFAULT_CONFIG["worker"]["poll_interval"]
+        assert data["settings"]["jobs"]["timeout"] == DEFAULT_CONFIG["jobs"]["timeout"]
 
 
 class TestBrandingSettings:
     def test_get_branding(self, client, tmp_path):
         import api.routes.settings as settings_mod
+
         branding_path = str(tmp_path / "branding.json")
         with patch.object(settings_mod, "BRANDING_CONFIG_PATH", branding_path):
             response = client.get("/api/settings/branding")
@@ -109,6 +115,7 @@ class TestBrandingSettings:
 
     def test_get_branding_has_app_name(self, client, tmp_path):
         import api.routes.settings as settings_mod
+
         branding_path = str(tmp_path / "branding.json")
         with patch.object(settings_mod, "BRANDING_CONFIG_PATH", branding_path):
             response = client.get("/api/settings/branding")
@@ -117,6 +124,7 @@ class TestBrandingSettings:
 
     def test_post_branding(self, client, tmp_path):
         import api.routes.settings as settings_mod
+
         branding_path = str(tmp_path / "branding.json")
         payload = {"appName": "My ComfyUI", "logoUrl": "/logo.png", "faviconUrl": "/favicon.ico"}
         with patch.object(settings_mod, "BRANDING_CONFIG_PATH", branding_path):
@@ -125,6 +133,7 @@ class TestBrandingSettings:
 
     def test_post_branding_returns_updated(self, client, tmp_path):
         import api.routes.settings as settings_mod
+
         branding_path = str(tmp_path / "branding.json")
         payload = {"appName": "Custom App", "logoUrl": "/logo.png", "faviconUrl": "/favicon.ico"}
         with patch.object(settings_mod, "BRANDING_CONFIG_PATH", branding_path):
@@ -162,3 +171,63 @@ class TestPresetsSettings:
         response = client.get("/api/settings/presets")
         data = response.json()
         assert isinstance(data, (list, dict))
+
+
+class TestSystemPromptsB13:
+    # B-13: unknown keys and emptied values were silently dropped while the
+    # route answered success. Now both surface as a 400 listing exactly what
+    # was dropped and why.
+    def test_unknown_block_keys_are_rejected_with_dropped_list(self, client):
+        response = client.put(
+            "/api/settings/system-prompts",
+            json={"blocks": {"__does_not_exist__": "anything"}},
+        )
+        assert response.status_code == 400, response.text
+        data = response.json()
+        assert data["code"] == "VALIDATION_ERROR"
+        assert data["field"] == "blocks"
+        assert "__does_not_exist__" in data["error"]
+
+    def test_emptied_block_value_is_rejected_with_dropped_list(self, client):
+        # `narrator` is a built-in block key; an empty value must not be
+        # silently stored as "".
+        response = client.put(
+            "/api/settings/system-prompts",
+            json={"blocks": {"narrator": "   "}},
+        )
+        assert response.status_code == 400, response.text
+        data = response.json()
+        assert data["code"] == "VALIDATION_ERROR"
+        assert data["field"] == "blocks"
+        assert "narrator" in data["error"]
+
+    def test_mixed_unknown_and_emptied_keys_all_listed(self, client):
+        response = client.put(
+            "/api/settings/system-prompts",
+            json={"blocks": {"__bogus__": "x", "narrator": ""}},
+        )
+        assert response.status_code == 400, response.text
+        data = response.json()
+        assert "__bogus__" in data["error"]
+        assert "narrator" in data["error"]
+
+    def test_valid_block_update_still_succeeds(self, client):
+        # Save + restore the built-in `narrator` value so this test does not
+        # mutate shared config.json for the rest of the suite.
+        before = client.get("/api/settings/system-prompts").json()["blocks"]["narrator"]
+        try:
+            response = client.put(
+                "/api/settings/system-prompts",
+                json={"blocks": {"narrator": "You are the narrator."}},
+            )
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["status"] == "success"
+            assert data["blocks"]["narrator"] == "You are the narrator."
+            assert data["dropped"] == []
+            assert data["emptied"] == []
+        finally:
+            client.put(
+                "/api/settings/system-prompts",
+                json={"blocks": {"narrator": before}},
+            )

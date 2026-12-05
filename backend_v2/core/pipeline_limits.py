@@ -51,8 +51,8 @@ MAX_AGENTIC_IMAGES = 2
 MAX_ACT_OUTPUT_TOKENS = 2048
 
 # Upper bound for the per-entity overrides the API accepts for the agentic
-# budgets (`Chat`/`Story.max_agentic_depth`, `.max_agentic_images`,
-# `.max_agentic_narrations`). Those columns are plain nullable `int`s, so
+# budgets (`Chat`/`Story.max_agentic_depth`, `.max_agentic_images`).
+# Those columns are plain nullable `int`s, so
 # without a bound at the edge one PATCH could raise a chat's paid-inference
 # ceiling to any number and every later turn would honour it. 10 is the widest
 # the UI sliders offer, so no reachable value is rejected.

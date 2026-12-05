@@ -9,39 +9,6 @@
  *   - `(embedding:lazyneg.safetensors:0.9)`
  */
 
-const NEGATIVE_KEYWORDS = [
-    'neg',
-    'negative',
-    'bad',
-    'worst',
-    'ugly',
-    'deformed',
-    'unrealistic',
-    'fastneg',
-    'lazyneg',
-    'lazydn',
-    'hand',
-    'hands',
-    'anatomy',
-    'mutation',
-    'lowres',
-    'error',
-    'blurry',
-];
-
-/**
- * Determine if an embedding is intended for the negative prompt based on its name.
- */
-export function isNegativeEmbedding(name = '') {
-    if (!name || typeof name !== 'string') return false;
-    const lower = name.toLowerCase().replace(/[^a-z0-9]/g, '');
-    return NEGATIVE_KEYWORDS.some((kw) => lower.includes(kw));
-}
-
-/**
- * Clean up leading/trailing/duplicate commas and extra spaces in a prompt,
- * while strictly preserving line breaks and paragraph spacing.
- */
 export function cleanPrompt(text = '') {
     if (!text || typeof text !== 'string') return '';
     const lines = text.split('\n');

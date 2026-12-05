@@ -48,7 +48,13 @@ class ProviderReconciliationService:
         age = datetime.now(timezone.utc) - updated_at
         return age.total_seconds() <= RECONCILIATION_IN_PROGRESS_TTL
 
-    async def get_provider_reconciliation_state(self, provider: Provider) -> dict[str, Any]:
+    def reconciliation_state_and_maybe_persist(self, provider: Provider) -> dict[str, Any]:
+        """Sync body of `get_provider_reconciliation_state`.
+
+        The async wrapper exists for call-site symmetry; the work is
+        pure sync (read state, maybe persist stale-fail). The provider
+        status card's gather calls this directly on its own session.
+        """
         state = read_reconciliation_state(provider)
         state["status"] = normalize_reconciliation_status(state.get("status"))
         if self._is_reconciliation_state_fresh(state):
@@ -69,6 +75,9 @@ class ProviderReconciliationService:
         }
         self._persist_reconciliation_state(provider, stale_state)
         return stale_state
+
+    async def get_provider_reconciliation_state(self, provider: Provider) -> dict[str, Any]:
+        return self.reconciliation_state_and_maybe_persist(provider)
 
     async def start_reconciliation_session(self, provider: Provider, force: bool = False) -> dict[str, Any]:
         current_state = read_reconciliation_state(provider)

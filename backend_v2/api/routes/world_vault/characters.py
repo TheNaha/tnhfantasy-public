@@ -19,12 +19,12 @@ from api.routes.world_vault.list_pagination import (
     set_page_headers,
     total_rows,
 )
+from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.logging import get_logger
 from infrastructure.repositories.character_repo import CharacterRepository
 from services.character_portability import not_portable_features, portable_summary
-from services.reference_cleanup import scrub_entity_references
-from services.world_ownership import apply_world_id, require_world
+from services.world_ownership import require_world
 from core.workflow_builder import DEFAULT_CHECKPOINT
 from core.character_bundle import (
     APP_EXTENSION_KEY,
@@ -313,25 +313,20 @@ def list_characters(
 def create_character(payload: CharacterCreateRequest, session: Session = Depends(get_session)):
     require_world(session, payload.world_id)
     character = Character(**payload.model_dump())
-    character.created_at = datetime.now(timezone.utc)
-    character.updated_at = character.created_at
-    session.add(character)
-    session.commit()
-    session.refresh(character)
 
-    # Auto-create a collection for this character's scene images
-    collection = Collection(
-        name=f"{character.name}'s Gallery",
-        color="#8B5CF6",
-        description=f"Scene images generated for {character.name}",
-        character_id=character.id,
-    )
-    session.add(collection)
-    session.commit()
+    def _create_gallery(s, char):
+        # Auto-create a collection for this character's scene images
+        s.add(Collection(
+            name=f"{char.name}'s Gallery",
+            color="#8B5CF6",
+            description=f"Scene images generated for {char.name}",
+            character_id=char.id,
+        ))
+        s.commit()
+        # The second commit expires `char`; refresh so serialization works
+        s.refresh(char)
 
-    # The second commit expires `character`; refresh so serialization works
-    session.refresh(character)
-
+    persist_new(session, character, post_commit=_create_gallery)
     return _character_to_dict(character)
 
 def _clone_lorebook(session: Session, lorebook_id: str, character_name: str) -> str | None:
@@ -993,30 +988,17 @@ def get_character_expressions(character_id: str, session: Session = Depends(get_
 
 @router.get("/{character_id}")
 def get_character(character_id: str, session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
-    character = character_repo.get(character_id)
-    if not character:
-        raise NotFoundError("Character", character_id)
+    character = get_or_404(character_repo.get(character_id), "Character", character_id)
     return _character_to_dict(character)
 
 @router.put("/{character_id}")
 def update_character(character_id: str, character_update: CharacterUpdateRequest, session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
     """Full update — replaces all provided fields (omitted fields are left unchanged)."""
-    character = character_repo.get(character_id)
-    if not character:
-        raise NotFoundError("Character", character_id)
-
-    update_data = character_update.model_dump(exclude_unset=True)
-    if "lorebook_ids" in update_data and update_data["lorebook_ids"] is not None:
-        update_data["lorebook_ids"] = _resolve_lorebook_ids(session, update_data["lorebook_ids"])
-    apply_world_id(session, character, update_data)
-    update_data.pop("world_id", None)
-    for key, value in update_data.items():
-        setattr(character, key, value)
-
-    character.updated_at = datetime.now(timezone.utc)
-    session.add(character)
-    session.commit()
-    session.refresh(character)
+    character = get_or_404(character_repo.get(character_id), "Character", character_id)
+    apply_update(
+        session, character, character_update, world=True,
+        transforms={"lorebook_ids": lambda ids: _resolve_lorebook_ids(session, ids)},
+    )
     return _character_to_dict(character)
 
 
@@ -1052,38 +1034,20 @@ def patch_character(character_id: str, character_update: CharacterUpdateRequest,
     500 while `PUT` answered 404, and why a character could never be detached
     at all.
     """
-    character = character_repo.get(character_id)
-    if not character:
-        raise NotFoundError("Character", character_id)
-
-    update_data = character_update.model_dump(exclude_unset=True)
-    if "lorebook_ids" in update_data and update_data["lorebook_ids"] is not None:
-        update_data["lorebook_ids"] = _resolve_lorebook_ids(session, update_data["lorebook_ids"])
-    # `apply_world_id` reads the key BEFORE the None-filter below, so an
-    # explicit null still reaches it — that is the detach.
-    apply_world_id(session, character, update_data)
-    update_data.pop("world_id", None)
-    # For PATCH, also skip None values so we never overwrite with null
-    update_data = {k: v for k, v in update_data.items() if v is not None}
-    for key, value in update_data.items():
-        setattr(character, key, value)
-
-    character.updated_at = datetime.now(timezone.utc)
-    session.add(character)
-    session.commit()
-    session.refresh(character)
+    character = get_or_404(character_repo.get(character_id), "Character", character_id)
+    # `apply_world_id` reads the key BEFORE the None-filter (inside
+    # apply_update, world=True) so an explicit null still detaches.
+    # For PATCH, also skip None values so we never overwrite with null.
+    apply_update(
+        session, character, character_update, world=True, strip_none=True,
+        transforms={"lorebook_ids": lambda ids: _resolve_lorebook_ids(session, ids)},
+    )
     return _character_to_dict(character)
 
 @router.delete("/{character_id}")
 def delete_character(character_id: str, session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
-    character = character_repo.get(character_id)
-    if not character:
-        raise NotFoundError("Character", character_id)
-    
-    scrub_entity_references(session, "character", character_id)
-    session.delete(character)
-    session.commit()
-    return {"message": "Character deleted"}
+    character = get_or_404(character_repo.get(character_id), "Character", character_id)
+    return delete_entity(session, character, kind="character", label="Character")
 
 class CharacterReorderRequest(BaseModel):
     """Reorder characters by specifying their IDs in the desired order."""

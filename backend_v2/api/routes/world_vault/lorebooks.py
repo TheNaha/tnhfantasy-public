@@ -13,12 +13,13 @@ from api.routes.world_vault.list_pagination import (
     set_page_headers,
     total_rows,
 )
+from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.logging import get_logger
 from infrastructure.repositories.lorebook_repo import LorebookRepository
 from infrastructure.repositories.lorebook_entry_repo import LorebookEntryRepository
 from services.reference_cleanup import scrub_entity_references
-from services.world_ownership import apply_world_id, require_world
+from services.world_ownership import require_world
 from core.entities import Lorebook, LorebookEntry
 from core.exceptions import NotFoundError, ValidationError
 from core.upload_validation import require_batch_size
@@ -153,54 +154,40 @@ def list_lorebooks(
 def create_lorebook(payload: LorebookCreateRequest, session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo)):
     require_world(session, payload.world_id)
     lorebook = Lorebook(**payload.model_dump())
-    lorebook.created_at = datetime.now(timezone.utc)
-    lorebook.updated_at = lorebook.created_at
-    session.add(lorebook)
-    session.commit()
-    session.refresh(lorebook)
-    return lorebook
+    return persist_new(session, lorebook)
 
 @router.get("/{lorebook_id}", response_model=Lorebook)
 def get_lorebook(lorebook_id: str, session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo)):
-    lorebook = lorebook_repo.get(lorebook_id)
-    if not lorebook:
-        raise NotFoundError("Lorebook", lorebook_id)
-    return lorebook
+    return get_or_404(lorebook_repo.get(lorebook_id), "Lorebook", lorebook_id)
 
 @router.put("/{lorebook_id}", response_model=Lorebook)
 def update_lorebook(lorebook_id: str, update_data: LorebookUpdate, session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo)):
-    lorebook = lorebook_repo.get(lorebook_id)
-    if not lorebook:
-        raise NotFoundError("Lorebook", lorebook_id)
-    
-    update_dict = update_data.model_dump(exclude_unset=True)
-    apply_world_id(session, lorebook, update_dict)
-    update_dict.pop("world_id", None)
-    if "name" in update_dict:
-        lorebook.name = update_dict["name"]
-    if "description" in update_dict:
-        lorebook.description = update_dict["description"]
-        
-    lorebook.updated_at = datetime.now(timezone.utc)
-    session.add(lorebook)
-    session.commit()
-    session.refresh(lorebook)
-    return lorebook
+    lorebook = get_or_404(lorebook_repo.get(lorebook_id), "Lorebook", lorebook_id)
+    return apply_update(
+        session, lorebook, update_data, world=True,
+        allowed={"name", "description"},
+    )
 
 @router.delete("/{lorebook_id}")
 def delete_lorebook(lorebook_id: str, session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo), lorebook_entry_repo: LorebookEntryRepository = Depends(get_lorebook_entry_repo)):
-    lorebook = lorebook_repo.get(lorebook_id)
-    if not lorebook:
-        raise NotFoundError("Lorebook", lorebook_id)
-        
-    scrub_entity_references(session, "lorebook", lorebook_id)
-    entries = lorebook_entry_repo.list_by_lorebook(lorebook_id)
-    for entry in entries:
-        session.delete(entry)
-        
-    session.delete(lorebook)
-    session.commit()
-    return {"message": "Lorebook deleted"}
+    lorebook = get_or_404(lorebook_repo.get(lorebook_id), "Lorebook", lorebook_id)
+
+    def _delete_entries(s, book):
+        for entry in lorebook_entry_repo.list_by_lorebook(book.id):
+            s.delete(entry)
+
+    # delete_entity scrubs first (kind="lorebook"), then pre_delete would
+    # run AFTER scrub — wrong order (entries must go after scrub? original:
+    # scrub, entries, book). pre_delete runs before scrub in the helper,
+    # so pass kind=None and scrub inside pre_delete to keep original order.
+    def _scrub_then_entries(s, book):
+        scrub_entity_references(s, "lorebook", book.id)
+        _delete_entries(s, book)
+
+    return delete_entity(
+        session, lorebook, kind=None, label="Lorebook",
+        pre_delete=_scrub_then_entries,
+    )
 
 # ============================================================================
 # SEARCH ENDPOINT
@@ -290,10 +277,9 @@ def create_entry(
     except Exception as exc:
         logger.warning("lorebook_entry_embedding_failed", entry_id=entry.id or "new", error=str(exc))
         
-    session.add(entry)
-    session.commit()
-    session.refresh(entry)
-    return entry
+    # stamp=False: entries never stamped explicitly (model defaults),
+    # matching the original body.
+    return persist_new(session, entry, stamp=False)
 
 @router.put("/{lorebook_id}/entries/{entry_id}", response_model=LorebookEntry)
 def update_entry(
@@ -356,9 +342,7 @@ def delete_entry(lorebook_id: str, entry_id: str, session: Session = Depends(get
     if not entry or entry.lorebook_id != lorebook_id:
         raise NotFoundError("LorebookEntry", entry_id)
 
-    session.delete(entry)
-    session.commit()
-    return {"message": "Entry deleted"}
+    return delete_entity(session, entry, kind=None, label="Entry")
 
 
 @router.post("/{lorebook_id}/entries/bulk-delete")

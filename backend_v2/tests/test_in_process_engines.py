@@ -2134,13 +2134,13 @@ class _FakeReconEngine:
 async def _wait_for_recon_done(provider_id, timeout_seconds=15.0):
     import asyncio as _asyncio
 
-    from services.in_process_reconciliation import is_reconciliation_running
+    from services.in_process_reconciliation import _RUNNING
 
     for _ in range(int(timeout_seconds / 0.05)):
-        if not is_reconciliation_running(provider_id):
+        if provider_id not in _RUNNING:
             return True
         await _asyncio.sleep(0.05)
-    return not is_reconciliation_running(provider_id)
+    return provider_id not in _RUNNING
 
 
 class TestInProcessReconciliation:
