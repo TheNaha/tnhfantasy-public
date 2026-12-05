@@ -347,8 +347,8 @@ class TestProvidersRouteReconcile:
         }
 
         with patch(
-            "services.provider_status_service.ProviderStatusService.get_provider_sync_stats",
-            new=AsyncMock(return_value=sync_payload),
+            "services.provider_status_service.ProviderStatusService._sync_stats_core",
+            return_value=sync_payload,
         ), \
              patch(
                  "services.provider_status_service.ProviderStatusService.get_provider_storage_stats",
@@ -396,8 +396,8 @@ class TestProvidersRouteReconcile:
         }
 
         with patch(
-            "services.provider_status_service.ProviderStatusService.get_provider_sync_stats",
-            new=AsyncMock(return_value=sync_payload),
+            "services.provider_status_service.ProviderStatusService._sync_stats_core",
+            return_value=sync_payload,
         ), \
              patch(
                  "services.provider_status_service.ProviderStatusService.get_provider_storage_stats",
