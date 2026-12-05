@@ -641,7 +641,10 @@ async def analyze_card_for_onboarding(
 
     is_png = file_bytes[:8] == b"\x89PNG\r\n\x1a\n"
     try:
-        char_data, avatar_bytes, _archive_members = parse_card_file(file_bytes, filename or "card.png")
+        # Parsing (incl. PNG decode) is CPU work; keep it off the loop.
+        char_data, avatar_bytes, _archive_members = await asyncio.to_thread(
+            parse_card_file, file_bytes, filename or "card.png"
+        )
     except CardParseError as exc:
         raise ValidationError(str(exc)) from exc
 
@@ -670,7 +673,7 @@ async def analyze_existing_character_for_onboarding(
     if not character:
         raise NotFoundError("Character", character_id)
 
-    avatar_bytes = _read_file_bytes(character.avatar_path)
+    avatar_bytes = await asyncio.to_thread(_read_file_bytes, character.avatar_path)
 
     char_data = character.model_dump()
     if character.embedded_lorebook_id:
@@ -3155,14 +3158,14 @@ async def run_world_tick(
     )
 
 
-async def analyze_image_to_state(
-    session: Session,
-    *,
-    chat_id: str,
-    image_path: Optional[str] = None,
-    image_base64: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Reverse Vision ('Image-to-State'): Read an image and sync outfit, mood, activity, and location into `state_snapshot`."""
+def _vision_prepare(session: Session, chat_id: str, image_path, image_base64):
+    """Sync pre-phase of analyze_image_to_state, minus the file read.
+
+    Returns (prims, target_path): prims carries everything the vision
+    await and the post-phase need; target_path (path-input only) is for
+    the caller's already-offloaded _read_file_bytes. Raises the same
+    ValidationError for a bad base64 payload as the original body.
+    """
     chat = session.get(Chat, chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
@@ -3194,21 +3197,23 @@ async def analyze_image_to_state(
         if not target_path and character and character.avatar_path:
             target_path = character.avatar_path
 
-        raw_bytes = await asyncio.to_thread(_read_file_bytes, target_path)
-        if image_path and not raw_bytes:
-            # The caller asked for a specific image and it could not be read
-            # (missing, too large, not a regular file). Falling through to the
-            # heuristic inference answered 200 with fabricated outfit/mood
-            # values and told the UI the sync had happened.
-            raise ValidationError("Could not read the requested image")
-
-    vision_res, vision_used = await _analyze_avatar_with_vision(
-        session,
-        avatar_bytes=raw_bytes,
-        char_name=char_name,
-        char_description=fallback_caption or (character.description if character else ""),
-        use_vision=True,
+    return (
+        {
+            "chat": chat, "character": character, "char_name": char_name,
+            "raw_bytes": raw_bytes if image_base64 else None,
+            "fallback_caption": fallback_caption,
+            "char_description": fallback_caption or (character.description if character else ""),
+        },
+        locals().get("target_path") if not image_base64 else None,
     )
+
+
+def _vision_persist(session: Session, prims: dict, vision_res, vision_used):
+    """Sync post-phase of analyze_image_to_state (runs via run_db)."""
+    chat = prims["chat"]
+    character = prims["character"]
+    char_name = prims["char_name"]
+    fallback_caption = prims["fallback_caption"]
 
     snap = snapshot_copy(chat.state_snapshot)
     outfit = (
@@ -3258,6 +3263,36 @@ async def analyze_image_to_state(
         "story_location": chat.story_location,
         "state_snapshot": chat.state_snapshot,
     }
+
+
+async def analyze_image_to_state(
+    session: Session,
+    *,
+    chat_id: str,
+    image_path: Optional[str] = None,
+    image_base64: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Reverse Vision ('Image-to-State'): Read an image and sync outfit, mood, activity, and location into `state_snapshot`."""
+    from infrastructure.db_executor import run_db
+
+    prims, target_path = await run_db(_vision_prepare, session, chat_id, image_path, image_base64)
+    raw_bytes = prims["raw_bytes"]
+    if not image_base64:
+        raw_bytes = await asyncio.to_thread(_read_file_bytes, target_path)
+        if image_path and not raw_bytes:
+            # The caller asked for a specific image and it could not be read
+            # (missing, too large, not a regular file). Falling through to the
+            # heuristic inference answered 200 with fabricated outfit/mood
+            # values and told the UI the sync had happened.
+            raise ValidationError("Could not read the requested image")
+    vision_res, vision_used = await _analyze_avatar_with_vision(
+        session,
+        avatar_bytes=raw_bytes,
+        char_name=prims["char_name"],
+        char_description=prims["char_description"],
+        use_vision=True,
+    )
+    return await run_db(_vision_persist, session, prims, vision_res, vision_used)
 
 
 def fast_travel_chat(
