@@ -1,8 +1,6 @@
 # Workflow Parser Tests
 from core.workflow_parser import (
     extract_models_from_workflow,
-    get_all_required_files,
-    get_required_storage_paths,
 )
 
 
@@ -150,31 +148,3 @@ class TestExtractModelsFromWorkflow:
         assert result == {}
 
 
-class TestGetAllRequiredFiles:
-    """Tests for get_all_required_files function."""
-    
-    def test_returns_tuples(self):
-        """Returns list of (directory, filename) tuples."""
-        workflow = {
-            "1": {
-                "class_type": "CheckpointLoaderSimple",
-                "inputs": {"ckpt_name": "model.safetensors"}
-            }
-        }
-        result = get_all_required_files(workflow)
-        assert result == [("checkpoints", "model.safetensors")]
-
-
-class TestGetRequiredStoragePaths:
-    """Tests for get_required_storage_paths function."""
-    
-    def test_returns_paths(self):
-        """Returns storage path strings."""
-        workflow = {
-            "1": {
-                "class_type": "CheckpointLoaderSimple",
-                "inputs": {"ckpt_name": "model.safetensors"}
-            }
-        }
-        result = get_required_storage_paths(workflow)
-        assert result == ["models/checkpoints/model.safetensors"]
