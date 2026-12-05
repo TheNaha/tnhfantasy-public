@@ -1,5 +1,5 @@
 import { Star, Trash2, Copy, Edit2, TrendingUp, Check } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { copyToClipboard } from '../../utils/clipboard';
 import { parseGalleryDate } from '../../utils/dateTime';
 
@@ -10,13 +10,19 @@ import { parseGalleryDate } from '../../utils/dateTime';
 export const PromptCard = ({ prompt, onUse, onEdit, onDelete, onToggleFavorite }) => {
     const [showFullText, setShowFullText] = useState(false);
     const [isCopied, setIsCopied] = useState(false);
+    const copiedTimerRef = useRef(null);
+
+    useEffect(() => () => {
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    }, []);
 
     const handleCopyToClipboard = async () => {
         // `copyToClipboard` resolves a boolean; showing the "copied" state on a
         // failure is the one thing this control must not do.
         if (!(await copyToClipboard(prompt.text))) return;
         setIsCopied(true);
-        setTimeout(() => setIsCopied(false), 2000);
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = setTimeout(() => setIsCopied(false), 2000);
     };
 
     return (

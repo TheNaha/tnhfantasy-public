@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import {
     ChevronDown, ChevronRight, Copy, Check, User, Sparkles, BookOpen,
@@ -8,6 +8,11 @@ import { copyToClipboard } from '../../utils/clipboard';
 
 export default function CardSourceInspector({ sourceCard, onCopyField, className = '' }) {
     const [copiedKey, setCopiedKey] = useState(null);
+    const copiedTimerRef = useRef(null);
+
+    useEffect(() => () => {
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    }, []);
     const [openSections, setOpenSections] = useState({
         description: true,
         personality: true,
@@ -40,7 +45,8 @@ export default function CardSourceInspector({ sourceCard, onCopyField, className
         if (!(await copyToClipboard(text))) return;
         setCopiedKey(key);
         if (onCopyField) onCopyField(key, text);
-        setTimeout(() => setCopiedKey(null), 1800);
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = setTimeout(() => setCopiedKey(null), 1800);
     };
 
     const {
