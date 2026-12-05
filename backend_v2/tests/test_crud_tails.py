@@ -93,21 +93,21 @@ def test_apply_update_allowed_whitelist_and_transforms(client, session):
 
 
 def test_apply_update_world_detach_fires_before_strip(client, session):
+    # Persona has no world_id (personas are world-less); use Scenario,
+    # which carries the FK the ordering guarantee is about.
+    from core.entities import Scenario
+
     world = _seed(session, World, name="W1")
-    persona = _seed(session, Persona, name="P")
-    persona.world_id = world.id
-    session.add(persona)
-    session.commit()
+    scenario = _seed(
+        session, Scenario, name="S", prompt_template="x", world_id=world.id,
+    )
     # Explicit null world_id detaches even under strip_none (characters
     # PATCH ordering): apply_world_id consumes it before stripping.
     apply_update(
-        session,
-        persona,
-        _Update(world_id=None, description=None),
-        world=True,
-        strip_none=True,
+        session, scenario, _Update(world_id=None, description=None),
+        world=True, strip_none=True,
     )
-    assert persona.world_id is None
+    assert scenario.world_id is None
 
 
 def test_apply_update_hooks_order(client, session):
