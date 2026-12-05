@@ -9,7 +9,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Header, Query, Response, UploadFile, File, Form
 from pydantic import BaseModel, Field, model_validator
 
-from api.routes.world_vault.crud_tails import delete_entity, get_or_404
+from api.routes.world_vault.crud_tails import delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 from PIL import Image, ImageDraw, ImageFont
 from sqlmodel import Session, delete, select
@@ -1113,13 +1113,7 @@ def create_chapter(
     max_chapter = story_chapter_repo.get_max_chapter_number(story_id)
     chapter.chapter_number = max_chapter.chapter_number + 1 if max_chapter else 1
     chapter.story_id = story_id
-    chapter.created_at = datetime.now(timezone.utc)
-    chapter.updated_at = chapter.created_at
-
-    session.add(chapter)
-    session.commit()
-    session.refresh(chapter)
-    return chapter
+    return persist_new(session, chapter)
 
 
 @router.get("/{story_id}/chapters/{chapter_id}", response_model=StoryChapter)
@@ -1214,11 +1208,12 @@ def delete_chapter(
     # migration 092 the rows were instead orphaned under a chapter id that a
     # later chapter could reuse. The story-delete path already removes beats
     # (`reference_cleanup.py`); this route did not.
-    session.exec(delete(StoryBeat).where(StoryBeat.chapter_id == chapter_id))
-    session.exec(delete(StoryChapterRevision).where(StoryChapterRevision.chapter_id == chapter_id))
-    session.delete(chapter)
-    session.commit()
-    return {"message": "Chapter deleted"}
+    def _delete_beats_revisions(s, ch):
+        s.exec(delete(StoryBeat).where(StoryBeat.chapter_id == ch.id))
+        s.exec(delete(StoryChapterRevision).where(StoryChapterRevision.chapter_id == ch.id))
+
+    return delete_entity(session, chapter, kind=None, label="Chapter",
+                         pre_delete=_delete_beats_revisions)
 
 
 @router.post("/{story_id}/chapters/{chapter_id}/continue")

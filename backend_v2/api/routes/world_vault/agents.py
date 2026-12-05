@@ -529,6 +529,7 @@ def activate_agent_variant(
 
     activate_variant(session, variant)
     variant.updated_at = datetime.now(timezone.utc)
+    session.add(variant)
     session.commit()
     session.refresh(variant)
     return variant
