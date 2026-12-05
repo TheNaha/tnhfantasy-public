@@ -228,26 +228,6 @@ class Registry:
         """Return all models as a dictionary keyed by model ID."""
         return {mid: m.to_dict() for mid, m in self.models.items()}
 
-    def distinct_primaries(self) -> List[Model]:
-        """One GGUF Model per distinct weight set across every role's primary.
-
-        When `rp` and `util` resolve to the same weights, one server serves both.
-        Non-GGUF models (such as System 1 Laya CPU models) are excluded so
-        llama-server never attempts to load them.
-        """
-        distinct: List[Model] = []
-        for role in sorted(self.fallback):
-            try:
-                m = self.primary(role)
-            except LookupError:
-                continue
-            if m.engine_type != "gguf":
-                continue
-            if not any(d.volume_dir == m.volume_dir for d in distinct):
-                distinct.append(m)
-        return distinct
-
-
 def load(path: Optional[Path] = None) -> Registry:
     """Parse the registry, applying defaults and validating what it declares.
 

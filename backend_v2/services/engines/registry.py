@@ -35,7 +35,6 @@ TRANSPORT_BEAM = "beam"      # Beam serverless
 TRANSPORT_REMOTE = "remote"  # our own container, deployed anywhere with Docker
 TRANSPORT_DIRECT = "direct"  # straight to a hosted API protocol
 
-TRANSPORTS = (TRANSPORT_MODAL, TRANSPORT_BEAM, TRANSPORT_REMOTE, TRANSPORT_DIRECT)
 
 CATEGORY_IMAGE = "image"
 CATEGORY_LLM = "llm"

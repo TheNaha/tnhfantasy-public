@@ -262,24 +262,15 @@ def tool_budget_remaining(
     )
 
 
-# ── the image-specific names, kept as thin wrappers ─────────────────────────
+# ── the image-specific count wrapper ───────────────────────────────────────
 #
-# Their callers and tests are unchanged; adding a second costed tool should not
-# have meant renaming half of them.
+# get_max_agentic_images / image_budget_remaining were deleted in the
+# 2026-12-06 pass-2 sweep (no production callers); get_tool_max /
+# tool_budget_remaining are the names to call.
 
 def get_agentic_image_count(metadata: dict[str, Any] | None) -> int:
     """How many images this exchange has already spent."""
     return get_tool_count(metadata, IMAGE_TOOL_NAME)
-
-
-def get_max_agentic_images(chat_or_story=None, metadata: dict[str, Any] | None = None) -> int:
-    """Resolve the image budget."""
-    return get_tool_max(IMAGE_TOOL_NAME, chat_or_story, metadata)
-
-
-def image_budget_remaining(metadata: dict[str, Any] | None, chat_or_story=None) -> int:
-    """How many more images this exchange may spend."""
-    return tool_budget_remaining(IMAGE_TOOL_NAME, metadata, chat_or_story)
 
 
 def budget_exhausted_tool_result(tool_call_id: str, tool_name: str = IMAGE_TOOL_NAME) -> dict[str, Any]:
