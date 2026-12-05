@@ -254,7 +254,9 @@ def _delete_thumbnails(local_path: str, session: Session | None = None) -> None:
 
     # Unindexed: catch any stragglers elsewhere in the thumb tree (same basename).
     thumb_root = os.path.join(OUTPUT_DIR, "thumb")
-    for pattern in (f"**/{name_only}.webp", f"**/{name_only}.png"):
+    # Escaped: name_only derives from a client-visible filename; the
+    # sibling read/delete globs escape for the same reason (audit B-10).
+    for pattern in (f"**/{glob.escape(name_only)}.webp", f"**/{glob.escape(name_only)}.png"):
         for match in glob.glob(os.path.join(thumb_root, pattern), recursive=True):
             try:
                 os.remove(match)
@@ -1368,6 +1370,16 @@ def _move_asset_sync(asset_id: str, body: MoveAssetRequest) -> dict:
         )
         target_path = get_safe_path(OUTPUT_DIR, target_rel)
 
+        # An existing destination is another asset's bytes (or an orphaned
+        # file): the copy branch truncated it with open(..., "wb") and the
+        # move branch's os.rename overwrote it, then upsert_asset replaced
+        # that row's metadata. Refuse instead of destroying it.
+        if target_path != source_path and os.path.exists(target_path):
+            raise ValidationError(
+                f"Destination already exists: {target_rel}",
+                field="workspace",
+            )
+
         if body.copy_file:
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
             # Streamed in chunks. `src.read()` with no argument materialises the
@@ -1774,7 +1786,11 @@ def _view_file_sync(path: str) -> FileResponse:
         
         # Search in date-based subdirectories only for explicit relative paths.
         if "/" in filename:
-            pattern = os.path.join(OUTPUT_DIR, "**", filename)
+            # Escaped: the name is client input and `*`/`?`/`[...]` are
+            # glob metacharacters (the delete routes already escape for
+            # exactly this); unescaped, `*/x.png` matched the first file
+            # anywhere under OUTPUT_DIR instead of a literal path.
+            pattern = os.path.join(OUTPUT_DIR, "**", glob.escape(filename))
             matches = glob.glob(pattern, recursive=True)
             matches = [m for m in matches if "/thumb/" not in m]
 
@@ -1943,7 +1959,7 @@ def _serve_thumbnail_sync(size: str, filename: str):
     # Search recursively for the filename in the thumb directory
     # Note: If optimization above worked, we wouldn't be here.
     if "/" in filename:
-        webp_pattern = os.path.join(thumb_dir, "**", f"{name_only}.webp")
+        webp_pattern = os.path.join(thumb_dir, "**", f"{glob.escape(name_only)}.webp")
         webp_matches = glob.glob(webp_pattern, recursive=True)
         
         if webp_matches:
@@ -2003,7 +2019,8 @@ def _serve_thumbnail_sync(size: str, filename: str):
         )
 
     if "/" in filename:
-        original_pattern = os.path.join(OUTPUT_DIR, "**", filename)
+        # Escaped for the same reason as the sibling fallback above.
+        original_pattern = os.path.join(OUTPUT_DIR, "**", glob.escape(filename))
         original_matches = glob.glob(original_pattern, recursive=True)
         original_matches = [m for m in original_matches if "/thumb/" not in m]
         

@@ -133,6 +133,7 @@ export default function Voices() {
             description: voice.description,
             type: voice.type,
             voice_profile: voice.voice_profile,
+            voice_preset: voice.voice_preset,
             language: voice.language,
             preview_text: voice.preview_text,
             model_path: voice.model_path,

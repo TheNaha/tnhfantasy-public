@@ -37,6 +37,11 @@ class VoiceModelUpdate(BaseModel):
     description: str | None = None
     type: str | None = None
     voice_profile: str | None = None
+    # The Qwen3 built-in preset timbre (e.g. "friendly"). The column and
+    # the speak paths already read it (`chat_utils`, `chats` TTS), but
+    # neither request model declared it: create 422ed (extra="forbid")
+    # and update silently dropped it.
+    voice_preset: str | None = None
     model_path: str | None = None
     language: str | None = None
     preview_text: str | None = None
@@ -96,6 +101,7 @@ class VoiceModelCreate(BaseModel):
     description: str | None = None
     type: str = "qwen3_tts"
     voice_profile: str | None = None
+    voice_preset: str | None = None
     model_path: str | None = None
     language: str | None = None
     preview_text: str | None = None
@@ -146,8 +152,10 @@ def get_voice(voice_id: str, session: Session = Depends(get_session), voice_mode
     return voice
 
 
-@router.put("/{voice_id}")
-def update_voice(voice_id: str, update_data: VoiceModelUpdate, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
+def _apply_voice_update(voice_id: str, update_data: VoiceModelUpdate, session: Session, voice_model_repo: VoiceModelRepository, *, strip_none: bool):
+    """Shared PUT/PATCH body. The two routes differed by one line (PATCH
+    dropped explicit nulls, PUT stored them); everything else — world
+    detach semantics included — is identical, so it lives once."""
     voice = voice_model_repo.get(voice_id)
     if not voice:
         raise NotFoundError("VoiceModel", voice_id)
@@ -155,6 +163,8 @@ def update_voice(voice_id: str, update_data: VoiceModelUpdate, session: Session 
     update_dict = update_data.model_dump(exclude_unset=True)
     apply_world_id(session, voice, update_dict)
     update_dict.pop("world_id", None)
+    if strip_none:
+        update_dict = {k: v for k, v in update_dict.items() if v is not None}
     for key, value in update_dict.items():
         setattr(voice, key, value)
 
@@ -163,26 +173,16 @@ def update_voice(voice_id: str, update_data: VoiceModelUpdate, session: Session 
     session.commit()
     session.refresh(voice)
     return voice
+
+
+@router.put("/{voice_id}")
+def update_voice(voice_id: str, update_data: VoiceModelUpdate, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
+    return _apply_voice_update(voice_id, update_data, session, voice_model_repo, strip_none=False)
 
 
 @router.patch("/{voice_id}")
 def patch_voice(voice_id: str, update_data: VoiceModelUpdate, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
-    voice = voice_model_repo.get(voice_id)
-    if not voice:
-        raise NotFoundError("VoiceModel", voice_id)
-
-    update_dict = update_data.model_dump(exclude_unset=True)
-    apply_world_id(session, voice, update_dict)
-    update_dict.pop("world_id", None)
-    update_dict = {k: v for k, v in update_dict.items() if v is not None}
-    for key, value in update_dict.items():
-        setattr(voice, key, value)
-
-    voice.updated_at = datetime.now(timezone.utc)
-    session.add(voice)
-    session.commit()
-    session.refresh(voice)
-    return voice
+    return _apply_voice_update(voice_id, update_data, session, voice_model_repo, strip_none=True)
 
 
 @router.delete("/{voice_id}")

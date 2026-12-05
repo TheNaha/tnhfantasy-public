@@ -1352,10 +1352,62 @@ async def _fetch_remote_tts_outputs(
     # but only when EVERY artefact is inline. A mix of inline bytes and
     # referenced volume paths must build the inline members AND fetch the
     # referenced ones, or one half (already-paid clips) is silently dropped.
+    # `data` arrives in two encodings: raw bytes (worker_ws / in-process
+    # workers) and base64 text (Beam TTS over its websocket — no file store
+    # to fetch from). Normalise to bytes here so the audio path below and
+    # `build_job_outputs` both see one shape.
+    def _inline_bytes(value):
+        if isinstance(value, (bytes, bytearray)):
+            return bytes(value)
+        if isinstance(value, str):
+            import base64 as _b64
+
+            try:
+                return _b64.b64decode(value, validate=True)
+            except Exception:
+                return None
+        return None
+
     inline = [a for a in artifacts if a.get("data")]
+    inline_audio = [a for a in inline if _is_audio_path(str(a.get("filename") or "")) or a.get("type") == "audio"]
+
+    async def _build_inline(arts):
+        if not arts:
+            return []
+        audio_ids = {id(a) for a in inline_audio}
+        audio_arts = [a for a in arts if id(a) in audio_ids]
+        image_arts = [a for a in arts if id(a) not in audio_ids]
+        built = []
+        if image_arts:
+            built.extend(await asyncio.to_thread(build_job_outputs, job, image_arts, provider_id))
+        for art in audio_arts:
+            raw = _inline_bytes(art.get("data"))
+            if raw is None:
+                logger.warning("tts_inline_undecodable", filename=art.get("filename"))
+                continue
+            if len(raw) > _TTS_FETCH_MAX_BYTES:
+                logger.warning("tts_inline_too_large", filename=art.get("filename"), bytes=len(raw))
+                continue
+            subfolder, filename = _tts_artifact_location(art)
+            if not filename or filename in {".", ".."}:
+                continue
+            target_dir = os.path.join(settings.output_dir, *subfolder.split("/")) if subfolder else settings.output_dir
+            target_path = os.path.join(target_dir, filename)
+            await asyncio.to_thread(_write_tts_output, target_path, raw)
+            built.append(
+                {
+                    "filename": filename,
+                    "subfolder": subfolder,
+                    "relative_path": f"{subfolder}/{filename}" if subfolder else filename,
+                    "path": target_path,
+                    "type": art.get("type") or "audio",
+                }
+            )
+        return built
+
     if inline and len(inline) == len(artifacts):
-        return await asyncio.to_thread(build_job_outputs, job, inline, provider_id)
-    inline_outputs = await asyncio.to_thread(build_job_outputs, job, inline, provider_id) if inline else []
+        return await _build_inline(inline)
+    inline_outputs = await _build_inline(inline) if inline else []
 
     engine = None
     try:

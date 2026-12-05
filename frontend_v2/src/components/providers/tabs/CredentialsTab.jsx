@@ -88,7 +88,7 @@ export default function CredentialsTab({ providerId, credentialSummary }) {
         refetch,
     } = useQuery({
         queryKey: ['provider-credentials', providerId],
-        queryFn: () => providersApi.getCredentials(providerId),
+        queryFn: ({ signal }) => providersApi.getCredentials(providerId, { signal }),
         staleTime: 30_000,
         enabled: !!providerId,
     });

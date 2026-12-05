@@ -149,7 +149,7 @@ describe('Worlds hook — the route it actually calls', () => {
         });
 
         await waitFor(() => expect(mockApi.get).toHaveBeenCalledTimes(1));
-        expect(mockApi.get).toHaveBeenCalledWith('/api/v2/worlds');
+        expect(mockApi.get).toHaveBeenCalledWith('/api/v2/worlds', expect.objectContaining({ signal: expect.anything() }));
         // The 404 that hid this defect for three audits, named explicitly.
         expect(mockApi.get).not.toHaveBeenCalledWith(expect.stringContaining('/api/v2/campaigns'));
     });
@@ -184,7 +184,7 @@ describe('Worlds hook — the route it actually calls', () => {
             wrapper: ({ children }) => createElement(QueryClientProvider, { client: queryClient }, children),
         });
 
-        await waitFor(() => expect(mockApi.get).toHaveBeenCalledWith('/api/v2/worlds/world-1/dashboard'));
+        await waitFor(() => expect(mockApi.get).toHaveBeenCalledWith('/api/v2/worlds/world-1/dashboard', expect.objectContaining({ signal: expect.anything() })));
     });
 });
 

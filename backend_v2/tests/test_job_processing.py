@@ -729,8 +729,40 @@ async def test_mixed_inline_and_referenced_tts_outputs_are_both_kept(session, mo
     out = await jp._fetch_remote_tts_outputs(job=job, provider_id="p1", final_result=final_result)
 
     assert len(out) == 2, "both the inline and the referenced clip must survive"
-    assert any(o.get("inline") for o in out), "the inline member was dropped"
+    inline_out = next(o for o in out if o.get("filename") == "inline.wav")
+    assert (tmp_path / inline_out["relative_path"]).read_bytes() == b"abc", "the inline member was dropped"
     assert any(o.get("relative_path") == "chat_tts/ref.wav" for o in out), "the referenced clip was dropped"
+
+
+@pytest.mark.asyncio
+async def test_beam_inline_base64_audio_is_written_to_disk(session, monkeypatch, tmp_path):
+    """Beam TTS has no file store: its clip must arrive inline (base64
+    `data`) and be written as audio — not through the PNG image path,
+    and not fetched via get_file_stream (which raises by design)."""
+    import base64 as _b64
+
+    import services.job_processing as jp
+
+    monkeypatch.setattr(jp.settings, "output_dir", str(tmp_path))
+    payload = b"RIFF" + b"\x00" * 40 + b"WAVE"
+    final_result = {
+        "outputs": [
+            {
+                "filename": "tts_beam.wav",
+                "path": "tts/tts_beam.wav",
+                "voice": "friendly",
+                "bytes": len(payload),
+                "data": _b64.b64encode(payload).decode("ascii"),
+                "type": "audio",
+            }
+        ]
+    }
+    job = SimpleNamespace(id="job-beam")
+    out = await jp._fetch_remote_tts_outputs(job=job, provider_id="beam-tts", final_result=final_result)
+    assert len(out) == 1
+    written = tmp_path / "tts" / "tts_beam.wav"
+    assert written.read_bytes() == payload
+    assert out[0]["relative_path"] == "tts/tts_beam.wav"
 
 
 async def test_mixed_tts_keeps_inline_when_engine_unavailable(session, monkeypatch, tmp_path):
@@ -768,4 +800,5 @@ async def test_mixed_tts_keeps_inline_when_engine_unavailable(session, monkeypat
     out = await jp._fetch_remote_tts_outputs(job=job, provider_id="p1", final_result=final_result)
 
     assert len(out) == 1, "the inline clip must survive even without an engine"
-    assert out[0].get("inline")
+    assert out[0].get("filename") == "inline.wav"
+    assert (tmp_path / out[0]["relative_path"]).read_bytes() == b"abc"

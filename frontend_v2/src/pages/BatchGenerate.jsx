@@ -219,12 +219,12 @@ export default function BatchGenerate() {
     // so "Auto" now names a real model.
     const { data: settingsConfig } = useQuery({
         queryKey: SETTINGS_CONFIG_QUERY_KEY,
-        queryFn: () => settingsApi.get(),
+        queryFn: ({ signal }) => settingsApi.get({ signal }),
         staleTime: 30000,
     });
     const { data: settingsSchema } = useQuery({
         queryKey: SETTINGS_SCHEMA_QUERY_KEY,
-        queryFn: () => settingsApi.getSchema(),
+        queryFn: ({ signal }) => settingsApi.getSchema({ signal }),
         staleTime: 5 * 60 * 1000,
     });
     const serverDefaultCheckpoint = (

@@ -252,9 +252,9 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
     const [showBreakdown, setShowBreakdown] = useState(false);
     const queryClient = useQueryClient();
 
-    const { data: storageBreakdown } = useQuery({
+    const { data: storageBreakdown, isError: storageBreakdownIsError } = useQuery({
         queryKey: ['models', 'storage-breakdown'],
-        queryFn: () => modelsApi.getStorageBreakdown(),
+        queryFn: ({ signal }) => modelsApi.getStorageBreakdown({ signal }),
         staleTime: 30000,
     });
 
@@ -324,8 +324,12 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
     const totalStorageBytes = useMemo(() => {
         return filteredFiles.reduce((acc, f) => acc + (f.size || 0), 0);
     }, [filteredFiles]);
-    const totalLibraryBytes = storageBreakdown?.total_bytes ?? totalStorageBytes;
-    const totalLibraryModels = storageBreakdown?.total_models ?? filteredFiles.length;
+    // On breakdown failure the fallbacks below were the loaded/filtered
+    // page subset wearing a "Library Storage" label — headline size shrank
+    // as filters changed. Errored breakdown renders unavailable instead;
+    // the subset only ever stands in while the query is still loading.
+    const totalLibraryBytes = storageBreakdownIsError ? null : (storageBreakdown?.total_bytes ?? totalStorageBytes);
+    const totalLibraryModels = storageBreakdownIsError ? null : (storageBreakdown?.total_models ?? filteredFiles.length);
 
     const activeCategoryMeta = useMemo(() => {
         return CATEGORIES.find(c => c.id === category);
@@ -339,8 +343,10 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
         );
     }, [storageBreakdown, activeCategoryMeta, category]);
 
-    const activeCategoryBytes = activeCategoryData ? activeCategoryData.total_bytes : totalStorageBytes;
-    const activeCategoryModelCount = activeCategoryData ? activeCategoryData.total_models : filteredFiles.length;
+    // On breakdown error the category line must not fall back to the
+    // filtered subset either (same subset-as-total defect as the headline).
+    const activeCategoryBytes = storageBreakdownIsError ? null : (activeCategoryData ? activeCategoryData.total_bytes : totalStorageBytes);
+    const activeCategoryModelCount = storageBreakdownIsError ? null : (activeCategoryData ? activeCategoryData.total_models : filteredFiles.length);
 
     const loading = isFetching && !isFetchingNextPage;
     const loadingMore = isFetchingNextPage;
@@ -533,11 +539,17 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
                                 )}
                             </div>
                             <div className="text-sm font-black text-white flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span>{formatBytes(totalLibraryBytes)}</span>
-                                <span className="text-xs font-normal text-gray-500">
-                                    • {totalLibraryModels} models in library
-                                </span>
-                                {activeCategoryMeta && (
+                                {totalLibraryBytes === null ? (
+                                    <span className="text-xs font-normal text-gray-500">Library totals unavailable — storage breakdown failed to load</span>
+                                ) : (
+                                    <>
+                                        <span>{formatBytes(totalLibraryBytes)}</span>
+                                        <span className="text-xs font-normal text-gray-500">
+                                            • {totalLibraryModels} models in library
+                                        </span>
+                                    </>
+                                )}
+                                {activeCategoryMeta && activeCategoryBytes !== null && (
                                     <span className="text-xs font-normal text-blue-400/90 pl-1 border-l border-white/10">
                                         {activeCategoryMeta.label}: {formatBytes(activeCategoryBytes)} ({activeCategoryModelCount} models{filteredFiles.length !== activeCategoryModelCount ? ` • ${filteredFiles.length} visible` : ''})
                                     </span>

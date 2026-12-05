@@ -140,6 +140,10 @@ export function awaitJobText({ jobId, queryClient = null, pollInterval = 1000, m
 export function useLLMJobResult({ pollInterval = 1000, defaultMaxPolls = 300 } = {}) {
     const pollIntervalRef = useRef(pollInterval);
     const defaultMaxPollsRef = useRef(defaultMaxPolls);
+    // Re-sync on prop change: write-once refs silently ignored a caller
+    // retuning poll cadence after mount for the hook's whole lifetime.
+    pollIntervalRef.current = pollInterval;
+    defaultMaxPollsRef.current = defaultMaxPolls;
     // Optional cache integration: when rendered under a QueryClientProvider
     // (always true in the app) polls read/write ['jobs', jobId] so useJobStatus
     // consumers share the result. Outside a provider (tests) we fall back to a

@@ -3,8 +3,24 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect, vi } from 'vitest';
 import Voices from './Voices';
 
+const updateMutate = vi.hoisted(() => vi.fn());
+
 vi.mock('../hooks/useWorldVault', () => ({
-    useVoices: () => ({ data: [], isLoading: false, isError: false }),
+    useVoices: () => ({
+        data: [{
+            id: 'voice-1',
+            name: 'Preset Voice',
+            description: 'desc',
+            type: 'qwen3_preset',
+            voice_profile: null,
+            voice_preset: 'friendly',
+            language: 'en',
+            preview_text: 'hi',
+            model_path: null,
+        }],
+        isLoading: false,
+        isError: false,
+    }),
     useWorlds: () => ({ data: [] }),
     useVoicePresets: () => ({
         data: [
@@ -13,7 +29,7 @@ vi.mock('../hooks/useWorldVault', () => ({
         ],
     }),
     useCreateVoice: () => ({ mutate: vi.fn() }),
-    useUpdateVoice: () => ({ mutate: vi.fn() }),
+    useUpdateVoice: () => ({ mutate: updateMutate }),
     useDeleteVoice: () => ({ mutate: vi.fn() }),
     useVoicePreview: () => ({ mutateAsync: vi.fn() }),
     useDesignVoice: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -76,5 +92,24 @@ describe('Voices Page', () => {
         expect(screen.getByLabelText('Preset Voice')).toBeInTheDocument();
         expect(screen.getByText(/Friendly — Warm tone/)).toBeInTheDocument();
         expect(screen.getByText(/Calm — Relaxed presence/)).toBeInTheDocument();
+    });
+
+    it('edit round-trips voice_preset into the update payload (I-1)', async () => {
+        const { waitFor } = await import('@testing-library/react');
+        render(
+            <MemoryRouter>
+                <Voices />
+            </MemoryRouter>
+        );
+        // Edit button on the seeded preset voice row.
+        fireEvent.click(screen.getByTitle('Edit'));
+        // The preset selector now opens pre-seeded from the row.
+        const presetSelect = await screen.findByLabelText('Preset Voice');
+        expect(presetSelect.value).toBe('friendly');
+
+        fireEvent.click(screen.getByText('Update'));
+        await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+        const payload = updateMutate.mock.calls[0][0];
+        expect(payload.voice_preset).toBe('friendly');
     });
 });

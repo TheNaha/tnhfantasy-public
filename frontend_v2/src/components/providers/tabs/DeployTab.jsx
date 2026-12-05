@@ -51,6 +51,7 @@ export default function DeployTab({ provider }) {
     const [dryRun, setDryRun] = useState(false);
     const [elapsedSeconds, setElapsedSeconds] = useState(0);
     const [copied, setCopied] = useState(false);
+    const copiedTimerRef = useRef(null);
 
     // Live streaming states
     const [isDeploying, setIsDeploying] = useState(false);
@@ -75,7 +76,7 @@ export default function DeployTab({ provider }) {
         refetch: refetchLogs,
     } = useQuery({
         queryKey: ['provider-logs', provider?.id],
-        queryFn: () => providersApi.getLogs(provider.id),
+        queryFn: ({ signal }) => providersApi.getLogs(provider.id, { signal }),
         enabled: Boolean(provider?.id),
         staleTime: 5000,
     });
@@ -104,6 +105,7 @@ export default function DeployTab({ provider }) {
             if (deployAbortRef.current) {
                 deployAbortRef.current.abort();
             }
+            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
         };
     }, []);
 
@@ -149,6 +151,11 @@ export default function DeployTab({ provider }) {
                             deployAbortRef.current = null;
                             setIsDeploying(false);
                             setStreamError(err.message);
+                            // Mark a result so the auto-attach effect below
+                            // stops: it re-fires while the server-side deploy
+                            // still shows running and no result is recorded,
+                            // which looped a second deploy POST per error.
+                            setStreamResult({ ok: false, error: err.message });
                             toast.error(err.message || 'Deployment failed to start');
                         },
                     }
@@ -174,6 +181,7 @@ export default function DeployTab({ provider }) {
         } catch (err) {
             setIsDeploying(false);
             setStreamError(err.message);
+            setStreamResult({ ok: false, error: err.message });
             toast.error(err.message || 'Deployment failed to start');
         }
     };
@@ -200,7 +208,8 @@ export default function DeployTab({ provider }) {
         const ok = await copyToClipboard(text);
         if (ok) {
             setCopied(true);
-            setTimeout(() => setCopied(false), 2000);
+            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+            copiedTimerRef.current = setTimeout(() => setCopied(false), 2000);
         }
     };
 

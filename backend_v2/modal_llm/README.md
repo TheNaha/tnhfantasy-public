@@ -4,7 +4,7 @@ This directory is the **one place** model choices live. Nothing in the Modal app
 or the backend hardcodes a model id; both read `models.json`.
 
 ```
-backend_v2/modal_llm/                    SHARED — three consumers import it
+backend_v2/modal_llm/                    SHARED — reached by PATH, not import (only tests import it)
   models.json    <- THE file you edit. Roles, fallback order, per-model config.
   registry.py    <- parses it, applies defaults, validates.
   README.md      <- this file.

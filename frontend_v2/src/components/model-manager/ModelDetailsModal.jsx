@@ -53,7 +53,7 @@ export function ModelTagEditor({ modelId, tags = [] }) {
 
     const tagQuery = useQuery({
         queryKey: tagQueryKey(modelId),
-        queryFn: () => modelsApi.listTags(modelId),
+        queryFn: ({ signal }) => modelsApi.listTags(modelId, { signal }),
         enabled: !!modelId,
         staleTime: 30_000,
     });

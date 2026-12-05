@@ -129,7 +129,7 @@ describe('ModelTagEditor', () => {
             mockModelsApi.addTag.mockResolvedValue({ tag: 'kneeling hands up', source: 'user', created: true });
             renderEditor({ tags: [] });
 
-            await waitFor(() => expect(mockModelsApi.listTags).toHaveBeenCalledWith(MODEL_ID));
+            await waitFor(() => expect(mockModelsApi.listTags).toHaveBeenCalledWith(MODEL_ID, expect.objectContaining({ signal: expect.anything() })));
             fireEvent.change(addInput(), { target: { value: '  kneeling hands up  ' } });
             fireEvent.click(addButton());
 

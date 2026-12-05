@@ -489,3 +489,19 @@ def test_thumbnail_read_does_not_scrub_references(client, monkeypatch):
 
     assert response.status_code == 404
     assert calls.get("scrub") is False, "a read path must not scrub references"
+
+
+def test_view_file_treats_a_glob_metacharacter_as_a_name(client, tmp_path, monkeypatch):
+    """B-10: the view fallback built `**/<client name>` unescaped, so a
+    name containing `*` served the first file in the tree instead of a
+    literal path (or 404). Same class the delete routes were fixed for."""
+    import api.routes.files as files
+
+    victim = tmp_path / "victim.png"
+    victim.write_bytes(b"not yours")
+    monkeypatch.setattr(files, "OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(files, "_resolve_asset_path", lambda *a, **k: None)
+
+    response = client.get("/api/view/output/%2A/victim.png")
+
+    assert response.status_code == 404, response.status_code

@@ -191,7 +191,7 @@ export default function RuntimeTab({
     const telemetry = provider.runtime_state?.telemetry || provider.diagnostics?.telemetry || provider.hardware_telemetry || {};
     const { data: logsData } = useQuery({
         queryKey: ['provider-logs', provider.id],
-        queryFn: () => providersApi.getLogs(provider.id),
+        queryFn: ({ signal }) => providersApi.getLogs(provider.id, { signal }),
         enabled: Boolean(provider.id),
         staleTime: 30000,
     });

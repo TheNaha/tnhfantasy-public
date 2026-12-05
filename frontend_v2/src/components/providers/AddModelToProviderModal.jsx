@@ -32,7 +32,7 @@ export default function AddModelToProviderModal({ providers, onClose }) {
     // Fetch library models manifest
     const { data: manifestData, isLoading: manifestLoading, isError: manifestError, refetch: refetchManifest } = useQuery({
         queryKey: ['global-sync-manifest'],
-        queryFn: () => providersApi.getSyncManifest(),
+        queryFn: ({ signal }) => providersApi.getSyncManifest('', { signal }),
         staleTime: 30_000,
     });
 

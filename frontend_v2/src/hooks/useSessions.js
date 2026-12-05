@@ -83,7 +83,7 @@ export function useSessions(filters = {}, { enabled = true, pageSize = SESSIONS_
 export function useSessionAssets(sessionId, { enabled = true } = {}) {
     return useQuery({
         queryKey: sessionsKeys.members(sessionId),
-        queryFn: () => listSessionAssets(sessionId),
+        queryFn: ({ signal }) => listSessionAssets(sessionId, {}, { signal }),
         enabled: enabled && Boolean(sessionId),
         staleTime: 5 * 60 * 1000,
     });

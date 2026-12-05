@@ -19,19 +19,19 @@ describe('ProviderCostDashboard', () => {
         });
     });
 
-    it('renders correctly when /api/jobs returns an object with a jobs array', async () => {
+    it('renders the server-side per-provider aggregation from /stats/costs', async () => {
         mockApi.get.mockResolvedValueOnce({
-            jobs: [
+            providers: [
                 {
-                    id: 'job-1',
                     provider_id: 'fal-ai',
-                    status: 'completed',
-                    estimated_cost_cents: 150,
-                    started_at: '2026-11-04T10:00:00Z',
-                    completed_at: '2026-11-04T10:00:10Z',
+                    jobs: 1,
+                    completed: 1,
+                    failed: 0,
+                    cost_cents: 150,
+                    avg_duration_seconds: 10,
                 },
             ],
-            total: 1,
+            totals: { jobs: 1, completed: 1, failed: 0, cost_cents: 150 },
         });
 
         render(
@@ -50,17 +50,20 @@ describe('ProviderCostDashboard', () => {
         expect(screen.getAllByText('$1.50').length).toBeGreaterThan(0);
     });
 
-    it('renders correctly when /api/jobs returns a raw array', async () => {
-        mockApi.get.mockResolvedValueOnce([
-            {
-                id: 'job-2',
-                provider_id: 'runware',
-                status: 'completed',
-                estimated_cost_cents: 200,
-                started_at: '2026-11-04T11:00:00Z',
-                completed_at: '2026-11-04T11:00:05Z',
-            },
-        ]);
+    it('renders the aggregation for another provider shape', async () => {
+        mockApi.get.mockResolvedValueOnce({
+            providers: [
+                {
+                    provider_id: 'runware',
+                    jobs: 1,
+                    completed: 1,
+                    failed: 0,
+                    cost_cents: 200,
+                    avg_duration_seconds: 5,
+                },
+            ],
+            totals: { jobs: 1, completed: 1, failed: 0, cost_cents: 200 },
+        });
 
         render(
             <MemoryRouter>
@@ -79,7 +82,7 @@ describe('ProviderCostDashboard', () => {
     });
 
     it('renders empty state when there are no jobs', async () => {
-        mockApi.get.mockResolvedValueOnce({ jobs: [], total: 0 });
+        mockApi.get.mockResolvedValueOnce({ providers: [], totals: { jobs: 0, completed: 0, failed: 0, cost_cents: 0 } });
 
         render(
             <MemoryRouter>

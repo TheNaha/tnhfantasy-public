@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
     Activity,
     AlertCircle,
@@ -26,6 +26,11 @@ import { QueryErrorState } from '../../common/QueryState';
 export default function LogsTab({ providerId }) {
     const [deployOutputExpanded, setDeployOutputExpanded] = useState(true);
     const [copiedDeploy, setCopiedDeploy] = useState(false);
+    const copiedTimerRef = useRef(null);
+
+    useEffect(() => () => {
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    }, []);
     const [expandedFailureId, setExpandedFailureId] = useState(null);
 
     const {
@@ -37,7 +42,7 @@ export default function LogsTab({ providerId }) {
         isFetching,
     } = useQuery({
         queryKey: ['provider-logs', providerId],
-        queryFn: () => providersApi.getLogs(providerId),
+        queryFn: ({ signal }) => providersApi.getLogs(providerId, { signal }),
         refetchInterval: 15000,
         enabled: Boolean(providerId),
     });
@@ -47,7 +52,8 @@ export default function LogsTab({ providerId }) {
         const ok = await copyToClipboard(text);
         if (ok) {
             setCopiedDeploy(true);
-            setTimeout(() => setCopiedDeploy(false), 2000);
+            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+            copiedTimerRef.current = setTimeout(() => setCopiedDeploy(false), 2000);
             toast.success('Deployment output copied to clipboard');
         }
     };

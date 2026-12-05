@@ -36,9 +36,17 @@ export function useGenerationPreflight() {
     }, [queryClient, preflightTick]);
 
     const validateWorkflow = useCallback(async (workflow, preferredProviderId = null) => {
+        const tick = useGeneratorStore.getState().preflightTick;
         setPreflightChecking(true);
         try {
             const result = await jobsApi.validate(workflow, preferredProviderId);
+            // A form edit during the flight bumps preflightTick and clears
+            // the cache entry; writing this (now stale) result back would
+            // resurrect a validation of a workflow that no longer exists
+            // — including opening the missing-models dialog for it.
+            if (useGeneratorStore.getState().preflightTick !== tick) {
+                return result;
+            }
             queryClient.setQueryData(PREFLIGHT_KEY, result);
             if (!result.valid) {
                 setIsMissingModelsOpen(true);

@@ -30,7 +30,7 @@ export const modelsApi = {
     // Delete model with provider sync (V2).
     deleteV2: (modelId) => api.delete(`${M}/${modelId}`),
     // Get full library storage breakdown by directory/type
-    getStorageBreakdown: () => api.get(`${M}/storage-breakdown`),
+    getStorageBreakdown: (options = {}) => api.get(`${M}/storage-breakdown`, options),
 
 
     /**
@@ -38,7 +38,7 @@ export const modelsApi = {
      * @param {string} modelId
      * @returns {Promise<{tags: Array<{tag: string, source: 'civitai'|'user'}>}>}
      */
-    listTags: (modelId) => api.get(`${MAINTENANCE}/${encodeURIComponent(modelId)}/tags`),
+    listTags: (modelId, options = {}) => api.get(`${MAINTENANCE}/${encodeURIComponent(modelId)}/tags`, options),
 
     /**
      * Attach a `source='user'` tag.

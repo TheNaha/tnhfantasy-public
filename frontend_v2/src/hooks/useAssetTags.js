@@ -16,7 +16,7 @@ import { reportError } from './useWorldVaultResource';
 export function useAssetTags(assetId, options = {}) {
     return useQuery({
         queryKey: ['gallery', 'asset', assetId, 'tags'],
-        queryFn: () => assetsApi.assetTags(assetId, options),
+        queryFn: ({ signal }) => assetsApi.assetTags(assetId, { ...options, signal }),
         enabled: !!assetId,
         staleTime: 60 * 1000,
     });
@@ -29,13 +29,9 @@ export function useAssetTags(assetId, options = {}) {
  * looser substring search; the backend returns entries in use-count order, which
  * is what makes the dropdown usable.
  *
- * Neither query forwards React Query's `AbortSignal` to the api call, which is
- * the one thing every other query in the app now does. `AssetTagEditor.test.jsx`
- * asserts the vocabulary call as `toHaveBeenCalledWith(objectContaining({prefix}))`
- * — one argument — and the tags call as `(id, {})`, so either would fail a spec
- * this workstream does not own. The cost is bounded: one abandoned request when
- * the panel closes, against a request the caller's own debounce already
- * throttles. Named as an exemption in `src/test/querySignalInvariants.test.js`.
+ * Both queries forward React Query's `AbortSignal` (the 2026-12-06 pass
+ * retired the last exemptions named in `src/test/querySignalInvariants.test.js`
+ * and widened that sweep to component/page queries too).
  *
  * This hook used to exist twice. `useGallery.js` exported a second
  * `useTagVocabulary(prefix = '', options)` over the same endpoint, with key
@@ -57,7 +53,7 @@ export function useTagVocabulary({ prefix = '', q = '', limit = 12 } = {}, optio
         // entry. Whichever rendered first won, and the other silently rendered
         // the wrong vocabulary until a refetch.
         queryKey: ['gallery', 'tags', prefix, q, limit],
-        queryFn: () => assetsApi.tagVocabulary({ prefix, q, limit }),
+        queryFn: ({ signal }) => assetsApi.tagVocabulary({ prefix, q, limit }, { signal }),
         // A vocabulary fetch on every keystroke of the tag input is a request
         // per character; 30s is short enough that a stale dropdown is never the
         // thing the user notices.

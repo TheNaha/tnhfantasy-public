@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
 import { AnimatePresence, motion } from 'framer-motion';
 import clsx from 'clsx';
 import { useSearchParams } from 'react-router-dom';
@@ -56,7 +57,11 @@ function ChatWorkspaceLayout() {
             queryClient.invalidateQueries({ queryKey: ['settings_config'] });
         },
         onError: () => {
-            // Store update still stands; backend sync failure is non-fatal.
+            // Revert the optimistic mirror: leaving it set hid the banner
+            // and showed TTS as on while the backend never enabled it
+            // (and the banner mysteriously returned on reload).
+            updateSetting('ai', 'ttsEnabled', false);
+            toast.error('Could not enable voice narration — the setting was not saved. Please try again.');
         }
     });
 

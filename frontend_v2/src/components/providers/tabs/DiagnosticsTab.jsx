@@ -17,7 +17,7 @@ export default function DiagnosticsTab({ providerId, diagnostics, runtime, crede
         refetch: diagRefetch,
     } = useQuery({
         queryKey: ['provider-diagnostics', providerId],
-        queryFn: () => providersApi.getDiagnostics(providerId),
+        queryFn: ({ signal }) => providersApi.getDiagnostics(providerId, { signal }),
         refetchInterval: 20000, // Poll every 20s while tab is open (engine.check_health hits Modal/Beam/Direct)
         enabled: !!providerId,
     });

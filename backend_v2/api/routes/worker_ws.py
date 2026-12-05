@@ -222,10 +222,20 @@ async def _handle_job_completed(websocket: WebSocket, worker, provider_id: str, 
     if worker.current_job is None:
         worker.current_job = job_id
     result = message.result
-    async with get_session_context() as session:
-        job_service = get_job_service(session)
-        job = await job_service.get_job(job_id)
-        allow_text = getattr(job, "task_type", None) == "llm"
+    try:
+        async with get_session_context() as session:
+            job_service = get_job_service(session)
+            job = await job_service.get_job(job_id)
+            allow_text = getattr(job, "task_type", None) == "llm"
+    except Exception as exc:
+        # The job vanished between the ownership check above and this read
+        # (deleted while the worker was finishing it). Log and drop the
+        # frame: this used to escape the handler, tear down the whole
+        # worker socket, and error whatever job the worker ran next.
+        logger.warning("job_completed_read_failed", job_id=job_id, error=str(exc))
+        if worker.current_job == job_id:
+            worker.current_job = None
+        return
     try:
         outputs = normalize_external_outputs(result.get("outputs", []), allow_text=allow_text)
     except ValueError as exc:
@@ -446,7 +456,24 @@ async def worker_websocket(
             handler = INBOUND_HANDLERS.get(type(message))
             if handler is None:
                 continue
-            await handler(websocket, worker, provider_id, message)
+            try:
+                await handler(websocket, worker, provider_id, message)
+            except WebSocketDisconnect:
+                raise
+            except Exception as exc:
+                # One bad frame must not tear down the worker: this used
+                # to reach the outer except, unregister the worker and
+                # error its current job. The frame's job may be left
+                # non-terminal — the startup re-enqueue / timeout paths
+                # own that recovery, same as a worker that died mid-job.
+                logger.error(
+                    "worker_handler_failed",
+                    provider_id=provider_id,
+                    message_type=type(message).__name__,
+                    error=str(exc),
+                    exc_info=True,
+                )
+                continue
     
     except WebSocketDisconnect:
         logger.info("worker_disconnected", provider_id=provider_id)

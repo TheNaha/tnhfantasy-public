@@ -34,6 +34,7 @@ from services.engines.registry import (
     validate_provider_payload,
 )
 from services.provider_status_service import invalidate_provider_status_caches
+from infrastructure.db_executor import run_db
 from services.load_balancer import LoadBalancer
 
 logger = api_logger()
@@ -183,10 +184,22 @@ async def _republish_known_provider_hosts() -> None:
         logger.warning("provider_host_republish_failed", error=str(exc))
 
 
+async def _get_provider_row(provider_id: str, session: Session):
+    """Sync `session.get` off the event loop.
+
+    These handlers are `async def` (they await engine health probes), but
+    the injected session is sync SQLModel: reading the row inline stalled
+    the loop per request — and in diagnostics the row was also held
+    across a 15 s health await. `run_db` degrades to inline under the
+    single-connection test pool, so behavior there is unchanged.
+    """
+    return await run_db(session.get, Provider, provider_id)
+
+
 @router.post("/{provider_id}/ping")
 async def ping_provider(provider_id: str, session: Session = Depends(get_session)):
     """Probe a provider's in-process engine and report latency."""
-    provider = session.get(Provider, provider_id)
+    provider = await _get_provider_row(provider_id, session)
     if not provider:
         return {
             "healthy": False,
@@ -404,7 +417,7 @@ async def test_provider_connection(
 @router.post("/{provider_id}/test")
 async def test_existing_provider(provider_id: str, session: Session = Depends(get_session)):
     """Test connection and health of an existing registered provider."""
-    provider = session.get(Provider, provider_id)
+    provider = await _get_provider_row(provider_id, session)
     if not provider:
         return {"healthy": False, "status": "not_found", "error": f"Provider '{provider_id}' not found"}
 
@@ -455,7 +468,7 @@ async def get_provider_discovered_models(
     session: Session = Depends(get_session)
 ):
     """Query live upstream models/voices exposed directly by the provider engine."""
-    provider = session.get(Provider, provider_id)
+    provider = await _get_provider_row(provider_id, session)
     if not provider:
         raise NotFoundError("Provider", provider_id)
 
@@ -550,7 +563,7 @@ async def get_provider_diagnostics(
     session: Session = Depends(get_session)
 ):
     """Fetch deep real-time diagnostics, health probing, and system telemetry."""
-    provider = session.get(Provider, provider_id)
+    provider = await _get_provider_row(provider_id, session)
     if not provider:
         raise NotFoundError("Provider", provider_id)
 
@@ -646,7 +659,7 @@ async def update_provider(
     service = get_provider_service(session)
     updates = {k: v for k, v in request.model_dump().items() if v is not None}
     if any(k in updates for k in ("type", "credentials", "config", "runtime_config")):
-        existing = session.get(Provider, provider_id)
+        existing = await _get_provider_row(provider_id, session)
         if existing is not None:
             _raise_for_save_errors(
                 updates.get("type", existing.type),

@@ -48,7 +48,7 @@ export default function SyncTab({
     // Fetch live manifest showing sync status of every library model on this provider
     const { data: manifestData, isLoading: manifestLoading, isError: manifestError, error: manifestErrorDetail, refetch: refetchManifest } = useQuery({
         queryKey: ['provider-sync-manifest', providerId],
-        queryFn: () => providersApi.getSyncManifest(providerId),
+        queryFn: ({ signal }) => providersApi.getSyncManifest(providerId, { signal }),
         enabled: !!providerId,
         staleTime: 15_000,
     });

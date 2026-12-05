@@ -183,13 +183,15 @@ describe('there is exactly one tag-vocabulary query', () => {
         expect(result.current.data).toEqual({ tags: [{ tag: 'blonde hair', count: 4 }] });
     });
 
-    it('reaches the api with one argument, which is the contract AssetTagEditor.test.jsx pins', async () => {
-        // The hook does not forward React Query's signal, because that spec
-        // asserts a one-argument call and lives in the components workstream.
-        // Recorded here so the trade is visible rather than forgotten.
+    it('reaches the api with the params and a forwarded AbortSignal', async () => {
+        // The 2026-12-06 pass retired the signal exemption: the hook now
+        // forwards React Query's signal as the second argument, and
+        // AssetTagEditor.test.jsx asserts the two-argument shape.
         renderHook(() => useTagVocabulary({ prefix: 'a' }), { wrapper });
         await waitFor(() => expect(assetsApi.tagVocabulary).toHaveBeenCalled());
-        expect(assetsApi.tagVocabulary.mock.calls[0]).toHaveLength(1);
+        const [params, options] = assetsApi.tagVocabulary.mock.calls[0];
+        expect(params).toEqual({ prefix: 'a', q: '', limit: 12 });
+        expect(options.signal).toBeInstanceOf(AbortSignal);
     });
 });
 
@@ -298,9 +300,11 @@ describe('useAssetTags', () => {
         expect(assetsApi.assetTags).toHaveBeenCalledTimes(1);
     });
 
-    it('reaches the api with the options bag and no signal, per the same exemption', async () => {
+    it('reaches the api with the options bag plus the forwarded signal', async () => {
         renderHook(() => useAssetTags('a1'), { wrapper });
         await waitFor(() => expect(assetsApi.assetTags).toHaveBeenCalled());
-        expect(assetsApi.assetTags.mock.calls[0]).toEqual(['a1', {}]);
+        const [id, options] = assetsApi.assetTags.mock.calls[0];
+        expect(id).toBe('a1');
+        expect(options.signal).toBeInstanceOf(AbortSignal);
     });
 });

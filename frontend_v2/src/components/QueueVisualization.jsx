@@ -18,7 +18,7 @@ const QueueVisualization = memo(function QueueVisualization({ onJobClick }) {
 
     const { data, isError, error, refetch } = useQuery({
         queryKey: ['jobs', 'queue'],
-        queryFn: () => jobsApi.getQueueStatus(),
+        queryFn: ({ signal }) => jobsApi.getQueueStatus({ signal }),
         // Poll only while a queue exists (WS invalidations keep it fresh
         // otherwise) — stops the forever-10s poll on idle dashboards.
         refetchInterval: (query) => {
