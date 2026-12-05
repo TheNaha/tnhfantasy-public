@@ -213,7 +213,6 @@ class UpdateChatRequest(BaseModel):
     # means the two budget sliders looked live and reverted on every refetch,
     # while the chat silently ran on the global `MAX_AGENTIC_*` defaults.
     max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
-    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     # Whether the Illustrator may author the scene's generation PARAMETERS
     # (sampler, resolution, steps, LoRA) as well as its prompt, and how much
     # scene authoring this chat may spend. Off by default: the prompt-text
@@ -278,7 +277,6 @@ class CreateChatRequest(BaseModel):
     # budget could not be given one later without a PUT, which is a worse way
     # to start than editing it.
     max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
-    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     idle_sim_enabled: bool = False
     persona_id: str | None = None
     director_enabled: bool = True
@@ -836,7 +834,6 @@ def create_chat(req: CreateChatRequest, session: Session = Depends(get_session),
         active_lorebook_ids=active_lorebook_ids,
         max_agentic_depth=req.max_agentic_depth,
         max_agentic_images=req.max_agentic_images,
-        max_agentic_narrations=req.max_agentic_narrations,
         idle_sim_enabled=req.idle_sim_enabled,
         persona_id=req.persona_id,
         director_enabled=req.director_enabled,

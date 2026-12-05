@@ -157,7 +157,6 @@ class CreateStoryRequest(BaseModel):
     memory: str | None = None
     max_agentic_depth: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
-    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     pov: str | None = None
     word_count_goal: int | None = None
 
@@ -181,7 +180,6 @@ class UpdateStoryRequest(BaseModel):
     # rejected, it is silently absent, which is how "Autonomous Illustration ->
     # 0" came back 200 and did nothing.
     max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
-    max_agentic_narrations: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     # Who the reader character is. On the schema as well as the allow-list,
     # because `model_dump(exclude_unset=True)` can only forward a field the
     # request model declares — and an undeclared one is silently absent rather
@@ -367,7 +365,6 @@ def create_story(
         memory=req.memory,
         max_agentic_depth=req.max_agentic_depth,
         max_agentic_images=req.max_agentic_images,
-        max_agentic_narrations=req.max_agentic_narrations,
         pov=req.pov,
         word_count_goal=req.word_count_goal,
     )
@@ -949,8 +946,7 @@ def update_story(
         "is_archived",
         "max_agentic_depth",
         "max_agentic_images",
-        "max_agentic_narrations",
-        "persona_id",
+"persona_id",
         "persona_name",
         "persona_description",
         "temperature",

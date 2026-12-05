@@ -1368,12 +1368,9 @@ class Chat(SQLModel, table=True):
     # image is a side effect the user may not have wanted at all — so raising
     # the image cap must not silently lower the narration cap.
     #
-    # VESTIGIAL. The narration tool was never part of `AGENTIC_TOOLS`, so this
-    # budget guarded nothing. The column is kept (dropping it is a schema and
-    # API break for a value nobody sets) but the control that wrote it was
-    # removed from the chat panel — "Allow narration" is the real switch, and
-    # the narrator speaks as a Laya-routed turn rather than as a per-reply tool.
-    max_agentic_narrations: int | None = Field(default=None)
+    # (The per-chat narration budget column was removed in migration 117:
+    # it guarded nothing — the narration tool was never in AGENTIC_TOOLS —
+    # and "Allow narration" is the real switch.)
     # Provenance: this chat was started FROM that story.
     #
     # The other direction lives on `Story.chat_id` (a story exported FROM a
@@ -1757,8 +1754,7 @@ class Story(SQLModel, table=True):
     max_agentic_depth: int | None = Field(default=None)
     # Per-story agentic image budget. See `Chat.max_agentic_images`.
     max_agentic_images: int | None = Field(default=None)
-    # Per-story narration budget. See `Chat.max_agentic_narrations` (vestigial).
-    max_agentic_narrations: int | None = Field(default=None)
+    # (Per-story narration budget removed with the chat one, migration 117.)
     # Provenance: this story was exported FROM that chat.
     #
     # The other direction lives on `Chat.story_id` (a chat started from a
