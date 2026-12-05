@@ -57,7 +57,7 @@ def _stub_card_dependencies(monkeypatch):
     )
     monkeypatch.setattr(
         ProviderStatusService, "get_provider_sync_stats",
-        lambda self, pid, provider=None: _async({
+        lambda self, pid, provider=None, catalog_models=None: _async({
             "total_models": 0, "stats": {}, "catalog_models": 0,
             "has_install_intent": False, "is_image_provider": True,
         }),

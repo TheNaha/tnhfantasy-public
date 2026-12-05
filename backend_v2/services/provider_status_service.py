@@ -121,7 +121,8 @@ class ProviderStatusService:
         return {
             "provider_id": provider_id,
             "total": int(total_value),
-            "by_directory": by_directory,
+            # Copy: this dict may alias the caller's reconciliation state.
+            "by_directory": dict(by_directory),
         }
 
     async def get_provider_sync_status(self, provider_id: str) -> dict[str, Any]:
@@ -182,6 +183,7 @@ class ProviderStatusService:
         self,
         provider_id: str,
         provider: Any | None = None,
+        catalog_models: int | None = None,
     ) -> dict[str, Any]:
         """Aggregated per-provider model sync counts using SQL GROUP BY.
 
@@ -262,7 +264,7 @@ class ProviderStatusService:
             "provider_id": provider_id,
             "total_models": tracked_count,
             "stats": stats,
-            "catalog_models": self._catalog_model_count(),
+            "catalog_models": catalog_models if catalog_models is not None else self._catalog_model_count(),
             "has_install_intent": tracked_count > 0,
             "is_image_provider": True,
         }
@@ -303,11 +305,12 @@ class ProviderStatusService:
         _modal_stats_cache = get_provider_stats_cache()
         
         if state_payload:
-            _modal_stats_cache[cache_key] = state_payload
-            return state_payload
+            _modal_stats_cache[cache_key] = dict(state_payload, by_directory=dict(state_payload.get("by_directory") or {}))
+            return dict(state_payload, by_directory=dict(state_payload.get("by_directory") or {}))
 
         if cache_key in _modal_stats_cache:
-            return _modal_stats_cache[cache_key]
+            cached_payload = _modal_stats_cache[cache_key]
+            return dict(cached_payload, by_directory=dict(cached_payload.get("by_directory") or {}))
 
         # Fall back to querying the database directly
         try:
@@ -325,8 +328,8 @@ class ProviderStatusService:
                 "by_directory": {},
             }
             _modal_stats_cache = get_provider_stats_cache()
-            _modal_stats_cache[cache_key] = result
-            return result
+            _modal_stats_cache[cache_key] = dict(result, by_directory=dict(result["by_directory"]))
+            return dict(result, by_directory=dict(result["by_directory"]))
         except Exception as exc:
             logger.error(
                 "provider_storage_stats_fetch_failed",
@@ -466,13 +469,14 @@ class ProviderStatusService:
         *,
         provider_payload: dict[str, Any] | None = None,
         provider: Any | None = None,
+        catalog_models: int | None = None,
     ) -> dict[str, Any]:
         """Build the canonical provider status payload used by provider cards."""
         provider = provider or await self.provider_service.get_provider(provider_id)
         provider_info = provider_payload or self.provider_service._provider_to_dict(provider)
         runtime = await resolve_provider_runtime_async(provider)
 
-        sync_status = await self.get_provider_sync_stats(provider_id, provider=provider)
+        sync_status = await self.get_provider_sync_stats(provider_id, provider=provider, catalog_models=catalog_models)
         model_sync = {
             "provider_id": provider_id,
             "total_models": sync_status.get("total_models", 0),
@@ -632,6 +636,7 @@ class ProviderStatusService:
         *,
         provider_payload: dict[str, Any] | None = None,
         provider: Any | None = None,
+        catalog_models: int | None = None,
     ) -> dict[str, Any]:
         """Build the canonical provider record returned by /api/providers."""
         provider = provider or await self.provider_service.get_provider(provider_id)
@@ -640,6 +645,7 @@ class ProviderStatusService:
             provider_id,
             provider_payload=base_payload,
             provider=provider,
+            catalog_models=catalog_models,
         )
 
         return {
@@ -692,11 +698,17 @@ class ProviderStatusService:
         """
         providers = providers if providers is not None else await self.provider_service.list_providers()
 
+        # The catalog count is provider-independent; computing it per
+        # provider (its docstring claimed once-per-build) made a 5-provider
+        # list pay 5 identical global COUNTs on the loop.
+        catalog_models = self._catalog_model_count()
+
         async def _build(provider: dict[str, Any], provider_id: str) -> dict[str, Any]:
             try:
                 return await self.build_provider_record(
                     provider_id,
                     provider_payload=provider,
+                    catalog_models=catalog_models,
                 )
             except Exception as exc:
                 logger.warning("provider_record_failed", provider_id=provider_id, error=str(exc))
