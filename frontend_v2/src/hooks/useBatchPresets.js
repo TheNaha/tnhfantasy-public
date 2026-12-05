@@ -197,11 +197,6 @@ export function normalizePreset(raw, name = '') {
 }
 
 /** Convenience for building a preset object out of a page draft. */
-export function buildPreset(draft = {}) {
-    return normalizePreset({ ...draft, name: toText(draft.name) });
-}
-
-/** Human-readable one-line summary used by the preset picker. */
 export function summarizePreset(preset) {
     const parts = [
         `${preset.width}×${preset.height}`,

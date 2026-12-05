@@ -7,7 +7,6 @@ import {
     batchImageCount,
     batchLimitMessage,
     batchWorkflowCount,
-    buildPreset,
     describeMissingModels,
     exceedsBatchLimit,
     findMissingModels,
@@ -221,11 +220,11 @@ describe('export / import', () => {
     });
 
     it('round-trips a preset through the file format', () => {
-        const preset = buildPreset({
+        const preset = normalizePreset({
             name: 'Round Trip',
             loras: [{ filename: 'style.safetensors', strength: 0.42 }],
             steps: 33,
-        });
+        }, 'Round Trip');
         const parsed = parsePresetPayload(serializePreset('Round Trip', preset));
         expect(parsed).toEqual(preset);
         expect(parsed.loras).toEqual([{ filename: 'style.safetensors', strength: 0.42 }]);
@@ -253,7 +252,7 @@ describe('export / import', () => {
             }
             return element;
         });
-        downloadPresetJson('My Preset', buildPreset({ name: 'My Preset' }));
+        downloadPresetJson('My Preset', normalizePreset({ name: 'My Preset' }, 'My Preset'));
         expect(createObjectURL).toHaveBeenCalledTimes(1);
         expect(clicks).toEqual(['batch-preset-My_Preset.json']);
         document.createElement.mockRestore();

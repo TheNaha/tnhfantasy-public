@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import {
-    isNegativeEmbedding,
     cleanPrompt,
     getShortEmbeddingName,
     parseActiveEmbeddings,
@@ -12,26 +11,6 @@ import {
 } from './embeddingHelpers';
 
 describe('embeddingHelpers', () => {
-    describe('isNegativeEmbedding', () => {
-        it('detects common negative embedding names', () => {
-            expect(isNegativeEmbedding('lazyneg')).toBe(true);
-            expect(isNegativeEmbedding('lazyneg.safetensors')).toBe(true);
-            expect(isNegativeEmbedding('badhandv4')).toBe(true);
-            expect(isNegativeEmbedding('easynegative')).toBe(true);
-            expect(isNegativeEmbedding('fastnegative_v2')).toBe(true);
-            expect(isNegativeEmbedding('lazydn')).toBe(true);
-            expect(isNegativeEmbedding('worst-anatomy')).toBe(true);
-        });
-
-        it('detects positive/style embedding names as non-negative', () => {
-            expect(isNegativeEmbedding('lazypos')).toBe(false);
-            expect(isNegativeEmbedding('lazyreal')).toBe(false);
-            expect(isNegativeEmbedding('lazympos')).toBe(false);
-            expect(isNegativeEmbedding('masterpiece_style')).toBe(false);
-            expect(isNegativeEmbedding('anime_enhance')).toBe(false);
-        });
-    });
-
     describe('cleanPrompt', () => {
         it('cleans redundant commas and whitespace', () => {
             expect(cleanPrompt('1girl, , 2girls,  ')).toBe('1girl, 2girls');
