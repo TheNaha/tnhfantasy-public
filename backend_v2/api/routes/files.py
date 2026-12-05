@@ -1466,6 +1466,18 @@ async def list_files_endpoint(
     
     # Handle Local Output Files
     if directory == "output" or directory.startswith("output/"):
+        # Strict (2026-12-06 pass 2, C4): the output branch's page budget
+        # is MAX_ASSETS_PAGE_SIZE (every row carries its metadata_ blob).
+        # It used to clamp silently, so `limit=1000` answered a 200-row
+        # page that looked like the requested one. The models branch
+        # below legitimately pages to 500 (useModelDirectories), so the
+        # bound is per-branch here rather than on the Query.
+        if limit > MAX_ASSETS_PAGE_SIZE:
+            raise ValidationError(
+                f"limit for output listings must be <= {MAX_ASSETS_PAGE_SIZE} "
+                f"(got {limit}); page with offset instead",
+                field="limit",
+            )
         try:
             return await asyncio.to_thread(
                 _query_gallery_files,

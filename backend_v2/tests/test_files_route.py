@@ -505,3 +505,11 @@ def test_view_file_treats_a_glob_metacharacter_as_a_name(client, tmp_path, monke
     response = client.get("/api/view/output/%2A/victim.png")
 
     assert response.status_code == 404, response.status_code
+
+
+def test_output_listing_limit_over_cap_is_rejected_not_clamped(client):
+    """C4: `limit=1000` on the output branch used to silently clamp to
+    200 and answer a short page that looked like the requested one."""
+    response = client.get("/api/files?directory=output&limit=1000")
+    assert response.status_code == 400, response.text
+    assert "200" in response.text
