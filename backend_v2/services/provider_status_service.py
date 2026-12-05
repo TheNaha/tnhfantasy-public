@@ -180,45 +180,7 @@ class ProviderStatusService:
             "models": models,
         }
 
-    async def get_provider_sync_stats(
-        self,
-        provider_id: str,
-        provider: Any | None = None,
-        catalog_models: int | None = None,
-    ) -> dict[str, Any]:
-        """Aggregated per-provider model sync counts using SQL GROUP BY.
-
-        Corrected semantics — every number below is scoped to ``provider_id``:
-
-        ``total_models``
-            Number of model files this provider has an install record for
-            (``ProviderVersionStatus`` rows). It is NOT the size of the model
-            catalog. It used to be: the query had no provider filter, so all
-            five providers reported the same global total (521 on the live
-            instance), including ``llm-local``, an LLM worker with no image
-            models at all.
-        ``stats``
-            Counts of this provider's rows by status. ``pending`` used to be
-            computed as ``global_total - this_provider's rows``, so a provider
-            with zero rows claimed the entire catalog was queued on it. It is
-            now just the number of this provider's own rows in ``pending`` —
-            0 when nothing has been assigned to it.
-        ``catalog_models``
-            The global count of enabled model files, under a name that says so.
-        ``has_install_intent``
-            Whether this provider has any install record at all. A provider with
-            ``False`` should be rendered as "not managing models", not as
-            "N queued".
-
-        An LLM or TTS provider reports all zeros: neither installs image models,
-        so any number here would be fiction. The check was `worker_type ==
-        "llm"` only, so a TTS provider fell through to the image branch and its
-        card claimed to be tracking the whole 525-model image catalogue — live
-        proof on the running stack, `tts-modal-hp196` reporting
-        `"is_image_provider": true, "catalog_models": 525, "total_models": 0`.
-        """
-        if provider is None:
-            provider = await self.provider_service.get_provider(provider_id)
+    def _sync_stats_core(self, provider_id: str, provider: Any, catalog_models: int | None) -> dict[str, Any]:
         worker_type = getattr(provider, "worker_type", None) or "image"
         serves_fn = getattr(provider, "serves", None)
         serves_image = serves_fn("image") if callable(serves_fn) else (worker_type in ("image", "hybrid"))
@@ -270,6 +232,48 @@ class ProviderStatusService:
             "is_image_provider": True,
         }
 
+
+    async def get_provider_sync_stats(
+        self,
+        provider_id: str,
+        provider: Any | None = None,
+        catalog_models: int | None = None,
+    ) -> dict[str, Any]:
+        """Aggregated per-provider model sync counts using SQL GROUP BY.
+
+        Corrected semantics — every number below is scoped to ``provider_id``:
+
+        ``total_models``
+            Number of model files this provider has an install record for
+            (``ProviderVersionStatus`` rows). It is NOT the size of the model
+            catalog. It used to be: the query had no provider filter, so all
+            five providers reported the same global total (521 on the live
+            instance), including ``llm-local``, an LLM worker with no image
+            models at all.
+        ``stats``
+            Counts of this provider's rows by status. ``pending`` used to be
+            computed as ``global_total - this_provider's rows``, so a provider
+            with zero rows claimed the entire catalog was queued on it. It is
+            now just the number of this provider's own rows in ``pending`` —
+            0 when nothing has been assigned to it.
+        ``catalog_models``
+            The global count of enabled model files, under a name that says so.
+        ``has_install_intent``
+            Whether this provider has any install record at all. A provider with
+            ``False`` should be rendered as "not managing models", not as
+            "N queued".
+
+        An LLM or TTS provider reports all zeros: neither installs image models,
+        so any number here would be fiction. The check was `worker_type ==
+        "llm"` only, so a TTS provider fell through to the image branch and its
+        card claimed to be tracking the whole 525-model image catalogue — live
+        proof on the running stack, `tts-modal-hp196` reporting
+        `"is_image_provider": true, "catalog_models": 525, "total_models": 0`.
+        """
+        if provider is None:
+            provider = await self.provider_service.get_provider(provider_id)
+        return self._sync_stats_core(provider_id, provider, catalog_models)
+
     def _catalog_model_count(self) -> int:
         """Global count of enabled model files (labelled `catalog_models`).
 
@@ -314,13 +318,7 @@ class ProviderStatusService:
             session.close()
 
     def _sync_stats_for_card(self, provider_id: str, catalog_models: int | None) -> dict[str, Any]:
-        """`get_provider_sync_stats` body on the offload pool.
-
-        Runs the GROUP BY (and catalog count fallback) off the event loop.
-        The provider row is re-read here so no detached/expired attribute
-        access crosses threads; the caller awaits this before touching the
-        session again (db_executor single-owner contract).
-        """
+        """Sync-stats via the shared core on the offload pool (see gather note)."""
         from infrastructure.repositories.provider_repo import ProviderRepository
 
         provider = ProviderRepository(self.session).get(provider_id)
@@ -330,44 +328,7 @@ class ProviderStatusService:
                 "stats": _empty_sync_stats(), "catalog_models": None,
                 "has_install_intent": False, "is_image_provider": False,
             }
-        worker_type = getattr(provider, "worker_type", None) or "image"
-        serves_fn = getattr(provider, "serves", None)
-        serves_image = serves_fn("image") if callable(serves_fn) else (worker_type in ("image", "hybrid"))
-        if worker_type not in ("image", "hybrid") and not serves_image:
-            return {
-                "provider_id": provider_id, "total_models": 0,
-                "stats": _empty_sync_stats(), "catalog_models": None,
-                "has_install_intent": False, "is_image_provider": False,
-            }
-        stats_stmt = (
-            select(
-                ProviderVersionStatus.status,
-                func.count(ProviderVersionStatus.id),
-            )
-            .join(ModelFile, ProviderVersionStatus.file_id == ModelFile.id)
-            .join(ModelVersion, ModelFile.version_id == ModelVersion.id)
-            .where(
-                ModelVersion.is_enabled == True,  # noqa: E712
-                ProviderVersionStatus.provider_id == provider_id,
-            )
-            .group_by(ProviderVersionStatus.status)
-        )
-        status_counts = self.session.exec(stats_stmt).all()
-        stats = _empty_sync_stats()
-        tracked_count = 0
-        for status, count in status_counts:
-            normalized = "installed" if status == "ready" else status
-            if normalized in stats:
-                stats[normalized] += count
-            tracked_count += count
-        return {
-            "provider_id": provider_id,
-            "total_models": tracked_count,
-            "stats": stats,
-            "catalog_models": catalog_models if catalog_models is not None else self._catalog_model_count(),
-            "has_install_intent": tracked_count > 0,
-            "is_image_provider": True,
-        }
+        return self._sync_stats_core(provider_id, provider, catalog_models)
 
     async def get_provider_storage_stats(
         self,
