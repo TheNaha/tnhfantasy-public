@@ -265,18 +265,6 @@ class TestModelRepositoryV2Get:
         assert len(seen) == 5
         assert len(set(seen)) == 5
 
-    def test_get_grouped_by_directory(self, repo, civitai_data):
-        repo.create_model_with_versions(civitai_data, [67890])
-        grouped = repo.get_grouped_by_directory()
-        assert isinstance(grouped, dict)
-        # Should have "checkpoints" key with a list of model dicts
-        assert "checkpoints" in grouped
-
-    def test_get_grouped_empty(self, repo):
-        grouped = repo.get_grouped_by_directory()
-        assert grouped == {}
-
-
 class TestModelRepositoryV2AddVersions:
     def test_add_versions_to_model(self, repo, civitai_data):
         model = repo.create_model_with_versions(civitai_data, [67890])
@@ -432,17 +420,6 @@ class TestModelRepositoryV2Search:
         repo.create_model_with_versions(civitai_data, [67890])
         results = repo.search_by_tag("nonexistent_tag")
         assert len(results) == 0
-
-    def test_get_models_by_type(self, repo, civitai_data):
-        repo.create_model_with_versions(civitai_data, [67890])
-        results = repo.get_models_by_type("Checkpoint")
-        assert len(results) >= 1
-
-    def test_get_models_by_type_not_found(self, repo, civitai_data):
-        repo.create_model_with_versions(civitai_data, [67890])
-        results = repo.get_models_by_type("LORA")
-        assert len(results) == 0
-
 
 class TestModelRepositoryV2UnicodeNormalization:
     def test_get_file_by_storage_path_matches_nfc_and_nfd(self, repo, session):

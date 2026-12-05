@@ -439,24 +439,6 @@ class ModelAvailabilityService:
                 return r
         return None
 
-    def get_missing_models_for_provider(
-        self,
-        provider_id: str,
-        required_models: dict[str, list[str]]
-    ) -> dict[str, list[str]]:
-        """
-        Get missing models for a specific provider.
-        
-        Args:
-            provider_id: Provider ID to check
-            required_models: Dict mapping directory to list of filenames
-            
-        Returns:
-            Dict of {directory: [missing_filenames]} for this provider
-        """
-        result = self.check_availability(required_models)
-        return result.missing_models.get(provider_id, {})
-
     def resolve_checkpoint(self, preferred: str | None = None) -> str:
         """Resolve a checkpoint that is actually available on an enabled provider.
 

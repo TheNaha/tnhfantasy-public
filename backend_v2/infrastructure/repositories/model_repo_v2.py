@@ -668,11 +668,6 @@ class ModelRepositoryV2:
         )
         return int(self.session.exec(stmt).one())
 
-    def get_models_by_type(self, model_type: str) -> list[ModelV2]:
-        """Get models of a specific type."""
-        stmt = select(ModelV2).where(ModelV2.type == model_type)
-        return list(self.session.exec(stmt).all())
-    
     def delete_model(self, model_id: int) -> bool:
         """Delete a model and all related data (cascades)."""
         from sqlmodel import delete
@@ -1527,17 +1522,6 @@ class ModelRepositoryV2:
             "created_at": version.created_at.isoformat() if version.created_at else None
         }
     
-    def get_grouped_by_directory(self) -> dict[str, list[dict[str, Any]]]:
-        """Get all models grouped by directory (bulk-loaded, no N+1)."""
-        models = self.get_all_models()
-        dicts = self.models_to_dict(models, include_versions=False)
-        result: dict[str, list[dict[str, Any]]] = {}
-        for d in dicts:
-            directory = d.get("directory", "other")
-            if directory not in result:
-                result[directory] = []
-            result[directory].append(d)
-        return result
     def get_storage_breakdown(self) -> dict[str, Any]:
         """Aggregate total storage bytes and model counts grouped by directory."""
         stmt = (

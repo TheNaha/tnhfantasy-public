@@ -97,18 +97,6 @@ class TestGetEligibleProviders:
         assert providers == []
 
 
-class TestGetMissingModelsForProvider:
-    def test_no_models_required_returns_empty(self, service, provider_in_db):
-        missing = service.get_missing_models_for_provider("test-provider", {})
-        assert missing == {}
-
-    def test_model_missing(self, service, provider_in_db):
-        missing = service.get_missing_models_for_provider(
-            "test-provider", {"checkpoints": ["missing.safetensors"]}
-        )
-        assert isinstance(missing, dict)
-
-
 class TestCJKAndOriginalFilenameAvailability:
     def test_cjk_nfc_nfd_and_original_filename_matching(self, service, provider_in_db, session):
         import unicodedata
