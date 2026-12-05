@@ -358,12 +358,23 @@ class JobRepository:
         self.session.commit()
         return True
     
-    def delete_all(self) -> int:
-        """Delete all jobs. Returns count of deleted jobs."""
-        count = self.session.scalar(select(func.count()).select_from(Job))
-        self.session.exec(delete(Job))
+    def delete_all(self, statuses: Sequence[JobStatus] | None = None) -> int:
+        """Delete every job in `statuses` (all jobs when omitted).
+
+        The status predicate is part of the DELETE itself, not a
+        check-then-act in the caller: `clear_all_jobs` refused while
+        ACTIVE jobs existed, but PENDING rows are neither ACTIVE nor
+        claimed yet — the check passed and the unconditional
+        `delete(Job)` wiped the whole queue. With the predicate in the
+        statement, a job claimed between the caller's check and this
+        delete survives (it is no longer in the deletable set).
+        """
+        stmt = delete(Job)
+        if statuses is not None:
+            stmt = stmt.where(Job.status.in_(list(statuses)))
+        result = self.session.exec(stmt)
         self.session.commit()
-        return count or 0
+        return int(result.rowcount or 0)
     
     def count_by_statuses(self, statuses: list[JobStatus]) -> int:
         """How many jobs are in any of `statuses` — the real queue depth.

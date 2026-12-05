@@ -1774,7 +1774,11 @@ def _view_file_sync(path: str) -> FileResponse:
         
         # Search in date-based subdirectories only for explicit relative paths.
         if "/" in filename:
-            pattern = os.path.join(OUTPUT_DIR, "**", filename)
+            # Escaped: the name is client input and `*`/`?`/`[...]` are
+            # glob metacharacters (the delete routes already escape for
+            # exactly this); unescaped, `*/x.png` matched the first file
+            # anywhere under OUTPUT_DIR instead of a literal path.
+            pattern = os.path.join(OUTPUT_DIR, "**", glob.escape(filename))
             matches = glob.glob(pattern, recursive=True)
             matches = [m for m in matches if "/thumb/" not in m]
 
@@ -2003,7 +2007,8 @@ def _serve_thumbnail_sync(size: str, filename: str):
         )
 
     if "/" in filename:
-        original_pattern = os.path.join(OUTPUT_DIR, "**", filename)
+        # Escaped for the same reason as the sibling fallback above.
+        original_pattern = os.path.join(OUTPUT_DIR, "**", glob.escape(filename))
         original_matches = glob.glob(original_pattern, recursive=True)
         original_matches = [m for m in original_matches if "/thumb/" not in m]
         

@@ -47,9 +47,9 @@ class CollectionUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _reject_null_required(self):
-        # `name` is NOT NULL; an explicit null reached `setattr` and then
-        # `commit()` as an IntegrityError (500).
-        reject_explicit_null(self, ("name",))
+        # `name` and `color` are NOT NULL; an explicit null reached
+        # `setattr` and then `commit()` as an IntegrityError (500).
+        reject_explicit_null(self, ("name", "color"))
         return self
 
 

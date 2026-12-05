@@ -4,7 +4,7 @@ import re
 
 from fastapi import APIRouter, Depends, Body, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlmodel import Session
 
 from api.deps import get_embedding_service, get_lorebook_entry_repo, get_lorebook_repo, get_session
@@ -13,6 +13,7 @@ from api.routes.world_vault.list_pagination import (
     set_page_headers,
     total_rows,
 )
+from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.logging import get_logger
 from infrastructure.repositories.lorebook_repo import LorebookRepository
 from infrastructure.repositories.lorebook_entry_repo import LorebookEntryRepository
@@ -49,6 +50,15 @@ class LorebookUpdate(BaseModel):
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
 
+    @model_validator(mode="after")
+    def _reject_null_required(self):
+        # `name` is NOT NULL; an explicit null reached the handler's
+        # unconditional assignment and then `commit()` as an
+        # IntegrityError (500) — lorebooks was the one World Vault
+        # resource the 2026-12-05 guard sweep missed.
+        reject_explicit_null(self, ("name",))
+        return self
+
 
 class EntryUpdate(BaseModel):
     """The editable fields of one lorebook entry.
@@ -72,6 +82,15 @@ class EntryUpdate(BaseModel):
     depth: int | None = None
     category: str | None = None
     tags: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _reject_null_required(self):
+        # `keys`/`content` are typed `list[str]`/`str` on the row: an
+        # explicit null stored a NULL the matcher could never fire on
+        # (and the columns carry no nullable=False, so no IntegrityError
+        # stopped it). Reject instead of persisting a dead entry.
+        reject_explicit_null(self, ("keys", "content"))
+        return self
 
 
 class BulkEntryDelete(BaseModel):

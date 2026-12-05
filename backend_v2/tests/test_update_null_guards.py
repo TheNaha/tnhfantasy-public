@@ -19,6 +19,8 @@ from core.entities import (
     Persona,
     Prompt,
     Scenario,
+    Lorebook,
+    LorebookEntry,
     Story,
     VoiceModel,
     World,
@@ -150,4 +152,47 @@ def test_prompt_update_rejects_null_name(client, session):
 def test_prompt_update_rejects_null_text(client, session):
     prompt = _seed(session, Prompt, name="P", text="body")
     response = client.put(f"/api/prompts/{prompt.id}", json={"text": None})
+    assert response.status_code == 422, response.text
+
+
+def test_prompt_update_rejects_null_category(client, session):
+    prompt = _seed(session, Prompt, name="P", text="body", category="Custom")
+    response = client.put(f"/api/prompts/{prompt.id}", json={"category": None})
+    assert response.status_code == 422, response.text
+
+
+def test_prompt_update_rejects_null_favorite(client, session):
+    prompt = _seed(session, Prompt, name="P", text="body")
+    response = client.put(f"/api/prompts/{prompt.id}", json={"favorite": None})
+    assert response.status_code == 422, response.text
+
+
+def test_collection_update_rejects_null_color(client, session):
+    collection = _seed(session, Collection, name="Album")
+    response = client.put(f"/api/v2/collections/{collection.id}", json={"color": None})
+    assert response.status_code == 422, response.text
+
+
+def test_lorebook_update_rejects_null_name(client, session):
+    book = _seed(session, Lorebook, name="Bestiary")
+    response = client.put(f"/api/v2/lorebooks/{book.id}", json={"name": None})
+    assert response.status_code == 422, response.text
+    assert book.name == "Bestiary"
+
+
+def test_lorebook_entry_update_rejects_null_content(client, session):
+    book = _seed(session, Lorebook, name="Bestiary")
+    entry = _seed(session, LorebookEntry, lorebook_id=book.id, keys=["wolf"], content="Fangs.")
+    response = client.put(
+        f"/api/v2/lorebooks/{book.id}/entries/{entry.id}", json={"content": None}
+    )
+    assert response.status_code == 422, response.text
+
+
+def test_lorebook_entry_update_rejects_null_keys(client, session):
+    book = _seed(session, Lorebook, name="Bestiary")
+    entry = _seed(session, LorebookEntry, lorebook_id=book.id, keys=["wolf"], content="Fangs.")
+    response = client.put(
+        f"/api/v2/lorebooks/{book.id}/entries/{entry.id}", json={"keys": None}
+    )
     assert response.status_code == 422, response.text

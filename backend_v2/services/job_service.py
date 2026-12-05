@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from sqlmodel import Session
 
 from core.dtos import JobQueueItem
-from core.entities import ACTIVE_JOB_STATUSES, Job, JobStatus
+from core.entities import ACTIVE_JOB_STATUSES, TERMINAL_JOB_STATUSES, Job, JobStatus
 from core.events import EventType, emit_job_event
 from core.exceptions import NotFoundError, ValidationError
 from infrastructure.logging import job_logger
@@ -1176,10 +1176,21 @@ class JobService:
 
         Synchronous on purpose: `async def` around a synchronous DELETE, so the
         route awaiting it blocked the event loop for the duration of the wipe.
+
+        The refusal covers PENDING as well as ACTIVE: `delete_job` treats
+        both as live (`CANCELLABLE_JOB_STATUSES`), but this used to check
+        only `get_running_jobs()` (ACTIVE), so a queue of pending jobs was
+        wiped with no terminal state — destroying paid work the caller
+        never asked to cancel. The delete itself is also status-scoped
+        (`repo.delete_all(TERMINAL_JOB_STATUSES)`), so a job claimed in
+        the gap between check and delete is not swept up.
         """
-        if self.get_running_jobs():
-            raise ValidationError("Cannot clear jobs while active jobs exist")
-        count = self.repo.delete_all()
+        if self.repo.count_by_statuses(list(CANCELLABLE_JOB_STATUSES)):
+            raise ValidationError(
+                "Cannot clear jobs while pending or active jobs exist. "
+                "Cancel them first, then clear."
+            )
+        count = self.repo.delete_all(list(TERMINAL_JOB_STATUSES))
         logger.info("jobs_cleared", count=count)
         return count
     

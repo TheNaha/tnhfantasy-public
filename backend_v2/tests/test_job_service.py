@@ -469,14 +469,58 @@ class TestJobServiceDelete:
 class TestJobServiceClear:
     """Tests for JobService.clear_all_jobs."""
 
+    async def _terminal_job(self, session: Session, service: JobService, sample_workflow) -> Job:
+        job = await service.create_job(workflow=sample_workflow, metadata={})
+        job.status = JobStatus.COMPLETED
+        session.add(job)
+        session.commit()
+        return job
+
     @pytest.mark.asyncio
     async def test_clear_returns_count(self, session: Session, sample_workflow):
-        """Clearing all jobs returns count of deleted jobs."""
+        """Clearing deletes terminal jobs and returns their count."""
         service = JobService(session)
-        await service.create_job(workflow=sample_workflow, metadata={})
-        await service.create_job(workflow=sample_workflow, metadata={})
+        await self._terminal_job(session, service, sample_workflow)
+        await self._terminal_job(session, service, sample_workflow)
         count = service.clear_all_jobs()
         assert count == 2
+
+    @pytest.mark.asyncio
+    async def test_clear_refuses_while_pending_exist(self, session: Session, sample_workflow):
+        """A pending job is queued paid work, not history.
+
+        `clear_all_jobs` used to refuse only while ACTIVE jobs existed
+        (`get_running_jobs`), so `DELETE /api/jobs` wiped every PENDING
+        row with no terminal state — the exact outcome `delete_job`
+        refuses for a single row.
+        """
+        service = JobService(session)
+        await service.create_job(workflow=sample_workflow, metadata={})  # PENDING
+        with pytest.raises(ValidationError):
+            service.clear_all_jobs()
+        assert service.count_pending_jobs() == 1
+
+    @pytest.mark.asyncio
+    async def test_clear_deletes_only_terminal_rows(self, session: Session, sample_workflow):
+        """The DELETE is status-scoped in the statement itself, so a job
+        that becomes non-terminal between the check and the delete is
+        not swept up with the history."""
+        service = JobService(session)
+        terminal = await self._terminal_job(session, service, sample_workflow)
+        pending = await service.create_job(workflow=sample_workflow, metadata={})
+        terminal_id, pending_id = terminal.id, pending.id
+
+        from infrastructure.repositories.job_repo import JobRepository
+
+        deleted = JobRepository(session).delete_all([JobStatus.COMPLETED])
+        assert deleted == 1
+        # The bulk DELETE bypassed the identity map: drop the stale
+        # instances before querying again (attribute access on the
+        # deleted row raises ObjectDeletedError).
+        session.expire_all()
+        assert (await service.get_job(pending_id)).status == JobStatus.PENDING
+        with pytest.raises(NotFoundError):
+            await service.get_job(terminal_id)
 
     @pytest.mark.asyncio
     async def test_clear_empty_returns_zero(self, session: Session):

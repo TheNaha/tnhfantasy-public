@@ -63,9 +63,11 @@ class PromptUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _reject_null_required(self):
-        # `name` and `text` are NOT NULL; an explicit null reached `setattr`
-        # and then `commit()` as an IntegrityError (500).
-        reject_explicit_null(self, ("name", "text"))
+        # `name`, `text`, `category` and `favorite` are NOT NULL; an
+        # explicit null reached `setattr` and then `commit()` as an
+        # IntegrityError (500). `tags` is a nullable JSON column, so a
+        # null there is stored as-is (documented, not guarded).
+        reject_explicit_null(self, ("name", "text", "category", "favorite"))
         return self
 
 
