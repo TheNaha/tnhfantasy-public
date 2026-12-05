@@ -645,9 +645,18 @@ class HybridRemoteEngine(InProcessEngine):
         )
 
     async def download_file(
-        self, download_url: str, storage_path: str, token: Optional[str] = None, timeout: float = 1800.0
+        self,
+        download_url: str,
+        storage_path: str,
+        token: Optional[str] = None,
+        timeout: float = 1800.0,
+        preview_url: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        return await self.image_engine.download_file(download_url, storage_path, token=token, timeout=timeout)
+        return await self.image_engine.download_file(
+            download_url, storage_path, token=token, timeout=timeout,
+            preview_url=preview_url, metadata=metadata,
+        )
 
     async def delete_model(self, path: str) -> bool:
         return await self.image_engine.delete_model(path)
