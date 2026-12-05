@@ -85,7 +85,7 @@ async def _process_image_background_for_recovery(image_path: str, job_id: str) -
                 reconcile_asset,
                 session,
                 image_path,
-                 user_id=settings.default_user_id,
+                user_id=settings.default_user_id,
                 workspace=(job_metadata or {}).get("workspace", "main"),
                 character_id=(job_metadata or {}).get("character_id"),
                 story_id=(job_metadata or {}).get("story_id"),
@@ -159,8 +159,6 @@ def requeue_inflight_jobs_for_shutdown() -> int:
         session.close()
 
 
-
-
 async def _reap_wedged_jobs() -> None:
     """Fail the jobs that are wedged.
 
@@ -195,6 +193,7 @@ async def _reap_wedged_jobs() -> None:
         logger.warning("job_reaper_failed", error=str(exc))
         return {"error": str(exc)}
 
+
 async def run_data_cleanup() -> None:
     """Run all periodic data cleanup tasks in one pass."""
     from api.startup_helpers import cleanup_provider_state_artifacts
@@ -227,6 +226,7 @@ async def run_data_cleanup() -> None:
 
     logger.info("data_cleanup_complete")
     return {"orphaned_models_removed": removed_orphans, "status": "completed"}
+
 
 async def prune_stale_providers() -> None:
     """Remove provider records whose server-recorded discovery heartbeat is over 24 h old.
@@ -271,7 +271,12 @@ async def prune_stale_providers() -> None:
                             repo.delete(p.id)
                             pruned += 1
                     except (ValueError, TypeError) as exc:
-                        logger.debug("stale_provider_timestamp_parse_failed", provider_id=p.id, last_seen=last_seen, error=str(exc))
+                        logger.debug(
+                            "stale_provider_timestamp_parse_failed",
+                            provider_id=p.id,
+                            last_seen=last_seen,
+                            error=str(exc),
+                        )
             if pruned:
                 logger.info("stale_providers_pruned", count=pruned)
             else:
@@ -295,6 +300,33 @@ def _run_asset_migration() -> None:
         logger.warning("asset_migration_failed", error=str(exc))
 
 
+def _warm_local_models() -> None:
+    """Load the CPU embedding model and Laya before the first user turn.
+
+    Both are lazy singletons whose load is ~seconds and happens inside
+    `asyncio.to_thread` on the first request that needs them. Warming at
+    startup keeps that cost off the first chat reply and the first lorebook
+    query. Failures are logged at debug: a missing optional dependency must
+    not fail startup.
+    """
+    try:
+        from services.embedding_service import get_embedding_service
+
+        get_embedding_service()._get_model()
+        logger.info("embedding_model_warmed")
+    except Exception as exc:
+        logger.debug("embedding_warm_failed", error=str(exc))
+    try:
+        from services.laya_runner import get_laya_runner
+
+        runner = get_laya_runner()
+        if runner.is_available():
+            runner._ensure_loaded("laya_multilingual")
+            logger.info("laya_model_warmed")
+    except Exception as exc:
+        logger.debug("laya_warm_failed", error=str(exc))
+
+
 async def startup_application(process_job, ws_manager):
     """Run application startup side effects and return tracked background tasks."""
     logger.info("startup_init", phase="database")
@@ -302,7 +334,6 @@ async def startup_application(process_job, ws_manager):
 
     logger.info("startup_init", phase="provider_state_cleanup")
     cleanup_provider_state_artifacts(skip_orphan_cleanup=True)
-    
 
     logger.info("startup_init", phase="job_processor")
     queue_manager.set_processor(process_job)
@@ -324,6 +355,7 @@ async def startup_application(process_job, ws_manager):
     configure_worker_pool()
 
     from api.startup_helpers import reset_interrupted_reconciliations
+
     await asyncio.to_thread(reset_interrupted_reconciliations)
 
     # Which hosts count as "one of our providers" decides whether an outbound
@@ -362,6 +394,18 @@ async def startup_application(process_job, ws_manager):
 
     logger.info("startup_init", phase="job_queue")
     await queue_manager.start()
+
+    # Optional CPU preload. Skipped under pytest: the boot-smoke test runs the
+    # real lifespan and does not stub `start_background_task`, so an ungated
+    # warm would download the embedding and Laya weights mid-test.
+    if not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get(
+        "COMFY_WARM_LOCAL_MODELS", "1"
+    ).strip().lower() not in ("0", "false", "no"):
+        start_background_task(
+            asyncio.to_thread(_warm_local_models),
+            task_name="warm_local_models",
+            timeout=300,
+        )
 
     logger.info("startup_init", phase="provider_monitor")
     provider_monitor_task = start_background_task(
@@ -426,6 +470,7 @@ async def startup_application(process_job, ws_manager):
     )
 
     from config import get_config
+
     idle_sim_env = os.getenv("COMFY_IDLE_SIM_ENABLED", "").strip().lower()
     if idle_sim_env in ("1", "true", "yes"):
         idle_sim_enabled = True
@@ -435,9 +480,12 @@ async def startup_application(process_job, ws_manager):
         idle_sim_enabled = bool(get_config().get("ai", {}).get("idleSimEnabled", False))
 
     from services.agent_simulation import run_idle_simulation_tick
+
     interval_env = os.getenv("COMFY_IDLE_SIM_INTERVAL_SECONDS")
     try:
-        interval = int(interval_env) if interval_env else int(get_config().get("ai", {}).get("idleSimIntervalSeconds", 600))
+        interval = (
+            int(interval_env) if interval_env else int(get_config().get("ai", {}).get("idleSimIntervalSeconds", 600))
+        )
     except (TypeError, ValueError):
         interval = 600
     if interval <= 0:
@@ -459,6 +507,7 @@ async def startup_application(process_job, ws_manager):
         run_background_resync,
         run_randomized_background_resync,
     )
+
     # Run a deep CivitAI resync across all eligible models
     add_interval_job(
         run_background_resync,
@@ -513,6 +562,7 @@ async def startup_application(process_job, ws_manager):
 
     logger.info("startup_init", phase="world_integration")
     from services.world_integration_service import start_world_integration_service
+
     start_background_task(
         start_world_integration_service(),
         task_name="world_integration",
@@ -551,7 +601,9 @@ async def _shutdown_engine_cache() -> None:
         logger.warning("shutdown_engine_cache_failed", error=str(exc))
 
 
-async def shutdown_application(ws_manager, provider_monitor_task, telemetry_task, broadcast_task, dispatch_listener_task=None) -> None:
+async def shutdown_application(
+    ws_manager, provider_monitor_task, telemetry_task, broadcast_task, dispatch_listener_task=None
+) -> None:
     """Run application shutdown side effects in a controlled order."""
     logger.info("shutdown", phase="websocket")
     await ws_manager.stop_broadcasting()
@@ -666,9 +718,7 @@ async def recover_post_processing_jobs(process_image_background_fn=None) -> int:
     try:
         pending = [
             (job.id, list(job.outputs or []), job.provider_id)
-            for job in session.exec(
-                select(Job).where(Job.status == JobStatus.POST_PROCESSING)
-            ).all()
+            for job in session.exec(select(Job).where(Job.status == JobStatus.POST_PROCESSING)).all()
         ]
         # End the read transaction. The finalisation writes through its own
         # session, and holding a read transaction open on the very rows
@@ -696,9 +746,7 @@ async def recover_post_processing_jobs(process_image_background_fn=None) -> int:
                 recovered += 1
             except Exception as exc:
                 # One job's failure must not stop the others from being recovered.
-                logger.warning(
-                    "post_processing_recovery_failed", job_id=job_id, error=str(exc)
-                )
+                logger.warning("post_processing_recovery_failed", job_id=job_id, error=str(exc))
 
         if recovered:
             logger.info("post_processing_jobs_recovered", count=recovered)
@@ -723,6 +771,4 @@ async def _fail_post_processing_without_outputs(session, job_id: str) -> None:
             error_type=FAILURE_FINALIZATION,
         )
     except Exception as exc:
-        logger.warning(
-            "post_processing_recovery_fail_failed", job_id=job_id, error=str(exc)
-        )
+        logger.warning("post_processing_recovery_fail_failed", job_id=job_id, error=str(exc))

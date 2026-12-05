@@ -20,8 +20,9 @@
 16. [Feature drafts](features/) — earlier planning documents, kept for provenance
 17. [Remote Agent](../remote_agent/README.md) — standalone worker runtime for Colab, remote ComfyUI, or a hosted agent
 18. [Deployables](../deployables/README.md) — cloud worker source for Modal and Beam providers
-19. [CHANGELOG](../CHANGELOG.md) — maintenance-pass history
-20. [OpenSpec](../openspec/) — the published behaviour specs (world vault, chat pipeline, provider system, …)
+19. [Frontend e2e](../frontend_v2/e2e/README.md) — the Playwright suite, its tags and its report
+20. [CHANGELOG](../CHANGELOG.md) — maintenance-pass history
+21. [OpenSpec](../openspec/) — the published behaviour specs (world vault, chat pipeline, provider system, …)
 
 Not in the list above because it is a one-off security note rather than a
 guide: [`rclone-tf-removed.md`](rclone-tf-removed.md) records that
@@ -87,6 +88,8 @@ code. Know which is which:
 | Cross-process NOTIFY reuses one connection, and a broken one reconnects | `tests/test_event_notify_reuse.py` |
 | A `?type=`-filtered world-vault search issues one query, not eight | `tests/test_world_vault_hub.py` |
 | A `null` prompt in job metadata renders as `""` instead of 500ing the queue route | `tests/test_jobs_extended.py` |
+| A keyless local LLM endpoint is probed, and a keyless public one is unhealthy | `tests/test_in_process_engines.py`, `tests/test_llm_engine_direct_parity.py` |
+| An LLM result normalizes `finish_reason` and `usage` instead of counting SSE chunks | `tests/test_llm_engine_direct_parity.py` |
 
 Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**
 enforced. So:

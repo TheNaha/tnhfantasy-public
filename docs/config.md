@@ -90,7 +90,7 @@ and `get_worker_poll_interval()` /
 | `max_concurrent` | int | `5` | `> 0` | Max concurrent jobs the queue runs. Editable in Settings but enforced only through the job-runner; lowering it does not throttle a job already in flight. |
 | `timeout` | int | `3600` | `> 0` | Client-side stream timeout for image jobs, seconds. Env override: `COMFY_JOB_TIMEOUT`. Do not set below the worker's own limit or a still-running workflow is abandoned. |
 | `max_retries` | int | `3` | `>= 0` | Max retries for a failed job. Env override: `COMFY_JOB_MAX_RETRIES`. |
-| `5xx_max_retries` | int | `1` | — | Max retries specifically for 5xx provider errors. Env override: `COMFY_5XX_MAX_RETRIES` (read by `get_jobs_5xx_max_retries`, but not listed in `ENV_VAR_OVERRIDES` and not exposed in the Settings schema). |
+| `5xx_max_retries` | int | `1` | — | Max retries specifically for 5xx provider errors. Env override: `COMFY_5XX_MAX_RETRIES` (read by `get_job_5xx_max_retries`, but not listed in `ENV_VAR_OVERRIDES` and not exposed in the Settings schema). |
 | `retry_base_delay` | float | `1.0` | `> 0` | Base seconds for the exponential backoff (`job_runner.maybe_retry_current_provider`). Env override: `COMFY_JOB_RETRY_BASE_DELAY`. |
 | `retry_max_delay` | float | `60.0` | `> 0` | Cap on the backoff delay. Env override: `COMFY_JOB_RETRY_MAX_DELAY`. |
 

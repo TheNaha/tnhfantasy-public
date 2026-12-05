@@ -28,6 +28,11 @@ class LayaRunner:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        # `_lock` only guards the lazy load. `model.predict` is not documented
+        # as thread-safe and concurrent chats reach it through
+        # `asyncio.to_thread`, so a second lock serialises the forward pass
+        # without holding up a load that another thread is already doing.
+        self._predict_lock = threading.Lock()
         self._loaded_repo: Optional[str] = None
         self._model: Any = None
         self._laya_mod: Any = None
@@ -129,7 +134,8 @@ class LayaRunner:
                     "instructions": q.get("statement") or q.get("prompt") or q.get("question") or "",
                 }
 
-        raw_result = model.predict(context_text, questions_dict)
+        with self._predict_lock:
+            raw_result = model.predict(context_text, questions_dict)
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
 
         raw_answers = raw_result.get("answers", {}) if isinstance(raw_result, dict) else {}

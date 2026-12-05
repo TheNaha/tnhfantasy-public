@@ -1,5 +1,7 @@
 from typing import Any
 
+from core.pipeline_limits import MAX_ACT_OUTPUT_TOKENS
+
 # Per-entity LLM sampling override keys (Chat/Story columns; None = inherit global).
 SAMPLER_KEYS = (
     "temperature",
@@ -12,11 +14,7 @@ SAMPLER_KEYS = (
 
 def sampler_overrides(entity) -> dict[str, Any]:
     """Extract non-None sampling overrides from a Chat/Story entity."""
-    return {
-        key: getattr(entity, key)
-        for key in SAMPLER_KEYS
-        if getattr(entity, key, None) is not None
-    }
+    return {key: getattr(entity, key) for key in SAMPLER_KEYS if getattr(entity, key, None) is not None}
 
 
 def build_llm_workflow(
@@ -32,6 +30,8 @@ def build_llm_workflow(
     source: str | None = None,
     parent_job_id: str | None = None,
     samplers: dict[str, Any] | None = None,
+    default_max_output_tokens: int | None = None,
+    response_format: dict[str, Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
     background: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -84,9 +84,7 @@ def build_llm_workflow(
     try:
         from services.llm_router import get_router
 
-        role_sampler = get_router().registry.role_sampler(
-            get_router().role_for_kind(type_)
-        )
+        role_sampler = get_router().registry.role_sampler(get_router().role_for_kind(type_))
     except Exception:
         role_sampler = {}
     if role_sampler:
@@ -94,8 +92,42 @@ def build_llm_workflow(
         if "max_tokens" in role_sampler and "max_output_tokens" not in role_sampler:
             workflow["max_output_tokens"] = role_sampler["max_tokens"]
 
+    # The Act stage's cap is a DEFAULT, not an override: an explicit chat/story
+    # sampler still wins below. Before this, the manifest advertised 1200 while
+    # this builder silently sent the role sampler's 2048.
+    if default_max_output_tokens is None and type_ in ("chat_reply", "narrator"):
+        default_max_output_tokens = MAX_ACT_OUTPUT_TOKENS
+    if default_max_output_tokens is not None:
+        workflow["max_output_tokens"] = default_max_output_tokens
+
+    # The ordered chain this job may advance through on a retryable failure.
+    # `provider_client` walks it inside one dispatch; the provider fallback in
+    # `job_runner` still walks providers.
+    try:
+        from services.llm_router import get_router
+
+        router = get_router()
+        chain = router.models_for_kind(type_)
+        if chain:
+            ids = [m.id for m in chain[:8]]
+            # If the caller named a concrete model already in the chain, rotate
+            # the chain to start there so the pin is honoured but fallback still works.
+            # A genuine per-chat pin (chat/story.llm_model) is passed by the caller as
+            # `model`; it collapses the chain to that single model.
+            pinned = model not in (None, "", "default", "rp", "util", "same_as_rp", "same")
+            if pinned and model in ids:
+                idx = ids.index(model)
+                workflow["_llm_fallback_models"] = ids[idx:] + ids[:idx]
+            elif not pinned and ids:
+                workflow["_llm_fallback_models"] = ids
+            elif pinned:
+                workflow["_llm_fallback_models"] = [model]
+    except Exception:
+        pass
     if samplers:
         workflow.update(samplers)
+    if response_format is not None:
+        workflow["response_format"] = response_format
     if chat_id is not None:
         workflow["chat_id"] = chat_id
     if story_id is not None:
@@ -108,6 +140,10 @@ def build_llm_workflow(
         "character_id": character_id,
         "workspace": workspace,
         "type": type_,
+        # Lower number = earlier claim. Interactive is 0; background is 10.
+        # The Postgres claim query orders ascending by this so a chat reply
+        # does not sit behind memory extraction or a batch story job.
+        "queue_priority": 10 if background else 0,
     }
     if story_id is not None:
         metadata["story_id"] = story_id
@@ -135,6 +171,7 @@ def build_chat_llm_workflow(
     workspace: str = "chat",
     source: str | None = None,
     samplers: dict[str, Any] | None = None,
+    response_format: dict[str, Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build an LLM workflow for a chat reply with pre-filled common metadata.
@@ -168,6 +205,6 @@ def build_chat_llm_workflow(
         workspace=workspace,
         source=source,
         samplers=samplers,
+        response_format=response_format,
         extra_metadata=metadata,
     )
-

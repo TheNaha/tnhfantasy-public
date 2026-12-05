@@ -150,7 +150,13 @@ GATE_FIELD_MAP: Dict[str, tuple] = {
     "gate_social_status": ("social_status",),
     # Legacy coarse gates expand to their fine-grained equivalents.
     "gate_world_state": ("story_location", "story_time", "clock_day_delta", "chronology_event", "weather"),
-    "gate_character_state": ("character_mood", "character_outfit", "current_activity", "physical_condition", "social_status"),
+    "gate_character_state": (
+        "character_mood",
+        "character_outfit",
+        "current_activity",
+        "physical_condition",
+        "social_status",
+    ),
     # Legacy fine-grained aliases still present in stored job metadata.
     "gate_location_change": ("story_location",),
     "gate_weather_change": ("weather",),
@@ -159,6 +165,69 @@ GATE_FIELD_MAP: Dict[str, tuple] = {
 }
 
 ALWAYS_ALLOWED_UPDATER_FIELDS = ("scene_summary",)
+
+
+#: JSON Schema for the Statekeeper's single output object. Every field the
+#: Updater is authorized to write is declared once, from `GATE_FIELD_MAP` and
+#: `ALWAYS_ALLOWED_UPDATER_FIELDS`, so the schema and the post-hoc filter
+#: cannot drift. An empty `{}` means "any JSON value": the gates constrain
+#: WHICH fields may change, not the shape of each value, and inventing a type
+#: per field here would reject a legitimate string where the prompt allowed an
+#: object.
+STATE_UPDATER_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        field_name: {}
+        for field_name in (
+            *ALWAYS_ALLOWED_UPDATER_FIELDS,
+            *(f for fields in GATE_FIELD_MAP.values() for f in fields),
+        )
+    },
+    "additionalProperties": False,
+}
+
+#: JSON Schema for the episodic-memory extraction pass. Note that
+#: `parse_extraction_result` currently accepts either a bare list or this
+#: object; the schema pins the object form so a provider that honours it
+#: cannot answer with prose.
+MEMORY_EXTRACTION_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "memories": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string"},
+                    "category": {"type": "string"},
+                    "importance": {"type": "integer"},
+                    "emotional_valence": {"type": "number"},
+                },
+                "required": ["content"],
+            },
+        }
+    },
+    "required": ["memories"],
+}
+
+#: JSON Schema for the Director's generative Tier-3 fallback. The fields mirror
+#: `DirectorDecisionResult`'s serialized shape; keeping it permissive at the
+#: edges lets an older prompt answer without a hard 400.
+DIRECTOR_TIER3_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "next_speaker": {"type": "string"},
+        "selected_agent": {"type": "string"},
+        "selected_variant": {"type": ["string", "null"]},
+        "continue_chain_probability": {"type": "number"},
+        "is_complete": {"type": "boolean"},
+        "pacing_directive": {"type": "string"},
+        "fate_outcome": {"type": "string"},
+        "fate_directive": {"type": "string"},
+        "updater_gates": {"type": "object"},
+    },
+    "additionalProperties": True,
+}
 
 
 def allowed_updater_fields(
@@ -299,7 +368,9 @@ class DirectorDecisionResult:
         if self.fate_directive:
             base_instruction += f" | Fate Check: {self.fate_outcome} ({self.fate_directive})"
         if self.custom_directives:
-            base_instruction += " | " + " | ".join(d.get("directive", "") for d in self.custom_directives if d.get("directive"))
+            base_instruction += " | " + " | ".join(
+                d.get("directive", "") for d in self.custom_directives if d.get("directive")
+            )
         data["director_instruction"] = base_instruction
         return data
 
@@ -330,9 +401,7 @@ def build_speaker_options(
         if slug and desc and slug not in speaker_options and slug != "user":
             speaker_options[slug] = desc
 
-    speaker_options["user"] = (
-        "The scene beat is complete and it is now the player's turn to respond."
-    )
+    speaker_options["user"] = "The scene beat is complete and it is now the player's turn to respond."
     return speaker_options
 
 
@@ -837,9 +906,7 @@ def build_evaluated_questions_trace(
         raw_entry = raw_answers.get(key)
         if isinstance(raw_entry, dict) and "probabilities" in raw_entry:
             probabilities = {
-                str(k): round(float(v), 4)
-                for k, v in raw_entry["probabilities"].items()
-                if isinstance(v, (int, float))
+                str(k): round(float(v), 4) for k, v in raw_entry["probabilities"].items() if isinstance(v, (int, float))
             }
 
         if q_type == "choice":
@@ -865,11 +932,7 @@ def build_evaluated_questions_trace(
                 prob_or_score = prob
                 pct = int(round(prob * 100))
                 triggered = key in result.triggered_gates
-                status_text = (
-                    f"FIRED ({pct}% ≥ {threshold_pct}%)"
-                    if triggered
-                    else f"IDLE ({pct}% < {threshold_pct}%)"
-                )
+                status_text = f"FIRED ({pct}% ≥ {threshold_pct}%)" if triggered else f"IDLE ({pct}% < {threshold_pct}%)"
                 val = triggered
             else:
                 if key == "continue_chain":
@@ -902,17 +965,19 @@ def build_evaluated_questions_trace(
                 prob_or_score = prob
                 val = prob >= 0.5
 
-        evaluated.append({
-            "key": key,
-            "category": category,
-            "type": q_type,
-            "prompt": prompt_text,
-            "options": options_or_rubric,
-            "value": val,
-            "probability_or_score": prob_or_score,
-            "probabilities": probabilities,
-            "status": status_text,
-        })
+        evaluated.append(
+            {
+                "key": key,
+                "category": category,
+                "type": q_type,
+                "prompt": prompt_text,
+                "options": options_or_rubric,
+                "value": val,
+                "probability_or_score": prob_or_score,
+                "probabilities": probabilities,
+                "status": status_text,
+            }
+        )
 
     return evaluated
 
@@ -1032,14 +1097,25 @@ def parse_director_result(
     is_risky_prob = _noul("is_risky_action", 0.15)
     action_diff = _score("action_difficulty", 2.0, 1.0, 5.0)
 
-
-    mood_shift = ("gate_character_mood" in triggered_gates) or ("gate_character_state" in triggered_gates) or (director_mode == "wild")
-    tone_shift = ("gate_scene_tone" in triggered_gates) or ("gate_world_state" in triggered_gates) or (director_mode == "wild")
-    rel_shift = ("gate_relationship_dynamic" in triggered_gates) or ("gate_character_state" in triggered_gates) or (director_mode == "wild")
+    mood_shift = (
+        ("gate_character_mood" in triggered_gates)
+        or ("gate_character_state" in triggered_gates)
+        or (director_mode == "wild")
+    )
+    tone_shift = (
+        ("gate_scene_tone" in triggered_gates) or ("gate_world_state" in triggered_gates) or (director_mode == "wild")
+    )
+    rel_shift = (
+        ("gate_relationship_dynamic" in triggered_gates)
+        or ("gate_character_state" in triggered_gates)
+        or (director_mode == "wild")
+    )
 
     user_directive = snap.get("user_directive") or snap.get("last_user_directive")
 
-    should_run_updater = bool(len(triggered_gates) > 0 or mood_shift or tone_shift or rel_shift or director_mode == "wild")
+    should_run_updater = bool(
+        len(triggered_gates) > 0 or mood_shift or tone_shift or rel_shift or director_mode == "wild"
+    )
 
     top_gate_key = max(updater_gates.keys(), key=lambda k: updater_gates[k]) if updater_gates else "gate_world_state"
     top_gate_prob = updater_gates.get(top_gate_key, 0.0)
@@ -1088,10 +1164,26 @@ def parse_director_result(
     raw_tail = (context_text or "").strip()
     syntax_complete = True
     if raw_tail:
-        dangling_words = {"and", "or", "the", "a", "an", "with", "to", "in", "of", "but", "that", "who", "which", "as", "if"}
+        dangling_words = {
+            "and",
+            "or",
+            "the",
+            "a",
+            "an",
+            "with",
+            "to",
+            "in",
+            "of",
+            "but",
+            "that",
+            "who",
+            "which",
+            "as",
+            "if",
+        }
         last_words = re.findall(r"\b\w+\b", raw_tail.lower())
         ends_dangling = bool(last_words and last_words[-1] in dangling_words)
-        ends_punct = raw_tail.endswith((".", "!", "?", '"', '”', "'", "’", "*", "~", "\n"))
+        ends_punct = raw_tail.endswith((".", "!", "?", '"', "”", "'", "’", "*", "~", "\n"))
         if ends_dangling or not ends_punct:
             syntax_complete = False
 
@@ -1305,93 +1397,294 @@ def heuristic_director_decision(
         directive = "de_escalate_reflect"
 
     # Evaluate Statekeeper gates heuristically on recent text
-    gate_world = 0.68 if any(
-        w in recent_tail
-        for w in ("arrive at", "walk into", "enter the", "morning", "nightfall", "sunset", "rain", "bedroom", "tavern", "forest")
-    ) else 0.22
-    gate_scene_tone = 0.65 if any(
-        w in recent_tail
-        for w in ("rain", "storm", "dark", "silence", "tension", "chill", "cold", "warmth", "candlelight", "shadows", "ominous", "cheerful", "nightfall", "sunset")
-    ) else 0.20
-    gate_char = 0.72 if any(
-        w in recent_tail
-        for w in ("wear", "dress", "jacket", "shirt", "blush", "angry", "smile", "sit down", "stand up", "trust", "love", "hate")
-    ) else 0.35
-    gate_items = 0.70 if any(
-        w in recent_tail
-        for w in ("take the", "hand you", "gives", "pocket", "sword", "key", "potion", "letter", "ring", "drink", "bag")
-    ) else 0.15
-    gate_memory = 0.66 if any(
-        w in recent_tail
-        for w in ("promise", "remember", "never told", "secret", "my past", "years ago", "swore", "name is")
-    ) else 0.25
-    gate_lore = 0.62 if any(
-        w in recent_tail
-        for w in ("kingdom", "ancient", "guild", "order of", "artifact", "legend", "empire", "magic", "district")
-    ) else 0.18
+    gate_world = (
+        0.68
+        if any(
+            w in recent_tail
+            for w in (
+                "arrive at",
+                "walk into",
+                "enter the",
+                "morning",
+                "nightfall",
+                "sunset",
+                "rain",
+                "bedroom",
+                "tavern",
+                "forest",
+            )
+        )
+        else 0.22
+    )
+    gate_scene_tone = (
+        0.65
+        if any(
+            w in recent_tail
+            for w in (
+                "rain",
+                "storm",
+                "dark",
+                "silence",
+                "tension",
+                "chill",
+                "cold",
+                "warmth",
+                "candlelight",
+                "shadows",
+                "ominous",
+                "cheerful",
+                "nightfall",
+                "sunset",
+            )
+        )
+        else 0.20
+    )
+    gate_char = (
+        0.72
+        if any(
+            w in recent_tail
+            for w in (
+                "wear",
+                "dress",
+                "jacket",
+                "shirt",
+                "blush",
+                "angry",
+                "smile",
+                "sit down",
+                "stand up",
+                "trust",
+                "love",
+                "hate",
+            )
+        )
+        else 0.35
+    )
+    gate_items = (
+        0.70
+        if any(
+            w in recent_tail
+            for w in (
+                "take the",
+                "hand you",
+                "gives",
+                "pocket",
+                "sword",
+                "key",
+                "potion",
+                "letter",
+                "ring",
+                "drink",
+                "bag",
+            )
+        )
+        else 0.15
+    )
+    gate_memory = (
+        0.66
+        if any(
+            w in recent_tail
+            for w in ("promise", "remember", "never told", "secret", "my past", "years ago", "swore", "name is")
+        )
+        else 0.25
+    )
+    gate_lore = (
+        0.62
+        if any(
+            w in recent_tail
+            for w in ("kingdom", "ancient", "guild", "order of", "artifact", "legend", "empire", "magic", "district")
+        )
+        else 0.18
+    )
 
-    gate_outfit = 0.70 if any(
-        w in recent_tail
-        for w in ("wear", "dress", "jacket", "shirt", "robe", "cloak", "armor", "uniform", "wet", "dirty", "stripped", "changed into")
-    ) else 0.20
-    gate_activity = 0.70 if any(
-        w in recent_tail
-        for w in ("sit", "stand", "running", "cooking", "eating", "reading", "sleeping", "training", "fleeing", "climbing")
-    ) else 0.20
-    gate_condition = 0.75 if any(
-        w in recent_tail
-        for w in ("wound", "blood", "injured", "bleed", "exhausted", "tired", "poison", "fainted", "healed", "struck", "pain")
-    ) else 0.15
-    gate_clock = 0.70 if any(
-        w in recent_tail
-        for w in ("morning", "evening", "night", "hours later", "next day", "dawn", "dusk", "midnight", "noon", "later that day")
-    ) else 0.20
+    gate_outfit = (
+        0.70
+        if any(
+            w in recent_tail
+            for w in (
+                "wear",
+                "dress",
+                "jacket",
+                "shirt",
+                "robe",
+                "cloak",
+                "armor",
+                "uniform",
+                "wet",
+                "dirty",
+                "stripped",
+                "changed into",
+            )
+        )
+        else 0.20
+    )
+    gate_activity = (
+        0.70
+        if any(
+            w in recent_tail
+            for w in (
+                "sit",
+                "stand",
+                "running",
+                "cooking",
+                "eating",
+                "reading",
+                "sleeping",
+                "training",
+                "fleeing",
+                "climbing",
+            )
+        )
+        else 0.20
+    )
+    gate_condition = (
+        0.75
+        if any(
+            w in recent_tail
+            for w in (
+                "wound",
+                "blood",
+                "injured",
+                "bleed",
+                "exhausted",
+                "tired",
+                "poison",
+                "fainted",
+                "healed",
+                "struck",
+                "pain",
+            )
+        )
+        else 0.15
+    )
+    gate_clock = (
+        0.70
+        if any(
+            w in recent_tail
+            for w in (
+                "morning",
+                "evening",
+                "night",
+                "hours later",
+                "next day",
+                "dawn",
+                "dusk",
+                "midnight",
+                "noon",
+                "later that day",
+            )
+        )
+        else 0.20
+    )
     gate_location = gate_world
-    gate_weather = 0.70 if any(
-        w in recent_tail
-        for w in ("rain", "snow", "storm", "thunder", "wind", "fog", "sunlight", "freezing", "hot", "clouds")
-    ) else 0.20
-    gate_char_skills = 0.65 if any(
-        w in recent_tail
-        for w in ("cast", "spell", "technique", "swordplay", "skill", "mastery", "learned", "trained")
-    ) else 0.20
-    gate_user_skills = 0.65 if any(
-        w in recent_tail
-        for w in ("i shoot", "i cast", "i sneak", "i pick the lock", "i decipher", "my training")
-    ) else 0.20
-    gate_quests = 0.70 if any(
-        w in recent_tail
-        for w in ("quest", "mission", "objective", "task", "bounty", "contract", "we must find", "plan is")
-    ) else 0.20
-    gate_social = 0.65 if any(
-        w in recent_tail
-        for w in ("reputation", "outlaw", "hero", "villain", "noble", "knight", "ranked", "famous", "infamous")
-    ) else 0.20
+    gate_weather = (
+        0.70
+        if any(
+            w in recent_tail
+            for w in ("rain", "snow", "storm", "thunder", "wind", "fog", "sunlight", "freezing", "hot", "clouds")
+        )
+        else 0.20
+    )
+    gate_char_skills = (
+        0.65
+        if any(
+            w in recent_tail
+            for w in ("cast", "spell", "technique", "swordplay", "skill", "mastery", "learned", "trained")
+        )
+        else 0.20
+    )
+    gate_user_skills = (
+        0.65
+        if any(
+            w in recent_tail for w in ("i shoot", "i cast", "i sneak", "i pick the lock", "i decipher", "my training")
+        )
+        else 0.20
+    )
+    gate_quests = (
+        0.70
+        if any(
+            w in recent_tail
+            for w in ("quest", "mission", "objective", "task", "bounty", "contract", "we must find", "plan is")
+        )
+        else 0.20
+    )
+    gate_social = (
+        0.65
+        if any(
+            w in recent_tail
+            for w in ("reputation", "outlaw", "hero", "villain", "noble", "knight", "ranked", "famous", "infamous")
+        )
+        else 0.20
+    )
 
-    is_risky = 0.72 if any(
-        w in recent_tail
-        for w in ("try to", "attempt", "hack", "dodge", "strike", "sneak", "pick the lock", "convince", "cast", "leap", "disarm")
-    ) else 0.18
+    is_risky = (
+        0.72
+        if any(
+            w in recent_tail
+            for w in (
+                "try to",
+                "attempt",
+                "hack",
+                "dodge",
+                "strike",
+                "sneak",
+                "pick the lock",
+                "convince",
+                "cast",
+                "leap",
+                "disarm",
+            )
+        )
+        else 0.18
+    )
     action_diff = 3.5 if is_risky >= 0.5 else 2.0
 
     aff_delta = 0
-    if any(w in recent_tail for w in ("thank", "love", "smile", "hug", "help", "care", "beautiful", "clever", "protect", "gentle", "sweet")):
+    if any(
+        w in recent_tail
+        for w in ("thank", "love", "smile", "hug", "help", "care", "beautiful", "clever", "protect", "gentle", "sweet")
+    ):
         aff_delta = 1
         if any(w in recent_tail for w in ("deeply", "adore", "marry", "devoted", "my whole heart")):
             aff_delta = 2
-    elif any(w in recent_tail for w in ("hate", "idiot", "kill you", "shut up", "ugly", "fool", "useless", "scum", "threat", "disgust")):
+    elif any(
+        w in recent_tail
+        for w in ("hate", "idiot", "kill you", "shut up", "ugly", "fool", "useless", "scum", "threat", "disgust")
+    ):
         aff_delta = -1
         if any(w in recent_tail for w in ("despise", "betray", "die", "bastard")):
             aff_delta = -2
 
-    gate_mood = 0.70 if any(
-        w in recent_tail
-        for w in ("blush", "angry", "furious", "tear", "cry", "smile", "laugh", "sigh", "scared", "terrified", "pleased", "tender")
-    ) else 0.25
-    gate_rel = 0.65 if aff_delta != 0 or any(
-        w in recent_tail
-        for w in ("trust", "betray", "together", "closer", "step back", "confess", "promise", "secret")
-    ) else 0.20
+    gate_mood = (
+        0.70
+        if any(
+            w in recent_tail
+            for w in (
+                "blush",
+                "angry",
+                "furious",
+                "tear",
+                "cry",
+                "smile",
+                "laugh",
+                "sigh",
+                "scared",
+                "terrified",
+                "pleased",
+                "tender",
+            )
+        )
+        else 0.25
+    )
+    gate_rel = (
+        0.65
+        if aff_delta != 0
+        or any(
+            w in recent_tail
+            for w in ("trust", "betray", "together", "closer", "step back", "confess", "promise", "secret")
+        )
+        else 0.20
+    )
 
     raw_answers = {
         "next_speaker": {"choice": next_speaker, "probabilities": speaker_probs},

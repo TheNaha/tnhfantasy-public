@@ -4,6 +4,68 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-05
+
+Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-05.md`.
+No source, config or test files were changed; the only non-`.md` edit is
+`.env.example` and one correcting doc comment in `services/job_queue.py`.
+
+### Fixed
+- **The env reference was missing a variable the code reads.** The
+  work-in-progress `api/lifecycle.py` startup warm-up gates on
+  `COMFY_WARM_LOCAL_MODELS` (default on), which appeared in no
+  `.env.example*`, so `tests/test_env_contracts.py` failed on this tree. The
+  variable is documented now, with its default and its pytest gate.
+- **Three `.env.example` defaults disagreed with the code**:
+  `COMFY_DB_POOL_RECYCLE` (1800 → 3600), `COMFY_MODEL_AVAILABILITY_TTL_SECONDS`
+  (300 → 5.0) and `COMFY_PROVIDER_CAPABILITY_CACHE_TTL_SECONDS` (60 → 1800.0).
+  No compose file overrides any of them, so each was pure doc drift.
+- **The CORS precedence claim was backwards.** `.env.example` and
+  `docs/deployment.md` said a compose literal beats `.env`; compose actually
+  passes `${COMFY_CORS_ORIGINS:-[…]}`, an interpolated default, so `.env` wins.
+  Both now say which list governs, and note that the two lists name a different
+  mesh address.
+- **`COMFY_FRONTEND_BIND` unset was documented as `127.0.0.1`**; compose's
+  default is `127.0.0.2`.
+- **`backfill_download_urls.py`'s SQLite default was documented as a latent
+  inconsistency** (`data/comfy.db`); the script now defaults to
+  `data/db/comfy.db` and says it must match `config.py`. The note is gone from
+  `docs/scripts.md` and `docs/backend.md`.
+- **`docs/config.md` named a function that does not exist**
+  (`get_jobs_5xx_max_retries` → `get_job_5xx_max_retries`), and three pages
+  quoted `pytest.ini`'s `addopts` as `-n auto` when it is
+  `-v --tb=short -n auto`.
+- **The job-queue claim-order comment contradicted the code.** It said
+  interactive work is `queue_priority` 10; the builder writes 0 for interactive
+  and the `ORDER BY` is ascending, so interactive is claimed first. Only the
+  comment changed.
+
+### Added
+- **`docs/backend.md` documents the LLM result contract**: `LLMResult` and the
+  normalized `Usage` (a provider that reported nothing stays `None`, never
+  zero), what `_LLMReducer` puts on the job result (`finish_reason`, `usage`,
+  `llm_trace`, `metrics.*_tokens`), and the two consumers that read it
+  (`pipeline_stages` continuation and the message's `token_usage`).
+- **Structured output**: the three JSON Schemas in `decision_schema`, how
+  `response_format` reaches OpenAI-compatible and Google requests, and the fact
+  that the Modal and `external_worker` transports drop it — so a schema is not
+  a guarantee.
+- **Context-length handling**: the `error_code: "context_length"` failure, the
+  prune-and-retry loop (`_CONTEXT_LENGTH_RETRIES`), and the model-fallback chain
+  (`_llm_fallback_models`) that advances on the same provider.
+- **Per-model context budgeting** (`default_context_budget`,
+  `CONTEXT_OUTPUT_HEADROOM`) and the note that the two main paths still pass an
+  explicit budget.
+- **The startup warm-up task** (`warm_local_models`) in the "not on the
+  scheduler" list, and **claim order** (`queue_priority`) in "Background tasks
+  and lifecycle".
+- **The keyless-local-endpoint health rule** in "Provider health verdicts", and
+  **the Statekeeper-as-single-writer rule** for episodic memory extraction in
+  "Job artefacts".
+- `docs/frontend.md` gains the two missing Playwright scripts and
+  `page-probe.mjs`; `docs/scripts.md` gains `image_processor.py`'s CLI;
+  `docs/README.md` links the e2e README and gains two guard rows.
+
 ## [Unreleased] — 2026-12-04
 
 Maintenance pass. Detail lives in `docs/maintenance/audit-2026-12-04.md`.

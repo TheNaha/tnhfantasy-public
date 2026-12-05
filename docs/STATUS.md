@@ -58,8 +58,11 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 ## Verified state
 
 This table records the 2026-11-01 measurement, kept for provenance. The current
-measurement is in `docs/maintenance/audit-2026-12-04.md`: on the host (the same
-suite, Python 3.14), backend **4,607 passed, 7 skipped, 0 failed**
+measurement is in `docs/.audit/docs-audit-2026-12-05.md` (which supersedes the
+`docs/maintenance/audit-2026-12-04.md` numbers for the working tree): on the host
+(the same suite, Python 3.14), backend **4,610 passed, 7 skipped** with one
+env-contract failure caused by the uncommitted `api/lifecycle.py` work reading
+`PYTEST_CURRENT_TEST`, which the guard's `THIRD_PARTY` allowlist does not list
 (`pytest -n 2 -q`) — the suite is host-independent; the container's env-gated
 skip count can differ by one, and five `tests/test_path_traversal.py` cases need a
 writable checkout because they create a directory next to the test file.

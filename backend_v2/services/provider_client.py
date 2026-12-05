@@ -1,3 +1,5 @@
+from typing import Any
+
 import asyncio
 import re
 import time
@@ -6,7 +8,7 @@ from core.entities import JobStatus
 from core.events import EventType
 from core.progress import coerce_worker_percent
 from infrastructure.logging import get_logger
-from services.engines.base import EngineAuthError
+from services.engines.base import ContextLengthError, EngineAuthError, is_context_length_error, usage_from_openai
 from services.job_boot_metrics import stamp_boot_seconds
 
 logger = get_logger("provider_client")
@@ -36,6 +38,7 @@ def _extract_http_status(message: str) -> int | None:
             return code
     return None
 
+
 # Cap LLM progress emission at ~60fps. LLM workers stream one JOB_PROGRESS per
 # token; capping the emit rate reduces WebSocket fan-out and the per-token JS
 # handling on low-end mobile devices (issue #1a). The frontend already keeps
@@ -44,6 +47,31 @@ LLM_PROGRESS_THROTTLE_SECONDS = 1.0 / 60.0
 
 PREVIEW_THROTTLE_SECONDS = 0.5
 MIN_PREVIEW_PROGRESS_DELTA = 1.0
+
+#: How many times one LLM job re-prunes and re-dispatches after an upstream
+#: context-length rejection. Two is enough to halve a prompt twice; a third
+#: attempt means the pinned/system block itself is too large and no amount of
+#: trimming the conversation will help.
+_CONTEXT_LENGTH_RETRIES = 2
+
+
+def _prune_messages_for_context_retry(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Shrink a conversation after the provider rejected it as too long.
+
+    Uses the same `prune_context` the pipeline uses before dispatch, so the
+    retry honours pinned/system protection instead of inventing a second
+    truncation rule. The 0.65 factor leaves headroom for the output budget the
+    rejection implies; `prune_context` returns the list unchanged when it is
+    already under the target.
+    """
+    from services.context_builder import prune_context
+
+    total = sum(max(1, len(str(m.get("content", ""))) // 4) for m in messages)
+    if total <= 1024:
+        return messages
+    target = max(512, int(total * 0.65))
+    return prune_context(list(messages), "", [], max_tokens=target)
+
 
 class ProviderCallError(Exception):
     """Raised when a provider call fails and may be retried."""
@@ -118,8 +146,11 @@ class _ImageReducer:
         fields.setdefault("overall_progress", self._current_overall)
         fields.setdefault("message", self._current_message or f"Rendering: {int(self._current_progress)}%")
         from config import get_generator_preview_method
+
         allow_preview = get_generator_preview_method() != "none"
-        event_extra = fields.pop("event_extra", None) or ({"preview": self._latest_preview} if (self._latest_preview and allow_preview) else None)
+        event_extra = fields.pop("event_extra", None) or (
+            {"preview": self._latest_preview} if (self._latest_preview and allow_preview) else None
+        )
         await self.job_service.update_job(self.job_id, event_extra=event_extra, **fields)
 
     async def __call__(self, ev: dict) -> None:
@@ -129,7 +160,9 @@ class _ImageReducer:
         # are free after the first — the guard lives in the helper.
         await stamp_boot_seconds(self.job_service, self.job_id)
         if event == "started":
-            await self.job_service.update_job(self.job_id, status=JobStatus.PRE_GENERATION, message="Queued in worker...")
+            await self.job_service.update_job(
+                self.job_id, status=JobStatus.PRE_GENERATION, message="Queued in worker..."
+            )
         elif event == "progress":
             # One definition of the rule, shared with `api/routes/worker_ws`.
             # That half had kept the pre-`value_unit` `val <= 1` heuristic while
@@ -138,8 +171,10 @@ class _ImageReducer:
             percent = coerce_worker_percent(ev.get("value") or 0, ev.get("value_unit"))
             overall = int((len(self.executed_nodes) / self.total_nodes) * 100) if self.total_nodes > 0 else percent
             await self._persist_progress(
-                status=JobStatus.GENERATING, progress=percent,
-                overall_progress=overall, message=f"Rendering: {percent}%",
+                status=JobStatus.GENERATING,
+                progress=percent,
+                overall_progress=overall,
+                message=f"Rendering: {percent}%",
             )
         elif event == "node":
             node_id = ev.get("node")
@@ -147,7 +182,8 @@ class _ImageReducer:
                 self.executed_nodes.add(node_id)
             overall = int((len(self.executed_nodes) / self.total_nodes) * 100) if self.total_nodes > 0 else 0
             await self._persist_progress(
-                status=JobStatus.GENERATING, overall_progress=overall,
+                status=JobStatus.GENERATING,
+                overall_progress=overall,
                 message=f"Executing node {len(self.executed_nodes)}/{self.total_nodes}...",
             )
         elif event == "cached_nodes":
@@ -156,11 +192,13 @@ class _ImageReducer:
                 self.executed_nodes.add(node_id)
             overall = int((len(self.executed_nodes) / self.total_nodes) * 100) if self.total_nodes > 0 else 0
             await self._persist_progress(
-                status=JobStatus.GENERATING, overall_progress=overall,
+                status=JobStatus.GENERATING,
+                overall_progress=overall,
                 message=f"Cached {len(nodes)} nodes...",
             )
         elif event == "preview":
             from config import get_generator_preview_method
+
             if get_generator_preview_method() != "none":
                 preview = ev.get("preview")
                 if preview:
@@ -220,7 +258,8 @@ class _ImageReducer:
             message = ev.get("message", "Image generation failed")
             status_code = _extract_http_status(message)
             raise ProviderCallError(
-                message, provider_id=self.provider_id,
+                message,
+                provider_id=self.provider_id,
                 is_retryable=bool(ev.get("retryable", False)),
                 status_code=status_code,
             )
@@ -231,7 +270,9 @@ class _ImageReducer:
     def finalize(self):
         if self.final_result:
             return self.final_result
-        raise ProviderCallError("No completed event received from worker", provider_id=self.provider_id, is_retryable=True)
+        raise ProviderCallError(
+            "No completed event received from worker", provider_id=self.provider_id, is_retryable=True
+        )
 
 
 class _LLMReducer:
@@ -270,6 +311,8 @@ class _LLMReducer:
         self.full_content = ""
         self.last_emit = 0.0
         self.token_count = 0
+        self.finish_reason: str | None = None
+        self.usage = None
         self.start_time = time.monotonic()
         self.first_token_time = None
 
@@ -306,6 +349,8 @@ class _LLMReducer:
             if self.first_token_time is None:
                 self.first_token_time = now
             elapsed = now - self.first_token_time
+            # This is a chunk rate until a terminal frame reports usage; at
+            # completion a real completion-token count replaces it.
             speed_tps = round(self.token_count / max(elapsed, 0.001), 1) if elapsed > 0 else 0.0
 
             if now - self.last_emit >= LLM_PROGRESS_THROTTLE_SECONDS:
@@ -319,6 +364,12 @@ class _LLMReducer:
                     elapsed_seconds=round(now - self.start_time, 1),
                 )
         elif event == "completed":
+            outputs = ev.get("outputs") or []
+            first = outputs[0] if outputs and isinstance(outputs[0], dict) else {}
+            self.finish_reason = ev.get("finish_reason") or first.get("finish_reason")
+            self.usage = usage_from_openai(ev.get("usage") or first.get("usage"))
+            if self.usage is not None and self.usage.completion_tokens is not None:
+                self.token_count = self.usage.completion_tokens
             now = time.monotonic()
             elapsed_total = max(now - self.start_time, 0.001)
             avg_speed_tps = round(self.token_count / elapsed_total, 1) if self.token_count > 0 else 0.0
@@ -331,11 +382,25 @@ class _LLMReducer:
                     speed_tps=avg_speed_tps,
                     elapsed_seconds=round(elapsed_total, 1),
                 )
-            outputs = ev.get("outputs") or []
-            first = outputs[0] if outputs and isinstance(outputs[0], dict) else {}
             cancelled = ev.get("status") == "cancelled" or bool(first.get("cancelled"))
             if cancelled:
                 raise JobCancelledError(ev.get("message") or "Job cancelled by user")
+            if first:
+                if self.finish_reason is not None:
+                    first.setdefault("finish_reason", self.finish_reason)
+                if self.usage is not None:
+                    first.setdefault("usage", self.usage.to_dict())
+            usage_dict = self.usage.to_dict() if self.usage is not None else {}
+            trace = {
+                "provider_id": self.provider_id,
+                "model": self.workflow.get("model"),
+                "stage": self.workflow.get("type"),
+                "finish_reason": self.finish_reason,
+                "prompt_tokens": usage_dict.get("prompt_tokens"),
+                "completion_tokens": usage_dict.get("completion_tokens"),
+                "total_tokens": usage_dict.get("total_tokens"),
+                "elapsed_ms": round(elapsed_total * 1000, 1),
+            }
             return {
                 "status": "success",
                 "type": "text",
@@ -343,21 +408,34 @@ class _LLMReducer:
                 "chat_id": self.workflow.get("chat_id"),
                 "story_id": self.workflow.get("story_id"),
                 "chapter_id": self.workflow.get("chapter_id"),
+                "finish_reason": self.finish_reason,
+                "usage": usage_dict,
+                "llm_trace": trace,
                 "metrics": {
                     "token_count": self.token_count,
+                    "prompt_tokens": usage_dict.get("prompt_tokens"),
+                    "completion_tokens": usage_dict.get("completion_tokens"),
+                    "total_tokens": usage_dict.get("total_tokens"),
                     "speed_tps": avg_speed_tps,
                     "elapsed_seconds": round(elapsed_total, 1),
                 },
             }
         elif event == "failed":
-            raise ProviderCallError(ev.get("message", "Unknown error"), provider_id=self.provider_id,
-                                    is_retryable=bool(ev.get("retryable", False)))
+            message = ev.get("message", "Unknown error")
+            if ev.get("error_code") == "context_length" or is_context_length_error(message):
+                raise ContextLengthError(message, provider_id=self.provider_id)
+            raise ProviderCallError(
+                message,
+                provider_id=self.provider_id,
+                is_retryable=bool(ev.get("retryable", False)),
+            )
         elif event == "cancelled":
             raise JobCancelledError(ev.get("message") or "Job cancelled by user", provider_id=self.provider_id)
 
-
     def finalize(self):
-        raise ProviderCallError("No completed event received from worker", provider_id=self.provider_id, is_retryable=True)
+        raise ProviderCallError(
+            "No completed event received from worker", provider_id=self.provider_id, is_retryable=True
+        )
 
 
 async def call_in_process_image_provider(
@@ -431,11 +509,13 @@ async def call_in_process_llm_provider(
     timeout: float,
     provider_id: str = "",
 ) -> dict:
+    messages = list(workflow.get("messages") or [])
     reducer = _LLMReducer(job_id, job_service, provider_id, workflow)
     await job_service.update_job(job_id, status=JobStatus.CONNECTED, message=f"Connected to {provider_id}...")
     try:
         from config import get_config
-        global_ai = ((get_config() or {}).get("ai") or {})
+
+        global_ai = (get_config() or {}).get("ai") or {}
     except Exception as exc:
         logger.warning("global_ai_config_read_failed", job_id=job_id, error=str(exc))
         global_ai = {}
@@ -468,36 +548,85 @@ async def call_in_process_llm_provider(
         else:
             resolved_model = get_default_llm_model()
 
-    payload = {
-        "messages": workflow.get("messages"),
-        "tools": workflow.get("tools"),
-        "model": resolved_model,
-        "type": workflow.get("type"),
-        "role": workflow.get("role"),
-        "temperature": _resolve("temperature"),
-        "top_p": _resolve("top_p"),
-        "max_output_tokens": _resolve("max_output_tokens"),
-        "frequency_penalty": _resolve("frequency_penalty"),
-        "presence_penalty": _resolve("presence_penalty"),
-        "job_id": job_id,
-        "timeout_seconds": timeout,
-    }
+    context_retries = 0
+    while True:
+        payload = {
+            "messages": messages,
+            "tools": workflow.get("tools"),
+            "model": resolved_model,
+            "type": workflow.get("type"),
+            "role": workflow.get("role"),
+            "temperature": _resolve("temperature"),
+            "top_p": _resolve("top_p"),
+            "max_output_tokens": _resolve("max_output_tokens"),
+            "frequency_penalty": _resolve("frequency_penalty"),
+            "presence_penalty": _resolve("presence_penalty"),
+            "job_id": job_id,
+            "timeout_seconds": timeout,
+        }
+        reducer = _LLMReducer(job_id, job_service, provider_id, {**workflow, "messages": messages})
 
-    # Same timeout ownership as the image path: a hung engine must fail the
-    # job, not hang it forever. The container fns owned their own timeout
-    # semantics; in-process the caller enforces the budget.
-    try:
-        async with asyncio.timeout(timeout):
-            async for event in engine.run_inference(
-                workflow=payload,
+        # Same timeout ownership as the image path: a hung engine must fail the
+        # job, not hang it forever. The container fns owned their own timeout
+        # semantics; in-process the caller enforces the budget.
+        try:
+            async with asyncio.timeout(timeout):
+                async for event in engine.run_inference(
+                    workflow=payload,
+                    job_id=job_id,
+                    timeout=timeout,
+                ):
+                    result = await reducer(event)
+                    if result is not None:
+                        return result
+            return reducer.finalize()
+        except ContextLengthError as exc:
+            context_retries += 1
+            if context_retries > _CONTEXT_LENGTH_RETRIES:
+                raise ProviderCallError(str(exc), provider_id=provider_id, is_retryable=False) from exc
+            pruned = _prune_messages_for_context_retry(messages)
+            if len(pruned) == len(messages) and pruned == messages:
+                raise ProviderCallError(
+                    f"{exc} (no further context to prune)", provider_id=provider_id, is_retryable=False
+                ) from exc
+            logger.warning(
+                "llm_context_length_retry",
                 job_id=job_id,
-                timeout=timeout,
-            ):
-                result = await reducer(event)
-                if result is not None:
-                    return result
-    except TimeoutError as exc:
-        raise JobTimeoutError(f"Job timed out after {timeout}s") from exc
-    except EngineAuthError as exc:
-        raise ProviderCallError(str(exc), provider_id=provider_id, is_retryable=False) from exc
-    return reducer.finalize()
+                provider=provider_id,
+                attempt=context_retries,
+                messages_before=len(messages),
+                messages_after=len(pruned),
+            )
+            messages = pruned
+            continue
+        except ProviderCallError as exc:
+            # The provider is reachable but this MODEL failed retryably (the
+            # weights are not loaded, the model id is unknown to the endpoint,
+            # the request is too large for it). The role's fallback chain is
+            # the answer: advance to the next model on the SAME provider and
+            # re-dispatch, instead of burning the whole provider-retry budget
+            # on a model that will fail identically every time.
+            if not getattr(exc, "is_retryable", False):
+                raise
+            candidates = list(workflow.get("_llm_fallback_models") or [])
+            if resolved_model not in candidates:
+                raise
+            next_index = candidates.index(resolved_model) + 1
+            if next_index >= len(candidates):
+                raise
+            previous = resolved_model
+            resolved_model = candidates[next_index]
+            workflow = {**workflow, "model": resolved_model}
+            logger.warning(
+                "llm_model_fallback_advanced",
+                job_id=job_id,
+                provider=provider_id,
+                previous=previous,
+                model=resolved_model,
+                candidate_index=next_index,
+            )
+            continue
+        except TimeoutError as exc:
+            raise JobTimeoutError(f"Job timed out after {timeout}s") from exc
+        except EngineAuthError as exc:
+            raise ProviderCallError(str(exc), provider_id=provider_id, is_retryable=False) from exc

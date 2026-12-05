@@ -48,6 +48,7 @@ from typing import Any, Dict
 from core.pipeline_limits import (
     DIRECTOR_TIMEOUT_SECONDS,
     IMAGE_TRIGGER_THRESHOLD,
+    MAX_ACT_OUTPUT_TOKENS,
     MAX_AGENTIC_IMAGES,
     MAX_AUTONOMOUS_TURNS,
     MAX_CONTINUATION_ATTEMPTS,
@@ -104,7 +105,7 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
         target_role="rp",
         input_type="assembled_context",
         output_type="assistant_text",
-        limits={"max_output_tokens": 1200},
+        limits={"max_output_tokens": MAX_ACT_OUTPUT_TOKENS},
         next_stages=("audit",),
         # The generation IS this stage. There is no function to call: the
         # route builds the workflow and the job queue runs it.

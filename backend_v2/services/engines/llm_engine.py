@@ -10,10 +10,12 @@ Provides direct compute execution for LLM generation:
 
 import asyncio
 import base64
+import ipaddress
 import json
 import os
 import time
 from typing import Any, AsyncIterator, Dict, List, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -23,15 +25,21 @@ from services.engines.base import (
     EngineAuthError,
     FileTooLargeError,
     InProcessEngine,
+    LLMResult,
     clamp_timeout,
     get_file_size_cap,
     get_upload_size_cap,
     is_auth_error,
+    is_context_length_error,
     iter_sse_data,
     normalize_validation_result,
+    merge_usage,
     parse_sse_json,
     retryable_for_exception,
     retryable_for_status,
+    usage_from_anthropic,
+    usage_from_google,
+    usage_from_openai,
 )
 
 logger = get_logger("llm_engine")
@@ -47,15 +55,19 @@ def _cancelled_event(job_id: Optional[str], partial_text: str) -> Dict[str, Any]
         "event": "cancelled",
         "job_id": job_id,
         "message": "Job cancelled by user",
-        "outputs": [{
-            "role": "assistant",
-            "content": partial_text,
-            "cancelled": True,
-        }],
+        "outputs": [
+            {
+                "role": "assistant",
+                "content": partial_text,
+                "cancelled": True,
+            }
+        ],
     }
+
 
 try:
     import modal
+
     HAS_MODAL = True
 except ImportError:
     modal = None  # type: ignore
@@ -78,6 +90,29 @@ def _health_probe_timeout(env_name: str, default: float = 1.5) -> float:
         return float(raw)
     except (TypeError, ValueError):
         return default
+
+
+def _is_local_endpoint(url: str) -> bool:
+    """Whether an LLM base URL is a local/private endpoint.
+
+    A missing API key is normal for Ollama and LM Studio on loopback or a
+    private LAN address. For a public hosted endpoint it means the provider is
+    not configured, and probing it would only turn a clear config error into
+    a 401.
+    """
+    try:
+        host = (urlparse(url).hostname or "").strip().lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback or ip.is_private
+    except ValueError:
+        return host.endswith(".local")
 
 
 def _is_modal_connection_error(exc: BaseException) -> bool:
@@ -106,11 +141,13 @@ def translate_tools_anthropic(tools: Any) -> List[Dict[str, Any]]:
     result = []
     for tool in tools:
         fn = tool.get("function", {}) if isinstance(tool, dict) else {}
-        result.append({
-            "name": fn.get("name", ""),
-            "description": fn.get("description", "") or "",
-            "input_schema": fn.get("parameters") or {"type": "object", "properties": {}},
-        })
+        result.append(
+            {
+                "name": fn.get("name", ""),
+                "description": fn.get("description", "") or "",
+                "input_schema": fn.get("parameters") or {"type": "object", "properties": {}},
+            }
+        )
     return result
 
 
@@ -153,25 +190,31 @@ def translate_messages_anthropic(raw_messages: Any) -> tuple[List[Dict[str, Any]
                     blocks.append({"type": "text", "text": content})
                 for tc in tool_calls:
                     fn = tc.get("function", {}) if isinstance(tc, dict) else {}
-                    blocks.append({
-                        "type": "tool_use",
-                        "id": tc.get("id", "") if isinstance(tc, dict) else "",
-                        "name": fn.get("name", ""),
-                        "input": _parse_json_loose(fn.get("arguments")),
-                    })
+                    blocks.append(
+                        {
+                            "type": "tool_use",
+                            "id": tc.get("id", "") if isinstance(tc, dict) else "",
+                            "name": fn.get("name", ""),
+                            "input": _parse_json_loose(fn.get("arguments")),
+                        }
+                    )
                 messages.append({"role": "assistant", "content": blocks})
             else:
                 messages.append({"role": "assistant", "content": content})
             continue
         if m.get("role") == "tool":
-            messages.append({
-                "role": "user",
-                "content": [{
-                    "type": "tool_result",
-                    "tool_use_id": m.get("tool_call_id", ""),
-                    "content": m.get("content", ""),
-                }],
-            })
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": m.get("tool_call_id", ""),
+                            "content": m.get("content", ""),
+                        }
+                    ],
+                }
+            )
             continue
         messages.append(_translate_user_content_anthropic(m))
     return _normalize_anthropic_messages(messages), system_prompt
@@ -215,14 +258,16 @@ def _translate_user_content_anthropic(message: Dict[str, Any]) -> Dict[str, Any]
                 # Anthropic only accepts base64 or a URL. An unparseable data
                 # URI is dropped rather than sent as a broken block.
                 continue
-            blocks.append({
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": media_type,
-                    "data": data,
-                },
-            })
+            blocks.append(
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": media_type,
+                        "data": data,
+                    },
+                }
+            )
         elif url.startswith(("http://", "https://")):
             blocks.append({"type": "image", "source": {"type": "url", "url": url}})
     return {**message, "content": blocks}
@@ -284,11 +329,13 @@ def translate_tools_google(tools: Any) -> List[Dict[str, Any]]:
     declarations = []
     for tool in tools:
         fn = tool.get("function", {}) if isinstance(tool, dict) else {}
-        declarations.append({
-            "name": fn.get("name", ""),
-            "description": fn.get("description", "") or "",
-            "parameters": fn.get("parameters") or {"type": "object", "properties": {}},
-        })
+        declarations.append(
+            {
+                "name": fn.get("name", ""),
+                "description": fn.get("description", "") or "",
+                "parameters": fn.get("parameters") or {"type": "object", "properties": {}},
+            }
+        )
     return [{"functionDeclarations": declarations}]
 
 
@@ -327,20 +374,26 @@ def translate_messages_google(raw_messages: Any) -> tuple[List[Dict[str, Any]], 
                 args = _parse_json_loose(fn.get("arguments"))
                 if not isinstance(args, dict):
                     args = {"value": args}
-                parts.append({
-                    "functionCall": {"name": fn.get("name", ""), "args": args},
-                })
+                parts.append(
+                    {
+                        "functionCall": {"name": fn.get("name", ""), "args": args},
+                    }
+                )
             contents.append({"role": "model", "parts": parts})
             continue
         if role == "tool":
             parsed = _parse_json_loose(m.get("content", ""))
             response = parsed if isinstance(parsed, dict) else {"result": str(parsed)}
-            contents.append({
-                "role": "user",
-                "parts": [{
-                    "functionResponse": {"name": m.get("name", ""), "response": response},
-                }],
-            })
+            contents.append(
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "functionResponse": {"name": m.get("name", ""), "response": response},
+                        }
+                    ],
+                }
+            )
             continue
         content = m.get("content", "")
         parts: List[Dict[str, Any]] = []
@@ -350,11 +403,7 @@ def translate_messages_google(raw_messages: Any) -> tuple[List[Dict[str, Any]], 
             # `inline_data` part. Dropping the image (which is what "keep only
             # text blocks" did) silently answered "write a story from this
             # picture" with no picture attached.
-            texts = [
-                b.get("text", "")
-                for b in content
-                if isinstance(b, dict) and b.get("type") == "text"
-            ]
+            texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
             if texts:
                 parts.append({"text": " ".join(texts)})
             for b in content:
@@ -368,12 +417,14 @@ def translate_messages_google(raw_messages: Any) -> tuple[List[Dict[str, Any]], 
                 meta = header[5:]
                 if not meta.endswith(";base64") or not data:
                     continue
-                parts.append({
-                    "inline_data": {
-                        "mime_type": meta[:-7],
-                        "data": data,
+                parts.append(
+                    {
+                        "inline_data": {
+                            "mime_type": meta[:-7],
+                            "data": data,
+                        }
                     }
-                })
+                )
         else:
             parts.append({"text": content})
         g_role = "model" if role == "assistant" else "user"
@@ -393,14 +444,30 @@ def redact_api_key(text: str, secret: str) -> str:
     return text.replace(secret, "***REDACTED***")
 
 
-_KNOWN_INTERNAL_GGUF_MODELS = frozenset({
-    "artemis_31b_q4", "artemis_31b", "writers_31b_v2", "gemma4_31b_heretic",
-    "sompoa_26b_a4b", "weirdcompound_24b", "magnum_diamond_24b",
-    "dark_thoughts_v2_31b", "split_untied_31b", "goetia_26b_a4b",
-    "styletune_v2_26b_a4b", "gemma4_31b_heretic_util", "gemma4_26b_a4b_heretic_util",
-    "mistral_small_32_it", "gemma3_12b_heretic_util", "qwen2.5_14b",
-    "gemma3_12b_heretic", "laya_multilingual", "laya_typed_decisions", "laya_english",
-})
+_KNOWN_INTERNAL_GGUF_MODELS = frozenset(
+    {
+        "artemis_31b_q4",
+        "artemis_31b",
+        "writers_31b_v2",
+        "gemma4_31b_heretic",
+        "sompoa_26b_a4b",
+        "weirdcompound_24b",
+        "magnum_diamond_24b",
+        "dark_thoughts_v2_31b",
+        "split_untied_31b",
+        "goetia_26b_a4b",
+        "styletune_v2_26b_a4b",
+        "gemma4_31b_heretic_util",
+        "gemma4_26b_a4b_heretic_util",
+        "mistral_small_32_it",
+        "gemma3_12b_heretic_util",
+        "qwen2.5_14b",
+        "gemma3_12b_heretic",
+        "laya_multilingual",
+        "laya_typed_decisions",
+        "laya_english",
+    }
+)
 
 
 def resolve_direct_llm_target_model(
@@ -455,7 +522,6 @@ class OpenAICompatLLMEngine(InProcessEngine):
         self.default_util_model = default_util_model
         self._http: Optional[httpx.AsyncClient] = None
 
-
     def get_http_client(self) -> httpx.AsyncClient:
         """Lazily initialize or retrieve the shared httpx.AsyncClient."""
         if self._http is None or self._http.is_closed:
@@ -486,7 +552,7 @@ class OpenAICompatLLMEngine(InProcessEngine):
     async def check_health(self) -> Dict[str, Any]:
         """Probe GET /models on the OpenAI-compatible endpoint."""
         t0 = time.monotonic()
-        if not self.api_key:
+        if not self.api_key and not _is_local_endpoint(self.api_base):
             return {
                 "status": "unhealthy",
                 "provider_id": self.provider_id,
@@ -500,9 +566,7 @@ class OpenAICompatLLMEngine(InProcessEngine):
         try:
             resp = await client.get(
                 "/models",
-                timeout=_health_probe_timeout(
-                    "OPENAI_COMPAT_HEALTH_PROBE_TIMEOUT", _LLM_HEALTH_PROBE_TIMEOUT
-                ),
+                timeout=_health_probe_timeout("OPENAI_COMPAT_HEALTH_PROBE_TIMEOUT", _LLM_HEALTH_PROBE_TIMEOUT),
             )
             latency_ms = round((time.monotonic() - t0) * 1000, 2)
             if resp.status_code == 200:
@@ -592,7 +656,6 @@ class OpenAICompatLLMEngine(InProcessEngine):
             default_util_model=self.default_util_model,
             role=workflow.get("role"),
         )
-
         payload: Dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -606,6 +669,23 @@ class OpenAICompatLLMEngine(InProcessEngine):
         if workflow.get("max_output_tokens") is not None:
             payload["max_tokens"] = workflow["max_output_tokens"]
 
+        # `stream_options` lets OpenAI-compatible endpoints that support
+        # `include_usage` report usage; endpoints that ignore unknown keys keep
+        # working. `response_format`/`tool_choice` are sent only when the
+        # caller requested structured output, so a bare Ollama/LM Studio
+        # endpoint still gets a plain stream and does not 400.
+        payload["stream_options"] = {"include_usage": True}
+        if workflow.get("response_format") is not None:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "structured_result",
+                    "schema": workflow["response_format"],
+                    "strict": False,
+                },
+            }
+            payload["tool_choice"] = "none"
+
         timeout = clamp_timeout(timeout, default=120.0)
         client = self.get_http_client()
         logger.info("llm_inference_start", provider_id=self.provider_id, job_id=job_id, model=model)
@@ -614,6 +694,8 @@ class OpenAICompatLLMEngine(InProcessEngine):
 
         full_content = ""
         tool_calls: List[Dict[str, Any]] = []
+        finish_reason: Optional[str] = None
+        usage = None
 
         try:
             async with client.stream(
@@ -634,26 +716,35 @@ class OpenAICompatLLMEngine(InProcessEngine):
                     err_text = await response.aread()
                     err_msg = f"LLM upstream returned {response.status_code}: {err_text.decode('utf-8', 'ignore')}"
                     logger.error("llm_inference_rejected", provider_id=self.provider_id, error=err_msg)
-                    yield {"event": "failed", "job_id": job_id, "message": err_msg, "retryable": retryable_for_status(response.status_code)}
+                    yield {
+                        "event": "failed",
+                        "job_id": job_id,
+                        "message": err_msg,
+                        "retryable": retryable_for_status(response.status_code),
+                        **({"error_code": "context_length"} if is_context_length_error(err_text) else {}),
+                    }
                     return
 
                 async for data_str in iter_sse_data(response.aiter_lines()):
                     if job_id and job_id in self._cancelled_jobs:
                         self._cancelled_jobs.discard(job_id)
-                        yield {
-                            "event": "cancelled",
-                            "job_id": job_id,
-                            "message": "Job cancelled by user",
-                            "outputs": [{
-                                "role": "assistant",
-                                "content": full_content,
-                                "cancelled": True,
-                            }],
-                        }
+                        yield LLMResult(
+                            job_id=job_id,
+                            content=full_content,
+                            tool_calls=tool_calls,
+                            model=model,
+                            provider_id=self.provider_id,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                            cancelled=True,
+                        ).cancelled_event()
                         return
                     data = parse_sse_json(data_str)
                     if data is None:
                         continue
+
+                    if data.get("usage"):
+                        usage = usage_from_openai(data.get("usage"))
 
                     choices = data.get("choices", [])
                     if not choices:
@@ -672,6 +763,8 @@ class OpenAICompatLLMEngine(InProcessEngine):
                         continue
                     content = delta.get("content")
                     delta_tool_calls = delta.get("tool_calls")
+                    if first_choice.get("finish_reason"):
+                        finish_reason = first_choice["finish_reason"]
 
                     if content:
                         full_content += content
@@ -685,11 +778,13 @@ class OpenAICompatLLMEngine(InProcessEngine):
                                 continue
                             index = tc.get("index", 0)
                             while len(tool_calls) <= index:
-                                tool_calls.append({
-                                    "id": "",
-                                    "type": "function",
-                                    "function": {"name": "", "arguments": ""},
-                                })
+                                tool_calls.append(
+                                    {
+                                        "id": "",
+                                        "type": "function",
+                                        "function": {"name": "", "arguments": ""},
+                                    }
+                                )
                             if tc.get("id"):
                                 tool_calls[index]["id"] = tc["id"]
                             if tc.get("type"):
@@ -700,25 +795,40 @@ class OpenAICompatLLMEngine(InProcessEngine):
                                 if tc["function"].get("arguments"):
                                     tool_calls[index]["function"]["arguments"] += tc["function"]["arguments"]
 
-            output: Dict[str, Any] = {"role": "assistant", "content": full_content}
-            if tool_calls:
-                output["tool_calls"] = tool_calls
-
-            yield {
-                "event": "completed",
-                "job_id": job_id,
-                "outputs": [output],
-            }
+            yield LLMResult(
+                job_id=job_id,
+                content=full_content,
+                tool_calls=tool_calls,
+                model=model,
+                provider_id=self.provider_id,
+                finish_reason=finish_reason,
+                usage=usage,
+            ).completed_event()
 
         except TimeoutError:
             logger.warning("llm_inference_timeout", provider_id=self.provider_id, job_id=job_id)
-            yield {"event": "failed", "job_id": job_id, "message": f"LLM generation timed out after {int(timeout)}s", "retryable": True}
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": f"LLM generation timed out after {int(timeout)}s",
+                "retryable": True,
+            }
         except httpx.TimeoutException:
             logger.warning("llm_inference_timeout", provider_id=self.provider_id, job_id=job_id)
-            yield {"event": "failed", "job_id": job_id, "message": f"LLM generation timed out after {int(timeout)}s", "retryable": True}
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": f"LLM generation timed out after {int(timeout)}s",
+                "retryable": True,
+            }
         except httpx.HTTPStatusError as exc:
             logger.exception("llm_inference_error", provider_id=self.provider_id, job_id=job_id, error=str(exc))
-            yield {"event": "failed", "job_id": job_id, "message": f"LLM generation error: {exc}", "retryable": retryable_for_exception(exc)}
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": f"LLM generation error: {exc}",
+                "retryable": retryable_for_exception(exc),
+            }
         except Exception as exc:
             # The abort that stops an upstream generation closes the response,
             # and the in-flight read then raises. That is the user's cancel
@@ -729,7 +839,12 @@ class OpenAICompatLLMEngine(InProcessEngine):
                 yield _cancelled_event(job_id, full_content)
                 return
             logger.exception("llm_inference_error", provider_id=self.provider_id, job_id=job_id, error=str(exc))
-            yield {"event": "failed", "job_id": job_id, "message": f"LLM generation error: {exc}", "retryable": retryable_for_exception(exc)}
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": f"LLM generation error: {exc}",
+                "retryable": retryable_for_exception(exc),
+            }
 
 
 class ModalLlamaCPPEngine(InProcessEngine):
@@ -751,9 +866,7 @@ class ModalLlamaCPPEngine(InProcessEngine):
     #: out over MODEL_DIRECTORIES, so non-models dirs answer [] below.
     _MODEL_DIRS = ("models",)
 
-    _GET_FILE_TIMEOUT_SECONDS = env_positive_float(
-    os.getenv("MODAL_GET_FILE_TIMEOUT_SECONDS"), 3600.0
-)
+    _GET_FILE_TIMEOUT_SECONDS = env_positive_float(os.getenv("MODAL_GET_FILE_TIMEOUT_SECONDS"), 3600.0)
     _RANGE_CHUNK_BYTES = 4 * 1024 * 1024
 
     def __init__(
@@ -780,15 +893,10 @@ class ModalLlamaCPPEngine(InProcessEngine):
         # vLLM-era worker app published — so every default resolved an app and
         # a class that do not exist, and the failure surfaced only at first
         # dispatch, as a Modal lookup error naming a stranger's class.
-        self.app_name = (
-            app_name
-            or os.getenv("MODAL_LLM_APP_NAME")
-            or "tnh-llm"
-        )
+        self.app_name = app_name or os.getenv("MODAL_LLM_APP_NAME") or "tnh-llm"
         self.cls_name = cls_name or os.getenv("MODAL_LLM_CLASS", "ChatLLM")
         self._client: Optional[Any] = None
         self._lock = asyncio.Lock()
-
 
     async def get_client_async(self) -> Any:
         if not HAS_MODAL or modal is None:
@@ -882,9 +990,7 @@ class ModalLlamaCPPEngine(InProcessEngine):
             raise RuntimeError("modal package is required for ModalLlamaCPPEngine")
         try:
             client = await self.get_client_async()
-            func = modal.Function.from_name(
-                self.app_name, "list_models_with_metadata", client=client
-            )
+            func = modal.Function.from_name(self.app_name, "list_models_with_metadata", client=client)
             res = await asyncio.wait_for(func.remote.aio(directory), timeout=3600.0)
             return res if isinstance(res, list) else []
         except EngineAuthError:
@@ -897,9 +1003,9 @@ class ModalLlamaCPPEngine(InProcessEngine):
             )
             if is_auth_error(exc):
                 raise EngineAuthError(
-                    f"Modal vLLM rejected credentials for /list-models ({directory!r}): {exc}",
+                    f"Modal llama.cpp rejected credentials for /list-models ({directory!r}): {exc}",
                 ) from exc
-            raise RuntimeError(f"Modal vLLM list-models failed for {directory!r}: {exc}") from exc
+            raise RuntimeError(f"Modal llama.cpp list-models failed for {directory!r}: {exc}") from exc
 
     async def get_file_stream(self, path: str) -> AsyncIterator[bytes]:
         """Stream a volume file in ranged slices via FileStorage.
@@ -928,16 +1034,13 @@ class ModalLlamaCPPEngine(InProcessEngine):
                 chunk = await storage.read_file_range.remote.aio(path, offset, self._RANGE_CHUNK_BYTES)
                 if not chunk:
                     raise RuntimeError(
-                        f"Modal LLM read_file_range returned a short read for {path}: "
-                        f"{offset} of {total_size} bytes"
+                        f"Modal LLM read_file_range returned a short read for {path}: {offset} of {total_size} bytes"
                     )
                 offset += len(chunk)
                 yield chunk
 
             if offset < total_size:
-                raise RuntimeError(
-                    f"Modal LLM streamed only {offset} of {total_size} bytes for {path}"
-                )
+                raise RuntimeError(f"Modal LLM streamed only {offset} of {total_size} bytes for {path}")
 
     async def delete_file(self, path: str) -> bool:
         if not HAS_MODAL or modal is None:
@@ -996,9 +1099,7 @@ class ModalLlamaCPPEngine(InProcessEngine):
         kept = [d for d in directories if d in self._MODEL_DIRS or d.startswith("models/")]
         return kept or list(self._MODEL_DIRS)
 
-    async def validate_models(
-        self, directories: List[str], delete_invalid: bool = False
-    ) -> Dict[str, Any]:
+    async def validate_models(self, directories: List[str], delete_invalid: bool = False) -> Dict[str, Any]:
         """Validate model integrity on the Modal volume (mirrors the worker)."""
         if not HAS_MODAL or modal is None:
             raise RuntimeError("modal package is required for ModalLlamaCPPEngine")
@@ -1021,7 +1122,7 @@ class ModalLlamaCPPEngine(InProcessEngine):
             logger.error("modal_llm_validate_failed", provider_id=self.provider_id, error=str(exc))
             if is_auth_error(exc):
                 raise EngineAuthError(
-                    f"Modal vLLM rejected credentials for /validate-models: {exc}",
+                    f"Modal llama.cpp rejected credentials for /validate-models: {exc}",
                 ) from exc
             raise
 
@@ -1065,7 +1166,10 @@ class ModalLlamaCPPEngine(InProcessEngine):
             if cap and len(content) > cap:
                 logger.warning(
                     "modal_llm_upload_over_cap",
-                    provider_id=self.provider_id, path=filename, size=len(content), cap=cap,
+                    provider_id=self.provider_id,
+                    path=filename,
+                    size=len(content),
+                    cap=cap,
                 )
                 return False
             client = await self.get_client_async()
@@ -1151,15 +1255,18 @@ class ModalLlamaCPPEngine(InProcessEngine):
             # The workflow payload carries model/messages/tools plus flat sampling
             # keys (temperature/top_p/max_output_tokens/penalties); unpack them.
             model_id = workflow.get("model") or self.default_model
-            if model_id in ("rp", "default") and self.default_rp_model and self.default_rp_model not in ("rp", "default"):
+            if (
+                model_id in ("rp", "default")
+                and self.default_rp_model
+                and self.default_rp_model not in ("rp", "default")
+            ):
                 model_id = self.default_rp_model
             elif model_id == "util" and self.default_util_model and self.default_util_model != "util":
                 model_id = self.default_util_model
             messages = workflow.get("messages") or []
             tools = workflow.get("tools")
             sampling: Dict[str, Any] = {}
-            for key in ("temperature", "top_p", "max_output_tokens",
-                        "frequency_penalty", "presence_penalty"):
+            for key in ("temperature", "top_p", "max_output_tokens", "frequency_penalty", "presence_penalty"):
                 if workflow.get(key) is not None:
                     sampling[key] = workflow[key]
 
@@ -1168,11 +1275,13 @@ class ModalLlamaCPPEngine(InProcessEngine):
                     "event": "cancelled",
                     "job_id": job_id,
                     "message": "Job cancelled by user",
-                    "outputs": [{
-                        "role": "assistant",
-                        "content": full_content,
-                        "cancelled": True,
-                    }],
+                    "outputs": [
+                        {
+                            "role": "assistant",
+                            "content": full_content,
+                            "cancelled": True,
+                        }
+                    ],
                 }
 
             async with asyncio.timeout(timeout):
@@ -1241,7 +1350,17 @@ class ModalLlamaCPPEngine(InProcessEngine):
                             continue
                         elif event_kind == "completed":
                             outputs = update.get("outputs") or [{"role": "assistant", "content": full_content}]
-                            yield {"event": "completed", "job_id": job_id, "outputs": outputs}
+                            first = outputs[0] if outputs and isinstance(outputs[0], dict) else {}
+                            usage = usage_from_openai(update.get("usage") or first.get("usage"))
+                            yield LLMResult(
+                                job_id=job_id,
+                                content=first.get("content", full_content),
+                                tool_calls=first.get("tool_calls") or [],
+                                model=model_id,
+                                provider_id=self.provider_id,
+                                finish_reason=update.get("finish_reason") or first.get("finish_reason"),
+                                usage=usage,
+                            ).completed_event()
                             return
                         elif event_kind == "failed":
                             retryable = update.get("retryable")
@@ -1250,7 +1369,7 @@ class ModalLlamaCPPEngine(InProcessEngine):
                             yield {
                                 "event": "failed",
                                 "job_id": job_id,
-                                "message": update.get("message", "vLLM failed"),
+                                "message": update.get("message", "llama.cpp failed"),
                                 "retryable": bool(retryable),
                             }
                             return
@@ -1259,11 +1378,14 @@ class ModalLlamaCPPEngine(InProcessEngine):
                                 "event": "cancelled",
                                 "job_id": job_id,
                                 "message": update.get("message") or "Job cancelled by user",
-                                "outputs": update.get("outputs") or [{
-                                    "role": "assistant",
-                                    "content": full_content,
-                                    "cancelled": True,
-                                }],
+                                "outputs": update.get("outputs")
+                                or [
+                                    {
+                                        "role": "assistant",
+                                        "content": full_content,
+                                        "cancelled": True,
+                                    }
+                                ],
                             }
                             return
                         elif event_kind:
@@ -1282,7 +1404,7 @@ class ModalLlamaCPPEngine(InProcessEngine):
                             yield {"event": "delta", "job_id": job_id, "text": text}
                         elif msg_type == "completed":
                             outputs = update.get("outputs")
-                            first = (outputs or [{}])[0] if isinstance(outputs, list) else {}
+                            first = (outputs or [{}])[0] if isinstance(outputs, list) and outputs else {}
                             cancelled = bool(update.get("cancelled")) or bool(
                                 first.get("cancelled") if isinstance(first, dict) else False
                             )
@@ -1294,7 +1416,16 @@ class ModalLlamaCPPEngine(InProcessEngine):
                                     "outputs": outputs,
                                 }
                             else:
-                                yield {"event": "completed", "job_id": job_id, "outputs": outputs}
+                                usage = usage_from_openai(update.get("usage") or first.get("usage"))
+                                yield LLMResult(
+                                    job_id=job_id,
+                                    content=first.get("content", full_content),
+                                    tool_calls=first.get("tool_calls") or [],
+                                    model=model_id,
+                                    provider_id=self.provider_id,
+                                    finish_reason=update.get("finish_reason") or first.get("finish_reason"),
+                                    usage=usage,
+                                ).completed_event()
                             return
                         elif msg_type == "error":
                             yield {
@@ -1323,7 +1454,7 @@ class ModalLlamaCPPEngine(InProcessEngine):
             yield {
                 "event": "failed",
                 "job_id": job_id,
-                "message": "Modal vLLM stream ended without a completed event",
+                "message": "Modal llama.cpp stream ended without a completed event",
                 "retryable": True,
             }
 
@@ -1332,12 +1463,14 @@ class ModalLlamaCPPEngine(InProcessEngine):
             yield {
                 "event": "failed",
                 "job_id": job_id,
-                "message": f"Modal vLLM inference timed out after {int(timeout)}s",
+                "message": f"Modal llama.cpp inference timed out after {int(timeout)}s",
                 "retryable": True,
             }
         except Exception as exc:
             if _is_modal_connection_error(exc):
-                logger.warning("modal_llm_connection_error", provider_id=self.provider_id, job_id=job_id, error=str(exc))
+                logger.warning(
+                    "modal_llm_connection_error", provider_id=self.provider_id, job_id=job_id, error=str(exc)
+                )
                 yield {
                     "event": "failed",
                     "job_id": job_id,
@@ -1345,7 +1478,12 @@ class ModalLlamaCPPEngine(InProcessEngine):
                     "retryable": True,
                 }
             else:
-                yield {"event": "failed", "job_id": job_id, "message": f"Modal vLLM error: {exc}", "retryable": retryable_for_exception(exc)}
+                yield {
+                    "event": "failed",
+                    "job_id": job_id,
+                    "message": f"Modal llama.cpp error: {exc}",
+                    "retryable": retryable_for_exception(exc),
+                }
 
 
 ANTHROPIC_API_BASE = "https://api.anthropic.com"
@@ -1379,7 +1517,6 @@ class AnthropicLLMEngine(InProcessEngine):
         self.default_rp_model = default_rp_model
         self.default_util_model = default_util_model
         self._http: Optional[httpx.AsyncClient] = None
-
 
     def _headers(self) -> Dict[str, str]:
         return {
@@ -1420,9 +1557,7 @@ class AnthropicLLMEngine(InProcessEngine):
             resp = await self.get_http_client().get(
                 f"{ANTHROPIC_API_BASE}/v1/models",
                 headers={"x-api-key": self.api_key, "anthropic-version": ANTHROPIC_VERSION},
-                timeout=_health_probe_timeout(
-                    "ANTHROPIC_HEALTH_PROBE_TIMEOUT", _LLM_HEALTH_PROBE_TIMEOUT
-                ),
+                timeout=_health_probe_timeout("ANTHROPIC_HEALTH_PROBE_TIMEOUT", _LLM_HEALTH_PROBE_TIMEOUT),
             )
             latency_ms = round((time.monotonic() - t0) * 1000, 2)
             if resp.status_code >= 400:
@@ -1519,6 +1654,8 @@ class AnthropicLLMEngine(InProcessEngine):
 
         full_content = ""
         tool_blocks: Dict[int, Dict[str, str]] = {}
+        finish_reason: Optional[str] = None
+        usage = None
         try:
             async with self.get_http_client().stream(
                 "POST",
@@ -1534,27 +1671,48 @@ class AnthropicLLMEngine(InProcessEngine):
                 if response.status_code != 200:
                     err_text = await response.aread()
                     err_msg = f"Anthropic returned {response.status_code}: {err_text.decode('utf-8', 'ignore')}"
-                    yield {"event": "failed", "job_id": job_id, "message": err_msg,
-                           "retryable": retryable_for_status(response.status_code)}
+                    yield {
+                        "event": "failed",
+                        "job_id": job_id,
+                        "message": err_msg,
+                        "retryable": retryable_for_status(response.status_code),
+                        **({"error_code": "context_length"} if is_context_length_error(err_text) else {}),
+                    }
                     return
                 async for data_str in iter_sse_data(response.aiter_lines()):
                     if job_id and job_id in self._cancelled_jobs:
                         self._cancelled_jobs.discard(job_id)
-                        yield {
-                            "event": "cancelled",
-                            "job_id": job_id,
-                            "message": "Job cancelled by user",
-                            "outputs": [{
-                                "role": "assistant",
-                                "content": full_content,
-                                "cancelled": True,
-                            }],
-                        }
+                        yield LLMResult(
+                            job_id=job_id,
+                            content=full_content,
+                            tool_calls=[
+                                {
+                                    "id": b["id"],
+                                    "type": "function",
+                                    "function": {"name": b["name"], "arguments": b["input_json"]},
+                                }
+                                for b in (tool_blocks[i] for i in sorted(tool_blocks))
+                            ],
+                            model=model,
+                            provider_id=self.provider_id,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                            cancelled=True,
+                        ).cancelled_event()
                         return
                     data = parse_sse_json(data_str)
                     if data is None:
                         continue
                     type_ = data.get("type")
+                    if type_ == "message_start":
+                        start_usage = (data.get("message") or {}).get("usage")
+                        usage = merge_usage(usage, usage_from_anthropic(start_usage))
+                    elif type_ == "message_delta":
+                        delta = data.get("delta") or {}
+                        stop_reason = delta.get("stop_reason")
+                        if stop_reason:
+                            finish_reason = "length" if stop_reason == "max_tokens" else stop_reason
+                        usage = merge_usage(usage, usage_from_anthropic(data.get("usage")))
                     if type_ == "content_block_start":
                         block = data.get("content_block") or {}
                         if block.get("type") == "tool_use":
@@ -1567,24 +1725,33 @@ class AnthropicLLMEngine(InProcessEngine):
                         delta = data.get("delta", {}) or {}
                         if delta.get("type") == "input_json_delta":
                             entry = tool_blocks.setdefault(
-                                data.get("index", 0), {"id": "", "name": "", "input_json": ""})
+                                data.get("index", 0), {"id": "", "name": "", "input_json": ""}
+                            )
                             entry["input_json"] += delta.get("partial_json", "")
                         else:
                             text = delta.get("text", "")
                             if text:
                                 full_content += text
                                 yield {"event": "delta", "job_id": job_id, "text": text}
-            output: Dict[str, Any] = {"role": "assistant", "content": full_content}
-            if tool_blocks:
-                output["tool_calls"] = [
-                    {"id": b["id"], "type": "function",
-                     "function": {"name": b["name"], "arguments": b["input_json"]}}
+            yield LLMResult(
+                job_id=job_id,
+                content=full_content,
+                tool_calls=[
+                    {"id": b["id"], "type": "function", "function": {"name": b["name"], "arguments": b["input_json"]}}
                     for b in (tool_blocks[i] for i in sorted(tool_blocks))
-                ]
-            yield {"event": "completed", "job_id": job_id, "outputs": [output]}
+                ],
+                model=model,
+                provider_id=self.provider_id,
+                finish_reason=finish_reason,
+                usage=usage,
+            ).completed_event()
         except httpx.TimeoutException:
-            yield {"event": "failed", "job_id": job_id,
-                   "message": f"LLM generation timed out after {int(timeout)}s", "retryable": True}
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": f"LLM generation timed out after {int(timeout)}s",
+                "retryable": True,
+            }
         except asyncio.CancelledError:
             # A task cancellation here is the *timeout* carrier, not a user
             # cancel: `provider_client` wraps this stream in
@@ -1605,8 +1772,12 @@ class AnthropicLLMEngine(InProcessEngine):
                 yield _cancelled_event(job_id, full_content)
                 return
             logger.exception("llm_inference_error", provider_id=self.provider_id, job_id=job_id, error=str(exc))
-            yield {"event": "failed", "job_id": job_id, "message": f"LLM generation error: {exc}",
-                   "retryable": retryable_for_exception(exc)}
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": f"LLM generation error: {exc}",
+                "retryable": retryable_for_exception(exc),
+            }
 
 
 class GoogleLLMEngine(InProcessEngine):
@@ -1633,7 +1804,6 @@ class GoogleLLMEngine(InProcessEngine):
         self.default_rp_model = default_rp_model
         self.default_util_model = default_util_model
         self._http: Optional[httpx.AsyncClient] = None
-
 
     def get_http_client(self) -> httpx.AsyncClient:
         if self._http is None or self._http.is_closed:
@@ -1668,9 +1838,7 @@ class GoogleLLMEngine(InProcessEngine):
             resp = await self.get_http_client().get(
                 f"{GOOGLE_API_BASE}/models",
                 headers={GOOGLE_API_KEY_HEADER: self.api_key},
-                timeout=_health_probe_timeout(
-                    "GOOGLE_HEALTH_PROBE_TIMEOUT", _LLM_HEALTH_PROBE_TIMEOUT
-                ),
+                timeout=_health_probe_timeout("GOOGLE_HEALTH_PROBE_TIMEOUT", _LLM_HEALTH_PROBE_TIMEOUT),
             )
             latency_ms = round((time.monotonic() - t0) * 1000, 2)
             if resp.status_code >= 400:
@@ -1722,8 +1890,9 @@ class GoogleLLMEngine(InProcessEngine):
         except EngineAuthError:
             raise
         except Exception as exc:
-            logger.warning("google_list_models_failed", provider_id=self.provider_id,
-                           error=redact_api_key(str(exc), self.api_key))
+            logger.warning(
+                "google_list_models_failed", provider_id=self.provider_id, error=redact_api_key(str(exc), self.api_key)
+            )
             if is_auth_error(exc):
                 raise EngineAuthError(
                     "Google rejected credentials for /models",
@@ -1767,11 +1936,13 @@ class GoogleLLMEngine(InProcessEngine):
             generation_config["frequencyPenalty"] = workflow["frequency_penalty"]
         if workflow.get("presence_penalty") is not None:
             generation_config["presencePenalty"] = workflow["presence_penalty"]
+        if workflow.get("response_format") is not None:
+            generation_config["responseMimeType"] = "application/json"
+            generation_config["responseSchema"] = workflow["response_format"]
         if generation_config:
             payload["generationConfig"] = generation_config
         if system_prompt:
-            payload["systemInstruction"] = {
-                "role": "user", "parts": [{"text": system_prompt.strip()}]}
+            payload["systemInstruction"] = {"role": "user", "parts": [{"text": system_prompt.strip()}]}
 
         url = f"{GOOGLE_API_BASE}/models/{model}:streamGenerateContent?alt=sse"
         timeout = clamp_timeout(timeout, default=120.0)
@@ -1780,6 +1951,8 @@ class GoogleLLMEngine(InProcessEngine):
 
         full_content = ""
         tool_calls: List[Dict[str, Any]] = []
+        finish_reason: Optional[str] = None
+        usage = None
         try:
             async with self.get_http_client().stream(
                 "POST",
@@ -1794,28 +1967,36 @@ class GoogleLLMEngine(InProcessEngine):
                 if response.status_code != 200:
                     err_text = await response.aread()
                     err_msg = redact_api_key(
-                        f"Google returned {response.status_code}: {err_text.decode('utf-8', 'ignore')}",
-                        self.api_key)
-                    yield {"event": "failed", "job_id": job_id, "message": err_msg,
-                           "retryable": retryable_for_status(response.status_code)}
+                        f"Google returned {response.status_code}: {err_text.decode('utf-8', 'ignore')}", self.api_key
+                    )
+                    yield {
+                        "event": "failed",
+                        "job_id": job_id,
+                        "message": err_msg,
+                        "retryable": retryable_for_status(response.status_code),
+                        **({"error_code": "context_length"} if is_context_length_error(err_text) else {}),
+                    }
                     return
                 async for data_str in iter_sse_data(response.aiter_lines()):
                     if job_id and job_id in self._cancelled_jobs:
                         self._cancelled_jobs.discard(job_id)
-                        yield {
-                            "event": "cancelled",
-                            "job_id": job_id,
-                            "message": "Job cancelled by user",
-                            "outputs": [{
-                                "role": "assistant",
-                                "content": full_content,
-                                "cancelled": True,
-                            }],
-                        }
+                        yield LLMResult(
+                            job_id=job_id,
+                            content=full_content,
+                            tool_calls=tool_calls,
+                            model=model,
+                            provider_id=self.provider_id,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                            cancelled=True,
+                        ).cancelled_event()
                         return
                     data = parse_sse_json(data_str)
                     if data is None:
                         continue
+                    if data.get("usageMetadata"):
+                        usage = usage_from_google(data["usageMetadata"])
+
                     # First candidate only (parity with the container Google
                     # client): extra candidates would emit duplicate deltas
                     # and duplicate tool_calls.
@@ -1827,10 +2008,15 @@ class GoogleLLMEngine(InProcessEngine):
                     first_candidate = candidates[0]
                     if not isinstance(first_candidate, dict):
                         continue
+                    reason = first_candidate.get("finishReason")
+                    if reason:
+                        finish_reason = (
+                            "length" if reason == "MAX_TOKENS" else ("stop" if reason == "STOP" else reason.lower())
+                        )
                     candidate_content = first_candidate.get("content", {})
                     if not isinstance(candidate_content, dict):
                         continue
-                    for part in (candidate_content.get("parts", []) or []):
+                    for part in candidate_content.get("parts", []) or []:
                         if not isinstance(part, dict):
                             continue
                         text = part.get("text", "")
@@ -1840,21 +2026,32 @@ class GoogleLLMEngine(InProcessEngine):
                         fn_call = part.get("functionCall")
                         if fn_call:
                             name = fn_call.get("name", "")
-                            tool_calls.append({
-                                "id": name,
-                                "type": "function",
-                                "function": {
-                                    "name": name,
-                                    "arguments": json.dumps(fn_call.get("args") or {}),
-                                },
-                            })
-            output: Dict[str, Any] = {"role": "assistant", "content": full_content}
-            if tool_calls:
-                output["tool_calls"] = tool_calls
-            yield {"event": "completed", "job_id": job_id, "outputs": [output]}
+                            tool_calls.append(
+                                {
+                                    "id": name,
+                                    "type": "function",
+                                    "function": {
+                                        "name": name,
+                                        "arguments": json.dumps(fn_call.get("args") or {}),
+                                    },
+                                }
+                            )
+            yield LLMResult(
+                job_id=job_id,
+                content=full_content,
+                tool_calls=tool_calls,
+                model=model,
+                provider_id=self.provider_id,
+                finish_reason=finish_reason,
+                usage=usage,
+            ).completed_event()
         except httpx.TimeoutException:
-            yield {"event": "failed", "job_id": job_id,
-                   "message": f"LLM generation timed out after {int(timeout)}s", "retryable": True}
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": f"LLM generation timed out after {int(timeout)}s",
+                "retryable": True,
+            }
         except asyncio.CancelledError:
             # See the twin comment on AnthropicLLMEngine: this is the timeout
             # carrier, not a user cancel. The loop above already yields the
@@ -1866,5 +2063,9 @@ class GoogleLLMEngine(InProcessEngine):
                 return
             message = redact_api_key(str(exc), self.api_key)
             logger.exception("llm_inference_error", provider_id=self.provider_id, job_id=job_id, error=message)
-            yield {"event": "failed", "job_id": job_id, "message": f"LLM generation error: {message}",
-                   "retryable": retryable_for_exception(exc)}
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": f"LLM generation error: {message}",
+                "retryable": retryable_for_exception(exc),
+            }

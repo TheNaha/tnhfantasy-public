@@ -4,6 +4,7 @@ When a chat reply finalizes (no more tool calls), this service can enqueue
 a background LLM job that reads recent messages and extracts durable memories
 for the character's autobiographical memory store.
 """
+
 import json
 from datetime import datetime, timezone
 
@@ -13,6 +14,7 @@ from core.entities import CharacterMemory, Message, MessageRole
 from infrastructure.logging import get_logger
 from infrastructure.repositories.message_repo import thread_scope
 from infrastructure.db_recovery import _rollback_if_poisoned
+from services.decision_schema import MEMORY_EXTRACTION_SCHEMA
 
 logger = get_logger("memory_extraction")
 
@@ -68,6 +70,7 @@ def memory_extraction_enabled() -> bool:
     except Exception:  # pragma: no cover - config read failures default to on
         return True
     return bool(ai_block.get("memoryExtractionEnabled", True))
+
 
 EXTRACTION_PROMPT = """You are a memory extraction assistant. Given a conversation between a user and a character, extract durable, factual memories that the character should remember for future interactions.
 
@@ -191,12 +194,14 @@ async def enqueue_memory_extraction(
         # background work generally.
         model=memory_extraction_model(session),
         background=True,
+        response_format=MEMORY_EXTRACTION_SCHEMA,
         extra_metadata={"branch_id": branch_id} if branch_id else None,
     )
 
     try:
         job = await job_service.create_job(task_type="llm", workflow=workflow, metadata=metadata)
         from services.job_queue import queue_manager
+
         await queue_manager.enqueue(job.id, task_type="llm")
         logger.info("memory_extraction_enqueued", chat_id=chat_id, job_id=job.id)
         return True
@@ -216,8 +221,14 @@ def parse_extraction_result(text: str) -> list[str]:
             text = text[:-3]
     try:
         parsed = json.loads(text)
+        if isinstance(parsed, dict) and isinstance(parsed.get("memories"), list):
+            parsed = parsed["memories"]
         if isinstance(parsed, list):
-            return [str(m).strip() for m in parsed if str(m).strip()]
+            return [
+                str(m.get("content") if isinstance(m, dict) else m).strip()
+                for m in parsed
+                if str(m.get("content") if isinstance(m, dict) else m).strip()
+            ]
     except json.JSONDecodeError:
         pass
     return []
@@ -243,17 +254,11 @@ def _existing_normalized_contents(session: Session, character_id: str) -> set[st
     expression would need a migration and would only pay off at a scale this
     table is not at.
     """
-    rows = session.exec(
-        select(CharacterMemory.content).where(
-            CharacterMemory.character_id == character_id
-        )
-    ).all()
+    rows = session.exec(select(CharacterMemory.content).where(CharacterMemory.character_id == character_id)).all()
     return {_normalize_memory_text(c) for c in rows if c}
 
 
-def _near_duplicate_ids(
-    session: Session, character_id: str, embedding: list[float]
-) -> set[str]:
+def _near_duplicate_ids(session: Session, character_id: str, embedding: list[float]) -> set[str]:
     """IDs of existing memories within `MEMORY_DEDUP_MAX_DISTANCE` of `embedding`.
 
     Postgres only: the column is a `Vector(384)`, so on SQLite the query raises
@@ -268,10 +273,7 @@ def _near_duplicate_ids(
                 CharacterMemory.character_id == character_id,
                 CharacterMemory.embedding.is_not(None),
             )
-            .where(
-                CharacterMemory.embedding.cosine_distance(embedding)
-                < MEMORY_DEDUP_MAX_DISTANCE
-            )
+            .where(CharacterMemory.embedding.cosine_distance(embedding) < MEMORY_DEDUP_MAX_DISTANCE)
             .limit(5)
         ).all()
     except Exception as exc:  # pragma: no cover - pgvector edge cases, or SQLite
@@ -307,6 +309,7 @@ def create_memories_from_extraction(session: Session, character_id: str, memorie
         return 0
 
     from services.embedding_service import get_embedding_service
+
     emb_svc = get_embedding_service()
 
     # Drop anything the character already has, BEFORE paying for embeddings.
@@ -368,10 +371,7 @@ def create_memories_from_extraction(session: Session, character_id: str, memorie
         if len(batch) == len(memories):
             embeddings = list(batch)
         else:
-            raise ValueError(
-                f"generate_embeddings returned {len(batch)} vectors for "
-                f"{len(memories)} memories"
-            )
+            raise ValueError(f"generate_embeddings returned {len(batch)} vectors for {len(memories)} memories")
     except Exception as exc:
         logger.warning(
             "memory_extraction_embedding_batch_failed",

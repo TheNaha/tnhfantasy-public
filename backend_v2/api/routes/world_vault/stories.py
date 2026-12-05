@@ -72,7 +72,6 @@ router = APIRouter()
 MAX_STORIES_PAGE_SIZE = 200
 
 
-
 def _model_for_kind(kind: str, override: str | None, session):
     """Resolve the model for a job kind, honouring a per-chat/Story pin.
 
@@ -101,7 +100,6 @@ class AdoptWorldbuildingRequest(BaseModel):
     lorebook_id: str | None = None
 
 
-
 class StoryActionRequest(BaseModel):
     action: str  # "rewrite" | "expand" | "summarize"
     target_text: str = ""
@@ -118,14 +116,16 @@ class StoryBeatRequest(BaseModel):
     role: str = "user"
 
 
-
 class StoryBeatUpdateRequest(BaseModel):
     content: str | None = None
     role: str | None = None
 
+
 class SelectAlternateRequest(BaseModel):
     """Which of a beat's takes to show, for the select-alternate route."""
+
     index: int = 0
+
 
 class StoryIllustrateRequest(BaseModel):
     image_prompt: str = ""
@@ -138,6 +138,7 @@ class StoryBranchRequest(BaseModel):
 
 # Distinguishes "no world_id in this PATCH" from "detach from the world".
 _WORLD_ID_UNSET = object()
+
 
 class CreateStoryRequest(BaseModel):
     title: str
@@ -247,9 +248,7 @@ def _resolve_story_image_path(value: str | None) -> str | None:
     if not value:
         return None
     output_dir = os.path.realpath(app_config.settings.output_dir)
-    candidate = os.path.realpath(
-        value if os.path.isabs(value) else os.path.join(output_dir, value.lstrip("/\\"))
-    )
+    candidate = os.path.realpath(value if os.path.isabs(value) else os.path.join(output_dir, value.lstrip("/\\")))
     try:
         if os.path.commonpath([candidate, output_dir]) != output_dir:
             return None
@@ -334,8 +333,13 @@ def list_stories(
     )
     return stories
 
+
 @router.post("", response_model=Story)
-def create_story(req: CreateStoryRequest, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)):
+def create_story(
+    req: CreateStoryRequest,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+):
     require_world(session, req.world_id)
     story = Story(
         title=req.title,
@@ -372,8 +376,11 @@ def create_story(req: CreateStoryRequest, session: Session = Depends(get_session
     session.refresh(story)
     return story
 
+
 @router.get("/{story_id}", response_model=Story)
-def get_story(story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)):
+def get_story(
+    story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)
+):
     story = story_repo.get(story_id)
     if not story:
         raise NotFoundError("Story", story_id)
@@ -381,7 +388,13 @@ def get_story(story_id: str, session: Session = Depends(get_session), story_repo
 
 
 @router.get("/{story_id}/export")
-def export_story(story_id: str, format: str = "json", session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), published: bool = False):
+def export_story(
+    story_id: str,
+    format: str = "json",
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    published: bool = False,
+):
     """Export a story.
 
     `published=True` is the unauthenticated path (`/published/{token}/export`).
@@ -409,15 +422,21 @@ def export_story(story_id: str, format: str = "json", session: Session = Depends
         select(StoryChapter).where(StoryChapter.story_id == story_id).order_by(StoryChapter.chapter_number)
     ).all()
 
-    characters = session.exec(
-        select(Character).where(Character.id.in_(story.character_ids or []))
-    ).all() if story.character_ids else []
-    lorebooks = session.exec(
-        select(Lorebook).where(Lorebook.id.in_(story.lorebook_ids or []))
-    ).all() if story.lorebook_ids else []
-    locations = session.exec(
-        select(Location).where(Location.id.in_(story.location_ids or []))
-    ).all() if story.location_ids else []
+    characters = (
+        session.exec(select(Character).where(Character.id.in_(story.character_ids or []))).all()
+        if story.character_ids
+        else []
+    )
+    lorebooks = (
+        session.exec(select(Lorebook).where(Lorebook.id.in_(story.lorebook_ids or []))).all()
+        if story.lorebook_ids
+        else []
+    )
+    locations = (
+        session.exec(select(Location).where(Location.id.in_(story.location_ids or []))).all()
+        if story.location_ids
+        else []
+    )
 
     if published:
         # JSON is the default format and the only one whose body is a serialised
@@ -463,7 +482,7 @@ def export_story(story_id: str, format: str = "json", session: Session = Depends
             content = ch.content.strip()
             if content:
                 md_parts.append(f"\n{content}\n")
-            for path in (ch.image_paths or []):
+            for path in ch.image_paths or []:
                 md_parts.append(f"\n![Image]({path})\n")
         return {"type": "markdown", "content": "\n".join(md_parts)}
 
@@ -483,22 +502,24 @@ def export_story(story_id: str, format: str = "json", session: Session = Depends
                 # META-INF/container.xml
                 zf.writestr(
                     "META-INF/container.xml",
-                    '''<?xml version="1.0"?>
+                    """<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
     <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
   </rootfiles>
-</container>'''
+</container>""",
                 )
                 # OEBPS/content.opf
                 manifest_items = '<item id="css" href="style.css" media-type="text/css"/>'
                 spine_items = ""
                 for idx, ch in enumerate(chapters):
-                    manifest_items += f'<item id="chap{idx}" href="chapter{idx}.xhtml" media-type="application/xhtml+xml"/>'
+                    manifest_items += (
+                        f'<item id="chap{idx}" href="chapter{idx}.xhtml" media-type="application/xhtml+xml"/>'
+                    )
                     spine_items += f'<itemref idref="chap{idx}"/>'
                 zf.writestr(
                     "OEBPS/content.opf",
-                    f'''<?xml version="1.0" encoding="utf-8"?>
+                    f"""<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
     <dc:identifier id="bookid">{epub_id}</dc:identifier>
@@ -512,10 +533,12 @@ def export_story(story_id: str, format: str = "json", session: Session = Depends
   <spine>
     {spine_items}
   </spine>
-</package>'''
+</package>""",
                 )
                 # CSS
-                zf.writestr("OEBPS/style.css", "body { font-family: serif; margin: 2em; line-height: 1.6; } h1 { color: #333; }")
+                zf.writestr(
+                    "OEBPS/style.css", "body { font-family: serif; margin: 2em; line-height: 1.6; } h1 { color: #333; }"
+                )
                 # Chapters
                 for idx, ch in enumerate(chapters):
                     content = html_lib.escape(ch.content.strip() or "")
@@ -525,15 +548,15 @@ def export_story(story_id: str, format: str = "json", session: Session = Depends
                     )
                     zf.writestr(
                         f"OEBPS/chapter{idx}.xhtml",
-                        f'''<?xml version="1.0" encoding="utf-8"?>
+                        f"""<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
   <head><title>Chapter {idx + 1}</title><link rel="stylesheet" type="text/css" href="style.css"/></head>
   <body>
-    <h1>Chapter {idx + 1}: {html_lib.escape(ch.title or '')}</h1>
+    <h1>Chapter {idx + 1}: {html_lib.escape(ch.title or "")}</h1>
     <p>{content}</p>
     {images}
   </body>
-</html>'''
+</html>""",
                     )
             return buf.getvalue()
 
@@ -737,7 +760,9 @@ def export_story(story_id: str, format: str = "json", session: Session = Depends
 
 
 @router.post("/{story_id}/publish", response_model=dict)
-def publish_story(story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)):
+def publish_story(
+    story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)
+):
     """Publish a story and generate a shareable token for public reading."""
     from secrets import token_urlsafe
 
@@ -769,7 +794,9 @@ def publish_story(story_id: str, session: Session = Depends(get_session), story_
 
 
 @router.post("/{story_id}/unpublish", response_model=dict)
-def unpublish_story(story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)):
+def unpublish_story(
+    story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)
+):
     """Unpublish a story (revoke its public token)."""
     story = story_repo.get(story_id)
     if not story:
@@ -812,13 +839,9 @@ def _published_story_payload(
             "published_at": story.published_at.isoformat() if story.published_at else None,
         },
         "characters": [
-            {"name": c.name, "description": c.description, "personality": c.personality}
-            for c in characters
+            {"name": c.name, "description": c.description, "personality": c.personality} for c in characters
         ],
-        "locations": [
-            {"name": l.name, "description": l.description, "atmosphere": l.atmosphere}
-            for l in locations
-        ],
+        "locations": [{"name": l.name, "description": l.description, "atmosphere": l.atmosphere} for l in locations],
         "chapters": [
             {
                 "chapter_number": ch.chapter_number,
@@ -834,9 +857,7 @@ def _published_story_payload(
 @router.get("/published/{token}")
 def read_published_story(token: str, session: Session = Depends(get_session)):
     """Read a published story by its token (public, read-only)."""
-    story = session.exec(
-        select(Story).where(Story.published_token == token, Story.is_published == True)
-    ).first()
+    story = session.exec(select(Story).where(Story.published_token == token, Story.is_published == True)).first()
     if not story:
         raise NotFoundError("PublishedStory", token)
 
@@ -844,19 +865,28 @@ def read_published_story(token: str, session: Session = Depends(get_session)):
         select(StoryChapter).where(StoryChapter.story_id == story.id).order_by(StoryChapter.chapter_number)
     ).all()
 
-    characters = session.exec(
-        select(Character).where(Character.id.in_(story.character_ids or []))
-    ).all() if story.character_ids else []
+    characters = (
+        session.exec(select(Character).where(Character.id.in_(story.character_ids or []))).all()
+        if story.character_ids
+        else []
+    )
 
-    locations = session.exec(
-        select(Location).where(Location.id.in_(story.location_ids or []))
-    ).all() if story.location_ids else []
+    locations = (
+        session.exec(select(Location).where(Location.id.in_(story.location_ids or []))).all()
+        if story.location_ids
+        else []
+    )
 
     return _published_story_payload(story, chapters, characters, locations)
 
 
 @router.get("/published/{token}/export")
-def export_published_story(token: str, format: str = "json", session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)):
+def export_published_story(
+    token: str,
+    format: str = "json",
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+):
     """Export a published story by its token (public, read-only).
 
     Same token, same redaction as `read_published_story` — that is the whole
@@ -864,9 +894,7 @@ def export_published_story(token: str, format: str = "json", session: Session = 
     from an unauthenticated route, which leaked every internal id, each
     chapter's private `beats` outline, and the whole lorebook list.
     """
-    story = session.exec(
-        select(Story).where(Story.published_token == token, Story.is_published == True)
-    ).first()
+    story = session.exec(select(Story).where(Story.published_token == token, Story.is_published == True)).first()
     if not story:
         raise NotFoundError("PublishedStory", token)
 
@@ -882,17 +910,46 @@ def export_published_story(token: str, format: str = "json", session: Session = 
 
 
 @router.put("/{story_id}", response_model=Story)
-def update_story(story_id: str, req: UpdateStoryRequest, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)):
+def update_story(
+    story_id: str,
+    req: UpdateStoryRequest,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+):
     story = story_repo.get(story_id)
     if not story:
         raise NotFoundError("Story", story_id)
-    
+
     update_data = req.model_dump(exclude_unset=True)
     # `max_agentic_images` belongs here. The chat side has always allowed it, and
     # the story context panel's "Autonomous Illustration" slider is bound to it —
     # without this entry a PUT returns 200 and silently discards the value, so
     # the slider looks inert because it is.
-    allowed = {'title', 'description', 'genre', 'character_ids', 'lorebook_ids', 'location_ids', 'llm_model', 'memory', 'scenario_id', 'is_archived', 'max_agentic_depth', 'max_agentic_images', 'max_agentic_narrations', 'persona_id', 'persona_name', 'persona_description', 'temperature', 'top_p', 'max_output_tokens', 'frequency_penalty', 'presence_penalty', 'pov', 'word_count_goal'}
+    allowed = {
+        "title",
+        "description",
+        "genre",
+        "character_ids",
+        "lorebook_ids",
+        "location_ids",
+        "llm_model",
+        "memory",
+        "scenario_id",
+        "is_archived",
+        "max_agentic_depth",
+        "max_agentic_images",
+        "max_agentic_narrations",
+        "persona_id",
+        "persona_name",
+        "persona_description",
+        "temperature",
+        "top_p",
+        "max_output_tokens",
+        "frequency_penalty",
+        "presence_penalty",
+        "pov",
+        "word_count_goal",
+    }
     for key, value in update_data.items():
         if key in allowed:
             setattr(story, key, value)
@@ -951,7 +1008,12 @@ class ChapterUpdate(BaseModel):
 
 
 @router.post("/{story_id}/chapters/reorder")
-def reorder_chapters(story_id: str, req: ChapterReorderRequest, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)):
+def reorder_chapters(
+    story_id: str,
+    req: ChapterReorderRequest,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+):
     story = story_repo.get(story_id)
     if not story:
         raise NotFoundError("Story", story_id)
@@ -967,11 +1029,13 @@ def reorder_chapters(story_id: str, req: ChapterReorderRequest, session: Session
 
 
 @router.delete("/{story_id}")
-def delete_story(story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)):
+def delete_story(
+    story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo)
+):
     story = story_repo.get(story_id)
     if not story:
         raise NotFoundError("Story", story_id)
-    
+
     # Beats, revisions, asset tags and the graph node all go through here, so
     # the chapter cascade stays beside them — `story_beats.chapter_id` and
     # `story_chapter_revisions.story_id` are bare VARCHAR columns with no FK,
@@ -984,14 +1048,21 @@ def delete_story(story_id: str, session: Session = Depends(get_session), story_r
     session.commit()
     return {"message": "Story deleted"}
 
+
 @router.get("/{story_id}/chapters", response_model=list[StoryChapter])
-def list_chapters(story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo)):
+def list_chapters(
+    story_id: str,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+):
     # An unknown story is a 404, not an empty list: every sibling chapter route
     # raises, and a client could not tell "no chapters" from "deleted story".
     if not story_repo.get(story_id):
         raise NotFoundError("Story", story_id)
     chapters = story_chapter_repo.list_by_story(story_id)
     return chapters
+
 
 class ChapterCreate(BaseModel):
     """Create body for POST /stories/{id}/chapters.
@@ -1011,7 +1082,13 @@ class ChapterCreate(BaseModel):
 
 
 @router.post("/{story_id}/chapters", response_model=StoryChapter)
-def create_chapter(story_id: str, payload: ChapterCreate, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo)):
+def create_chapter(
+    story_id: str,
+    payload: ChapterCreate,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+):
     story = story_repo.get(story_id)
     if not story:
         raise NotFoundError("Story", story_id)
@@ -1022,22 +1099,38 @@ def create_chapter(story_id: str, payload: ChapterCreate, session: Session = Dep
     chapter.story_id = story_id
     chapter.created_at = datetime.now(timezone.utc)
     chapter.updated_at = chapter.created_at
-    
+
     session.add(chapter)
     session.commit()
     session.refresh(chapter)
     return chapter
 
+
 @router.get("/{story_id}/chapters/{chapter_id}", response_model=StoryChapter)
-def get_chapter(story_id: str, chapter_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo)):
+def get_chapter(
+    story_id: str,
+    chapter_id: str,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+):
     chapter = story_chapter_repo.get(chapter_id, story_id)
     if not chapter or chapter.story_id != story_id:
         raise NotFoundError("StoryChapter", chapter_id)
     _ensure_beat_ids(session, chapter)
     return chapter
 
+
 @router.put("/{story_id}/chapters/{chapter_id}", response_model=StoryChapter)
-def update_chapter(story_id: str, chapter_id: str, chapter_update: ChapterUpdate, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo), story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo)):
+def update_chapter(
+    story_id: str,
+    chapter_id: str,
+    chapter_update: ChapterUpdate,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+    story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo),
+):
     chapter = story_chapter_repo.get(chapter_id, story_id)
     if not chapter or chapter.story_id != story_id:
         raise NotFoundError("StoryChapter", chapter_id)
@@ -1085,8 +1178,15 @@ def update_chapter(story_id: str, chapter_id: str, chapter_update: ChapterUpdate
     session.refresh(chapter)
     return chapter
 
+
 @router.delete("/{story_id}/chapters/{chapter_id}")
-def delete_chapter(story_id: str, chapter_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo)):
+def delete_chapter(
+    story_id: str,
+    chapter_id: str,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+):
     chapter = story_chapter_repo.get(chapter_id, story_id)
     if not chapter or chapter.story_id != story_id:
         raise NotFoundError("StoryChapter", chapter_id)
@@ -1099,16 +1199,21 @@ def delete_chapter(story_id: str, chapter_id: str, session: Session = Depends(ge
     # later chapter could reuse. The story-delete path already removes beats
     # (`reference_cleanup.py`); this route did not.
     session.exec(delete(StoryBeat).where(StoryBeat.chapter_id == chapter_id))
-    session.exec(
-        delete(StoryChapterRevision)
-        .where(StoryChapterRevision.chapter_id == chapter_id)
-    )
+    session.exec(delete(StoryChapterRevision).where(StoryChapterRevision.chapter_id == chapter_id))
     session.delete(chapter)
     session.commit()
     return {"message": "Chapter deleted"}
 
+
 @router.post("/{story_id}/chapters/{chapter_id}/continue")
-async def continue_story(story_id: str, chapter_id: str, data: StoryContinueRequest, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo)):
+async def continue_story(
+    story_id: str,
+    chapter_id: str,
+    data: StoryContinueRequest,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+):
     # Appending the user's beat is synchronous session work and the enqueue
     # below is awaited, so the whole prologue runs in a worker thread.
     story, chapter = await asyncio.to_thread(
@@ -1244,10 +1349,12 @@ async def _enqueue_story_continuation(
         directive_text = f"{preset_text} {directive_text}".strip()
 
     if directive_text:
-        messages.append({
-            "role": "system",
-            "content": f"[Director's Guidance]\n{directive_text}\nFollow this guidance strictly while continuing the narrative naturally.",
-        })
+        messages.append(
+            {
+                "role": "system",
+                "content": f"[Director's Guidance]\n{directive_text}\nFollow this guidance strictly while continuing the narrative naturally.",
+            }
+        )
 
     if story_premise:
         base_prompt = f"{base_prompt}\n\n[Story premise]\n{story_premise}"
@@ -1260,7 +1367,11 @@ async def _enqueue_story_continuation(
     # (lorebooks, locations, scenario), and the story's own writing preferences
     # from the Story row — no per-field manual resolution needed here.
     system_prompt, context, _sections = await asyncio.to_thread(
-        build_context, session, "story", story, messages,
+        build_context,
+        session,
+        "story",
+        story,
+        messages,
         include_roleplay_default=False,
         max_context_tokens=context_tokens,
         system_prompt_override=base_prompt,
@@ -1288,16 +1399,19 @@ async def _enqueue_story_continuation(
     # rather than on the depth cap — the LLM hop count. Otherwise the context
     # panel's "Autonomous Illustration -> 0 (Off)" slider does nothing: the tools
     # are still attached and the default budget still applies.
-    story_image_budget = (
-        get_tool_max("generate_image", story)
-        if story is not None
-        else 0
-    )
+    story_image_budget = get_tool_max("generate_image", story) if story is not None else 0
     story_tools: list[dict] = []
     story_agentic = story_image_budget > 0 and bool(story and (story.max_agentic_depth or 0) > 0)
     if story_agentic:
         story_tools = story_agentic_tools()
 
+    # Story generation deliberately bypasses the 6-stage roleplay pipeline:
+    # there is no Director triage, audit, gate, or chain stage here. A story
+    # chapter is a single long-form continuation, so the router still picks the
+    # rp model and the job contract is identical, but the per-turn Laya gates
+    # that drive chat state do not apply. Do not add them piecemeal; if story
+    # continuity needs them, reuse `pipeline_runner` rather than duplicating
+    # the stage calls.
     workflow, metadata = build_llm_workflow(
         messages=context,
         type_="story_continue",
@@ -1319,7 +1433,9 @@ async def _enqueue_story_continuation(
             # replacement.
             "retry_of": retry_of,
             **budget_metadata_for(story),
-        } if story is not None else None,
+        }
+        if story is not None
+        else None,
     )
     if story_tools:
         workflow["tools"] = story_tools
@@ -1340,9 +1456,7 @@ PRIOR_CHAPTER_LIMIT = 4
 PRIOR_CHAPTER_CHARS = 4000
 
 
-def _prior_chapter_messages(
-    session: Session, story_id: str, before_chapter_id: str
-) -> list[str]:
+def _prior_chapter_messages(session: Session, story_id: str, before_chapter_id: str) -> list[str]:
     """The chapters before `before_chapter_id`, oldest first.
 
     Ordered by chapter number rather than `created_at` so a branched or
@@ -1417,6 +1531,7 @@ def discover_chapter_worldbuilding(
                         existing_names.add(k)
         for cid in story.character_ids or []:
             from core.entities import Character
+
             c = session.get(Character, cid)
             if c:
                 existing_names.add(c.name)
@@ -1429,6 +1544,7 @@ def discover_chapter_worldbuilding(
     full_text = "\n\n".join(text_parts)
 
     from services.world_discovery import extract_world_entities
+
     discoveries = extract_world_entities(full_text, existing_names=existing_names)
     return {"discoveries": discoveries, "chapter_id": chapter_id, "story_id": story_id}
 
@@ -1448,10 +1564,12 @@ def adopt_worldbuilding_entity(
     target_world_id = data.world_id or story.world_id
 
     from services.embedding_service import EmbeddingService
+
     emb_svc = EmbeddingService()
 
     if data.target_action == "create_location":
         from core.entities import Location
+
         loc = Location(
             name=data.name,
             description=data.summary,
@@ -1465,9 +1583,11 @@ def adopt_worldbuilding_entity(
         return {"status": "created", "entity_type": "location", "entity_id": loc.id, "name": loc.name}
     else:
         from core.entities import Lorebook, LorebookEntry
+
         target_lb_id = data.lorebook_id
         if not target_lb_id and target_world_id:
             from services.world_ownership import members_of
+
             existing_lbs = members_of(session, target_world_id, Lorebook)
             if existing_lbs:
                 target_lb_id = existing_lbs[0].id
@@ -1498,8 +1618,13 @@ def adopt_worldbuilding_entity(
         session.add(entry)
         session.commit()
         session.refresh(entry)
-        return {"status": "created", "entity_type": "lorebook_entry", "entity_id": entry.id, "name": data.name, "lorebook_id": target_lb_id}
-
+        return {
+            "status": "created",
+            "entity_type": "lorebook_entry",
+            "entity_id": entry.id,
+            "name": data.name,
+            "lorebook_id": target_lb_id,
+        }
 
 
 _ACTION_PROMPTS = {
@@ -1524,7 +1649,14 @@ _ACTION_PROMPTS = {
 
 
 @router.post("/{story_id}/chapters/{chapter_id}/ai-action")
-async def story_ai_action(story_id: str, chapter_id: str, data: StoryActionRequest, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo)):
+async def story_ai_action(
+    story_id: str,
+    chapter_id: str,
+    data: StoryActionRequest,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+):
     """Run a targeted AI editing action (rewrite/expand/summarize).
 
     Unlike continue, the result is NOT persisted into the chapter — it is
@@ -1553,11 +1685,10 @@ async def story_ai_action(story_id: str, chapter_id: str, data: StoryActionReque
     if action in ("rewrite", "expand") and full_text:
         pos = full_text.find(target_text)
         if pos > 0:
-            before = full_text[max(0, pos - 1200):pos]
-            after = full_text[pos + len(target_text):][:400]
+            before = full_text[max(0, pos - 1200) : pos]
+            after = full_text[pos + len(target_text) :][:400]
             context_tail = (
-                "Surrounding story (for continuity only, do NOT repeat it):\n"
-                f"---\n{before}[...]{after}\n---\n\n"
+                f"Surrounding story (for continuity only, do NOT repeat it):\n---\n{before}[...]{after}\n---\n\n"
             )
 
     user_content = (
@@ -1567,12 +1698,17 @@ async def story_ai_action(story_id: str, chapter_id: str, data: StoryActionReque
     )
 
     from config import get_system_prompt_blocks
+
     blocks = get_system_prompt_blocks() or {}
     action_prompt = blocks.get(f"story_action_{action}") or _ACTION_PROMPTS[action]
 
     from services.context_builder import build_context
+
     system_prompt, context, _sections = await asyncio.to_thread(
-        build_context, session, "story", story,
+        build_context,
+        session,
+        "story",
+        story,
         [{"role": "user", "content": user_content}],
         system_prompt_override=action_prompt,
     )
@@ -1591,7 +1727,14 @@ async def story_ai_action(story_id: str, chapter_id: str, data: StoryActionReque
 
 
 @router.post("/{story_id}/chapters/{chapter_id}/retry-last")
-async def retry_last_continuation(story_id: str, chapter_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo), story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo)):
+async def retry_last_continuation(
+    story_id: str,
+    chapter_id: str,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+    story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo),
+):
     """Ask for a second take of the last AI continuation, keeping the first.
 
     It used to DROP the beat and enqueue, so a continuation you merely wanted
@@ -1612,9 +1755,7 @@ async def retry_last_continuation(story_id: str, chapter_id: str, session: Sessi
         chapter_id,
     )
 
-    job_id = await _enqueue_story_continuation(
-        session, story, chapter, retry_of=retry_of
-    )
+    job_id = await _enqueue_story_continuation(session, story, chapter, retry_of=retry_of)
     return {"job_id": job_id}
 
 
@@ -1645,9 +1786,7 @@ def _retry_last_prep_sync(
     so the route stays `async def` and these reads would otherwise run on the
     event loop.
     """
-    story, chapter = _story_chapter_pair_sync(
-        story_repo, story_chapter_repo, story_id, chapter_id
-    )
+    story, chapter = _story_chapter_pair_sync(story_repo, story_chapter_repo, story_id, chapter_id)
 
     _ensure_beat_ids(session, chapter)
     beats = list(chapter.beats or [])
@@ -1708,7 +1847,13 @@ class RevisionCreateRequest(BaseModel):
 
 
 @router.get("/{story_id}/chapters/{chapter_id}/revisions")
-def list_chapter_revisions(story_id: str, chapter_id: str, session: Session = Depends(get_session), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo), story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo)):
+def list_chapter_revisions(
+    story_id: str,
+    chapter_id: str,
+    session: Session = Depends(get_session),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+    story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo),
+):
     """List snapshot history for a chapter (newest first)."""
     chapter = story_chapter_repo.get(chapter_id, story_id)
     if not chapter or chapter.story_id != story_id:
@@ -1717,7 +1862,14 @@ def list_chapter_revisions(story_id: str, chapter_id: str, session: Session = De
 
 
 @router.post("/{story_id}/chapters/{chapter_id}/revisions")
-def create_chapter_revision(story_id: str, chapter_id: str, data: RevisionCreateRequest | None = None, session: Session = Depends(get_session), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo), story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo)):
+def create_chapter_revision(
+    story_id: str,
+    chapter_id: str,
+    data: RevisionCreateRequest | None = None,
+    session: Session = Depends(get_session),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+    story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo),
+):
     """Manually snapshot the chapter's current prose."""
     chapter = story_chapter_repo.get(chapter_id, story_id)
     if not chapter or chapter.story_id != story_id:
@@ -1732,7 +1884,14 @@ def create_chapter_revision(story_id: str, chapter_id: str, data: RevisionCreate
 
 
 @router.post("/{story_id}/chapters/{chapter_id}/revisions/{revision_id}/restore", response_model=StoryChapter)
-def restore_chapter_revision(story_id: str, chapter_id: str, revision_id: str, session: Session = Depends(get_session), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo), story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo)):
+def restore_chapter_revision(
+    story_id: str,
+    chapter_id: str,
+    revision_id: str,
+    session: Session = Depends(get_session),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+    story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo),
+):
     """Restore a chapter's prose, and its beat list with it, from a snapshot.
 
     The current chapter is snapshotted first (source 'pre_restore') so the
@@ -1767,12 +1926,20 @@ def restore_chapter_revision(story_id: str, chapter_id: str, revision_id: str, s
     session.refresh(chapter)
     return chapter
 
+
 @router.post("/{story_id}/chapters/{chapter_id}/beats")
-def add_beat(story_id: str, chapter_id: str, data: StoryBeatRequest, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo)):
+def add_beat(
+    story_id: str,
+    chapter_id: str,
+    data: StoryBeatRequest,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+):
     chapter = story_chapter_repo.get(chapter_id, story_id)
     if not chapter or chapter.story_id != story_id:
         raise NotFoundError("StoryChapter", chapter_id)
-        
+
     content = data.content
     role = data.role
 
@@ -1817,9 +1984,9 @@ def beats_are_renderable(beats: list[dict[str, Any]] | None) -> bool:
     where the beat list is NOT the record, and it is a migration concern, not a
     design one.
     """
-    return all(
-        ("content" in b) for b in (beats or []) if isinstance(b, dict)
-    ) and all(isinstance(b, dict) for b in (beats or []))
+    return all(("content" in b) for b in (beats or []) if isinstance(b, dict)) and all(
+        isinstance(b, dict) for b in (beats or [])
+    )
 
 
 def sync_chapter_prose(chapter: StoryChapter) -> bool:
@@ -1910,10 +2077,7 @@ def _edit_spans(old: str, new: str) -> list[tuple[int, int, int, int]]:
     while prefix < limit and old[prefix] == new[prefix]:
         prefix += 1
     suffix = 0
-    while (
-        suffix < limit - prefix
-        and old[len(old) - 1 - suffix] == new[len(new) - 1 - suffix]
-    ):
+    while suffix < limit - prefix and old[len(old) - 1 - suffix] == new[len(new) - 1 - suffix]:
         suffix += 1
     i1, i2 = prefix, len(old) - suffix
     j1, j2 = prefix, len(new) - suffix
@@ -1924,11 +2088,7 @@ def _edit_spans(old: str, new: str) -> list[tuple[int, int, int, int]]:
 
     # Offset the opcodes back into the full strings.
     matcher = difflib.SequenceMatcher(None, old[i1:i2], new[j1:j2], autojunk=False)
-    return [
-        (i1 + a1, i1 + a2, j1 + b1, j1 + b2)
-        for tag, a1, a2, b1, b2 in matcher.get_opcodes()
-        if tag != "equal"
-    ]
+    return [(i1 + a1, i1 + a2, j1 + b1, j1 + b2) for tag, a1, a2, b1, b2 in matcher.get_opcodes() if tag != "equal"]
 
 
 def absorb_prose_edit(chapter: StoryChapter, session: Session, new_content: str) -> None:
@@ -2061,10 +2221,7 @@ def absorb_prose_edit(chapter: StoryChapter, session: Session, new_content: str)
     # A beat whose content went empty still owns its separators, which would
     # render as a stray blank line. Keep it only if it carries state a render
     # cannot reproduce — audio is the case (a TTS beat's content is `""`).
-    beats = [
-        b for b in beats
-        if (b.get("content") or "").strip() or b.get("audio_path")
-    ]
+    beats = [b for b in beats if (b.get("content") or "").strip() or b.get("audio_path")]
 
     # Apply insertions back-to-front so earlier positions stay valid.
     for at, beat in sorted(insertions, reverse=True):
@@ -2088,7 +2245,6 @@ def absorb_prose_edit(chapter: StoryChapter, session: Session, new_content: str)
     # not, and that single normalisation is the only systematic difference.
     # Everything interior still has to match exactly.
     if rendered.rstrip("\n") != new_content.rstrip("\n"):
-
         # `beats` is a working copy and is discarded. Assigning it here would
         # store a spliced beat list that does not match the prose — the very
         # state this function exists to prevent.
@@ -2119,6 +2275,7 @@ def absorb_prose_edit(chapter: StoryChapter, session: Session, new_content: str)
 # keeping that array in step with `chapter.content` (the prose they render to)
 # was a set of hand-written splices. See `infrastructure/repositories/story_beat_repo.py`
 # for what that cost.
+
 
 def _row_to_beat_dict(row) -> dict[str, Any]:
     from infrastructure.repositories.story_beat_repo import _row_to_dict
@@ -2245,7 +2402,8 @@ def append_beat_alternate(
         # has been deleted by hand.
         logger.info("story_retry_anchor_missing", retry_of=retry_of)
         return append_beat(
-            chapter, session,
+            chapter,
+            session,
             role=role,
             content=content,
             source_job_id=source_job_id,
@@ -2328,7 +2486,15 @@ _ALLOWED_BEAT_ROLES = {r.value for r in StoryBeatRole} | {TTS_BEAT_ROLE}
 
 
 @router.post("/{story_id}/chapters/{chapter_id}/beats/{beat_id}/select-alternate", response_model=StoryChapter)
-def select_alternate(story_id: str, chapter_id: str, beat_id: str, data: SelectAlternateRequest, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo)):
+def select_alternate(
+    story_id: str,
+    chapter_id: str,
+    beat_id: str,
+    data: SelectAlternateRequest,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+):
     """Point a beat at a different of its takes.
 
     The story counterpart of `POST /chats/{id}/messages/{id}/swipe`. Retry used
@@ -2349,7 +2515,16 @@ def select_alternate(story_id: str, chapter_id: str, beat_id: str, data: SelectA
 
 
 @router.patch("/{story_id}/chapters/{chapter_id}/beats/{beat_id}", response_model=StoryChapter)
-def update_story_beat(story_id: str, chapter_id: str, beat_id: str, data: StoryBeatUpdateRequest, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo), story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo)):
+def update_story_beat(
+    story_id: str,
+    chapter_id: str,
+    beat_id: str,
+    data: StoryBeatUpdateRequest,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+    story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo),
+):
     """Edit a single beat's text and/or role, keeping the chapter prose in sync."""
     if data.content is None and data.role is None:
         raise ValidationError("Nothing to update — provide content and/or role")
@@ -2393,7 +2568,15 @@ def update_story_beat(story_id: str, chapter_id: str, beat_id: str, data: StoryB
 
 
 @router.delete("/{story_id}/chapters/{chapter_id}/beats/{beat_id}", response_model=StoryChapter)
-def delete_story_beat(story_id: str, chapter_id: str, beat_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo), story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo)):
+def delete_story_beat(
+    story_id: str,
+    chapter_id: str,
+    beat_id: str,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+    story_revision_repo: StoryChapterRevisionRepository = Depends(get_story_revision_repo),
+):
     """Remove a beat and its contribution to the chapter prose."""
     chapter = story_chapter_repo.get(chapter_id, story_id)
     if not chapter or chapter.story_id != story_id:
@@ -2418,7 +2601,14 @@ def delete_story_beat(story_id: str, chapter_id: str, beat_id: str, session: Ses
 
 
 @router.post("/{story_id}/chapters/{chapter_id}/branch", response_model=StoryChapter)
-def branch_chapter(story_id: str, chapter_id: str, data: StoryBranchRequest, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo)):
+def branch_chapter(
+    story_id: str,
+    chapter_id: str,
+    data: StoryBranchRequest,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+):
     """Fork the story at a specific beat into a new chapter.
 
     The new chapter keeps the shared history up to (and including) the
@@ -2459,12 +2649,14 @@ def branch_chapter(story_id: str, chapter_id: str, data: StoryBranchRequest, ses
 
     prompt = data.prompt.strip()
     if prompt:
-        prefix.append({
-            "id": str(uuid4()),
-            "parent_beat_id": data.from_beat_id,
-            "role": StoryBeatRole.USER.value,
-            "content": prompt,
-        })
+        prefix.append(
+            {
+                "id": str(uuid4()),
+                "parent_beat_id": data.from_beat_id,
+                "role": StoryBeatRole.USER.value,
+                "content": prompt,
+            }
+        )
 
     # The fork keeps the chapter's own prose up to the anchor, so anything the
     # user typed in the editor that never became a beat is not silently dropped.
@@ -2508,6 +2700,8 @@ def branch_chapter(story_id: str, chapter_id: str, data: StoryBranchRequest, ses
     session.commit()
     session.refresh(branch)
     return branch
+
+
 @router.post("/{story_id}/chapters/{chapter_id}/illustrate")
 async def illustrate_chapter(
     story_id: str,
@@ -2542,14 +2736,12 @@ async def illustrate_chapter(
     # No provided prompt: fire an LLM job to generate one, store context for
     # chaining into an image job when the LLM completes. Assembling it reads
     # characters and lorebooks, so it too runs in a worker thread.
-    system_prompt = await asyncio.to_thread(
-        _illustrate_system_prompt_sync, session, story, chapter
-    )
+    system_prompt = await asyncio.to_thread(_illustrate_system_prompt_sync, session, story, chapter)
 
     workflow, metadata = build_llm_workflow(
         messages=[
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"Chapter text:\n{chapter.content[-3000:]}"}
+            {"role": "user", "content": f"Chapter text:\n{chapter.content[-3000:]}"},
         ],
         type_="story_illustrate_prompt",
         story_id=story_id,
@@ -2575,9 +2767,7 @@ def _illustrate_chapter_prep_sync(
     """Load the chapter, its story and the checkpoint to illustrate with."""
     from services.chat_utils import resolve_scenario_defaults
 
-    story, chapter = _story_chapter_pair_sync(
-        story_repo, story_chapter_repo, story_id, chapter_id
-    )
+    story, chapter = _story_chapter_pair_sync(story_repo, story_chapter_repo, story_id, chapter_id)
 
     # Resolve checkpoint: story characters > scenario default > fallback to an installed model
     preferred_ckpt = None
@@ -2591,11 +2781,10 @@ def _illustrate_chapter_prep_sync(
     return story, chapter, checkpoint
 
 
-def _illustrate_system_prompt_sync(
-    session: Session, story: Story | None, chapter: StoryChapter
-) -> str:
+def _illustrate_system_prompt_sync(session: Session, story: Story | None, chapter: StoryChapter) -> str:
     """Assemble the art-director prompt from the story's characters and lore."""
     from config import get_system_prompt_blocks
+
     blocks = get_system_prompt_blocks() or {}
     system_prompt = blocks.get("story_illustrate") or (
         "You are an AI art director for a story. Given the story chapter text, "
@@ -2608,9 +2797,7 @@ def _illustrate_system_prompt_sync(
         system_prompt += f"\nThe genre is {story.genre}."
 
     if story and story.character_ids:
-        chars = session.exec(
-            select(Character).where(Character.id.in_(story.character_ids))
-        ).all()
+        chars = session.exec(select(Character).where(Character.id.in_(story.character_ids))).all()
         char_map = {c.id: c for c in chars}
         characters_content = []
         for char_id in story.character_ids:
@@ -2623,7 +2810,9 @@ def _illustrate_system_prompt_sync(
                     char_text += f"Description: {char.description}\n"
                 characters_content.append(char_text)
         if characters_content:
-            system_prompt += "\n\nStory Characters (Use these details for illustration):\n" + "\n".join(characters_content)
+            system_prompt += "\n\nStory Characters (Use these details for illustration):\n" + "\n".join(
+                characters_content
+            )
 
     if story and story.lorebook_ids:
         # One path for both RAG states.
@@ -2667,7 +2856,12 @@ def _illustrate_system_prompt_sync(
 
 
 @router.get("/{story_id}/images")
-def list_story_images(story_id: str, session: Session = Depends(get_session), story_repo: StoryRepository = Depends(get_story_repo), story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo)):
+def list_story_images(
+    story_id: str,
+    session: Session = Depends(get_session),
+    story_repo: StoryRepository = Depends(get_story_repo),
+    story_chapter_repo: StoryChapterRepository = Depends(get_story_chapter_repo),
+):
     """List all images across the story's chapters (workspace gallery)."""
     story = story_repo.get(story_id)
     if not story:
@@ -2678,12 +2872,14 @@ def list_story_images(story_id: str, session: Session = Depends(get_session), st
     ).all()
     images = []
     for chapter in chapters:
-        for path in (chapter.image_paths or []):
-            images.append({
-                "path": path,
-                "chapter_id": chapter.id,
-                "chapter_title": chapter.title,
-            })
+        for path in chapter.image_paths or []:
+            images.append(
+                {
+                    "path": path,
+                    "chapter_id": chapter.id,
+                    "chapter_title": chapter.title,
+                }
+            )
     return images
 
 
@@ -2705,19 +2901,13 @@ async def narrate_chapter(
     from infrastructure.request_dedup import deduplicated, make_key
 
     if idempotency_key and idempotency_key.strip():
-        dedup_key = make_key(
-            "narrate_chapter", story_id, chapter_id, idempotency_key.strip()
-        )
+        dedup_key = make_key("narrate_chapter", story_id, chapter_id, idempotency_key.strip())
         return await deduplicated(
             dedup_key,
-            lambda: _narrate_chapter(
-                session, story_repo, story_chapter_repo, story_id, chapter_id
-            ),
+            lambda: _narrate_chapter(session, story_repo, story_chapter_repo, story_id, chapter_id),
         )
 
-    return await _narrate_chapter(
-        session, story_repo, story_chapter_repo, story_id, chapter_id
-    )
+    return await _narrate_chapter(session, story_repo, story_chapter_repo, story_id, chapter_id)
 
 
 async def _narrate_chapter(
@@ -2835,6 +3025,7 @@ def _resolve_default_checkpoint(session: Session, preferred: str | None = None) 
 @router.post("/parse")
 async def parse_story(req: ParseStoryRequest, session: Session = Depends(get_session)) -> dict:
     from config import get_system_prompt_blocks
+
     blocks = get_system_prompt_blocks() or {}
     default_parse_prompt = """You are an AI worldbuilder. Parse the provided story text and extract the following:
 1. Characters (name, physical appearance, personality)
@@ -2852,12 +3043,12 @@ Return a strictly valid JSON object in this format:
     workflow, metadata = build_chat_llm_workflow(
         messages=[
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": req.text[:10000]}  # limit text length
+            {"role": "user", "content": req.text[:10000]},  # limit text length
         ],
         chat_id=None,
         character_id=None,
         model=_model_for_kind("story_parse", None, session),
-        type_="story_parse"
+        type_="story_parse",
     )
     metadata["story_id"] = req.story_id
     metadata["workspace"] = "story"
@@ -2949,13 +3140,8 @@ async def export_chapter_comic(
             # The old URL was `/api/files?directory=output&file=…`, a route that
             # has no `file` parameter (it is the gallery listing), and it
             # omitted the `{user_id}` and date segments of the real path.
-            chosen_relative = (
-                result.get("html_relative_path") if fmt == "html"
-                else result.get("cbz_relative_path")
-            )
-            download_url = (
-                f"/api/view/output/{chosen_relative}" if chosen_relative else None
-            )
+            chosen_relative = result.get("html_relative_path") if fmt == "html" else result.get("cbz_relative_path")
+            download_url = f"/api/view/output/{chosen_relative}" if chosen_relative else None
             # Mark the job complete with the download info.
             updated_job = await task_job_service.update_job(
                 job_id,
@@ -3386,4 +3572,3 @@ async def batch_generate_stories(
         "premise": req.premise,
         "message": f"Generated {req.count} story variants",
     }
-

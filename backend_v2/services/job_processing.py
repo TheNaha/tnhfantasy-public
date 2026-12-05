@@ -125,11 +125,13 @@ def normalize_external_outputs(outputs, *, allow_text: bool = False) -> list[dic
         if not isinstance(output, dict):
             raise ValueError("External worker outputs must be structured objects")
         if allow_text and (output.get("content") is not None or output.get("text") is not None):
-            normalized.append({
-                "type": "text",
-                "content": output.get("content", output.get("text")),
-                "role": output.get("role", "assistant"),
-            })
+            normalized.append(
+                {
+                    "type": "text",
+                    "content": output.get("content", output.get("text")),
+                    "role": output.get("role", "assistant"),
+                }
+            )
             continue
         if not output.get("filename"):
             raise ValueError("External worker outputs must include filename")
@@ -304,6 +306,7 @@ async def finalize_persisted_job_outputs(
     async def complete_when_ready():
         async with get_session_context() as reconcile_session:
             from services.job_service import JobService
+
             reconcile_job_service = JobService(reconcile_session)
             active_job_service = reconcile_job_service
             try:
@@ -322,13 +325,13 @@ async def finalize_persisted_job_outputs(
                             path = candidate
                     if path and output.get("type") == "image":
                         try:
-                                from services.asset_reconciler import reconcile_asset
+                            from services.asset_reconciler import reconcile_asset
 
-                                await asyncio.to_thread(
-                                    reconcile_asset,
-                                    reconcile_session,
-                                    path,
-                                    user_id=settings.default_user_id,
+                            await asyncio.to_thread(
+                                reconcile_asset,
+                                reconcile_session,
+                                path,
+                                user_id=settings.default_user_id,
                                 workspace=finalize_metadata.get("workspace", "main"),
                                 character_id=finalize_metadata.get("character_id"),
                                 story_id=finalize_metadata.get("story_id"),
@@ -431,9 +434,7 @@ async def finalize_persisted_job_outputs(
                     from sqlmodel import or_, select
 
                     output_filenames = [
-                        out.get("filename")
-                        for out in (outputs or [])
-                        if isinstance(out, dict) and out.get("filename")
+                        out.get("filename") for out in (outputs or []) if isinstance(out, dict) and out.get("filename")
                     ]
                     stmt = select(Asset).where(
                         or_(
@@ -465,13 +466,13 @@ async def finalize_persisted_job_outputs(
                         reconcile_session.rollback()
                     except Exception:
                         pass
-                    logger.warning(
-                        "asset_timings_enrich_failed", job_id=job_id, error=str(asset_err)
-                    )
+                    logger.warning("asset_timings_enrich_failed", job_id=job_id, error=str(asset_err))
 
                 logger.info("job_completed", job_id=job_id, outputs=len(outputs), provider_id=provider_id)
             except Exception as exc:
-                logger.error("job_finalize_failed", job_id=job_id, provider_id=provider_id, error=str(exc), exc_info=True)
+                logger.error(
+                    "job_finalize_failed", job_id=job_id, provider_id=provider_id, error=str(exc), exc_info=True
+                )
                 await active_job_service.mark_failed(
                     job_id,
                     # `error` is user-visible: it comes back from
@@ -542,7 +543,15 @@ def _classify_llm_job_type(job, final_result: dict[str, Any]) -> str:
         return "memory_extraction"
 
     for candidate in (result_type, workflow_type):
-        if candidate in {"chat_reply", "story_continue", "narrator", "suggest_reply", "story_parse", "state_updater", "image_to_story"}:
+        if candidate in {
+            "chat_reply",
+            "story_continue",
+            "narrator",
+            "suggest_reply",
+            "story_parse",
+            "state_updater",
+            "image_to_story",
+        }:
             return candidate
 
     return "chat_reply"
@@ -571,6 +580,7 @@ async def _run_pipeline_stages_isolated(start_key: str, ctx: dict[str, Any]) -> 
     Change the control flow of one and you must change the other —
     `tests/test_pipeline_walk_consistency.py` enforces it.
     """
+
     async def _run_one(key: str) -> None:
         try:
             await run_stage(key, ctx)
@@ -632,7 +642,7 @@ async def _finalize_llm_job(
         imp_text = (extract_first_text(final_result) or "").strip()
 
         imp_chat_id = job.metadata_.get("chat_id")
-        
+
         await finalize_persisted_job_outputs(
             job_service=job_service,
             job_id=job_id,
@@ -652,7 +662,7 @@ async def _finalize_llm_job(
     if job_type == "story_illustrate_prompt":
         generated_prompt = (extract_first_text(final_result) or "").strip()
 
-        story_id   = job.metadata_.get("story_id")
+        story_id = job.metadata_.get("story_id")
         chapter_id = job.metadata_.get("chapter_id")
         checkpoint = job.metadata_.get("scene_checkpoint") or get_default_checkpoint()
 
@@ -675,7 +685,7 @@ async def _finalize_llm_job(
                 "chapter_id": chapter_id,
                 "prompt": generated_prompt,
                 "checkpoint": checkpoint,
-            }
+            },
         )
         return
 
@@ -719,6 +729,7 @@ async def _finalize_llm_job(
         }
     elif job_type == "state_updater":
         from services.updater_service import apply_updater_result
+
         meta = job.metadata_ or {}
         chat_id = meta.get("chat_id")
         character_id = meta.get("character_id")
@@ -789,6 +800,7 @@ async def _finalize_llm_job(
         return
     elif job_type == "memory_extraction":
         from services.memory_extraction import parse_extraction_result, create_memories_from_extraction
+
         text = extract_first_text(final_result) or ""
         memories = parse_extraction_result(text)
         character_id = job.metadata_.get("character_id") if job.metadata_ else None
@@ -837,7 +849,7 @@ async def _finalize_llm_job(
         # `UnboundLocalError` and was marked FAILED. The Story existed; the
         # chapter stayed empty; and the reconciler could not help because it
         # only looks at COMPLETED jobs.
-        story_id = (job.metadata_.get("story_id") if job.metadata_ else None)
+        story_id = job.metadata_.get("story_id") if job.metadata_ else None
         chapter_id = (job.metadata_.get("chapter_id") if job.metadata_ else None) or final_result.get("chapter_id")
         event_extra = {
             "type": "image_to_story",
@@ -861,8 +873,8 @@ async def _finalize_llm_job(
             assistant_output = first_output if isinstance(first_output, dict) else {}
             assistant_content = assistant_output.get("content", "")
         if not assistant_content and final_result.get("text"):
-             assistant_content = final_result.get("text")
-             
+            assistant_content = final_result.get("text")
+
         chat_id = job.metadata_.get("chat_id") if job.metadata_ else None
         if not chat_id:
             chat_id = final_result.get("chat_id")
@@ -930,6 +942,7 @@ async def _finalize_llm_job(
                         await load_balancer.release_job(provider_id)
                     try:
                         from core.entities import JobStatus
+
                         await job_service.update_job(
                             job.id,
                             status=JobStatus.COMPLETED,
@@ -950,11 +963,7 @@ async def _finalize_llm_job(
         # Illustrator answered with a scene-graph SPEC rather than prompt
         # text, and the handler decides whether it is one (and renders it) or
         # whether it is text after all (and uses the text path).
-        scene_source = (
-            job.metadata_.get("source")
-            if isinstance(job.metadata_, dict)
-            else None
-        )
+        scene_source = job.metadata_.get("source") if isinstance(job.metadata_, dict) else None
         is_scene_prompt = scene_source in ("scene_prompt", "scene_graph")
         if is_scene_prompt and not assistant_output.get("tool_calls"):
             scene_checkpoint = (
@@ -989,12 +998,16 @@ async def _finalize_llm_job(
         if job_type == "chat_reply":
             event_extra = {
                 "type": event_type_str,
-                "metadata": {"chat_id": entity_id, "type": event_type_str, "regenerated": job.metadata_.get("regenerated") if job.metadata_ else False},
+                "metadata": {
+                    "chat_id": entity_id,
+                    "type": event_type_str,
+                    "regenerated": job.metadata_.get("regenerated") if job.metadata_ else False,
+                },
                 "chat_id": entity_id,
                 "content": assistant_content,
             }
         else:
-            story_id = (job.metadata_.get("story_id") if job.metadata_ else None)
+            story_id = job.metadata_.get("story_id") if job.metadata_ else None
             chapter_id = (job.metadata_.get("chapter_id") if job.metadata_ else None) or final_result.get("chapter_id")
             event_extra = {
                 "type": event_type_str,
@@ -1047,7 +1060,11 @@ async def _finalize_llm_job(
                 session = job_service.session
                 chat_obj = session.get(Chat, chat_id)
                 if chat_obj and getattr(chat_obj, "director_enabled", True):
-                    char_obj = session.get(Character, character_id or chat_obj.character_id) if (character_id or chat_obj.character_id) else None
+                    char_obj = (
+                        session.get(Character, character_id or chat_obj.character_id)
+                        if (character_id or chat_obj.character_id)
+                        else None
+                    )
                     msg_repo = MessageRepository(session)
                     # Scoped to the job's branch, like every other post-turn
                     # read. `create_branch` copies messages with their
@@ -1115,19 +1132,24 @@ async def _finalize_llm_job(
                     # Gated episodic memory extraction. It is not a manifest
                     # stage: it is a side effect of the durable-memory gate,
                     # and it has no place in the stage graph.
+                    #
+                    # The Statekeeper is the single writer. Both it and
+                    # `memory_extraction` previously fired on the same
+                    # `gate_durable_memory >= threshold`, so every memory turn
+                    # paid for two LLM calls and deduped the rows only after
+                    # both had been generated. Extraction now runs only when
+                    # the updater did NOT run: audit failed, gate declined, or
+                    # the enqueue returned None.
                     audit_decision = pipeline_ctx.get("audit_decision")
-                    if audit_decision is None:
+                    updater_job_id = pipeline_ctx.get("updater_job_id")
+                    if not updater_job_id and audit_decision is None:
                         # The audit did NOT ANSWER — the stage failed. The
-                        # gate could not be evaluated at all, so the same
-                        # fallback the outer branch uses when the Director is
-                        # off applies: extract rather than lose the turn's
-                        # memory because a gate never spoke.
-                        #
-                        # This is NOT the same as a gate that fired "no". A
-                        # decision that says "no durable memory" is honoured
-                        # exactly as before.
+                        # gate could not be evaluated at all, so extract rather
+                        # than lose the turn's memory because a gate never
+                        # spoke.
                         if character_id:
                             from services.memory_extraction import enqueue_memory_extraction
+
                             await enqueue_memory_extraction(
                                 session=session,
                                 chat_id=chat_id,
@@ -1136,10 +1158,13 @@ async def _finalize_llm_job(
                                 branch_id=(job.metadata_ or {}).get("branch_id"),
                             )
                     elif (
-                        audit_decision.updater_gates.get("gate_durable_memory", 0.0) >= UPDATER_GATE_THRESHOLD
+                        not updater_job_id
+                        and audit_decision is not None
+                        and audit_decision.updater_gates.get("gate_durable_memory", 0.0) >= UPDATER_GATE_THRESHOLD
                         and (character_id or chat_obj.character_id)
                     ):
                         from services.memory_extraction import enqueue_memory_extraction
+
                         await enqueue_memory_extraction(
                             session=session,
                             chat_id=chat_id,
@@ -1147,15 +1172,6 @@ async def _finalize_llm_job(
                             job_service=job_service,
                             branch_id=(job.metadata_ or {}).get("branch_id"),
                         )
-                elif character_id:
-                    from services.memory_extraction import enqueue_memory_extraction
-                    await enqueue_memory_extraction(
-                        session=session,
-                        chat_id=chat_id,
-                        character_id=character_id,
-                        job_service=job_service,
-                        branch_id=(job.metadata_ or {}).get("branch_id"),
-                    )
             except Exception as exc:
                 # WARNING, not debug. This handler wraps the post-turn
                 # Director block — the context reads, the walk and the memory
@@ -1327,9 +1343,7 @@ async def _fetch_remote_tts_outputs(
     there is no worker HTTP endpoint anymore.
     """
     artifacts = [
-        a
-        for a in ((final_result.get("outputs") or []) + (final_result.get("images") or []))
-        if isinstance(a, dict)
+        a for a in ((final_result.get("outputs") or []) + (final_result.get("images") or [])) if isinstance(a, dict)
     ]
     if not artifacts:
         return []
@@ -1341,11 +1355,7 @@ async def _fetch_remote_tts_outputs(
     inline = [a for a in artifacts if a.get("data")]
     if inline and len(inline) == len(artifacts):
         return await asyncio.to_thread(build_job_outputs, job, inline, provider_id)
-    inline_outputs = (
-        await asyncio.to_thread(build_job_outputs, job, inline, provider_id)
-        if inline
-        else []
-    )
+    inline_outputs = await asyncio.to_thread(build_job_outputs, job, inline, provider_id) if inline else []
 
     engine = None
     try:
@@ -1371,11 +1381,7 @@ async def _fetch_remote_tts_outputs(
         subfolder, filename = _tts_artifact_location(artifact)
         remote_path = f"{subfolder}/{filename}" if subfolder else filename
 
-        target_dir = (
-            os.path.join(settings.output_dir, *subfolder.split("/"))
-            if subfolder
-            else settings.output_dir
-        )
+        target_dir = os.path.join(settings.output_dir, *subfolder.split("/")) if subfolder else settings.output_dir
         target_path = os.path.join(target_dir, filename)
 
         body = None
@@ -1449,9 +1455,7 @@ def _write_tts_output(path: str, data: bytes) -> None:
         raise
 
 
-def artifact_event_type(
-    metadata: dict[str, Any] | None, image_path: str | None
-) -> str | None:
+def artifact_event_type(metadata: dict[str, Any] | None, image_path: str | None) -> str | None:
     """The event kind a completed image/TTS job dispatches to, or None.
 
     One implementation, read by `_finalize_image_job` (which builds the event)
@@ -1658,10 +1662,7 @@ async def finalize_successful_job(
             expected = len(
                 [
                     a
-                    for a in (
-                        (final_result.get("outputs") or [])
-                        + (final_result.get("images") or [])
-                    )
+                    for a in ((final_result.get("outputs") or []) + (final_result.get("images") or []))
                     if isinstance(a, dict)
                 ]
             )
@@ -1692,7 +1693,9 @@ async def finalize_successful_job(
     # --- image path: normalize provider images into persisted output records ---
     if "images" in final_result:
         images = final_result.get("images", [])
-        outputs = await asyncio.to_thread(build_job_outputs, job, images, provider_id, None, final_result.get("timings"))
+        outputs = await asyncio.to_thread(
+            build_job_outputs, job, images, provider_id, None, final_result.get("timings")
+        )
     elif "outputs" in final_result:
         # Already-persisted artifacts (e.g. direct_url providers on a shared
         # mount) carry only filename/subfolder; resolve real paths so
@@ -1711,12 +1714,12 @@ async def finalize_successful_job(
         outputs = []
 
     await _finalize_image_job(
-            job=job,
-            job_id=job_id,
-            job_service=job_service,
-            load_balancer=load_balancer,
-            provider_id=provider_id,
-            outputs=outputs,
-            process_image_background_fn=process_image_background_fn,
-            timings=final_result.get("timings"),
-        )
+        job=job,
+        job_id=job_id,
+        job_service=job_service,
+        load_balancer=load_balancer,
+        provider_id=provider_id,
+        outputs=outputs,
+        process_image_background_fn=process_image_background_fn,
+        timings=final_result.get("timings"),
+    )

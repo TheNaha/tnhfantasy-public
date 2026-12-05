@@ -40,7 +40,7 @@ bun run test:e2e                                 # Playwright; starts its own de
 
 ## Testing gotchas
 
-- `pytest.ini` sets `addopts = -n auto` (xdist, one worker per core). The full suite (~4,600 tests, ~6 min at `-n 2`) has OOM'd this host at `-n auto`. Run targeted files, use `-n 2` for a full run, and never run vitest at the same time as backend pytest.
+- `pytest.ini` sets `addopts = -v --tb=short -n auto` (xdist, one worker per core). The full suite (~4,600 tests, ~6 min at `-n 2`) has OOM'd this host at `-n auto`. Run targeted files, use `-n 2` for a full run, and never run vitest at the same time as backend pytest.
 - Unit tests use in-memory SQLite. Postgres/pgvector tests (`test_migration_indexes_exist.py`, `test_schema_column_drift.py`, `test_pgvector_integration.py`, …) run only when `PGVECTOR_TEST_URL` is set, as it is in CI.
 - Tests that create DB sessions must override **both** `api.deps.get_session` and `infrastructure.database.get_session` (see `tests/conftest.py`). An autouse fixture redirects `get_session_sync()` and rebinds it in every module that already imported it. Use the `session` fixture and never open your own session, or the test hits the real DB.
 - Tests that read files outside `backend_v2` (`docs/`, `frontend_v2/e2e/`, `remote_agent/`) locate the repo root through `tests/repo_paths.py`: ancestors, then `TNH_REPO_ROOT`, then `/comfyui`.
@@ -97,7 +97,7 @@ Never commit checkpoints, outputs, or `.env` / `.env.*` files. Only `.env.exampl
 
 ## Docs
 
-- `docs/STATUS.md` is the running status log; its newest measurements are from 2026-11-01 and the sections below that describe dated passes are historical. The newest code audit is `docs/maintenance/audit-2026-12-04.md` (backend suite 4,607 passed / 7 skipped; frontend 2,179+ passed / 253 files); the newest documentation audit is `docs/.audit/docs-audit-2026-12-04.md`; the prior consolidated reference is `docs/audit-2026-11-02.md` (root `docs/audit-2026-11-*.md` and `docs/.audit/docs-audit-*`). Each audit supersedes the earlier ones for every item it marks fixed.
+- `docs/STATUS.md` is the running status log; its newest measurements are from 2026-11-01 and the sections below that describe dated passes are historical. The newest code audit is `docs/maintenance/audit-2026-12-04.md` (backend suite 4,607 passed / 7 skipped; frontend 2,179+ passed / 253 files); the newest documentation audit is `docs/.audit/docs-audit-2026-12-05.md`; the prior consolidated reference is `docs/audit-2026-11-02.md` (root `docs/audit-2026-11-*.md` and `docs/.audit/docs-audit-*`). Each audit supersedes the earlier ones for every item it marks fixed.
 - Commit hashes cited by old audits often do not resolve: history was rewritten for the public remote. Treat them as labels, not references.
 - `docs/audit-2026-11-*.md` (root) and `docs/maintenance/audit-2026-11-*.md` are historical audits; `docs/features/` holds planning drafts. There is no `docs/archive/` in this checkout.
 - `.github/instructions/backend.instructions.md` holds backend rules scoped to `backend_v2/**`.

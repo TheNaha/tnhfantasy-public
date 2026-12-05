@@ -46,6 +46,7 @@ def _db_claims_enabled() -> bool:
     except Exception:  # engine not created yet / import error
         return _DB_CLAIMS_ENABLED
 
+
 _NOTIFY_CHANNEL = "job_queue_wake"
 
 # Backoff between `_PgNotifyListener` reconnect attempts. Capped rather than
@@ -156,9 +157,7 @@ class _PgNotifyListener:
             try:
                 conn = self._connect_and_listen()
             except Exception as exc:
-                delay = _RECONNECT_BACKOFF_SECONDS[
-                    min(attempt, len(_RECONNECT_BACKOFF_SECONDS) - 1)
-                ]
+                delay = _RECONNECT_BACKOFF_SECONDS[min(attempt, len(_RECONNECT_BACKOFF_SECONDS) - 1)]
                 attempt += 1
                 logger.warning(
                     "pg_notify_listener_connect_failed",
@@ -191,13 +190,12 @@ class _PgNotifyListener:
             self._stop_event.wait(_RECONNECT_BACKOFF_SECONDS[0])
 
 
-
 class JobQueue:
     """
     Async job queue with configurable worker pool.
     Replaces the polling-based worker loop with a proper queue.
     """
-    
+
     def __init__(
         self,
         max_workers: int = 2,
@@ -227,26 +225,26 @@ class JobQueue:
         # tests override the engine to SQLite. Check the real engine dialect
         # to stay consistent with the test database.
         self._use_db_claims = _db_claims_enabled()
-        
+
         # Job processor callback - set by the API layer
         self._processor: Callable[[str, str | None], Awaitable[None]] | None = None
-        
+
         # Track active jobs
         self._active_jobs: dict[str, asyncio.Task] = {}
-        
+
         # Track workers that should stop after their current job (graceful shutdown)
         self._stopping_workers: set[asyncio.Task] = set()
-        
+
         # Recovery lock to prevent race conditions on startup
-    
+
     def set_processor(self, processor: Callable[[str, str | None], Awaitable[None]]):
         """
         Set the job processing callback.
-        
+
         The callback receives (job_id, provider_id) and should process the job.
         """
         self._processor = processor
-    
+
     async def enqueue(self, job_id: str, provider_id: str | None = None) -> None:
         """
         Add a job to the queue.
@@ -461,17 +459,13 @@ class JobQueue:
         # the Python paths use, not re-typed as SQL string literals: a seventh
         # status added to the enum would otherwise make the queue's own
         # headroom arithmetic disagree with the runners that populate it.
-        active_status_placeholders = "(" + ", ".join(
-            f":as_{i}" for i in range(len(ACTIVE_JOB_STATUSES))
-        ) + ")"
+        active_status_placeholders = "(" + ", ".join(f":as_{i}" for i in range(len(ACTIVE_JOB_STATUSES))) + ")"
         # `.name`, not `.value`: SQLAlchemy persists a Python Enum under its
         # NAME ('GENERATING'), and these literals were originally written by
         # hand as the uppercase name. Reading `.value` here would send
         # 'generating', match nothing, and report a clean queue that is
         # saturated — silently, on the one statement no test executed.
-        type_params.update(
-            {f"as_{i}": status.name for i, status in enumerate(ACTIVE_JOB_STATUSES)}
-        )
+        type_params.update({f"as_{i}": status.name for i, status in enumerate(ACTIVE_JOB_STATUSES)})
 
         claim_sql = text(
             """
@@ -516,7 +510,14 @@ class JobQueue:
                   -- two paid calls per narration and the same paragraph
                   -- inserted into the chat twice.
                   AND enqueued_at IS NOT NULL
-                ORDER BY created_at, id
+                -- Interactive work first (`queue_priority` 0), background 10,
+                -- and rows without the key (older jobs, non-LLM) last at 100.
+                -- The
+                -- key lives in the metadata JSON so no schema migration is
+                -- needed; `NULLIF` keeps a malformed value from failing the
+                -- whole claim instead of degrading to the default.
+                ORDER BY COALESCE(NULLIF(metadata_->>'queue_priority', '')::int, 100),
+                         created_at, id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
             )
@@ -528,9 +529,7 @@ class JobQueue:
             """
         )
         with engine.begin() as conn:
-            conn.execute(
-                claim_sql, {"advisory_key": self._advisory_key()}
-            ).first()
+            conn.execute(claim_sql, {"advisory_key": self._advisory_key()}).first()
             row = conn.execute(
                 claim_job_sql,
                 {
@@ -640,20 +639,20 @@ class JobQueue:
         if not self._use_db_claims:
             self._queue.task_done()
         return await self._claim_next_job()
-    
+
     async def start(self) -> None:
         """Start the worker pool."""
         if self._running:
             return
-        
+
         self._running = True
-        
+
         for i in range(self.max_workers):
             task = asyncio.create_task(self._worker(i))
             self._workers.append(task)
-        
+
         logger.info("job_queue_started", workers=self.max_workers)
-    
+
     async def stop(self, timeout_seconds: float = 30.0) -> None:
         """Stop the worker pool gracefully, allowing active jobs to drain first."""
         if not self._running and not self._workers:
@@ -678,7 +677,7 @@ class JobQueue:
                         worker.cancel()
 
                 await asyncio.gather(*self._workers, return_exceptions=True)
-        
+
         self._workers.clear()
         self._stopping_workers.clear()
         logger.info("job_queue_stopped")
@@ -686,19 +685,19 @@ class JobQueue:
     async def resize(self, new_count: int) -> None:
         """
         Dynamically resize the worker pool.
-        
+
         Args:
             new_count: New number of workers (must be >= 1)
         """
         new_count = max(new_count, 1)
-            
+
         current_count = len(self._workers)
         if new_count == current_count:
             return
-            
+
         logger.info("job_queue_resizing", from_count=current_count, to_count=new_count)
         self.max_workers = new_count
-        
+
         if new_count > current_count:
             # Scale up
             to_add = new_count - current_count
@@ -708,22 +707,22 @@ class JobQueue:
                 task = asyncio.create_task(self._worker(worker_id))
                 self._workers.append(task)
             logger.info("job_queue_resized", from_count=current_count, to_count=new_count, added=to_add)
-            
+
         else:
             # Scale down
             to_remove = current_count - new_count
-            
+
             # Identify busy vs idle workers
             active_tasks = set(self._active_jobs.values())
             idle_workers = []
             busy_workers = []
-            
+
             for task in self._workers:
                 if task in active_tasks:
                     busy_workers.append(task)
                 else:
                     idle_workers.append(task)
-            
+
             removed_count = 0
             idle_cancelled = 0
             busy_draining = 0
@@ -758,7 +757,7 @@ class JobQueue:
                 idle_cancelled=idle_cancelled,
                 busy_draining=busy_draining,
             )
-    
+
     async def _worker(self, worker_id: int) -> None:
         """Worker coroutine that processes jobs from the queue."""
         logger.info("worker_started", worker_id=worker_id)
@@ -802,20 +801,20 @@ class JobQueue:
                         # only symptom being a job that never starts.
                         await self._clear_claim(job_id)
                     continue
-                
+
                 logger.info("job_processing", job_id=job_id, worker_id=worker_id)
-                
+
                 try:
                     # Track active job
                     self._active_jobs[job_id] = current_task
-                    
+
                     # Process the job
                     await self._processor(job_id, provider_id)
-                    
+
                 except Exception as e:
                     logger.error("job_failed", job_id=job_id, worker_id=worker_id, error=str(e))
                     # Job failure handling should be done by the processor
-                
+
                 finally:
                     # Remove from active jobs
                     self._active_jobs.pop(job_id, None)
@@ -828,26 +827,26 @@ class JobQueue:
                     # Release the DB claim so recovery/queueing stays consistent.
                     if self._use_db_claims:
                         await self._clear_claim(job_id)
-                    
+
             except asyncio.CancelledError:
                 logger.info("worker_cancelled", worker_id=worker_id)
                 break
             except Exception as e:
                 logger.error("worker_error", worker_id=worker_id, error=str(e))
                 await asyncio.sleep(1)
-        
+
         logger.info("worker_stopped", worker_id=worker_id)
-    
+
     @property
     def pending_count(self) -> int:
         """Number of jobs waiting in queue."""
         return self._queue.qsize()
-    
+
     @property
     def active_count(self) -> int:
         """Number of jobs currently being processed."""
         return len(self._active_jobs)
-    
+
     def is_job_active(self, job_id: str) -> bool:
         """Check if a job is currently being processed."""
         return job_id in self._active_jobs
@@ -857,10 +856,11 @@ class JobQueue:
 # QueueManager — typed queues for image and LLM jobs
 # ---------------------------------------------------------------------------
 
+
 class QueueManager:
     """
     Holds separate JobQueue instances for image and LLM task types.
-    
+
     This prevents image generation workers and LLM inference workers from
     competing for the same queue slots.  Each queue is sized independently
     based on the number of enabled providers of that type.
@@ -929,7 +929,6 @@ class QueueManager:
         the provider kept working - and billing.
         """
         return any(pool.is_job_active(job_id) for pool in self.pools.values())
-
 
     async def enqueue(self, job_id: str, provider_id: str | None = None, task_type: str = "image") -> None:
         """Enqueue a job into the correct typed queue."""
@@ -1039,9 +1038,7 @@ class QueueManager:
         # be counted in `summary["pending"]` on every recovery run, forever.
         # `_mark_enqueued` propagating makes a new one impossible on Postgres;
         # this makes an existing one visible and terminal.
-        stranded_jobs = await job_service.fail_stranded_pending_jobs(
-            timeout_seconds=stranded_timeout_seconds
-        )
+        stranded_jobs = await job_service.fail_stranded_pending_jobs(timeout_seconds=stranded_timeout_seconds)
         stranded_ids = {job.id for job in stranded_jobs}
 
         # `fail_stranded_pending_jobs` already marked them FAILED, so a count
@@ -1055,8 +1052,7 @@ class QueueManager:
             "mode": "db_claims" if _db_claims_enabled() else "in_memory",
             "recovered": 0,
             "failed": len(stale_jobs) + len(stranded_jobs),
-            "failed_job_ids": [job.id for job in stale_jobs]
-            + [job.id for job in stranded_jobs],
+            "failed_job_ids": [job.id for job in stale_jobs] + [job.id for job in stranded_jobs],
             "failed_stranded_job_ids": [job.id for job in stranded_jobs],
             "pending": pending_total,
             "running": len(recoverable_running),
@@ -1073,11 +1069,7 @@ class QueueManager:
             logger.info("queue_manager_recovery_db_reset", pending=pending_total, running=len(recoverable_running))
             return summary
 
-        pending = [
-            job
-            for job in job_service.get_pending_jobs()
-            if job.id not in stranded_ids
-        ]
+        pending = [job for job in job_service.get_pending_jobs() if job.id not in stranded_ids]
 
         for job in [*pending, *recoverable_running]:
             task_type = getattr(job, "task_type", "image") or "image"
@@ -1136,22 +1128,23 @@ class QueueManager:
         # driver does not provide, and a reset that only runs on Postgres is a
         # reset that never gets tested.
         placeholders = "(" + ", ".join(f":as_{i}" for i in range(len(ACTIVE_JOB_STATUSES))) + ")"
-        params = {
-            f"as_{i}": status.name for i, status in enumerate(ACTIVE_JOB_STATUSES)
-        }
+        params = {f"as_{i}": status.name for i, status in enumerate(ACTIVE_JOB_STATUSES)}
 
         with engine.begin() as conn:
-            conn.execute(text(
-                """
+            conn.execute(
+                text(
+                    """
                 UPDATE jobs
                 SET status = 'PENDING', started_at = NULL, claimed_at = NULL
                 WHERE (status IN """
-                f"{placeholders}"
-                """
+                    f"{placeholders}"
+                    """
                    AND status != 'POST_PROCESSING')
                    OR (status = 'PENDING' AND claimed_at IS NOT NULL)
                 """
-            ), params)
+                ),
+                params,
+            )
 
     # ---- Delegate properties for backwards-compat callers ----
 

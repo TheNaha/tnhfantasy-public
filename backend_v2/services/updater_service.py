@@ -39,6 +39,7 @@ from services.decision_schema import (
     ALWAYS_ALLOWED_UPDATER_FIELDS,
     GATE_FIELD_MAP,
     GATE_LABELS,
+    STATE_UPDATER_SCHEMA,
     UPDATER_GATE_KEYS,
     DirectorDecisionResult,
     allowed_updater_fields,
@@ -139,7 +140,6 @@ def coerce_string_list(value: Any) -> List[str]:
     if isinstance(value, list):
         return [str(item).strip() for item in value if str(item).strip()]
     return []
-
 
 
 def _extract_skills_from_text(text: Optional[str]) -> List[str]:
@@ -280,14 +280,14 @@ def seed_initial_state_snapshot(
     snap: Dict[str, Any] = dict(existing_snapshot or {})
     user_label = (persona_name or (getattr(persona, "name", None) if persona else None) or "User").strip() or "User"
     effective_persona_desc = persona_description or (getattr(persona, "description", None) if persona else None)
-    effective_greeting = override_greeting or first_mes or (getattr(character, "first_mes", None) if character else None)
+    effective_greeting = (
+        override_greeting or first_mes or (getattr(character, "first_mes", None) if character else None)
+    )
 
     # Check if card_metadata carries pre-extracted TNH onboarding blueprint data
     card_meta = (getattr(character, "card_metadata", None) or {}) if character else {}
     tnh_ext = (
-        card_meta.get("data", {}).get("extensions", {}).get("tnh_onboarding")
-        or card_meta.get("tnh_onboarding")
-        or {}
+        card_meta.get("data", {}).get("extensions", {}).get("tnh_onboarding") or card_meta.get("tnh_onboarding") or {}
     )
     if isinstance(tnh_ext, dict):
         for k in (
@@ -325,14 +325,25 @@ def seed_initial_state_snapshot(
     # 1. Outfit extraction from visual_tags or prose
     if not snap.get("character_outfit"):
         outfit_keywords = (
-            "armor", "cloak", "dress", "robe", "jacket", "coat", "uniform", "suit",
-            "hoodie", "kimono", "tunic", "gown", "leather", "shirt", "skirt", "cape",
+            "armor",
+            "cloak",
+            "dress",
+            "robe",
+            "jacket",
+            "coat",
+            "uniform",
+            "suit",
+            "hoodie",
+            "kimono",
+            "tunic",
+            "gown",
+            "leather",
+            "shirt",
+            "skirt",
+            "cape",
         )
         visual_tags = list((getattr(character, "visual_tags", None) if character else None) or [])
-        outfit_tags = [
-            t for t in visual_tags
-            if any(kw in t.lower() for kw in outfit_keywords)
-        ]
+        outfit_tags = [t for t in visual_tags if any(kw in t.lower() for kw in outfit_keywords)]
         if outfit_tags:
             snap["character_outfit"] = ", ".join(outfit_tags[:4])
         else:
@@ -348,12 +359,21 @@ def seed_initial_state_snapshot(
         char_tags = getattr(character, "visual_tags", None) or []
         snap["wardrobe"] = [
             {"name": "Signature Attire", "outfit": default_outfit, "visual_tags": ", ".join(char_tags[:4])},
-            {"name": "Casual / Rest", "outfit": f"Relaxed off-duty attire for {getattr(character, 'name', 'character')}", "visual_tags": "casual clothes, relaxed"},
+            {
+                "name": "Casual / Rest",
+                "outfit": f"Relaxed off-duty attire for {getattr(character, 'name', 'character')}",
+                "visual_tags": "casual clothes, relaxed",
+            },
         ]
 
     # 3. Mood extraction
     if not snap.get("character_mood"):
-        snap["character_mood"] = _infer_mood_from_text(effective_greeting, getattr(character, "personality", None) if character else None, prose) or "Attentive & curious"
+        snap["character_mood"] = (
+            _infer_mood_from_text(
+                effective_greeting, getattr(character, "personality", None) if character else None, prose
+            )
+            or "Attentive & curious"
+        )
 
     # 3b. Emotional tone / atmosphere initialization (defaults to Conversational, updated by Statekeeper)
     if not snap.get("emotional_tone"):
@@ -423,7 +443,9 @@ def seed_initial_state_snapshot(
     snap.setdefault("social_status", "Neutral observer")
 
     # 9. Cohesive World Clock & Chronology Log
-    loc_label = story_location or (getattr(character, "default_location", None) if character else None) or "Starting Scene"
+    loc_label = (
+        story_location or (getattr(character, "default_location", None) if character else None) or "Starting Scene"
+    )
     time_label = story_time or (getattr(character, "default_time", None) if character else None) or "Day 1 · Evening"
     if not isinstance(snap.get("world_clock"), dict):
         snap["world_clock"] = {
@@ -507,7 +529,7 @@ def build_state_updater_prompt(
 
     if "character_mood" in allowed:
         schema_lines.append(
-            f'  "character_mood": "nuanced current emotional state of {character_name} (e.g. \'Guarded but curious\', \'Playful and teasing\') if changed, else null"'
+            f"  \"character_mood\": \"nuanced current emotional state of {character_name} (e.g. 'Guarded but curious', 'Playful and teasing') if changed, else null\""
         )
     if "character_expression" in allowed and available_expressions:
         options = ", ".join(f"'{e}'" for e in available_expressions)
@@ -517,7 +539,7 @@ def build_state_updater_prompt(
         )
     if "emotional_tone" in allowed:
         schema_lines.append(
-            '  "emotional_tone": "nuanced ambient atmosphere/vibe of the scene (e.g. \'Tense, rain-slicked alleyway\', \'Lively crowded tavern\') if changed, else null"'
+            "  \"emotional_tone\": \"nuanced ambient atmosphere/vibe of the scene (e.g. 'Tense, rain-slicked alleyway', 'Lively crowded tavern') if changed, else null\""
         )
     if "relationship_status" in allowed:
         schema_lines.append(
@@ -530,9 +552,7 @@ def build_state_updater_prompt(
             f'  "character_outfit": "current clothing/attire of {character_name} if known or changed, else null"'
         )
     if "current_activity" in allowed:
-        schema_lines.append(
-            f'  "current_activity": "what {character_name} is currently doing"'
-        )
+        schema_lines.append(f'  "current_activity": "what {character_name} is currently doing"')
     if "physical_condition" in allowed:
         schema_lines.append(
             f'  "physical_condition": "current physical status, injuries, or fatigue of {character_name} or player if changed, else null"'
@@ -549,21 +569,15 @@ def build_state_updater_prompt(
             '  "chronology_event": "1 concise sentence logging any canon timeline milestone or time transition, else null"'
         )
     if "story_location" in allowed:
-        schema_lines.append(
-            '  "story_location": "updated location name if changed, else null"'
-        )
+        schema_lines.append('  "story_location": "updated location name if changed, else null"')
     if "weather" in allowed:
-        schema_lines.append(
-            '  "weather": "updated weather or environmental conditions if changed, else null"'
-        )
+        schema_lines.append('  "weather": "updated weather or environmental conditions if changed, else null"')
     if "character_skills_add" in allowed:
         schema_lines.append(
             f'  "character_skills_add": ["any newly demonstrated skill or ability of {character_name}"]'
         )
     if "user_skills_add" in allowed:
-        schema_lines.append(
-            f'  "user_skills_add": ["any newly demonstrated skill or ability of {user_name}"]'
-        )
+        schema_lines.append(f'  "user_skills_add": ["any newly demonstrated skill or ability of {user_name}"]')
     if "new_memories" in allowed:
         schema_lines.append(
             '  "new_memories": ["1-3 concise single-sentence durable facts worth remembering long-term"]'
@@ -623,14 +637,11 @@ def build_state_updater_prompt(
 
     return (
         "You are the World Vault Statekeeper (Updater). Read the current state and the recent "
-        "conversation transcript, then extract ONLY factual updates that occurred.\n"
-        + fired_note
-        + "\n"
+        "conversation transcript, then extract ONLY factual updates that occurred.\n" + fired_note + "\n"
         "Respond with ONLY a valid JSON object matching this exact schema (no markdown fences, no commentary):\n"
         f"{schema_block}\n\n"
         f"Current State:\n{json.dumps(current_state_summary, ensure_ascii=False)}\n\n"
-        "Recent Conversation:\n"
-        + "\n".join(recent_lines)
+        "Recent Conversation:\n" + "\n".join(recent_lines)
     )
 
 
@@ -704,8 +715,7 @@ def _resolve_updater_agent_prompt(
             scoped_only = [
                 v
                 for v in applicable
-                if (getattr(v, "model_scope", None) or "").strip()
-                or (getattr(v, "gate_scope", None) or "").strip()
+                if (getattr(v, "model_scope", None) or "").strip() or (getattr(v, "gate_scope", None) or "").strip()
             ]
             if scoped_only:
                 profile = session.get(AgentProfile, scoped_only[0].agent_id)
@@ -788,10 +798,7 @@ async def enqueue_state_updater_if_needed(
     thread = thread_scope(branch_id)
     recent_msgs = list(
         session.exec(
-            select(Message)
-            .where(Message.chat_id == chat_id, thread)
-            .order_by(Message.created_at.desc())
-            .limit(10)
+            select(Message).where(Message.chat_id == chat_id, thread).order_by(Message.created_at.desc()).limit(10)
         ).all()
     )
     if not recent_msgs:
@@ -864,6 +871,7 @@ async def enqueue_state_updater_if_needed(
             "max_output_tokens": 600,
         },
         background=True,
+        response_format=STATE_UPDATER_SCHEMA,
         extra_metadata={
             "triggered_gates": triggered,
             **({"pending_chain": pending_chain} if pending_chain else {}),
@@ -1003,9 +1011,7 @@ def _apply_updater_result(
                 ).first()
             if matched_loc is None:
                 matched_loc = session.exec(
-                    select(Location)
-                    .where(func.lower(Location.name) == loc_clean.lower())
-                    .limit(1)
+                    select(Location).where(func.lower(Location.name) == loc_clean.lower()).limit(1)
                 ).first()
             if matched_loc is None and snapshot.get("auto_create_locations", True):
                 # Materialize a new Location row in the World Vault automatically
@@ -1142,10 +1148,7 @@ def _apply_updater_result(
         # sync and the UI write) and `description` (what this path used to
         # write). Read both, so a look saved by either writer is recognised
         # instead of being appended a second time. New entries use `outfit`.
-        existing_descs = {
-            str(w.get("outfit") or w.get("description") or "").strip().lower()
-            for w in wardrobe
-        }
+        existing_descs = {str(w.get("outfit") or w.get("description") or "").strip().lower() for w in wardrobe}
         if new_outfit.strip().lower() not in existing_descs:
             label = f"Outfit #{len(wardrobe) + 1}" if wardrobe else "Default"
             wardrobe.append({"name": label, "outfit": new_outfit.strip()})
@@ -1303,9 +1306,7 @@ def _apply_updater_result(
         clean_memories = [str(m).strip() for m in new_memories if isinstance(m, str) and str(m).strip()]
         if clean_memories:
             try:
-                memories_created = create_memories_from_extraction(
-                    session, character_id, clean_memories
-                )
+                memories_created = create_memories_from_extraction(session, character_id, clean_memories)
                 if memories_created > 0:
                     applied_fields.append("new_memories")
             except Exception as exc:

@@ -263,10 +263,11 @@ of the request path or the deploy path.
   rows), `--output-dir` (the PNG tree; read only together with `--from-png`),
   `--database-url`, `--dry-run`.
 - `backfill_download_urls.py` — Backfills download URLs. Takes
-  `--database-url` and reads `CIVITAI_TOKEN`. Its SQLite source
-  defaults to `sqlite:///./data/comfy.db`, a latent inconsistency with
-  `backend_v2/config.py`'s `sqlite:///./data/db/comfy.db` — pass the URL
-  explicitly.
+  `--database-url` and reads `CIVITAI_TOKEN`. Its SQLite source defaults to
+  `sqlite:///./data/db/comfy.db`, matching `backend_v2/config.py` — the script
+  says in a comment that it must, because a path that does not exist makes it
+  create an empty file, find zero rows and exit 0. Pass the URL explicitly when
+  your data lives elsewhere.
 - `clean_preview_cache.py` — Scans the preview cache (`COMFY_PREVIEW_CACHE_DIR`,
   default `backend_v2/data/preview_cache`) and deletes corrupted image files.
   Runs immediately (no arguments).
@@ -274,6 +275,13 @@ of the request path or the deploy path.
   then with the cache warm) over 200 synthetic images, each carrying a job
   metadata blob, in `backend_v2/test_output_stats`, which it deletes when the
   timing block finishes. Runs immediately (no arguments).
+
+### Undocumented helper with a CLI
+
+- `backend_v2/infrastructure/image_processor.py` — has a `__main__`: `python
+  infrastructure/image_processor.py <image-or-directory>` processes one image or
+  every image in a directory and prints the thumbnail/blurhash result. It is a
+  debugging tool, not part of the request or deploy path, and parses no flags.
 
 ### Remote-agent helper
 

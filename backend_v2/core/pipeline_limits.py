@@ -44,6 +44,12 @@ MAX_CONTINUATION_ATTEMPTS = 4
 # How many images one exchange may spend when the chat/story sets no limit.
 MAX_AGENTIC_IMAGES = 2
 
+# Output-token ceiling for one Act (actor) generation. The manifest used to
+# quote `1200` while `build_llm_workflow` applied the role sampler's 2048, so
+# the number the LLM Studio showed was not the number sent to the provider.
+# It is a DEFAULT, not an override: a chat/story sampler still wins.
+MAX_ACT_OUTPUT_TOKENS = 2048
+
 # Upper bound for the per-entity overrides the API accepts for the agentic
 # budgets (`Chat`/`Story.max_agentic_depth`, `.max_agentic_images`,
 # `.max_agentic_narrations`). Those columns are plain nullable `int`s, so

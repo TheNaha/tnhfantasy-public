@@ -3,6 +3,7 @@ Context Builder Service
 Assembles the final prompt context for LLM inference,
 handling lorebook injection, character system prompts, and context pruning.
 """
+
 import logging
 import re
 from functools import lru_cache
@@ -25,6 +26,39 @@ from sqlmodel import Session, select
 logger = logging.getLogger("context_builder")
 
 DEFAULT_MAX_TOKENS = 4096
+
+
+#: Headroom kept below the model's own context window for the reply. The window
+#: covers prompt + output, so spending all of it on history is a request the
+#: provider rejects as too long — and `provider_client` then has no headroom to
+#: prune into.
+CONTEXT_OUTPUT_HEADROOM = 2048
+
+
+def default_context_budget(kind: str = "chat_reply") -> int:
+    """The prompt-token budget for `kind`, read from the model that serves it.
+
+    `DEFAULT_MAX_TOKENS` used to be one global 4096 while the registry
+    advertised 32k windows, so a 32k model was handed a 4k history and a story
+    chapter was pruned as if it were a chat turn. The registry is the single
+    source of truth for `ctx`; this reads it through the router so the number
+    the UI shows is the number the builder uses.
+
+    Falls back to `DEFAULT_MAX_TOKENS` when the registry is unreachable (tests,
+    first boot before the registry file exists), never raises.
+    """
+    try:
+        from services.llm_router import get_router
+
+        router = get_router()
+        model = router.registry.get(router.primary_for_kind(kind))
+        ctx = int(getattr(model, "ctx", 0) or 0)
+        if ctx > 0:
+            return max(2048, ctx - CONTEXT_OUTPUT_HEADROOM)
+    except Exception as exc:
+        logger.debug("context_budget_registry_read_failed", kind=kind, error=str(exc))
+    return DEFAULT_MAX_TOKENS
+
 
 # Bounds on the context trace stamped onto a message. A trace is per-row data,
 # so it cannot be unbounded; these are chosen to cover a real conversation while
@@ -138,9 +172,7 @@ MIN_RETAINED_TOKENS = 128
 _TRIM_MAX_PASSES = 4
 
 
-def _truncate_system_msgs(
-    system_msgs: list[dict], budget_tokens: int
-) -> list[dict]:
+def _truncate_system_msgs(system_msgs: list[dict], budget_tokens: int) -> list[dict]:
     """Shorten the system block to `budget_tokens`, keeping its order.
 
     The first system message carries the instruction header and the character's
@@ -165,6 +197,7 @@ def _truncate_system_msgs(
         out.append({**msg, "content": content[:remaining] + "\n\n[...truncated to fit the context budget]"})
         remaining = 0
     return out
+
 
 # Approximate tokens-per-character ratio varies by language/content.
 # English text averages ~1 token per 4 chars; code/special tokens are denser.
@@ -211,9 +244,10 @@ def get_tokenizer():
     """Cache the tiktoken encoder to avoid reloading it."""
     return _load_encoding("cl100k_base")
 
+
 def estimate_tokens(text: str) -> int:
     """Estimate token count from text using tiktoken.
-    
+
     Uses cl100k_base (standard for GPT-3.5/4/Llama-3/Mistral compatible contexts).
     Falls back to a chars-per-token heuristic if tokenization fails.
     """
@@ -223,7 +257,7 @@ def estimate_tokens(text: str) -> int:
         return len(get_tokenizer().encode(text, disallowed_special=()))
     except Exception as e:
         logger.warning(f"tiktoken failed, using heuristic: {e}")
-        word_count = len(re.findall(r'\S+', text))
+        word_count = len(re.findall(r"\S+", text))
         char_estimate = len(text) / CHARS_PER_TOKEN
         return max(int(char_estimate), word_count)
 
@@ -341,6 +375,7 @@ def prune_context(
     Priority (pruned first):
     1. Oldest non-pinned conversation messages
     """
+
     # Exempt from pruning only *true* system messages (kind == "system", or
     # None which covers the assembled system prompt and example-dialogue
     # markers). Narrator / image / tool messages are stored with role="system"
@@ -374,7 +409,9 @@ def prune_context(
         if system_tokens > system_budget:
             logger.warning(
                 "system_prompt_truncated: system=%d budget=%d max=%d",
-                system_tokens, system_budget, max_tokens,
+                system_tokens,
+                system_budget,
+                max_tokens,
             )
             system_msgs = _truncate_system_msgs(system_msgs, system_budget)
 
@@ -417,13 +454,17 @@ def prune_context(
         logger.warning(
             "conversation_over_budget_untrimmable: total=%d budget=%d pinned=%d "
             "pinned_tokens=%d — pinned messages alone exceed the budget",
-            total_tokens, max_tokens, len(pinned_msgs), pinned_tokens,
+            total_tokens,
+            max_tokens,
+            len(pinned_msgs),
+            pinned_tokens,
         )
 
     # Reconstruct in original order: system → unpinned (oldest first) → pinned at end
     # Actually preserve original relative order for pinned messages
     result = []
     result.extend(system_msgs)
+
     # Merge back preserving original order using a collision-resistant key.
     # Prefer the message's `_id` (a UUID propagated from the DB or dict) so that
     # two messages with identical role+content-prefix never silently merge.
@@ -468,9 +509,7 @@ def prune_context(
                 if _is_exempt_system(m) or m.get("_pinned"):
                     continue
                 tokens = _estimate_cached(m.get("content", ""))
-                if only_individually_oversized and not (
-                    tokens >= TRUNCATION_MIN_TOKENS and tokens > remaining_budget
-                ):
+                if only_individually_oversized and not (tokens >= TRUNCATION_MIN_TOKENS and tokens > remaining_budget):
                     continue
                 out.append(i)
             return out
@@ -522,7 +561,9 @@ def prune_context(
                     logger.warning(
                         "conversation_over_budget_budget_too_small: budget=%d "
                         "needed_for_markers_and_content=%d messages=%d",
-                        remaining_budget, MIN_RETAINED_TOKENS * len(indices), len(indices),
+                        remaining_budget,
+                        MIN_RETAINED_TOKENS * len(indices),
+                        len(indices),
                     )
                     break
                 ratio = usable / current
@@ -530,15 +571,16 @@ def prune_context(
                     keep = max(1, int(len(body) * ratio))
                     if keep < len(body):
                         result[i] = {**result[i], "content": body[:keep] + marker}
-                landed = sum(
-                    _estimate_cached(_body(i)) + marker_tokens for i in indices
-                )
+                landed = sum(_estimate_cached(_body(i)) + marker_tokens for i in indices)
                 if landed <= remaining_budget:
                     break
 
             logger.warning(
                 "conversation_truncated: tokens=%d budget=%d messages=%d escalated=%s",
-                current, remaining_budget, len(indices), not only_individually_oversized,
+                current,
+                remaining_budget,
+                len(indices),
+                not only_individually_oversized,
             )
     return result
 
@@ -670,23 +712,27 @@ def build_system_prompt_sections(
                 break
 
     if active_char:
-        sections.append({
-            "key": "active_character",
-            "label": f"Speaking as — {active_char.name or active_char.id}",
-            "content": f"[You are currently speaking as {active_char.name or active_char.id}. Stay in character and respond from their perspective.]",
-            "source": "active_character"
-        })
+        sections.append(
+            {
+                "key": "active_character",
+                "label": f"Speaking as — {active_char.name or active_char.id}",
+                "content": f"[You are currently speaking as {active_char.name or active_char.id}. Stay in character and respond from their perspective.]",
+                "source": "active_character",
+            }
+        )
 
     if world_name or world_description:
         world_parts = [f"[Setting: {world_name}]" if world_name else "[Setting]"]
         if world_description:
             world_parts.append(world_description.strip())
-        sections.append({
-            "key": "world",
-            "label": f"World — {world_name or 'setting'}",
-            "content": "\n".join(world_parts),
-            "source": "world",
-        })
+        sections.append(
+            {
+                "key": "world",
+                "label": f"World — {world_name or 'setting'}",
+                "content": "\n".join(world_parts),
+                "source": "world",
+            }
+        )
 
     # Character ids already emitted as a `character_<id>` card. `story_characters`
     # re-renders name/description/personality/scenario for the same characters,
@@ -701,20 +747,24 @@ def build_system_prompt_sections(
             break
         char_prompt = char.system_prompt or build_character_system_prompt(char)
         if char_prompt:
-            sections.append({
-                "key": f"character_{char.id}",
-                "label": f"Character — {char.name or char.id}",
-                "content": char_prompt,
-                "source": "character"
-            })
+            sections.append(
+                {
+                    "key": f"character_{char.id}",
+                    "label": f"Character — {char.name or char.id}",
+                    "content": char_prompt,
+                    "source": "character",
+                }
+            )
             emitted_character_ids.add(char.id)
         if char.append_system_prompt:
-            sections.append({
-                "key": f"char_append_{char.id}",
-                "label": f"Character Append — {char.name or char.id}",
-                "content": char.append_system_prompt,
-                "source": "char_append"
-            })
+            sections.append(
+                {
+                    "key": f"char_append_{char.id}",
+                    "label": f"Character Append — {char.name or char.id}",
+                    "content": char.append_system_prompt,
+                    "source": "char_append",
+                }
+            )
 
     # The agent variant overlay — the sub-variant Laya selected for this beat.
     #
@@ -722,50 +772,61 @@ def build_system_prompt_sections(
     # directive: it says HOW to play the character right now, and the card
     # says WHO the character is. Both are needed.
     if agent_variant_prompt and agent_variant_prompt.strip():
-        sections.append({
-            "key": "agent_variant",
-            "label": "Agent variant",
-            "content": agent_variant_prompt.strip(),
-            "source": "agent_variant",
-        })
+        sections.append(
+            {
+                "key": "agent_variant",
+                "label": "Agent variant",
+                "content": agent_variant_prompt.strip(),
+                "source": "agent_variant",
+            }
+        )
 
     if system_prompt_override and system_prompt_override.strip():
-        sections.append({
-            "key": "chat_prompt",
-            "label": "Chat System Prompt",
-            "content": system_prompt_override.strip(),
-            "source": "override",
-        })
+        sections.append(
+            {
+                "key": "chat_prompt",
+                "label": "Chat System Prompt",
+                "content": system_prompt_override.strip(),
+                "source": "override",
+            }
+        )
 
     # Per-chat append (legacy / extra instructions for this chat only)
     if append_system_prompt and append_system_prompt.strip():
-        sections.append({
-            "key": "chat_append",
-            "label": "Per-chat extra instructions",
-            "content": append_system_prompt.strip(),
-            "source": "chat_append",
-        })
+        sections.append(
+            {
+                "key": "chat_append",
+                "label": "Per-chat extra instructions",
+                "content": append_system_prompt.strip(),
+                "source": "chat_append",
+            }
+        )
 
     # User persona description — tells the LLM who the user's character is
     if persona_description and persona_description.strip():
         user_label = persona_name or "User"
-        sections.append({
-            "key": "persona",
-            "label": f"User persona — {user_label}",
-            "content": f"[About {user_label}]\n{persona_description.strip()}",
-            "source": "persona",
-        })
+        sections.append(
+            {
+                "key": "persona",
+                "label": f"User persona — {user_label}",
+                "content": f"[About {user_label}]\n{persona_description.strip()}",
+                "source": "persona",
+            }
+        )
 
     if include_roleplay_default:
         from config import get_system_prompt_blocks
+
         roleplay_default = (get_system_prompt_blocks() or {}).get("roleplay_default", "")
         if roleplay_default:
-            sections.append({
-                "key": "roleplay_default",
-                "label": "Roleplay instructions (global)",
-                "content": roleplay_default,
-                "source": "config",
-            })
+            sections.append(
+                {
+                    "key": "roleplay_default",
+                    "label": "Roleplay instructions (global)",
+                    "content": roleplay_default,
+                    "source": "config",
+                }
+            )
 
     # The one embedding for this turn, shared by the lorebook retrieval and
     # the character-memory retrieval.
@@ -808,17 +869,15 @@ def build_system_prompt_sections(
             rag_enabled,
         )
 
-        _q_vec = (
-            _try_embedding(_query_text)
-            if (rag_enabled() and _query_text and _is_postgres(session))
-            else None
-        )
+        _q_vec = _try_embedding(_query_text) if (rag_enabled() and _query_text and _is_postgres(session)) else None
 
         try:
             from services.rag_pipeline import search_lorebook_entries
 
             entries = search_lorebook_entries(
-                session, lorebook_ids, _query_text,
+                session,
+                lorebook_ids,
+                _query_text,
                 limit=LOREBOOK_ENTRY_BUDGET,
                 q_vec=_q_vec,
                 q_vec_computed=True,
@@ -852,18 +911,18 @@ def build_system_prompt_sections(
         if not entries:
             # Semantic search returns nothing when RAG is off or nothing
             # matched; constant (keyless) entries are still always-on lore.
-            entries = _load_constant_lorebook_entries(
-                session, lorebook_ids, limit=LOREBOOK_ENTRY_BUDGET
-            )
+            entries = _load_constant_lorebook_entries(session, lorebook_ids, limit=LOREBOOK_ENTRY_BUDGET)
 
         if entries:
             lore_block = "\n".join(f"- {e.content}" for e in entries)
-            sections.append({
-                "key": "lorebook",
-                "label": f"World information ({len(entries)} entries)",
-                "content": f"[World Information]\n{lore_block}",
-                "source": "lorebook",
-            })
+            sections.append(
+                {
+                    "key": "lorebook",
+                    "label": f"World information ({len(entries)} entries)",
+                    "content": f"[World Information]\n{lore_block}",
+                    "source": "lorebook",
+                }
+            )
 
     if story_time or story_location:
         world_state_parts = []
@@ -871,12 +930,14 @@ def build_system_prompt_sections(
             world_state_parts.append(f"Current Story Time: {story_time}")
         if story_location:
             world_state_parts.append(f"Current Location: {story_location}")
-        sections.append({
-            "key": "world_state",
-            "label": "World state",
-            "content": "\n".join(world_state_parts),
-            "source": "world_state",
-        })
+        sections.append(
+            {
+                "key": "world_state",
+                "label": "World state",
+                "content": "\n".join(world_state_parts),
+                "source": "world_state",
+            }
+        )
 
     if state_snapshot and isinstance(state_snapshot, dict):
         snap_lines: list[str] = []
@@ -927,56 +988,66 @@ def build_system_prompt_sections(
         if state_snapshot.get("scene_tension") is not None:
             snap_lines.append(f"Scene Tension: {state_snapshot['scene_tension']}/5")
         if snap_lines:
-            sections.append({
-                "key": "state_snapshot",
-                "label": "Live State Snapshot (Statekeeper)",
-                "content": "[Live Scene & Character State]\n" + "\n".join(snap_lines),
-                "source": "world_state",
-            })
+            sections.append(
+                {
+                    "key": "state_snapshot",
+                    "label": "Live State Snapshot (Statekeeper)",
+                    "content": "[Live Scene & Character State]\n" + "\n".join(snap_lines),
+                    "source": "world_state",
+                }
+            )
 
         crossover_ctx = state_snapshot.get("crossover_context")
         if isinstance(crossover_ctx, str) and crossover_ctx.strip():
-            sections.append({
-                "key": "crossover_context",
-                "label": "World Crossover Context",
-                "content": f"[World Crossover & Transmigration Rules]\n{crossover_ctx.strip()}",
-                "source": "world_state",
-            })
+            sections.append(
+                {
+                    "key": "crossover_context",
+                    "label": "World Crossover Context",
+                    "content": f"[World Crossover & Transmigration Rules]\n{crossover_ctx.strip()}",
+                    "source": "world_state",
+                }
+            )
 
         fate_enabled = bool(state_snapshot.get("fate_check_enabled", False))
         fate_override = str(state_snapshot.get("fate_outcome_override") or "auto").strip().lower()
         fate_directive = state_snapshot.get("last_fate_directive")
         if (fate_enabled or fate_override != "auto") and isinstance(fate_directive, str) and fate_directive.strip():
-            sections.append({
-                "key": "fate_check",
-                "label": "Director Fate / Skill Check",
-                "content": (
-                    "[Director Fate / Skill Check Outcome]\n"
-                    f"{fate_directive.strip()}\n"
-                    "Weave this outcome naturally into the narrative without mentioning dice rolls or game mechanics."
-                ),
-                "source": "world_state",
-            })
+            sections.append(
+                {
+                    "key": "fate_check",
+                    "label": "Director Fate / Skill Check",
+                    "content": (
+                        "[Director Fate / Skill Check Outcome]\n"
+                        f"{fate_directive.strip()}\n"
+                        "Weave this outcome naturally into the narrative without mentioning dice rolls or game mechanics."
+                    ),
+                    "source": "world_state",
+                }
+            )
 
     if director_directive and director_directive.strip():
-        sections.append({
-            "key": "director_directive",
-            "label": "Director Pacing Directive (System 1)",
-            "content": f"[Director Pacing Directive]\n{director_directive.strip()}",
-            "source": "world_state",
-        })
+        sections.append(
+            {
+                "key": "director_directive",
+                "label": "Director Pacing Directive (System 1)",
+                "content": f"[Director Pacing Directive]\n{director_directive.strip()}",
+                "source": "world_state",
+            }
+        )
 
     if user_directive and user_directive.strip():
-        sections.append({
-            "key": "user_directive",
-            "label": "Player Turn Directive",
-            "content": (
-                "[Player Turn Directive]\n"
-                f"{user_directive.strip()}\n"
-                "Incorporate this guidance into the upcoming response, dialogue, or actions naturally in-character."
-            ),
-            "source": "world_state",
-        })
+        sections.append(
+            {
+                "key": "user_directive",
+                "label": "Player Turn Directive",
+                "content": (
+                    "[Player Turn Directive]\n"
+                    f"{user_directive.strip()}\n"
+                    "Incorporate this guidance into the upcoming response, dialogue, or actions naturally in-character."
+                ),
+                "source": "world_state",
+            }
+        )
 
     # Inject the linked Location entity's description into the system prompt
     # so the LLM has rich sensory details about the setting.
@@ -990,12 +1061,14 @@ def build_system_prompt_sections(
                 loc_parts.append(f"Atmosphere: {location.atmosphere}")
             if location.tags:
                 loc_parts.append(f"Tags: {', '.join(location.tags)}")
-            sections.append({
-                "key": "location_detail",
-                "label": f"Location — {location.name}",
-                "content": "\n".join(loc_parts),
-                "source": "lorebook",  # treated as world information
-            })
+            sections.append(
+                {
+                    "key": "location_detail",
+                    "label": f"Location — {location.name}",
+                    "content": "\n".join(loc_parts),
+                    "source": "lorebook",  # treated as world information
+                }
+            )
 
     # Inject multiple Location entities (for story continuation context)
     if location_ids:
@@ -1007,9 +1080,7 @@ def build_system_prompt_sections(
         # right place to drop the overlap.
         extra_ids = [lid for lid in location_ids if lid != location_id]
         if extra_ids:
-            locations = session.exec(
-                select(Location).where(Location.id.in_(extra_ids))
-            ).all()
+            locations = session.exec(select(Location).where(Location.id.in_(extra_ids))).all()
             if locations:
                 loc_parts = ["[Active Locations]"]
                 for loc in locations:
@@ -1020,50 +1091,58 @@ def build_system_prompt_sections(
                         loc_parts.append(f"  Atmosphere: {loc.atmosphere}")
                     if loc.tags:
                         loc_parts.append(f"  Tags: {', '.join(loc.tags)}")
-                sections.append({
-                    "key": "story_locations",
-                    "label": f"Story locations ({len(locations)})",
-                    "content": "\n".join(loc_parts),
-                    "source": "lorebook",  # treated as world information
-                })
+                sections.append(
+                    {
+                        "key": "story_locations",
+                        "label": f"Story locations ({len(locations)})",
+                        "content": "\n".join(loc_parts),
+                        "source": "lorebook",  # treated as world information
+                    }
+                )
 
     if story_genre:
-        sections.append({
-            "key": "story_genre",
-            "label": "Story genre",
-            "content": f"Genre: {story_genre}",
-            "source": "story_genre",
-        })
+        sections.append(
+            {
+                "key": "story_genre",
+                "label": "Story genre",
+                "content": f"Genre: {story_genre}",
+                "source": "story_genre",
+            }
+        )
 
     if story_pov:
-        sections.append({
-            "key": "story_pov",
-            "label": "Narration perspective",
-            "content": f"Narration perspective: write in {story_pov} person. Maintain this perspective consistently.",
-            "source": "story_pov",
-        })
+        sections.append(
+            {
+                "key": "story_pov",
+                "label": "Narration perspective",
+                "content": f"Narration perspective: write in {story_pov} person. Maintain this perspective consistently.",
+                "source": "story_pov",
+            }
+        )
 
     if story_memory:
-        sections.append({
-            "key": "story_memory",
-            "label": "Global story memory",
-            "content": f"[Author's Note / Global Memory]\n{story_memory}",
-            "source": "story_memory",
-        })
+        sections.append(
+            {
+                "key": "story_memory",
+                "label": "Global story memory",
+                "content": f"[Author's Note / Global Memory]\n{story_memory}",
+                "source": "story_memory",
+            }
+        )
 
     if story_scenario:
-        sections.append({
-            "key": "story_scenario",
-            "label": "Story scenario",
-            "content": f"[Scenario Directive]\n{story_scenario}",
-            "source": "story_scenario",
-        })
+        sections.append(
+            {
+                "key": "story_scenario",
+                "label": "Story scenario",
+                "content": f"[Scenario Directive]\n{story_scenario}",
+                "source": "story_scenario",
+            }
+        )
 
     if story_character_ids:
         characters_content = []
-        chars = session.exec(
-            select(Character).where(Character.id.in_(story_character_ids))
-        ).all()
+        chars = session.exec(select(Character).where(Character.id.in_(story_character_ids))).all()
         char_map = {c.id: c for c in chars}
         for char_id in story_character_ids:
             char = char_map.get(char_id)
@@ -1083,12 +1162,14 @@ def build_system_prompt_sections(
                 char_text += f"Scenario: {char.scenario}\n"
             characters_content.append(char_text)
         if characters_content:
-            sections.append({
-                "key": "story_characters",
-            "label": f"Story characters ({len(characters_content)})",
-            "content": "\n\n".join(characters_content),
-            "source": "story_characters",
-        })
+            sections.append(
+                {
+                    "key": "story_characters",
+                    "label": f"Story characters ({len(characters_content)})",
+                    "content": "\n\n".join(characters_content),
+                    "source": "story_characters",
+                }
+            )
 
     # Character long-term memories (semantic retrieval)
     if character_id:
@@ -1099,18 +1180,23 @@ def build_system_prompt_sections(
             _mem_top_k = 10
 
             _memories = search_memories(
-                session, character_id, _mem_query, limit=_mem_top_k,
+                session,
+                character_id,
+                _mem_query,
+                limit=_mem_top_k,
                 q_vec=_q_vec if _mem_query == _lorebook_query else None,
                 q_vec_computed=_mem_query == _lorebook_query,
             )
             if _memories:
                 mem_block = "\n".join(f"- {m.content}" for m in _memories)
-                sections.append({
-                    "key": "character_memories",
-                    "label": f"Character memories ({len(_memories)} retrieved)",
-                    "content": f"[Relevant Memories]\n{mem_block}",
-                    "source": "character_memories",
-                })
+                sections.append(
+                    {
+                        "key": "character_memories",
+                        "label": f"Character memories ({len(_memories)} retrieved)",
+                        "content": f"[Relevant Memories]\n{mem_block}",
+                        "source": "character_memories",
+                    }
+                )
         except Exception as _mem_err:
             logger.warning("character_memory_injection_failed: %s", str(_mem_err))
 
@@ -1216,9 +1302,7 @@ def context_trace_digest(
         if not msg_id or msg_id in seen_ids:
             continue
         meta = (
-            msg.get("message_metadata", {})
-            if isinstance(msg, dict)
-            else (getattr(msg, "message_metadata", None) or {})
+            msg.get("message_metadata", {}) if isinstance(msg, dict) else (getattr(msg, "message_metadata", None) or {})
         )
         # `world_state` is derived state, rebuilt from the world on every build,
         # so its absence from the turns is correct and reporting it would make
@@ -1234,37 +1318,54 @@ def context_trace_digest(
     section_digests = []
     for sec in capped_sections:
         c = sec.get("content") or ""
-        section_digests.append({
-            "key": sec.get("key"),
-            "label": sec.get("label"),
-            "source": sec.get("source"),
-            "chars": len(c),
-            "tokens": _estimate_cached(c) if c else 0,
-        })
+        section_digests.append(
+            {
+                "key": sec.get("key"),
+                "label": sec.get("label"),
+                "source": sec.get("source"),
+                "chars": len(c),
+                "tokens": _estimate_cached(c) if c else 0,
+            }
+        )
 
     turn_digests = []
     for t in capped_turns:
         c = t.get("content") or ""
-        turn_digests.append({
-            "role": t.get("role"),
-            "label": (
-                ((c).strip())[:TRACE_CONTENT_PREVIEW]
-                if c.strip()
-                else None
-            ),
-            "kind": t.get("_kind"),
-            "pinned": bool(t.get("_pinned")),
-            "chars": len(c),
-            "tokens": _estimate_cached(c) if c else 0,
-        })
+        turn_digests.append(
+            {
+                "role": t.get("role"),
+                "label": (((c).strip())[:TRACE_CONTENT_PREVIEW] if c.strip() else None),
+                "kind": t.get("_kind"),
+                "pinned": bool(t.get("_pinned")),
+                "chars": len(c),
+                "tokens": _estimate_cached(c) if c else 0,
+            }
+        )
 
     sys_tok = _estimate_cached(system_prompt or "") if system_prompt else 0
     turns_tok = sum(t["tokens"] for t in turn_digests)
 
     # Compute breakdown sums by functional category
-    tok_char = sum(s["tokens"] for s in section_digests if s.get("source") in ("character", "char_append", "chat_append", "persona") or s.get("key") in ("character", "persona", "scenario"))
-    tok_lore = sum(s["tokens"] for s in section_digests if "lorebook" in str(s.get("source", "")).lower() or "lorebook" in str(s.get("key", "")).lower() or "location" in str(s.get("key", "")).lower())
-    tok_state = sum(s["tokens"] for s in section_digests if s.get("source") == "world_state" or s.get("key") in ("state_snapshot", "director_directive", "user_directive", "world_state", "location_state", "fate_check"))
+    tok_char = sum(
+        s["tokens"]
+        for s in section_digests
+        if s.get("source") in ("character", "char_append", "chat_append", "persona")
+        or s.get("key") in ("character", "persona", "scenario")
+    )
+    tok_lore = sum(
+        s["tokens"]
+        for s in section_digests
+        if "lorebook" in str(s.get("source", "")).lower()
+        or "lorebook" in str(s.get("key", "")).lower()
+        or "location" in str(s.get("key", "")).lower()
+    )
+    tok_state = sum(
+        s["tokens"]
+        for s in section_digests
+        if s.get("source") == "world_state"
+        or s.get("key")
+        in ("state_snapshot", "director_directive", "user_directive", "world_state", "location_state", "fate_check")
+    )
     tok_system_base = max(0, sys_tok - (tok_char + tok_lore + tok_state))
 
     trace: dict[str, Any] = {
@@ -1437,9 +1538,7 @@ def build_chat_context(
                                 in this roleplay (sourced from chat.persona_description).
         max_context_tokens: Maximum token budget for the full context window.
     """
-    system_prompt, all_msgs, _sections = build_chat_context_with_sections(
-        session, messages, **kwargs
-    )
+    system_prompt, all_msgs, _sections = build_chat_context_with_sections(session, messages, **kwargs)
     return system_prompt, all_msgs
 
 
@@ -1448,7 +1547,7 @@ def build_chat_context_with_sections(
     messages: list,
     characters: list = None,
     lorebook_ids: list[str] = None,
-    max_context_tokens: int = DEFAULT_MAX_TOKENS,
+    max_context_tokens: int | None = None,
     persona_name: str | None = None,
     persona_description: str | None = None,
     story_time: str | None = None,
@@ -1496,6 +1595,11 @@ def build_chat_context_with_sections(
     lorebook query that had no conversation in it) and was then discarded, while
     the prompt beside it came from the second pass. One pass, one answer.
     """
+    # Resolve the budget from the model that will answer, unless the caller
+    # pinned one. This is what makes a 32k model actually receive 30k of
+    # history instead of the old global 4096.
+    if max_context_tokens is None:
+        max_context_tokens = default_context_budget("chat_reply")
     # Build a lorebook query string from recent conversation for semantic matching
     _lorebook_query = ""
     if persona_name:
@@ -1511,10 +1615,7 @@ def build_chat_context_with_sections(
     # None, `recent` was always empty, and the query stayed "" — see
     # `_msg_field`. The tail-biased slice is `_lorebook_query_text`.
     if messages:
-        recent = [
-            m for m in messages[-6:]
-            if _msg_field(m, "role") in (MessageRole.USER, MessageRole.CHAR)
-        ]
+        recent = [m for m in messages[-6:] if _msg_field(m, "role") in (MessageRole.USER, MessageRole.CHAR)]
         # Newest FIRST, joined with a separator the embedding model actually
         # tokenises. This looks like a cosmetic change and is not: the six
         # message tails total ~3 KB, `EmbeddingService` calls `model.encode`
@@ -1523,11 +1624,7 @@ def build_chat_context_with_sections(
         # of the *oldest* of the last six messages and never contained the
         # user's actual turn, so on a long chat lorebook activation keyed on
         # stale context.
-        _lorebook_query += " ".join(
-            text
-            for text in (_lorebook_query_text(m) for m in reversed(recent))
-            if text
-        )
+        _lorebook_query += " ".join(text for text in (_lorebook_query_text(m) for m in reversed(recent)) if text)
 
     sections = build_system_prompt_sections(
         session,
@@ -1576,15 +1673,19 @@ def build_chat_context_with_sections(
         if raw_examples:
             # Wrap with a system marker so the model understands these are
             # demonstrations, not real history.
-            example_messages.append({
-                "role": "system",
-                "content": "[Example dialogue — the following exchanges demonstrate the character's voice and style. They are not part of the current conversation.]",
-            })
+            example_messages.append(
+                {
+                    "role": "system",
+                    "content": "[Example dialogue — the following exchanges demonstrate the character's voice and style. They are not part of the current conversation.]",
+                }
+            )
             example_messages.extend(raw_examples)
-            example_messages.append({
-                "role": "system",
-                "content": "[End of example dialogue. The actual conversation begins now.]",
-            })
+            example_messages.append(
+                {
+                    "role": "system",
+                    "content": "[End of example dialogue. The actual conversation begins now.]",
+                }
+            )
 
     speaker_names, speaker_total = speaker_context(messages, session)
 
@@ -1621,12 +1722,14 @@ def build_chat_context_with_sections(
             # "system" messages. The turn's own `role` is what goes to the
             # provider; this is the pruning hint, and it is no longer derived
             # from the role — see `llm_turn_for`.
-            msg_list.append({
-                **turn,
-                "_pinned": is_pinned,
-                "_kind": kind.value if kind else None,
-                "_id": getattr(msg, "id", None),
-            })
+            msg_list.append(
+                {
+                    **turn,
+                    "_pinned": is_pinned,
+                    "_kind": kind.value if kind else None,
+                    "_id": getattr(msg, "id", None),
+                }
+            )
             continue
 
         if meta.get("source") == "world_state":
@@ -1649,10 +1752,13 @@ def build_chat_context_with_sections(
         depth = max(0, authors_note_depth if authors_note_depth is not None else 4)
         floor = 1 if all_msgs and all_msgs[0].get("role") == "system" else 0
         insert_at = max(floor, len(all_msgs) - min(depth, len(all_msgs)))
-        all_msgs.insert(insert_at, {
-            "role": "system",
-            "content": f"[Author's Note]\n{authors_note.strip()}",
-        })
+        all_msgs.insert(
+            insert_at,
+            {
+                "role": "system",
+                "content": f"[Author's Note]\n{authors_note.strip()}",
+            },
+        )
 
     if isinstance(trace_out, dict):
         trace_out.update(
@@ -1690,9 +1796,7 @@ async def build_chat_context_async(
     request-scoped session is ever touched from another thread — callers
     must NOT pass their own session here.
     """
-    system_prompt, msg_list, _sections = await build_chat_context_with_sections_async(
-        messages, **kwargs
-    )
+    system_prompt, msg_list, _sections = await build_chat_context_with_sections_async(messages, **kwargs)
     return system_prompt, msg_list
 
 
@@ -1801,9 +1905,7 @@ def _world_contribution(session, world) -> tuple[list[str], list[str], str | Non
     world_lorebook_ids = [b.id for b in members_of(session, world.id, Lorebook)]
     world_location_ids = [l.id for l in members_of(session, world.id, Location)]
     scenario = world_scenario(session, world.id)
-    world_scenario_text = (
-        scenario.prompt_template if scenario is not None and scenario.prompt_template else None
-    )
+    world_scenario_text = scenario.prompt_template if scenario is not None and scenario.prompt_template else None
     return world_lorebook_ids, world_location_ids, world_scenario_text
 
 
@@ -1861,9 +1963,7 @@ def chat_context_kwargs(chat, *, characters=None, session=None, **overrides) -> 
     merged_lorebook_ids = _merge_ordered(lorebook_ids, world_lorebook_ids)
 
     chat_location_id = getattr(chat, "location_id", None)
-    location_ids = _merge_ordered(
-        [chat_location_id] if chat_location_id else None, world_location_ids
-    )
+    location_ids = _merge_ordered([chat_location_id] if chat_location_id else None, world_location_ids)
 
     chat_scenario: str | None = None
     has_chat_scenario = False
@@ -1985,9 +2085,7 @@ def story_context_kwargs(
         world_lorebook_ids = [b.id for b in _members_of(session, world.id, _Lorebook)]
         world_location_ids = [l.id for l in _members_of(session, world.id, _Location)]
         _scenario = _world_scenario(session, world.id)
-        world_scenario = (
-            _scenario.prompt_template if _scenario and _scenario.prompt_template else None
-        )
+        world_scenario = _scenario.prompt_template if _scenario and _scenario.prompt_template else None
 
     # Scenario: story's own scenario_id first, then world fallback, then override.
     story_scenario = overrides.get("story_scenario")
@@ -2036,14 +2134,10 @@ def story_context_kwargs(
     if system_prompt_override is None:
         system_prompt_override = getattr(story, "system_prompt_override", None)
 
-    primary_character_id = overrides.get("character_id") or (
-        story_char_ids[0] if story_char_ids else None
-    )
+    primary_character_id = overrides.get("character_id") or (story_char_ids[0] if story_char_ids else None)
 
     kwargs: dict[str, Any] = {
-        "lorebook_ids": (
-            lorebook_ids if (lorebook_ids or explicit_lorebooks is not None) else None
-        ),
+        "lorebook_ids": (lorebook_ids if (lorebook_ids or explicit_lorebooks is not None) else None),
         "location_ids": location_ids or None,
         "persona_name": persona_name,
         "persona_description": persona_description,

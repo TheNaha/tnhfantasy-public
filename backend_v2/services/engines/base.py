@@ -7,6 +7,7 @@ output files directly without requiring separate container microservices.
 """
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Any, AsyncIterator, Dict, List
 
 import base64
@@ -157,8 +158,12 @@ def is_auth_error(exc: BaseException) -> bool:
     return any(
         marker in text
         for marker in (
-            "unauthorized", "unauthenticated", "invalid credentials",
-            "invalid token", "forbidden", "access denied",
+            "unauthorized",
+            "unauthenticated",
+            "invalid credentials",
+            "invalid token",
+            "forbidden",
+            "access denied",
         )
     )
 
@@ -310,9 +315,7 @@ def encoded_upload_over_cap(encoded_len: int) -> bool:
 #: provider_core.models.MODEL_DIRECTORIES. Kept here (not imported from
 #: provider_containers) so the backend never depends on the containers it
 #: is deprecating.
-def determine_download_token(
-    url: str, hf_token: str | None = None, civitai_token: str | None = None
-) -> str | None:
+def determine_download_token(url: str, hf_token: str | None = None, civitai_token: str | None = None) -> str | None:
     """Single source of truth for which registry token authenticates a download URL.
 
     Replaces the four drifted copies that lived on the engines. Instance tokens
@@ -351,10 +354,194 @@ MODEL_DIRECTORIES = [
 #: provider_core.utils._TASK_EVENT_KINDS. A payload carrying one of these
 #: in ``event`` is already translated and must pass through untouched —
 #: never be misread as a legacy ``{"status": ...}`` update.
-CANONICAL_EVENT_KINDS = frozenset({
-    "started", "progress", "delta", "node", "cached_nodes",
-    "completed", "failed", "cancelled", "preview",
-})
+CANONICAL_EVENT_KINDS = frozenset(
+    {
+        "started",
+        "progress",
+        "delta",
+        "node",
+        "cached_nodes",
+        "completed",
+        "failed",
+        "cancelled",
+        "preview",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Token accounting reported by an upstream LLM endpoint.
+
+    Four dialects report the same three facts under different names; this is
+    the one shape the reducer and the cost dashboard read. A field the
+    provider omitted stays ``None`` — "not reported" is not zero tokens.
+    """
+
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+
+    def to_dict(self) -> dict[str, int | None]:
+        return {
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_tokens": self.total_tokens,
+        }
+
+    @property
+    def is_empty(self) -> bool:
+        return self.prompt_tokens is None and self.completion_tokens is None and self.total_tokens is None
+
+
+def _int_or_none(value: Any) -> int | None:
+    """An upstream count as an int, or None. A bool is not a token count."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def usage_from_openai(data: Any) -> Usage | None:
+    """Normalize an OpenAI-compatible ``usage`` object."""
+    if not isinstance(data, dict):
+        return None
+    prompt = _int_or_none(data.get("prompt_tokens"))
+    completion = _int_or_none(data.get("completion_tokens"))
+    total = _int_or_none(data.get("total_tokens"))
+    if total is None and (prompt is not None or completion is not None):
+        total = (prompt or 0) + (completion or 0)
+    usage = Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+    return None if usage.is_empty else usage
+
+
+def usage_from_anthropic(data: Any) -> Usage | None:
+    """Normalize Anthropic's ``usage`` object (input/output tokens)."""
+    if not isinstance(data, dict):
+        return None
+    prompt = _int_or_none(data.get("input_tokens"))
+    completion = _int_or_none(data.get("output_tokens"))
+    total = None if prompt is None and completion is None else (prompt or 0) + (completion or 0)
+    usage = Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+    return None if usage.is_empty else usage
+
+
+def usage_from_google(data: Any) -> Usage | None:
+    """Normalize Gemini's ``usageMetadata`` object."""
+    if not isinstance(data, dict):
+        return None
+    prompt = _int_or_none(data.get("promptTokenCount"))
+    completion = _int_or_none(data.get("candidatesTokenCount"))
+    total = _int_or_none(data.get("totalTokenCount"))
+    if total is None and (prompt is not None or completion is not None):
+        total = (prompt or 0) + (completion or 0)
+    usage = Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+    return None if usage.is_empty else usage
+
+
+def merge_usage(base: Usage | None, extra: Usage | None) -> Usage | None:
+    """Combine two partial usage reports, preferring the non-None fields.
+
+    Anthropic reports input tokens at ``message_start`` and output tokens at
+    ``message_delta``, so neither frame carries the whole count. This fills
+    the gaps without turning an omitted field into a zero.
+    """
+    if base is None:
+        return extra
+    if extra is None:
+        return base
+    prompt = extra.prompt_tokens if extra.prompt_tokens is not None else base.prompt_tokens
+    completion = extra.completion_tokens if extra.completion_tokens is not None else base.completion_tokens
+    total = extra.total_tokens if extra.total_tokens is not None else base.total_tokens
+    if total is None and (prompt is not None or completion is not None):
+        total = (prompt or 0) + (completion or 0)
+    merged = Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+    return None if merged.is_empty else merged
+
+
+@dataclass(frozen=True)
+class LLMResult:
+    """The canonical result of one LLM generation, built by every engine.
+
+    Engines used to yield a bare ``{"event": "completed", "outputs": [...]}``
+    and drop ``finish_reason``/``usage`` on the floor, so the pipeline's
+    length-continuation check read a field nothing populated and the reducer
+    counted SSE chunks as tokens. This carries what the provider actually
+    reported, in one shape, so the pipeline and the UI read the same facts.
+    """
+
+    job_id: str | None
+    content: str
+    tool_calls: list[dict[str, Any]]
+    model: str
+    provider_id: str
+    finish_reason: str | None = None
+    usage: Usage | None = None
+    cancelled: bool = False
+
+    def output(self) -> dict[str, Any]:
+        output: dict[str, Any] = {"role": "assistant", "content": self.content}
+        if self.tool_calls:
+            output["tool_calls"] = self.tool_calls
+        if self.finish_reason is not None:
+            output["finish_reason"] = self.finish_reason
+        if self.usage is not None:
+            output["usage"] = self.usage.to_dict()
+        if self.cancelled:
+            output["cancelled"] = True
+        return output
+
+    def completed_event(self) -> dict[str, Any]:
+        event: dict[str, Any] = {
+            "event": "completed",
+            "job_id": self.job_id,
+            "provider_id": self.provider_id,
+            "model": self.model,
+            "outputs": [self.output()],
+        }
+        if self.finish_reason is not None:
+            event["finish_reason"] = self.finish_reason
+        if self.usage is not None:
+            event["usage"] = self.usage.to_dict()
+        return event
+
+    def cancelled_event(self, message: str = "Job cancelled by user") -> dict[str, Any]:
+        event = self.completed_event()
+        event["event"] = "cancelled"
+        event["message"] = message
+        event["outputs"][0]["cancelled"] = True
+        return event
+
+
+class ContextLengthError(RuntimeError):
+    """Upstream rejected the prompt because it exceeds the model's context window."""
+
+    def __init__(self, message: str, *, provider_id: str | None = None) -> None:
+        super().__init__(message)
+        self.provider_id = provider_id
+
+
+#: Substrings upstream APIs use when the prompt, not the credentials or the
+#: request shape, is what they rejected. Kept deliberately narrow: "max_tokens"
+#: alone is often an invalid *output* limit, which retrying with a shorter
+#: context would never fix.
+_CONTEXT_LENGTH_MARKERS = (
+    "context length",
+    "context window",
+    "maximum context",
+    "exceeds the maximum",
+    "too many tokens",
+    "prompt is too long",
+    "input is too long",
+)
+
+
+def is_context_length_error(detail: Any) -> bool:
+    """Whether an upstream failure message reports an over-long prompt."""
+    if not isinstance(detail, str):
+        detail = str(detail or "")
+    text = detail.lower()
+    return any(marker in text for marker in _CONTEXT_LENGTH_MARKERS)
+
 
 #: Events that end a job's stream — used by every engine's fetcher loop to know
 #: when to stop listening. Centralised here so a new terminal kind (e.g.
@@ -660,7 +847,10 @@ class InProcessEngine(ABC):
 
                     drain_pending_engine_closes(self)
                 except Exception as exc:
-                    logger.debug("drain_pending_engine_closes_failed", extra={"provider_id": self.provider_id, "error": str(exc)})
+                    logger.debug(
+                        "drain_pending_engine_closes_failed", extra={"provider_id": self.provider_id, "error": str(exc)}
+                    )
+
     #: A rig the engine cannot write to (plain Direct ComfyUI) still gets a
     #: reconciliation pass: list what is loadable and mark those registry
     #: rows ready, without validation or downloads. Mirrors the legacy
@@ -758,9 +948,7 @@ class InProcessEngine(ABC):
         await self._on_cancel(job_id)
         return True
 
-    async def validate_models(
-        self, directories: list[str], delete_invalid: bool = False
-    ) -> dict[str, Any]:
+    async def validate_models(self, directories: list[str], delete_invalid: bool = False) -> dict[str, Any]:
         """Validate integrity of models in specified directories."""
         return {"status": "ok", "valid": True}
 
@@ -803,7 +991,9 @@ class InProcessEngine(ABC):
             try:
                 entries = await self.list_models(directory)
             except Exception as exc:
-                logger.warning("engine_list_models_failed", provider_id=self.provider_id, directory=directory, error=str(exc))
+                logger.warning(
+                    "engine_list_models_failed", provider_id=self.provider_id, directory=directory, error=str(exc)
+                )
                 entries = []
             count = len([e for e in entries if isinstance(e, dict) and e.get("name")])
             by_directory[directory] = count

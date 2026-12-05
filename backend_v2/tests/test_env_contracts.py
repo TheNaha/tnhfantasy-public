@@ -492,6 +492,9 @@ _ALLOWLISTED_UNDOCUMENTED: dict[str, str] = {
     # Build argument to the image, read at module import in the remote agent.
     "MODAL_APP_NAME": "Modal deploy parameter, not an operator knob",
     "REMOTE_AGENT_ALLOW_INSECURE": "documented in docker-compose.yml; defaults False",
+    # Set automatically by pytest for the duration of a test run; the startup
+    # warm-up reads it to skip the model preload under test. Not an operator knob.
+    "PYTEST_CURRENT_TEST": "pytest-internal; gates the startup warm-up under test",
 }
 
 

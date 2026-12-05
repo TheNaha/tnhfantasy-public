@@ -13,7 +13,15 @@ bun run dev        # dev server on 5174
 bun run lint && bun run test && bun run build   # == `bun run verify`, the CI order
 bun run test -- src/path/to/file.test.jsx       # single file
 bun run test:e2e                                 # Playwright; starts its own dev server on 5174
+bun run test:e2e:ui                              # Playwright, everything except @fullstack
+bun run test:e2e:fullstack                       # Playwright, only @fullstack
 ```
+
+`frontend_v2/e2e/README.md` covers the Playwright suite, `bunx playwright
+show-report`, and the `@fullstack` tag. `frontend_v2/scripts/page-probe.mjs` is
+a headless DOM probe for a running dev server (`--click`, `--wait`, `--testid`,
+`--text`, `--count`, `--expand`, `--screenshot`, `--url`); it is a debugging
+tool, not part of `bun run verify`.
 
 ## Key technologies
 

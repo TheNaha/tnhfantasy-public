@@ -120,8 +120,28 @@ in this order (each phase logs a `startup_init` marker):
 
 Only step 5 is a scheduler job set: it appears in `GET /api/settings/scheduler`
 and can be paused or run on demand. The provider monitor, telemetry, asset
-migration, dispatch listener, WebSocket broadcast and world integration are
-`start_background_task` coroutines and have no scheduler entry.
+migration, dispatch listener, WebSocket broadcast, world integration and the
+local-model warm-up are `start_background_task` coroutines and have no scheduler
+entry.
+
+**The CPU models warm at startup, off the request path.**
+`_warm_local_models` loads the embedding model and (when it is available) the
+Laya Director in a thread, so the first chat reply and the first lorebook query
+do not each pay a multi-second lazy load inside `asyncio.to_thread`. It is
+skipped under pytest (`PYTEST_CURRENT_TEST`) — the boot smoke test runs the real
+lifespan and would otherwise download weights mid-test — and can be turned off
+with `COMFY_WARM_LOCAL_MODELS=0` (default on). Failures log at `debug`
+(`embedding_warm_failed` / `laya_warm_failed`): a missing optional dependency
+must not fail startup.
+
+**Claim order is interactive first.** The Postgres claim query orders by
+`COALESCE(NULLIF(metadata_->>'queue_priority','')::int, 100)`, then
+`created_at, id`. `llm_workflow` stamps `queue_priority` into job metadata
+(`0` interactive, `10` background), so a chat reply is claimed ahead of memory
+extraction or a batch story job; rows without the key (older jobs, non-LLM)
+sort last at `100`. The key lives in the metadata JSON, so no migration is
+needed, and `NULLIF` degrades a malformed value to the default instead of
+failing the claim. The in-memory queue ignores priority.
 
 Image jobs complete in the background: thumbnail generation, blurhash, and `assets` row upsert via `asset_reconciler.reconcile_asset` happen before the job transitions to `COMPLETED`, so the gallery is always consistent.
 
@@ -165,6 +185,85 @@ reply that had already been streamed to the user. Both dialects
 (`OpenAICompatLLMEngine`, `GoogleLLMEngine`) skip the malformed element and keep
 streaming.
 
+### LLM results: usage, finish reason, and what the reducer records
+
+The HTTP engines now build their terminal `completed`/`cancelled` event through
+`services/engines/base.LLMResult`, which carries `content`, `tool_calls`,
+`model`, `provider_id`, `finish_reason` and a normalized `Usage`
+(`prompt_tokens` / `completion_tokens` / `total_tokens`, each `None` when the
+provider did not report it — "not reported" is never turned into zero). The
+three `usage_from_*` helpers translate the OpenAI, Anthropic and Google dialects;
+`merge_usage` fills gaps, which is what Anthropic needs because it reports input
+tokens at `message_start` and output tokens at `message_delta`. (The
+generic-exception cancel path still builds its event with the older
+`_cancelled_event` helper, which carries no usage.)
+
+`provider_client._LLMReducer` reads those fields off the terminal event (or off
+`outputs[0]`) and puts them on the job result: top-level `finish_reason`,
+`usage` and `llm_trace`, plus `prompt_tokens` / `completion_tokens` /
+`total_tokens` inside `metrics`. `token_count` stops being an SSE chunk count
+and becomes `usage.completion_tokens` when the provider reported one.
+`finish_reason` is what `pipeline_stages` reads for the length-continuation
+check, so `finish_reason == "length"` now actually continues a truncated reply.
+
+Two consumers read the new fields: `pipeline_stages` (continuation) and
+`world_integration_service._write_chat_reply`, which stores
+`outputs[0].usage.completion_tokens` as the message's `token_usage` instead of
+the `estimate_tokens` fallback. `llm_trace` is currently **write-only** — nothing
+in the backend or the frontend reads it (flagged in the audit).
+
+### Structured output
+
+`decision_schema` declares three JSON Schemas: `STATE_UPDATER_SCHEMA` (one
+property per field the Updater may write, derived from `GATE_FIELD_MAP` so the
+schema and the post-hoc filter cannot drift), `MEMORY_EXTRACTION_SCHEMA`, and
+`DIRECTOR_TIER3_SCHEMA`. The first two are passed as `response_format` when the
+Statekeeper or the memory-extraction job is enqueued; `DIRECTOR_TIER3_SCHEMA`
+currently has **no caller**.
+
+`llm_workflow.build_llm_workflow` threads `response_format` into the workflow,
+and `OpenAICompatLLMEngine` sends it as
+`response_format: {type: "json_schema", json_schema: {…, strict: false}}`
+together with `tool_choice: "none"`. `GoogleLLMEngine` sends
+`responseSchema`. **The other transports drop it silently**:
+`ModalLlamaCPPEngine` and the `external_worker` runtime ignore `response_format`,
+so the same background job is schema-constrained or not depending on which
+provider the load balancer picks. Do not read the schema as a guarantee.
+
+`OpenAICompatLLMEngine` also sends `stream_options={"include_usage": True}` on
+every request, so an endpoint that supports it reports token usage.
+
+### Context-length rejection, pruning and model fallback
+
+A provider that rejects the prompt as too long now answers a `failed` event
+carrying `error_code: "context_length"` (or a message matching
+`base.is_context_length_error`). `provider_client` turns that into
+`ContextLengthError` and, inside the same dispatch, prunes the conversation with
+`context_builder.prune_context` (the same routine the pipeline uses, so
+pinned/system protection is honoured) and re-dispatches — up to
+`_CONTEXT_LENGTH_RETRIES` (2) times. If pruning changes nothing, or the budget
+is exhausted, the job fails with a non-retryable `ProviderCallError`: the
+generation was never billed and a retry would fail identically.
+
+A *retryable* `ProviderCallError` (weights not loaded, model id unknown to the
+endpoint) advances to the next model in `workflow["_llm_fallback_models"]` on
+the **same** provider instead of burning the provider-retry budget on a model
+that will fail the same way every time. `llm_workflow` builds that chain from
+`llm_router.models_for_kind(type_)[:8]`, rotated to start at a pinned model when
+the caller named one; a genuine per-chat pin collapses it to that single model.
+The advance logs `llm_model_fallback_advanced`.
+
+### Per-model context budgeting
+
+`context_builder.default_context_budget(kind)` reads the registry model's `ctx`
+and subtracts `CONTEXT_OUTPUT_HEADROOM` (2048), so the window covers prompt +
+output and the provider does not reject a request that spent the whole window on
+history. It falls back to `DEFAULT_MAX_TOKENS` (4096) when the registry is
+unreachable. Note that the two main paths still pass an explicit budget —
+chat replies through `chat_utils.resolve_context_tokens` (per-chat column →
+`ai.maxContextTokens` → 4096) and story continuations through the same helper —
+so the registry-derived number applies only when no caller supplies one.
+
 TTS completion has no tolerant path, and no "empty is success" path either. If
 the generation succeeded but none of its audio artefacts could be retrieved,
 `finalize_successful_job` raises `TTSOutputUnavailableError` (`code:
@@ -207,6 +306,15 @@ of `_RECONCILABLE_EVENT_TYPES` (nothing is ever stamped, so there is nothing to
 replay). The suggestion reaches the caller through the job's
 `outputs/content`, never as a `Message`.
 
+Episodic memory extraction is gated on the Statekeeper. Both the updater and
+`memory_extraction` used to fire on the same
+`gate_durable_memory >= UPDATER_GATE_THRESHOLD`, so every memory turn paid for
+two LLM calls and deduped the rows only after both had been generated. The
+Statekeeper is the single writer now: extraction runs only when the updater did
+**not** run — the audit stage did not answer, the gate declined, or the enqueue
+returned nothing. A chat with the Director disabled therefore produces no
+episodic memory extraction at all.
+
 Kinds in `_PRECOMPLETION_PERSISTED_TYPES` (`chat_reply`, `narrator`,
 `chat_image`, `chat_tts`, `story_continue`, `story_tts`, `image_to_story`,
 `story_image`, `character_expression`) are written **before** the job reaches
@@ -241,6 +349,12 @@ engine's last health, and the frontend lifecycle badge reads
 measured count. (`COMFY_MODAL_CONTAINER_STATS`, default `0`, is a separate older
 probe of an undocumented Modal REST endpoint; it is not this path.)
 
+A missing API key is not always a failure. `llm_engine._is_local_endpoint`
+treats loopback, any private address and `*.local` as local, so a keyless
+Ollama or LM Studio endpoint is probed and can answer `healthy`; a keyless
+**public** endpoint still answers `unhealthy` without a probe, because the
+provider is unconfigured rather than local.
+
 ## Security posture
 
 - **Bind the backend to loopback, never `0.0.0.0`.** The API has no authentication, so a wildcard bind exposes every route — including `DELETE /api/jobs` — to the LAN. Use `COMFY_BACKEND_BIND=<address>` to publish on one named address.
@@ -259,7 +373,7 @@ The venv is **`.venv`** (not `venv`). `setup_jules.sh` creates `backend_v2/.venv
    pip install -r requirements.txt
    ```
 3. Copy `.env.example` to `.env` **at the repository root** and fill in the necessary tokens (`HF_TOKEN`, `CIVITAI_TOKEN`, provider credentials). `config.py` resolves `<repo-root>/.env`. A `backend_v2/.env` is gitignored and read by nothing.
-4. Note that this path uses **SQLite**, not the Compose stack's PostgreSQL. `setup_jules.sh` and `cd backend_v2 && uvicorn` both resolve to `sqlite:///./data/db/comfy.db` (the `config.py` default), while Compose runs `postgresql://…@db/comfy`. They are different databases, so a character you create in one is invisible in the other. (One maintenance script, `backend_v2/scripts/backfill_download_urls.py`, still defaults to the older `sqlite:///./data/comfy.db` path — a latent inconsistency, not fixed here.)
+4. Note that this path uses **SQLite**, not the Compose stack's PostgreSQL. `setup_jules.sh` and `cd backend_v2 && uvicorn` both resolve to `sqlite:///./data/db/comfy.db` (the `config.py` default), while Compose runs `postgresql://…@db/comfy`. They are different databases, so a character you create in one is invisible in the other. (`backend_v2/scripts/backfill_download_urls.py` defaults to the same `sqlite:///./data/db/comfy.db` and says so in a comment — it must match `config.py`, because a path that does not exist makes the script create an empty file, find zero rows and exit 0.)
 5. Run the server (loopback only):
    ```bash
    .venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8002 --reload
@@ -273,7 +387,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 
 ## Testing
 
-- `pytest.ini` sets `addopts = -n auto` (xdist). The full suite (~4,600 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`, and never run vitest at the same time as backend pytest.
+- `pytest.ini` sets `addopts = -v --tb=short -n auto` (xdist, one worker per core). The full suite (~4,600 tests) has OOM'd this host at `-n auto` — run targeted files, or the full run at `-n 2`, and never run vitest at the same time as backend pytest.
 - Postgres/pgvector tests run only when `PGVECTOR_TEST_URL` is set (as it is in CI). That set includes `test_migration_indexes_exist.py` (every recorded migration created its index) and `test_schema_column_drift.py` (every column a `table=True` model declares exists on the schema the app's own `create_all` + `run_migrations` produces).
 - Tests that create DB sessions must override both `api.deps.get_session` and `infrastructure.database.get_session` — use the `session` fixture and never open your own session.
 - `docs/api.md` is generated; after changing any router, run `scripts/generate_api_docs.py` or `test_api_docs_contract.py` fails.
@@ -386,8 +500,8 @@ from `held_by_another_process`.
 ## Writing backend tests
 
 The suite lives in `backend_v2/tests/`, runs under pytest with xdist
-(`addopts = -n auto` in `pytest.ini`, one worker per core), and is the full
-backend test command:
+(`addopts = -v --tb=short -n auto` in `pytest.ini`, one worker per core), and
+is the full backend test command:
 
 ```bash
 cd backend_v2 && .venv/bin/python -m pytest -q

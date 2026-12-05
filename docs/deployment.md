@@ -122,12 +122,15 @@ The file also sets the container shape: db 4 CPU / 4 GiB with `shm_size: 1gb`,
 each app service 2 CPU / 2 GiB, `restart: unless-stopped` on all three, and
 bounded `json-file` logging (10m × 3). Everything else a service reads is
 `${VAR:-default}`, and the default matches its `.env.example` line — with one
-exception: `COMFY_CORS_ORIGINS`. Both literals list the same six origins, but the
-compose one names this host's current mesh address (`https://10.10.0.1`,
-`http://10.10.0.1:5174`) while `.env.example` and `config.py`'s `DEFAULT_CONFIG`
-still name the older NetBird address (`https://100.150.0.4`,
-`http://100.150.0.4:5174`). Compose passes the variable literally, so its list is
-the one that governs the stack; edit it when the host's address changes.
+exception worth knowing: `COMFY_CORS_ORIGINS`. Compose passes it as
+`${COMFY_CORS_ORIGINS:-[…]}`, an **interpolated default**, so a value in `.env`
+wins and the compose literal is only the fallback. The two lists name the same
+six origins with a different mesh address — compose's literal has this host's
+current one (`https://10.10.0.1`, `http://10.10.0.1:5174`) while
+`.env.example` and `config.py`'s `DEFAULT_CONFIG` still name the older NetBird
+address (`https://100.150.0.4`, `http://100.150.0.4:5174`). Whichever list the
+container actually receives is the one that governs; edit both when the host's
+address changes.
 
 ### Start the application
 

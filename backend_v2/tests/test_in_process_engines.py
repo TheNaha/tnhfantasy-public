@@ -1,4 +1,5 @@
 import json
+
 """
 Tests for In-Process Compute Engines and Integration.
 
@@ -46,6 +47,7 @@ def clean_engine_registry():
 # 1. ModalEngine Tests
 # ---------------------------------------------------------------------------
 
+
 class TestModalEngine:
     def test_engine_init(self):
         engine = ModalEngine(
@@ -75,7 +77,9 @@ class TestModalEngine:
         engine = ModalEngine("modal-test", "ak-123", "as-456")
         with patch.object(engine, "get_client") as mock_client:
             mock_client.return_value = MagicMock()
-            with patch("services.engines.modal_engine.modal.Function.from_name", side_effect=Exception("Workspace disabled")):
+            with patch(
+                "services.engines.modal_engine.modal.Function.from_name", side_effect=Exception("Workspace disabled")
+            ):
                 health = await engine.check_health()
                 assert health["status"] == "unhealthy"
                 assert health["ready"] is False
@@ -91,9 +95,7 @@ class TestModalEngine:
             yield {"status": "execution_cached", "nodes": ["1", "2"]}
             yield {
                 "status": "success",
-                "images": [
-                    {"filename": "out.png", "data": b"fake-png-bytes", "type": "output", "subfolder": ""}
-                ],
+                "images": [{"filename": "out.png", "data": b"fake-png-bytes", "type": "output", "subfolder": ""}],
             }
 
         mock_instance = MagicMock()
@@ -122,6 +124,7 @@ class TestModalEngine:
 # 2. DirectComfyEngine Tests
 # ---------------------------------------------------------------------------
 
+
 class TestDirectComfyEngine:
     def test_engine_init(self):
         engine = DirectComfyEngine("direct-local", "http://127.0.0.1:8188", api_key="secret-key")
@@ -146,14 +149,10 @@ class TestDirectComfyEngine:
 
         with patch.object(engine, "get_http_client") as mock_client_fn:
             client = AsyncMock()
-            client.post.return_value = MagicMock(
-                status_code=200, json=lambda: {"prompt_id": "p1"}, text=""
-            )
+            client.post.return_value = MagicMock(status_code=200, json=lambda: {"prompt_id": "p1"}, text="")
             mock_client_fn.return_value = client
 
-            with patch(
-                "services.engines.direct_comfy_engine._ws_connect_with_retry"
-            ) as ws_ctx:
+            with patch("services.engines.direct_comfy_engine._ws_connect_with_retry") as ws_ctx:
                 ws = AsyncMock()
                 ws_ctx.return_value.__aenter__.return_value = ws
                 ws.recv.side_effect = asyncio.CancelledError
@@ -194,11 +193,21 @@ class TestDirectComfyEngine:
 
         async def _get(path, **kwargs):
             if path.startswith("/history/"):
-                return MagicMock(status_code=200, json=lambda: {
-                    "p1": {"outputs": {"11": {"audio": [
-                        {"filename": "tts_abc.wav", "subfolder": "chat_tts/1/2", "type": "output"}
-                    ]}}, "status": {"completed": True}}
-                })
+                return MagicMock(
+                    status_code=200,
+                    json=lambda: {
+                        "p1": {
+                            "outputs": {
+                                "11": {
+                                    "audio": [
+                                        {"filename": "tts_abc.wav", "subfolder": "chat_tts/1/2", "type": "output"}
+                                    ]
+                                }
+                            },
+                            "status": {"completed": True},
+                        }
+                    },
+                )
             return MagicMock(status_code=200, content=b"RIFF", headers={})
 
         client.post.side_effect = _post
@@ -226,11 +235,13 @@ class TestDirectComfyEngine:
         async def _ws(*_a, **_k):
             yield SimpleNamespace(recv=_recv, send=_noop)
 
-        with patch.object(engine, "get_http_client", return_value=client), \
-             patch.object(mod, "_ws_connect_with_retry", _ws):
-            events = [e async for e in engine.inference(
-                {"prompt": {"11": {"class_type": "SaveAudio"}}}, job_id="j-tts"
-            )]
+        with (
+            patch.object(engine, "get_http_client", return_value=client),
+            patch.object(mod, "_ws_connect_with_retry", _ws),
+        ):
+            events = [
+                e async for e in engine.inference({"prompt": {"11": {"class_type": "SaveAudio"}}}, job_id="j-tts")
+            ]
 
         completed = [e for e in events if e["event"] == "completed"]
         assert completed, f"no completed event: {events}"
@@ -258,15 +269,17 @@ class TestDirectComfyEngine:
         """
         engine = DirectComfyEngine("direct-1", "http://127.0.0.1:8188")
         client = AsyncMock()
-        client.post.return_value = MagicMock(
-            status_code=200, json=lambda: {"prompt_id": "p1"}, text=""
-        )
+        client.post.return_value = MagicMock(status_code=200, json=lambda: {"prompt_id": "p1"}, text="")
         client.get.return_value = MagicMock(
             status_code=200,
-            json=lambda: {"p1": {"outputs": {"9": {"images": [
-                {"filename": "out.png", "subfolder": "", "type": "output"}
-            ]}}, "status": {"completed": True}}},
-            content=b"PNG", headers={},
+            json=lambda: {
+                "p1": {
+                    "outputs": {"9": {"images": [{"filename": "out.png", "subfolder": "", "type": "output"}]}},
+                    "status": {"completed": True},
+                }
+            },
+            content=b"PNG",
+            headers={},
         )
 
         import contextlib
@@ -287,21 +300,20 @@ class TestDirectComfyEngine:
         async def _ws(*_a, **_k):
             yield SimpleNamespace(recv=_recv, send=_noop)
 
-        with patch.object(engine, "get_http_client", return_value=client), \
-             patch.object(mod, "_ws_connect_with_retry", _ws):
+        with (
+            patch.object(engine, "get_http_client", return_value=client),
+            patch.object(mod, "_ws_connect_with_retry", _ws),
+        ):
             loop = asyncio.get_running_loop()
             started = loop.time()
             engine.stall_timeout = 30.0  # a stall would be unmistakable
-            events = [e async for e in engine.inference(
-                {"3": {"class_type": "KSampler"}}, job_id="j-img"
-            )]
+            events = [e async for e in engine.inference({"3": {"class_type": "KSampler"}}, job_id="j-img")]
             elapsed = loop.time() - started
 
         assert [e["event"] for e in events][-1] == "completed"
         assert not any(e["event"] == "failed" for e in events), events
         assert elapsed < 5.0, (
-            f"took {elapsed:.1f}s — the loop waited for the stall timeout rather "
-            f"than breaking on execution_success"
+            f"took {elapsed:.1f}s — the loop waited for the stall timeout rather than breaking on execution_success"
         )
 
     @pytest.mark.asyncio
@@ -323,19 +335,9 @@ class TestDirectComfyEngine:
         engine = DirectComfyEngine("direct-local", "http://127.0.0.1:8188")
         sample_object_info = {
             "CheckpointLoaderSimple": {
-                "input": {
-                    "required": {
-                        "ckpt_name": [["model1.safetensors", "model2.safetensors"]]
-                    }
-                }
+                "input": {"required": {"ckpt_name": [["model1.safetensors", "model2.safetensors"]]}}
             },
-            "LoraLoader": {
-                "input": {
-                    "required": {
-                        "lora_name": [["style.safetensors"]]
-                    }
-                }
-            }
+            "LoraLoader": {"input": {"required": {"lora_name": [["style.safetensors"]]}}},
         }
         with patch.object(engine, "_fetch_object_info", return_value=sample_object_info):
             models = await engine.list_models("checkpoints")
@@ -367,6 +369,7 @@ class TestDirectComfyEngine:
 # ---------------------------------------------------------------------------
 # 3. EngineFactory Tests
 # ---------------------------------------------------------------------------
+
 
 class TestEngineFactory:
     def test_can_create_modal_engine(self):
@@ -407,6 +410,7 @@ class TestEngineFactory:
         assert can_create_engine(provider) is True
         engine = get_engine("llm-local", provider)
         from services.engines.llm_engine import OpenAICompatLLMEngine
+
         assert isinstance(engine, OpenAICompatLLMEngine)
 
     def test_can_create_tts_engine(self):
@@ -420,6 +424,7 @@ class TestEngineFactory:
         assert can_create_engine(provider) is True
         engine = get_engine("tts-modal-hp196", provider)
         from services.engines.modal_tts_engine import ModalTTSEngine
+
         assert isinstance(engine, ModalTTSEngine)
 
     def test_get_engine_caching(self):
@@ -439,6 +444,7 @@ class TestEngineFactory:
 # ---------------------------------------------------------------------------
 # 4. Runtime Target Resolution Tests
 # ---------------------------------------------------------------------------
+
 
 class TestRuntimeResolution:
     def test_resolves_to_in_process_when_credentials_present(self):
@@ -472,6 +478,7 @@ class TestRuntimeResolution:
 # ---------------------------------------------------------------------------
 # 5. LoadBalancer In-Process Rotation Tests
 # ---------------------------------------------------------------------------
+
 
 class TestLoadBalancerInProcessRotation:
     @pytest.mark.asyncio
@@ -565,6 +572,7 @@ class TestLoadBalancerInProcessRotation:
 # 6. In-Process Image Job Execution & Reduction
 # ---------------------------------------------------------------------------
 
+
 class TestInProcessJobExecution:
     @pytest.mark.asyncio
     async def test_call_in_process_image_provider(self):
@@ -578,9 +586,7 @@ class TestInProcessJobExecution:
             yield {
                 "event": "completed",
                 "job_id": "job-100",
-                "outputs": [
-                    {"filename": "test.png", "data": "base64data", "type": "output"}
-                ],
+                "outputs": [{"filename": "test.png", "data": "base64data", "type": "output"}],
             }
 
         engine.run_inference = fake_stream
@@ -599,12 +605,15 @@ class TestInProcessJobExecution:
         assert len(result["images"]) == 1
         assert result["images"][0]["filename"] == "test.png"
         assert result["images"][0]["data"] == "base64data"
-        job_service.update_job.assert_any_call("job-100", status=JobStatus.CONNECTED, message="Connected to modal-test...")
+        job_service.update_job.assert_any_call(
+            "job-100", status=JobStatus.CONNECTED, message="Connected to modal-test..."
+        )
 
 
 # ---------------------------------------------------------------------------
 # 7. LLM Engine Tests
 # ---------------------------------------------------------------------------
+
 
 class TestLLMEngines:
     def test_openai_compat_init(self):
@@ -634,17 +643,28 @@ class TestLLMEngines:
             assert health["ready"] is True
 
     @pytest.mark.asyncio
-    async def test_openai_compat_check_health_short_circuits_without_key(self):
+    async def test_openai_compat_check_health_without_key_probes_and_is_healthy(self):
         from services.engines.llm_engine import OpenAICompatLLMEngine
 
+        # Local Ollama / LM Studio endpoints accept no API key. Health must
+        # probe GET /models instead of assuming "no key = broken".
         engine = OpenAICompatLLMEngine("llm-local", "http://localhost:8000/v1")
-        with patch.object(
-            engine, "get_http_client", side_effect=AssertionError("must not probe without a key")
-        ):
+        mock_http = MagicMock()
+        mock_http.get = AsyncMock(return_value=MagicMock(status_code=200))
+        with patch.object(engine, "get_http_client", return_value=mock_http):
             health = await engine.check_health()
-            assert health["status"] == "unhealthy"
-            assert health["ready"] is False
-            assert "OPENAI_API_KEY" in health["error"]
+        assert health["status"] == "healthy"
+        assert health["ready"] is True
+
+    @pytest.mark.asyncio
+    async def test_openai_compat_public_endpoint_without_key_is_unhealthy(self):
+        from services.engines.llm_engine import OpenAICompatLLMEngine
+
+        engine = OpenAICompatLLMEngine("llm-remote", "https://api.example.com/v1")
+        with patch.object(engine, "get_http_client", side_effect=AssertionError("must not probe without a key")):
+            health = await engine.check_health()
+        assert health["status"] == "unhealthy"
+        assert "OPENAI_API_KEY" in health["error"]
 
     @pytest.mark.asyncio
     async def test_openai_compat_check_health_probe_timeout(self, monkeypatch):
@@ -670,10 +690,10 @@ class TestLLMEngines:
 
         async def fake_aiter_lines():
             yield 'data: {"choices": [{"delta": {"content": "Hello"}}]}'
-            yield ''
+            yield ""
             engine._cancelled_jobs.add("job-cancel-partial")
             yield 'data: {"choices": [{"delta": {"content": " world"}}]}'
-            yield ''
+            yield ""
 
         mock_resp = MagicMock(status_code=200)
         mock_resp.aiter_lines = fake_aiter_lines
@@ -681,6 +701,7 @@ class TestLLMEngines:
         class StreamContext:
             async def __aenter__(self):
                 return mock_resp
+
             async def __aexit__(self, *args):
                 pass
 
@@ -697,9 +718,7 @@ class TestLLMEngines:
 
             cancelled = [e for e in events if e.get("event") == "cancelled"]
             assert len(cancelled) == 1
-            assert cancelled[0]["outputs"] == [
-                {"role": "assistant", "content": "Hello", "cancelled": True}
-            ]
+            assert cancelled[0]["outputs"] == [{"role": "assistant", "content": "Hello", "cancelled": True}]
 
     @pytest.mark.asyncio
     async def test_openai_compat_inference_streaming(self):
@@ -709,11 +728,11 @@ class TestLLMEngines:
 
         async def fake_aiter_lines():
             yield 'data: {"choices": [{"delta": {"content": "Hello"}}]}'
-            yield ''
+            yield ""
             yield 'data: {"choices": [{"delta": {"content": " world"}}]}'
-            yield ''
-            yield 'data: [DONE]'
-            yield ''
+            yield ""
+            yield "data: [DONE]"
+            yield ""
 
         mock_resp = MagicMock(status_code=200)
         mock_resp.aiter_lines = fake_aiter_lines
@@ -721,6 +740,7 @@ class TestLLMEngines:
         class StreamContext:
             async def __aenter__(self):
                 return mock_resp
+
             async def __aexit__(self, *args):
                 pass
 
@@ -754,13 +774,13 @@ class TestLLMEngines:
 
         async def fake_aiter_lines():
             yield 'data: {"choices": [{"delta": {"content": "Hello"}}]}'
-            yield ''
+            yield ""
             yield 'data: {"choices": [null]}'
-            yield ''
+            yield ""
             yield 'data: {"choices": [{"delta": {"content": " world"}}]}'
-            yield ''
-            yield 'data: [DONE]'
-            yield ''
+            yield ""
+            yield "data: [DONE]"
+            yield ""
 
         mock_resp = MagicMock(status_code=200)
         mock_resp.aiter_lines = fake_aiter_lines
@@ -768,6 +788,7 @@ class TestLLMEngines:
         class StreamContext:
             async def __aenter__(self):
                 return mock_resp
+
             async def __aexit__(self, *args):
                 pass
 
@@ -824,8 +845,7 @@ class TestLLMEngines:
         async def fake_gen(model_id, messages, tools, timeout_seconds, sampling):
             yield {"type": "progress", "message": "Hel"}
             yield {"status": "progress", "text": "lo"}
-            yield {"type": "completed",
-                   "outputs": [{"role": "assistant", "content": "Hello"}]}
+            yield {"type": "completed", "outputs": [{"role": "assistant", "content": "Hello"}]}
 
         mock_instance = MagicMock()
         mock_instance.generate.remote_gen.aio = fake_gen
@@ -833,10 +853,13 @@ class TestLLMEngines:
 
         with patch.object(engine, "get_client_async"):
             with patch("services.engines.llm_engine.modal.Cls.from_name", return_value=mock_cls):
-                events = [ev async for ev in engine.inference(
-                    {"model": "m1", "messages": [{"role": "user", "content": "hi"}]},
-                    job_id="job-vllm-legacy",
-                )]
+                events = [
+                    ev
+                    async for ev in engine.inference(
+                        {"model": "m1", "messages": [{"role": "user", "content": "hi"}]},
+                        job_id="job-vllm-legacy",
+                    )
+                ]
 
                 deltas = [e["text"] for e in events if e.get("event") == "delta"]
                 assert "".join(deltas) == "Hello"
@@ -859,8 +882,7 @@ class TestLLMEngines:
             mock_cls = MagicMock(return_value=mock_instance)
             with patch.object(engine, "get_client_async"):
                 with patch("services.engines.llm_engine.modal.Cls.from_name", return_value=mock_cls):
-                    return [ev async for ev in engine.inference(
-                        {"model": "m1", "messages": []}, job_id="job-vllm-err")]
+                    return [ev async for ev in engine.inference({"model": "m1", "messages": []}, job_id="job-vllm-err")]
 
         # Legacy error dialect without a retryable marker is permanent.
         events = await run_with({"type": "error", "message": "boom"})
@@ -887,8 +909,11 @@ class TestLLMEngines:
         engine = ModalLlamaCPPEngine("modal-vllm", "ak-123", "as-456")
 
         async def fake_gen(model_id, messages, tools, timeout_seconds, sampling):
-            yield {"type": "completed", "cancelled": True,
-                   "outputs": [{"role": "assistant", "content": "", "cancelled": True}]}
+            yield {
+                "type": "completed",
+                "cancelled": True,
+                "outputs": [{"role": "assistant", "content": "", "cancelled": True}],
+            }
 
         mock_instance = MagicMock()
         mock_instance.generate.remote_gen.aio = fake_gen
@@ -896,8 +921,9 @@ class TestLLMEngines:
 
         with patch.object(engine, "get_client_async"):
             with patch("services.engines.llm_engine.modal.Cls.from_name", return_value=mock_cls):
-                events = [ev async for ev in engine.inference(
-                    {"model": "m1", "messages": []}, job_id="job-vllm-legcancel")]
+                events = [
+                    ev async for ev in engine.inference({"model": "m1", "messages": []}, job_id="job-vllm-legcancel")
+                ]
 
                 assert events[-1]["event"] == "cancelled"
 
@@ -907,19 +933,15 @@ class TestLLMEngines:
 
         try:
             import modal as modal_pkg
+
             conn_err_cls = modal_pkg.exception.ConnectionError
         except Exception:
-            conn_err_cls = type(
-                "ConnectionError", (Exception,), {"__module__": "modal.exception"}
-            )
+            conn_err_cls = type("ConnectionError", (Exception,), {"__module__": "modal.exception"})
 
         for exc in (conn_err_cls("lost"), TimeoutError("slow")):
             engine = ModalLlamaCPPEngine("modal-vllm", "ak-123", "as-456")
-            with patch.object(
-                engine, "get_client_async", side_effect=exc
-            ):
-                events = [ev async for ev in engine.inference(
-                    {"model": "m1", "messages": []}, job_id="job-vllm-conn")]
+            with patch.object(engine, "get_client_async", side_effect=exc):
+                events = [ev async for ev in engine.inference({"model": "m1", "messages": []}, job_id="job-vllm-conn")]
                 assert events[0]["event"] == "started"
                 assert events[-1]["event"] == "failed"
                 assert events[-1]["retryable"] is True
@@ -941,16 +963,17 @@ class TestLLMEngines:
 
         with patch.object(engine, "get_client_async"):
             with patch("services.engines.llm_engine.modal.Cls.from_name", return_value=mock_cls):
-                events = [ev async for ev in engine.inference(
-                    {"model": "m1", "messages": [{"role": "user", "content": "hi"}]},
-                    job_id="job-vllm-cancel",
-                )]
+                events = [
+                    ev
+                    async for ev in engine.inference(
+                        {"model": "m1", "messages": [{"role": "user", "content": "hi"}]},
+                        job_id="job-vllm-cancel",
+                    )
+                ]
 
                 cancelled = [e for e in events if e.get("event") == "cancelled"]
                 assert len(cancelled) == 1
-                assert cancelled[0]["outputs"] == [
-                    {"role": "assistant", "content": "part", "cancelled": True}
-                ]
+                assert cancelled[0]["outputs"] == [{"role": "assistant", "content": "part", "cancelled": True}]
 
     @pytest.mark.asyncio
     async def test_modal_llm_list_models(self):
@@ -986,8 +1009,7 @@ class TestLLMEngines:
 
         async def fake_gen(model_id, messages, tools, timeout_seconds, sampling):
             seen["model_id"] = model_id
-            yield {"event": "completed",
-                   "outputs": [{"role": "assistant", "content": "ok"}]}
+            yield {"event": "completed", "outputs": [{"role": "assistant", "content": "ok"}]}
 
         mock_instance = MagicMock()
         mock_instance.generate.remote_gen.aio = fake_gen
@@ -995,9 +1017,12 @@ class TestLLMEngines:
 
         with patch.object(engine, "get_client_async"):
             with patch("services.engines.llm_engine.modal.Cls.from_name", return_value=mock_cls):
-                events = [ev async for ev in engine.inference(
-                    {"messages": [{"role": "user", "content": "hi"}]},
-                    job_id="job-vllm-nomodel")]
+                events = [
+                    ev
+                    async for ev in engine.inference(
+                        {"messages": [{"role": "user", "content": "hi"}]}, job_id="job-vllm-nomodel"
+                    )
+                ]
 
         assert seen["model_id"] == "default-model"
         assert events[-1]["event"] == "completed"
@@ -1008,17 +1033,20 @@ class TestLLMEngines:
 
         reducer = _LLMReducer("job-x", AsyncMock(), "p1", {})
         with pytest.raises(JobCancelledError):
-            await reducer({
-                "event": "cancelled",
-                "job_id": "job-x",
-                "message": "Job cancelled by user",
-                "outputs": [{"role": "assistant", "content": "part", "cancelled": True}],
-            })
+            await reducer(
+                {
+                    "event": "cancelled",
+                    "job_id": "job-x",
+                    "message": "Job cancelled by user",
+                    "outputs": [{"role": "assistant", "content": "part", "cancelled": True}],
+                }
+            )
 
 
 # ---------------------------------------------------------------------------
 # 8. ModalTTSEngine Tests
 # ---------------------------------------------------------------------------
+
 
 class TestModalTTSEngine:
     def test_tts_engine_init(self):
@@ -1085,6 +1113,7 @@ class TestModalTTSEngine:
 # 8b. Hosted LLM Engine (Anthropic/Google) Tests
 # ---------------------------------------------------------------------------
 
+
 class TestHostedLLMEngines:
     def test_anthropic_translate_messages(self):
         from services.engines.llm_engine import (
@@ -1092,27 +1121,41 @@ class TestHostedLLMEngines:
             translate_tools_anthropic,
         )
 
-        messages, system = translate_messages_anthropic([
-            {"role": "system", "content": "Be brief."},
-            {"role": "user", "content": "Hi"},
-            {"role": "assistant", "content": "Hello",
-             "tool_calls": [{"id": "t1", "function": {"name": "get_time", "arguments": "{}"}}]},
-            {"role": "tool", "tool_call_id": "t1", "content": "noon"},
-        ])
+        messages, system = translate_messages_anthropic(
+            [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Hi"},
+                {
+                    "role": "assistant",
+                    "content": "Hello",
+                    "tool_calls": [{"id": "t1", "function": {"name": "get_time", "arguments": "{}"}}],
+                },
+                {"role": "tool", "tool_call_id": "t1", "content": "noon"},
+            ]
+        )
         assert system.strip() == "Be brief."
         assert messages[0] == {"role": "user", "content": "Hi"}
         assert messages[1]["content"][1] == {
-            "type": "tool_use", "id": "t1", "name": "get_time", "input": {},
+            "type": "tool_use",
+            "id": "t1",
+            "name": "get_time",
+            "input": {},
         }
         assert messages[2] == {
             "role": "user",
             "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "noon"}],
         }
         assert translate_tools_anthropic(
-            [{"function": {"name": "get_time", "description": "clock",
-                           "parameters": {"type": "object", "properties": {}}}}]
-        ) == [{"name": "get_time", "description": "clock",
-               "input_schema": {"type": "object", "properties": {}}}]
+            [
+                {
+                    "function": {
+                        "name": "get_time",
+                        "description": "clock",
+                        "parameters": {"type": "object", "properties": {}},
+                    }
+                }
+            ]
+        ) == [{"name": "get_time", "description": "clock", "input_schema": {"type": "object", "properties": {}}}]
 
     def test_google_translate_messages(self):
         from services.engines.llm_engine import (
@@ -1120,22 +1163,25 @@ class TestHostedLLMEngines:
             translate_tools_google,
         )
 
-        contents, system = translate_messages_google([
-            {"role": "system", "content": "Be brief."},
-            {"role": "user", "content": "Hi"},
-            {"role": "assistant", "content": "Hello",
-             "tool_calls": [{"function": {"name": "get_time", "arguments": "{}"}}]},
-            {"role": "tool", "name": "get_time", "content": '{"time": "noon"}'},
-        ])
+        contents, system = translate_messages_google(
+            [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Hi"},
+                {
+                    "role": "assistant",
+                    "content": "Hello",
+                    "tool_calls": [{"function": {"name": "get_time", "arguments": "{}"}}],
+                },
+                {"role": "tool", "name": "get_time", "content": '{"time": "noon"}'},
+            ]
+        )
         assert system.strip() == "Be brief."
         assert contents[0] == {"role": "user", "parts": [{"text": "Hi"}]}
-        assert contents[1]["parts"][1] == {
-            "functionCall": {"name": "get_time", "args": {}}}
+        assert contents[1]["parts"][1] == {"functionCall": {"name": "get_time", "args": {}}}
         assert contents[2]["parts"][0]["functionResponse"]["name"] == "get_time"
-        assert translate_tools_google(
-            [{"function": {"name": "get_time", "parameters": {"type": "object"}}}]
-        ) == [{"functionDeclarations": [
-            {"name": "get_time", "description": "", "parameters": {"type": "object"}}]}]
+        assert translate_tools_google([{"function": {"name": "get_time", "parameters": {"type": "object"}}}]) == [
+            {"functionDeclarations": [{"name": "get_time", "description": "", "parameters": {"type": "object"}}]}
+        ]
 
     def test_retryable_helpers(self):
         from services.engines.llm_engine import (
@@ -1177,20 +1223,25 @@ class TestHostedLLMEngines:
         assert isinstance(get_engine("llm-google", provider), GoogleLLMEngine)
 
     def test_factory_rejects_hosted_llm_without_key(self):
-        assert can_create_engine(SimpleNamespace(
-            id="llm-anthropic", type="anthropic", credentials={}, config={})) is False
-        assert can_create_engine(SimpleNamespace(
-            id="llm-google", type="google", credentials={}, config={})) is False
+        assert (
+            can_create_engine(SimpleNamespace(id="llm-anthropic", type="anthropic", credentials={}, config={})) is False
+        )
+        assert can_create_engine(SimpleNamespace(id="llm-google", type="google", credentials={}, config={})) is False
 
     def test_factory_never_misroutes_hosted_to_openai_compat(self):
         from services.engines.llm_engine import OpenAICompatLLMEngine
 
         for pid, ptype in (("llm-anthropic", "anthropic"), ("llm-google", "google")):
-            engine = get_engine(pid, SimpleNamespace(
-                id=pid, type=ptype, worker_type="llm",
-                credentials={"api_key": "k"},
-                config={"base_url": "http://localhost:8000/v1"},
-            ))
+            engine = get_engine(
+                pid,
+                SimpleNamespace(
+                    id=pid,
+                    type=ptype,
+                    worker_type="llm",
+                    credentials={"api_key": "k"},
+                    config={"base_url": "http://localhost:8000/v1"},
+                ),
+            )
             assert not isinstance(engine, OpenAICompatLLMEngine)
 
     @pytest.mark.asyncio
@@ -1201,10 +1252,10 @@ class TestHostedLLMEngines:
         seen = {}
 
         async def fake_gen(model_id, messages, tools, timeout_seconds, sampling):
-            seen.update(model_id=model_id, messages=messages, tools=tools,
-                        timeout_seconds=timeout_seconds, sampling=sampling)
-            yield {"event": "completed",
-                   "outputs": [{"role": "assistant", "content": "ok"}]}
+            seen.update(
+                model_id=model_id, messages=messages, tools=tools, timeout_seconds=timeout_seconds, sampling=sampling
+            )
+            yield {"event": "completed", "outputs": [{"role": "assistant", "content": "ok"}]}
 
         mock_instance = MagicMock()
         mock_instance.generate.remote_gen.aio = fake_gen
@@ -1212,10 +1263,13 @@ class TestHostedLLMEngines:
 
         with patch.object(engine, "get_client_async"):
             with patch("services.engines.llm_engine.modal.Cls.from_name", return_value=mock_cls):
-                events = [ev async for ev in engine.inference(
-                    {"model": "m1", "messages": [{"role": "user", "content": "hi"}],
-                     "temperature": 0.5},
-                    job_id="job-vllm-args")]
+                events = [
+                    ev
+                    async for ev in engine.inference(
+                        {"model": "m1", "messages": [{"role": "user", "content": "hi"}], "temperature": 0.5},
+                        job_id="job-vllm-args",
+                    )
+                ]
 
         assert seen["model_id"] == "m1"
         assert seen["messages"] == [{"role": "user", "content": "hi"}]
@@ -1226,6 +1280,7 @@ class TestHostedLLMEngines:
 # ---------------------------------------------------------------------------
 # 9. In-Process LLM and TTS Runner Integration Tests
 # ---------------------------------------------------------------------------
+
 
 class TestInProcessLLMAndTTSExecution:
     @pytest.mark.asyncio
@@ -1277,9 +1332,7 @@ class TestInProcessLLMAndTTSExecution:
         job = SimpleNamespace(id="job-tts-123", task_type="tts", metadata_={})
         final_result = {
             "status": "completed",
-            "outputs": [
-                {"filename": "test_audio.wav", "subfolder": "voice_preview/42", "type": "output"}
-            ],
+            "outputs": [{"filename": "test_audio.wav", "subfolder": "voice_preview/42", "type": "output"}],
         }
 
         with patch("services.job_processing.settings.output_dir", str(tmp_path)):
@@ -1337,6 +1390,7 @@ class TestInProcessLLMAndTTSExecution:
 # ---------------------------------------------------------------------------
 # 10. Beam Engine + DirectComfy Agent-Sidecar Parity Tests
 # ---------------------------------------------------------------------------
+
 
 class _FakeWS:
     """Minimal async-CM websocket double yielding canned messages."""
@@ -1446,10 +1500,12 @@ class TestBeamEngine:
     @pytest.mark.asyncio
     async def test_inference_relays_task_events(self):
         engine = _make_beam_engine()
-        fake_ws = _FakeWS([
-            '{"event": "progress", "value": 50}',
-            '{"event": "completed", "outputs": []}',
-        ])
+        fake_ws = _FakeWS(
+            [
+                '{"event": "progress", "value": 50}',
+                '{"event": "completed", "outputs": []}',
+            ]
+        )
         with patch("services.engines.beam_engine.websockets.connect", return_value=fake_ws):
             events = [ev async for ev in engine.inference(workflow={"1": {}}, job_id="job-beam-1")]
 
@@ -1523,9 +1579,7 @@ class TestDirectComfyAgentParity:
 
     @pytest.mark.asyncio
     async def test_dual_health_probes(self):
-        engine = DirectComfyEngine(
-            "remote-comfy-rig", "http://rig:8188", agent_url="http://rig:8001"
-        )
+        engine = DirectComfyEngine("remote-comfy-rig", "http://rig:8188", agent_url="http://rig:8001")
         comfy_client = AsyncMock()
         comfy_client.get.return_value = MagicMock(status_code=200)
         agent_client = AsyncMock()
@@ -1552,9 +1606,7 @@ class TestDirectComfyAgentParity:
 
     @pytest.mark.asyncio
     async def test_list_models_prefers_agent(self):
-        engine = DirectComfyEngine(
-            "remote-comfy-rig", "http://rig:8188", agent_url="http://rig:8001"
-        )
+        engine = DirectComfyEngine("remote-comfy-rig", "http://rig:8188", agent_url="http://rig:8001")
         agent_client = AsyncMock()
         agent_client.post.return_value = MagicMock(
             status_code=200,
@@ -1566,9 +1618,7 @@ class TestDirectComfyAgentParity:
 
     @pytest.mark.asyncio
     async def test_list_models_falls_back_to_object_info(self):
-        engine = DirectComfyEngine(
-            "remote-comfy-rig", "http://rig:8188", agent_url="http://rig:8001"
-        )
+        engine = DirectComfyEngine("remote-comfy-rig", "http://rig:8188", agent_url="http://rig:8001")
         agent_client = AsyncMock()
         agent_client.post.side_effect = Exception("agent down")
         doc = {"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["fb.safetensors"]]}}}}
@@ -1583,9 +1633,7 @@ class TestDirectComfyAgentParity:
 
     @pytest.mark.asyncio
     async def test_delete_adopts_agent_success_flag(self):
-        engine = DirectComfyEngine(
-            "remote-comfy-rig", "http://rig:8188", agent_url="http://rig:8001"
-        )
+        engine = DirectComfyEngine("remote-comfy-rig", "http://rig:8188", agent_url="http://rig:8001")
         agent_client = AsyncMock()
         agent_client.post.return_value = MagicMock(
             status_code=200, json=lambda: {"success": False, "message": "File not found"}
@@ -1603,9 +1651,7 @@ class TestDirectComfyAgentParity:
         engine = DirectComfyEngine("direct-local", "http://127.0.0.1:8188")
         engine._active_jobs.add("job-direct-9")
         assert await engine.cancel_job("job-direct-9") is True
-        with patch.object(
-            engine, "get_http_client", side_effect=AssertionError("must not connect when pre-cancelled")
-        ):
+        with patch.object(engine, "get_http_client", side_effect=AssertionError("must not connect when pre-cancelled")):
             events = [ev async for ev in engine.inference(workflow={"1": {}}, job_id="job-direct-9")]
         assert [e["event"] for e in events] == ["started", "cancelled"]
 
@@ -1636,6 +1682,7 @@ class TestDirectComfyAgentParity:
 # 12. TTS Engine Parity (app vocabulary, terminal guarantee, 64MB cap)
 # ---------------------------------------------------------------------------
 
+
 def _make_tts_engine():
     from services.engines.modal_tts_engine import ModalTTSEngine
 
@@ -1646,6 +1693,7 @@ def _make_tts_engine():
 
 def _tts_instance(*updates):
     """Fake TTSWorker instance whose run.remote_gen.aio replays updates."""
+
     async def fake_gen(workflow):
         for update in updates:
             yield update
@@ -1661,10 +1709,12 @@ class TestModalTTSEngineParity:
         engine = _make_tts_engine()
         outputs = [{"filename": "a.mp3", "subfolder": "", "type": "output"}]
         with patch("services.engines.modal_tts_engine.modal") as mock_modal:
-            mock_modal.Cls.from_name.return_value = MagicMock(return_value=_tts_instance(
-                {"status": "running"},
-                {"status": "success", "outputs": outputs},
-            ))
+            mock_modal.Cls.from_name.return_value = MagicMock(
+                return_value=_tts_instance(
+                    {"status": "running"},
+                    {"status": "success", "outputs": outputs},
+                )
+            )
             events = [ev async for ev in engine.inference(workflow={}, job_id="tts-1")]
         assert [e["event"] for e in events] == ["started", "completed"]
         assert events[1]["outputs"] == outputs
@@ -1673,9 +1723,11 @@ class TestModalTTSEngineParity:
     async def test_app_error_vocab_keeps_retryable_flag(self):
         engine = _make_tts_engine()
         with patch("services.engines.modal_tts_engine.modal") as mock_modal:
-            mock_modal.Cls.from_name.return_value = MagicMock(return_value=_tts_instance(
-                {"status": "error", "message": "bad graph", "retryable": False},
-            ))
+            mock_modal.Cls.from_name.return_value = MagicMock(
+                return_value=_tts_instance(
+                    {"status": "error", "message": "bad graph", "retryable": False},
+                )
+            )
             events = [ev async for ev in engine.inference(workflow={}, job_id="tts-2")]
         assert events[-1]["event"] == "failed"
         assert events[-1]["message"] == "bad graph"
@@ -1685,9 +1737,11 @@ class TestModalTTSEngineParity:
     async def test_app_cancelled_vocab_stays_cancelled(self):
         engine = _make_tts_engine()
         with patch("services.engines.modal_tts_engine.modal") as mock_modal:
-            mock_modal.Cls.from_name.return_value = MagicMock(return_value=_tts_instance(
-                {"status": "cancelled", "message": "stop"},
-            ))
+            mock_modal.Cls.from_name.return_value = MagicMock(
+                return_value=_tts_instance(
+                    {"status": "cancelled", "message": "stop"},
+                )
+            )
             events = [ev async for ev in engine.inference(workflow={}, job_id="tts-3")]
         assert [e["event"] for e in events] == ["started", "cancelled"]
         assert len(events) == 2
@@ -1696,10 +1750,12 @@ class TestModalTTSEngineParity:
     async def test_stream_end_without_terminal_yields_failed(self):
         engine = _make_tts_engine()
         with patch("services.engines.modal_tts_engine.modal") as mock_modal:
-            mock_modal.Cls.from_name.return_value = MagicMock(return_value=_tts_instance(
-                {"status": "running"},
-                {"status": "running"},
-            ))
+            mock_modal.Cls.from_name.return_value = MagicMock(
+                return_value=_tts_instance(
+                    {"status": "running"},
+                    {"status": "running"},
+                )
+            )
             events = [ev async for ev in engine.inference(workflow={}, job_id="tts-4")]
         assert events[-1]["event"] == "failed"
         assert events[-1]["message"] == "TTS app stream ended without a terminal event"
@@ -1755,9 +1811,7 @@ class TestModalTTSEngineParity:
 
         engine = _make_tts_engine()
         with patch.object(tts_module, "_MAX_AUDIO_BYTES", 4):
-            refused = await engine.upload_file(
-                "b.mp3", base64.b64encode(b"x" * 5).decode(), directory="audio"
-            )
+            refused = await engine.upload_file("b.mp3", base64.b64encode(b"x" * 5).decode(), directory="audio")
         assert refused is False
 
     @pytest.mark.asyncio
@@ -1770,9 +1824,7 @@ class TestModalTTSEngineParity:
             patch.object(tts_module, "_MAX_AUDIO_BYTES", 4),
             patch("services.engines.modal_tts_engine.modal") as mock_modal,
         ):
-            refused = await engine.upload_file(
-                "b.mp3", base64.b64encode(b"x" * 5).decode(), directory="audio"
-            )
+            refused = await engine.upload_file("b.mp3", base64.b64encode(b"x" * 5).decode(), directory="audio")
         assert refused is False
         mock_modal.Cls.from_name.assert_not_called()
 
@@ -1861,6 +1913,7 @@ class TestModalTTSEngineParity:
 # 13. ModalEngine Lifecycle (download/validate/setup/upload/object_info)
 # ---------------------------------------------------------------------------
 
+
 class TestModalEngineLifecycle:
     def _func(self, **answers):
         func = MagicMock()
@@ -1877,7 +1930,9 @@ class TestModalEngineLifecycle:
             patch("services.engines.modal_engine.modal") as mock_modal,
         ):
             mock_modal.Function.from_name.return_value = func
-            result = await engine.download_file("https://huggingface.co/x/a.safetensors", "models/checkpoints/a.safetensors")
+            result = await engine.download_file(
+                "https://huggingface.co/x/a.safetensors", "models/checkpoints/a.safetensors"
+            )
         assert result["status"] == "ok"
         _, kwargs = func.remote.aio.call_args
         assert kwargs["url"] == "https://huggingface.co/x/a.safetensors"
@@ -2002,6 +2057,7 @@ class TestModalEngineLifecycle:
 # ---------------------------------------------------------------------------
 # 14. In-Process Reconciliation Runner
 # ---------------------------------------------------------------------------
+
 
 def _make_recon_provider(session, provider_id="modal-recon", **overrides):
     from core.entities import Provider
@@ -2208,9 +2264,7 @@ class TestInProcessReconciliation:
         assert await _wait_for_recon_done("modal-recon-orphan")
 
         assert engine.deletes == []
-        found = session.exec(
-            select(ModelFile).where(ModelFile.storage_filename == "stray.safetensors")
-        ).first()
+        found = session.exec(select(ModelFile).where(ModelFile.storage_filename == "stray.safetensors")).first()
         assert found is not None
 
     @pytest.mark.asyncio
@@ -2232,6 +2286,7 @@ class TestInProcessReconciliation:
 # 15. Engine cache invalidation
 # ---------------------------------------------------------------------------
 
+
 class TestInvalidateEngine:
     def test_invalidate_drops_cached_engine(self):
         provider_id = "modal-invalidate-test"
@@ -2247,6 +2302,7 @@ class TestInvalidateEngine:
 # ---------------------------------------------------------------------------
 # 16. Setup support routing + engine cache TTL (cutover parity)
 # ---------------------------------------------------------------------------
+
 
 def _setup_probe_provider(provider_id, provider_type, **extra):
     return SimpleNamespace(
@@ -2435,9 +2491,9 @@ class TestCancelFlagSemantics:
 
         async def fake_aiter_lines():
             yield 'data: {"choices": [{"delta": {"content": "recovered"}}]}'
-            yield ''
-            yield 'data: [DONE]'
-            yield ''
+            yield ""
+            yield "data: [DONE]"
+            yield ""
 
         mock_resp = MagicMock(status_code=200)
         mock_resp.aiter_lines = fake_aiter_lines
@@ -2455,10 +2511,13 @@ class TestCancelFlagSemantics:
         # The abort path of a previous attempt left this flag behind.
         engine._cancelled_jobs.add("job-retry-1")
         with patch.object(engine, "get_http_client", return_value=mock_http):
-            events = [ev async for ev in engine.run_inference(
-                {"messages": [{"role": "user", "content": "hi"}]},
-                job_id="job-retry-1",
-            )]
+            events = [
+                ev
+                async for ev in engine.run_inference(
+                    {"messages": [{"role": "user", "content": "hi"}]},
+                    job_id="job-retry-1",
+                )
+            ]
         assert [e["event"] for e in events] == ["started", "delta", "completed"]
         assert "job-retry-1" not in engine._cancelled_jobs
 
@@ -2473,10 +2532,10 @@ class TestCancelFlagSemantics:
 
         async def fake_aiter_lines():
             yield 'data: {"choices": [{"delta": {"content": "part"}}]}'
-            yield ''
+            yield ""
             await release.wait()
             yield 'data: {"choices": [{"delta": {"content": "never"}}]}'
-            yield ''
+            yield ""
 
         mock_resp = MagicMock(status_code=200)
         mock_resp.aiter_lines = fake_aiter_lines
@@ -2528,9 +2587,9 @@ class TestSSEParserParity:
         async def lines():
             yield 'data: {"choices": [{"delta":'
             yield 'data: {"content": "Hi"}}]}'
-            yield ''
-            yield 'data: [DONE]'
-            yield ''
+            yield ""
+            yield "data: [DONE]"
+            yield ""
 
         import json as _json
 
@@ -2544,7 +2603,7 @@ class TestSSEParserParity:
 
         async def lines():
             yield 'data: {"a": 1}'
-            yield ''
+            yield ""
 
         payloads = [p async for p in iter_sse_data(lines())]
         assert payloads == ['{"a": 1}']
@@ -2555,7 +2614,7 @@ class TestSSEParserParity:
 
         async def lines():
             yield 'data:{"a": 2}'
-            yield ''
+            yield ""
 
         payloads = [p async for p in iter_sse_data(lines())]
         assert payloads == ['{"a": 2}']
@@ -2577,10 +2636,13 @@ class TestModalLlamaCPPTruncation:
 
         with patch.object(engine, "get_client_async"):
             with patch("services.engines.llm_engine.modal.Cls.from_name", return_value=mock_cls):
-                events = [ev async for ev in engine.inference(
-                    {"model": "m1", "messages": [{"role": "user", "content": "hi"}]},
-                    job_id="job-truncated",
-                )]
+                events = [
+                    ev
+                    async for ev in engine.inference(
+                        {"model": "m1", "messages": [{"role": "user", "content": "hi"}]},
+                        job_id="job-truncated",
+                    )
+                ]
         terminal = events[-1]
         assert terminal["event"] == "failed"
         assert terminal["retryable"] is True
@@ -2610,9 +2672,7 @@ class TestDirectComfyValidation:
         engine = DirectComfyEngine("direct-local", "http://127.0.0.1:8188")
         done_msg = _json.dumps({"type": "executing", "data": {"node": None, "prompt_id": "p1"}})
         mock_client = AsyncMock()
-        mock_client.post.return_value = MagicMock(
-            status_code=200, json=lambda: {"prompt_id": "p1"}
-        )
+        mock_client.post.return_value = MagicMock(status_code=200, json=lambda: {"prompt_id": "p1"})
 
         async def fake_get(url, timeout=None):
             return MagicMock(status_code=200, json=lambda: {})
@@ -2630,6 +2690,7 @@ class TestDirectComfyValidation:
 # ---------------------------------------------------------------------------
 # 12. Auth-fail-fast and over-cap parity (2026-10 audit fixes)
 # ---------------------------------------------------------------------------
+
 
 class TestEngineAuthAndCaps:
     def test_file_too_large_is_value_error(self):
@@ -2868,9 +2929,7 @@ class TestEngineAuthAndCaps:
         with patch.object(engine, "get_http_client", return_value=client):
             events = [
                 event
-                async for event in engine.inference(
-                    {"messages": [{"role": "user", "content": "hi"}]}, job_id="j1"
-                )
+                async for event in engine.inference({"messages": [{"role": "user", "content": "hi"}]}, job_id="j1")
             ]
 
         cancelled = [e for e in events if e.get("event") == "cancelled"]
@@ -3088,11 +3147,9 @@ class TestModelDirectoryContract:
         from services.engines.base import MODEL_DIRECTORIES
         from services.model_reconciliation import _DIRECTORY_TO_MODEL_TYPE
 
-        canonical = {d[len("models/"):] for d in MODEL_DIRECTORIES}
+        canonical = {d[len("models/") :] for d in MODEL_DIRECTORIES}
         for directory in _DIRECTORY_TO_MODEL_TYPE:
-            assert directory in canonical, (
-                f"{directory} has a model type but is not a reconciled directory"
-            )
+            assert directory in canonical, f"{directory} has a model type but is not a reconciled directory"
 
     def test_direct_comfy_never_names_an_unreconcilable_directory(self):
         """`NODE_TO_DIRECTORY` values must exist in `MODEL_DIRECTORIES`.
@@ -3106,11 +3163,9 @@ class TestModelDirectoryContract:
         from services.engines.base import MODEL_DIRECTORIES
         from services.engines.direct_comfy_engine import NODE_TO_DIRECTORY
 
-        canonical = {d[len("models/"):] for d in MODEL_DIRECTORIES}
+        canonical = {d[len("models/") :] for d in MODEL_DIRECTORIES}
         unreachable = sorted(set(NODE_TO_DIRECTORY.values()) - canonical)
-        assert not unreachable, (
-            f"NODE_TO_DIRECTORY names directories no lister can fetch: {unreachable}"
-        )
+        assert not unreachable, f"NODE_TO_DIRECTORY names directories no lister can fetch: {unreachable}"
 
 
 class TestEngineRuntimeInvalidation:
@@ -3163,9 +3218,7 @@ class TestDirectCancelIsNotCompletion:
 
     def _mock_client(self, prompt_id="p1"):
         mock_client = AsyncMock()
-        mock_client.post.return_value = MagicMock(
-            status_code=200, json=lambda: {"prompt_id": prompt_id}
-        )
+        mock_client.post.return_value = MagicMock(status_code=200, json=lambda: {"prompt_id": prompt_id})
         return mock_client
 
     @pytest.mark.asyncio
@@ -3174,16 +3227,13 @@ class TestDirectCancelIsNotCompletion:
 
         engine = DirectComfyEngine("direct-cancel", "http://127.0.0.1:8188")
         # The frame an interrupt produces, identical to a completion frame.
-        interrupt_frame = _json.dumps(
-            {"type": "executing", "data": {"node": None, "prompt_id": "p1"}}
-        )
+        interrupt_frame = _json.dumps({"type": "executing", "data": {"node": None, "prompt_id": "p1"}})
         mock_client = self._mock_client()
+
         # A *successful* history lookup: the pre-fix path would fall straight
         # through to this and yield `completed` with the artifacts.
         async def fake_get(url, timeout=None):
-            return MagicMock(
-                status_code=200, json=lambda: {"p1": {"outputs": {}, "status": {}}}
-            )
+            return MagicMock(status_code=200, json=lambda: {"p1": {"outputs": {}, "status": {}}})
 
         mock_client.get.side_effect = fake_get
         # The interrupt was already registered for THIS prompt, the way
@@ -3199,12 +3249,7 @@ class TestDirectCancelIsNotCompletion:
                 return_value=_FakeWS([interrupt_frame]),
             ),
         ):
-            events = [
-                ev
-                async for ev in engine.inference(
-                    workflow={"1": {}}, job_id="job-interrupted"
-                )
-            ]
+            events = [ev async for ev in engine.inference(workflow={"1": {}}, job_id="job-interrupted")]
 
         assert events[-1]["event"] == "cancelled", events
 
@@ -3213,15 +3258,11 @@ class TestDirectCancelIsNotCompletion:
         import json as _json
 
         engine = DirectComfyEngine("direct-ok", "http://127.0.0.1:8188")
-        done_frame = _json.dumps(
-            {"type": "executing", "data": {"node": None, "prompt_id": "p1"}}
-        )
+        done_frame = _json.dumps({"type": "executing", "data": {"node": None, "prompt_id": "p1"}})
         mock_client = self._mock_client()
 
         async def fake_get(url, timeout=None):
-            return MagicMock(
-                status_code=200, json=lambda: {"p1": {"outputs": {}, "status": {}}}
-            )
+            return MagicMock(status_code=200, json=lambda: {"p1": {"outputs": {}, "status": {}}})
 
         mock_client.get.side_effect = fake_get
         with (
@@ -3231,10 +3272,7 @@ class TestDirectCancelIsNotCompletion:
                 return_value=_FakeWS([done_frame]),
             ),
         ):
-            events = [
-                ev
-                async for ev in engine.inference(workflow={"1": {}}, job_id="job-ok")
-            ]
+            events = [ev async for ev in engine.inference(workflow={"1": {}}, job_id="job-ok")]
 
         assert events[-1]["event"] == "completed"
 
@@ -3263,15 +3301,21 @@ class TestDirectCancelIsNotCompletion:
         """
         from services.engines.llm_engine import translate_messages_anthropic
 
-        messages, _ = translate_messages_anthropic([
-            {"role": "user", "content": "What is the weather and the time?"},
-            {"role": "assistant", "content": None, "tool_calls": [
-                {"id": "t1", "function": {"name": "get_time", "arguments": "{}"}},
-                {"id": "t2", "function": {"name": "get_weather", "arguments": "{}"}},
-            ]},
-            {"role": "tool", "tool_call_id": "t1", "content": "noon"},
-            {"role": "tool", "tool_call_id": "t2", "content": "sunny"},
-        ])
+        messages, _ = translate_messages_anthropic(
+            [
+                {"role": "user", "content": "What is the weather and the time?"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {"id": "t1", "function": {"name": "get_time", "arguments": "{}"}},
+                        {"id": "t2", "function": {"name": "get_weather", "arguments": "{}"}},
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "t1", "content": "noon"},
+                {"role": "tool", "tool_call_id": "t2", "content": "sunny"},
+            ]
+        )
 
         assert [m["role"] for m in messages] == ["user", "assistant", "user"], messages
         # Both tool_result blocks ride in the ONE user turn, as Anthropic requires.
@@ -3283,12 +3327,14 @@ class TestDirectCancelIsNotCompletion:
         """OpenAI history may hold two adjacent user turns; Anthropic may not."""
         from services.engines.llm_engine import translate_messages_anthropic
 
-        messages, _ = translate_messages_anthropic([
-            {"role": "user", "content": "first"},
-            {"role": "user", "content": "second"},
-            {"role": "assistant", "content": "reply"},
-            {"role": "user", "content": "third"},
-        ])
+        messages, _ = translate_messages_anthropic(
+            [
+                {"role": "user", "content": "first"},
+                {"role": "user", "content": "second"},
+                {"role": "assistant", "content": "reply"},
+                {"role": "user", "content": "third"},
+            ]
+        )
 
         assert [m["role"] for m in messages] == ["user", "assistant", "user"]
         assert messages[0]["content"] == [
@@ -3305,29 +3351,31 @@ class TestDirectCancelIsNotCompletion:
         """
         from services.engines.llm_engine import translate_messages_anthropic
 
-        messages, _ = translate_messages_anthropic([
-            {"role": "tool", "tool_call_id": "t9", "content": "earlier result"},
-            {"role": "assistant", "content": "summarising"},
-        ])
+        messages, _ = translate_messages_anthropic(
+            [
+                {"role": "tool", "tool_call_id": "t9", "content": "earlier result"},
+                {"role": "assistant", "content": "summarising"},
+            ]
+        )
 
         # The real contract: it starts with a user turn and never repeats one.
         assert [m["role"] for m in messages] == ["user", "user", "assistant"] or all(
             messages[i]["role"] != messages[i + 1]["role"] for i in range(len(messages) - 1)
         )
         assert messages[0]["role"] == "user"
-        assert all(
-            messages[i]["role"] != messages[i + 1]["role"] for i in range(len(messages) - 1)
-        )
+        assert all(messages[i]["role"] != messages[i + 1]["role"] for i in range(len(messages) - 1))
 
     def test_anthropic_empty_turns_are_dropped(self):
         from services.engines.llm_engine import translate_messages_anthropic
 
-        messages, _ = translate_messages_anthropic([
-            {"role": "user", "content": ""},
-            {"role": "assistant", "content": []},
-            {"role": "user", "content": None},
-            {"role": "user", "content": "real"},
-        ])
+        messages, _ = translate_messages_anthropic(
+            [
+                {"role": "user", "content": ""},
+                {"role": "assistant", "content": []},
+                {"role": "user", "content": None},
+                {"role": "user", "content": "real"},
+            ]
+        )
 
         assert messages == [{"role": "user", "content": "real"}]
 
@@ -3356,6 +3404,7 @@ class TestEngineLifetimeManagement:
         import importlib
 
         import services.engines.engine_factory as factory
+
         return importlib.reload(factory)
 
     @pytest.mark.asyncio
@@ -3541,8 +3590,7 @@ class TestCancelInterruptsTheUpstream:
 
     @pytest.mark.asyncio
     async def test_direct_comfy_still_interrupts_the_shared_worker(self):
-        """The pre-existing, and strongest, upstream stop — it must not regress.
-        """
+        """The pre-existing, and strongest, upstream stop — it must not regress."""
         from unittest.mock import AsyncMock, MagicMock, patch
 
         from services.engines.direct_comfy_engine import DirectComfyEngine
@@ -3584,9 +3632,7 @@ class TestEveryEngineRegistersAnUpstreamAbort:
         mock_cls = MagicMock(return_value=mock_instance)
 
         with patch.object(engine, "get_client_async", return_value=MagicMock()):
-            with patch(
-                "services.engines.modal_engine.modal.Cls.from_name", return_value=mock_cls
-            ):
+            with patch("services.engines.modal_engine.modal.Cls.from_name", return_value=mock_cls):
                 events = []
                 async for ev in engine.inference({"1": {}}, job_id="job-modal-abort"):
                     events.append(ev)
@@ -3594,8 +3640,7 @@ class TestEveryEngineRegistersAnUpstreamAbort:
                         break
 
         assert "job-modal-abort" in engine._job_aborts, (
-            "ModalEngine did not publish an abort; a cancel would be observed only "
-            "between remote updates"
+            "ModalEngine did not publish an abort; a cancel would be observed only between remote updates"
         )
 
     @pytest.mark.asyncio
@@ -3614,9 +3659,7 @@ class TestEveryEngineRegistersAnUpstreamAbort:
         mock_cls = MagicMock(return_value=mock_instance)
 
         with patch.object(engine, "get_client_async", return_value=MagicMock()):
-            with patch(
-                "services.engines.modal_tts_engine.modal.Cls.from_name", return_value=mock_cls
-            ):
+            with patch("services.engines.modal_tts_engine.modal.Cls.from_name", return_value=mock_cls):
                 events = []
                 async for ev in engine.inference({"1": {}}, job_id="job-tts-abort"):
                     events.append(ev)
@@ -3644,12 +3687,8 @@ class TestEveryEngineRegistersAnUpstreamAbort:
         mock_cls = MagicMock(return_value=mock_instance)
 
         with patch.object(engine, "get_client_async", return_value=MagicMock()):
-            with patch(
-                "services.engines.llm_engine.modal.Cls.from_name", return_value=mock_cls
-            ):
-                async for _ev in engine.inference(
-                    {"model": "m", "messages": []}, job_id="job-vllm-abort"
-                ):
+            with patch("services.engines.llm_engine.modal.Cls.from_name", return_value=mock_cls):
+                async for _ev in engine.inference({"model": "m", "messages": []}, job_id="job-vllm-abort"):
                     pass
 
         assert "job-vllm-abort" in engine._job_aborts
@@ -3680,9 +3719,7 @@ class TestEveryEngineRegistersAnUpstreamAbort:
             patch.object(engine, "get_http_client", return_value=MagicMock()),
             patch("services.engines.beam_engine.websockets.connect", return_value=_WS()),
         ):
-            events = [
-                ev async for ev in engine.inference({"1": {}}, job_id="job-beam-abort")
-            ]
+            events = [ev async for ev in engine.inference({"1": {}}, job_id="job-beam-abort")]
 
         assert "job-beam-abort" in engine._job_aborts, (
             "BeamEngine did not publish the fetcher cancel; a cancel would leave "
@@ -3987,12 +4024,13 @@ class TestDirectComfyModelChoiceReconciliation:
 
             # Check DB status was demoted from "ready"
             session.expire_all()
-            updated_status = session.query(ProviderVersionStatus).filter_by(
-                file_id=target_file_id, provider_id="direct-prov-missing"
-            ).first()
+            updated_status = (
+                session.query(ProviderVersionStatus)
+                .filter_by(file_id=target_file_id, provider_id="direct-prov-missing")
+                .first()
+            )
             assert updated_status.status == "failed"
             assert "not found in ComfyUI" in updated_status.error_message
-
 
 
 class TestGoogleLLMEngineCaching:
