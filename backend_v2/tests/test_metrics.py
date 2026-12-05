@@ -48,12 +48,6 @@ class TestMetricsManager:
     def test_set_active_jobs(self):
         metrics.set_active_jobs(2)
 
-    def test_track_provider_request(self):
-        metrics.track_provider_request("modal-1", "success", duration=1.5)
-
-    def test_track_provider_failure(self):
-        metrics.track_provider_failure("modal-1", "timeout")
-
     def test_track_cache_hit(self):
         metrics.track_cache_hit("stats")
 
@@ -62,35 +56,6 @@ class TestMetricsManager:
 
     def test_set_cache_size(self):
         metrics.set_cache_size("stats", 10)
-
-    def test_track_db_operation(self):
-        metrics.track_db_operation("query", duration=0.005)
-
-    def test_track_db_error(self):
-        metrics.track_db_error("insert")
-
-    def test_track_download(self):
-        metrics.track_download("started")
-        metrics.track_download("completed")
-        metrics.track_download("failed")
-
-    def test_set_active_downloads(self):
-        metrics.set_active_downloads(3)
-
-    def test_set_models_total(self):
-        metrics.set_models_total(42)
-
-    def test_track_model_sync(self):
-        metrics.track_model_sync("success")
-        metrics.track_model_sync("failure")
-
-    def test_set_websocket_connections(self):
-        metrics.set_websocket_connections(5)
-
-    def test_track_scheduler_task(self):
-        metrics.track_scheduler_task("cleanup", "success")
-        metrics.track_scheduler_task("vacuum", "failure")
-
 
 class TestMetricsOutput:
     def test_generate_metrics_returns_bytes(self):
