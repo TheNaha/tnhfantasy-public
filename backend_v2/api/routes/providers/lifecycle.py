@@ -66,10 +66,7 @@ def _invalidate_provider_runtime_caches(provider_id: str | None = None) -> None:
 
 
 @router.get("/{provider_id}/live-metrics")
-async def get_provider_live_metrics(
-    provider_id: str,
-    service: ProviderService = Depends(get_provider_service)
-):
+async def get_provider_live_metrics(provider_id: str, service: ProviderService = Depends(get_provider_service)):
     """Fetch live metrics from the provider's in-process engine."""
     import time
 
@@ -80,6 +77,7 @@ async def get_provider_live_metrics(
 
     if runtime.mode == "in_process":
         from services.engines.engine_factory import get_engine
+
         engine = get_engine(provider_id, provider)
         if engine is None:
             return {"status": "offline", "latency_ms": 0, "error": "No in-process engine available"}
@@ -132,7 +130,7 @@ async def get_provider_live_metrics(
 async def get_provider_modal_stats(
     provider_id: str,
     service: ProviderService = Depends(get_provider_service),
-    status_service: ProviderStatusService = Depends(get_provider_status_service)
+    status_service: ProviderStatusService = Depends(get_provider_status_service),
 ):
     """
     Get model counts directly from provider storage via the in-process engine.
@@ -146,8 +144,7 @@ async def get_provider_modal_stats(
 
 @router.get("/{provider_id}/sync-status")
 async def get_provider_sync_status(
-    provider_id: str,
-    status_service: ProviderStatusService = Depends(get_provider_status_service)
+    provider_id: str, status_service: ProviderStatusService = Depends(get_provider_status_service)
 ):
     """Return V2-backed sync counts for a provider."""
     return await status_service.get_provider_sync_status(provider_id)
@@ -157,7 +154,7 @@ async def get_provider_sync_status(
 async def get_provider_models(
     provider_id: str,
     status: str | None = None,
-    status_service: ProviderStatusService = Depends(get_provider_status_service)
+    status_service: ProviderStatusService = Depends(get_provider_status_service),
 ):
     """Return provider models grouped by directory using the V2 schema."""
     sync_status = await get_provider_sync_status(provider_id, status_service)
@@ -181,7 +178,7 @@ async def remove_model_from_provider(
     directory: str,
     filename: str,
     service: ModelServiceV2 = Depends(get_model_service_v2),
-    provider_service: ProviderService = Depends(get_provider_service)
+    provider_service: ProviderService = Depends(get_provider_service),
 ):
     """Delete a model file from one provider and mark it pending again in V2."""
     normalized_directory = directory.replace("models/", "", 1)
@@ -201,6 +198,7 @@ async def remove_model_from_provider(
     # caller was told the delete worked. Sidecar failures still only
     # log (debug): the main file is the contract.
     from services.provider_runtime import resolve_provider_runtime_async
+
     runtime = await resolve_provider_runtime_async(provider)
     if getattr(runtime, "mode", "") != "in_process":
         raise ServiceUnavailableError(
@@ -208,6 +206,7 @@ async def remove_model_from_provider(
             f"{storage_path} from (mode={getattr(runtime, 'mode', '')!r}); "
             "the file was NOT deleted and its status was not changed.",
             service="provider_model_delete",
+            status_code=502,
         )
     from services.engines.engine_factory import get_engine
 
@@ -217,6 +216,7 @@ async def remove_model_from_provider(
             f"No engine could be built for provider {provider_id}; "
             f"{storage_path} was NOT deleted and its status was not changed.",
             service="provider_model_delete",
+            status_code=502,
         )
     try:
         deleted = await engine.delete_file(storage_path)
@@ -224,12 +224,13 @@ async def remove_model_from_provider(
         raise ServiceUnavailableError(
             f"Deleting {storage_path} from provider {provider_id} failed: {exc}",
             service="provider_model_delete",
+            status_code=502,
         ) from exc
     if not deleted:
         raise ServiceUnavailableError(
-            f"Provider {provider_id} did not confirm deletion of {storage_path}; "
-            "its status was not changed.",
+            f"Provider {provider_id} did not confirm deletion of {storage_path}; its status was not changed.",
             service="provider_model_delete",
+            status_code=502,
         )
     for suffix in (".json", ".preview.png", ".sha256"):
         try:
@@ -285,17 +286,13 @@ def _validate_custom_model_directory(requested: str | None) -> str:
     # remote LLM workers. The provider modal offers it as a target.
     allowed = set(MODEL_DIRECTORIES) | {"models/llm"}
     if f"models/{directory}" not in allowed:
-        raise ValidationError(
-            f"Unknown model directory {requested!r}; expected one of "
-            f"{', '.join(sorted(allowed))}"
-        )
+        raise ValidationError(f"Unknown model directory {requested!r}; expected one of {', '.join(sorted(allowed))}")
     return directory
 
 
 @router.post("/models/custom")
 async def add_custom_model_to_providers(
-    request: AddCustomProviderModelRequest,
-    service: ModelServiceV2 = Depends(get_model_service_v2)
+    request: AddCustomProviderModelRequest, service: ModelServiceV2 = Depends(get_model_service_v2)
 ):
     """Create a V2 custom model entry and trigger downloads for the selected providers."""
     model_name = request.model_data.get("name", "").strip()
@@ -321,7 +318,6 @@ async def add_custom_model_to_providers(
     }
 
 
-
 # ============================================================================
 # PROVIDER SETUP ENDPOINT
 # ============================================================================
@@ -329,8 +325,7 @@ async def add_custom_model_to_providers(
 
 @router.post("/{provider_id}/models/sync")
 async def trigger_provider_sync(
-    provider_id: str,
-    lifecycle: ProviderLifecycleService = Depends(get_provider_lifecycle_service)
+    provider_id: str, lifecycle: ProviderLifecycleService = Depends(get_provider_lifecycle_service)
 ):
     """Trigger a reconciliation sync for a provider."""
     return await lifecycle.sync_provider_models(provider_id)
@@ -338,8 +333,7 @@ async def trigger_provider_sync(
 
 @router.post("/{provider_id}/setup")
 async def setup_provider(
-    provider_id: str,
-    lifecycle: ProviderLifecycleService = Depends(get_provider_lifecycle_service)
+    provider_id: str, lifecycle: ProviderLifecycleService = Depends(get_provider_lifecycle_service)
 ):
     """Run the engine's setup_models to initialize remote storage."""
     try:
@@ -467,11 +461,7 @@ def set_provider_credentials(
     except CredentialDecryptionError as exc:
         raise ComfyError(str(exc)) from exc
 
-    merged = (
-        dict(request.credentials)
-        if request.replace
-        else {**existing, **request.credentials}
-    )
+    merged = dict(request.credentials) if request.replace else {**existing, **request.credentials}
 
     repo.update(provider_id, {"credentials": merged})
     _invalidate_provider_runtime_caches(provider_id)
@@ -488,9 +478,7 @@ def set_provider_credentials(
     # so a key the schema stripped cannot come back out through the response.
     return {
         "provider_id": provider_id,
-        "credentials": credential_presence(
-            encrypt_credentials(merged) if encryption_status()["enabled"] else merged
-        ),
+        "credentials": credential_presence(encrypt_credentials(merged) if encryption_status()["enabled"] else merged),
         "encryption": encryption_status(),
     }
 
@@ -518,9 +506,7 @@ def delete_provider_credential(
         raise ComfyError(str(exc)) from exc
 
     if key not in existing:
-        raise NotFoundError(
-            f"provider '{provider_id}' credential", key
-        )
+        raise NotFoundError(f"provider '{provider_id}' credential", key)
 
     existing.pop(key)
     repo.update(provider_id, {"credentials": existing})
@@ -536,7 +522,6 @@ def delete_provider_credential(
     }
 
 
-
 # ============================================================================
 # PROVIDER STATUS CLEANUP
 # ============================================================================
@@ -544,8 +529,7 @@ def delete_provider_credential(
 
 @router.post("/cleanup-orphaned-statuses")
 async def cleanup_orphaned_provider_statuses(
-    service: ProviderService = Depends(get_provider_service),
-    model_repo: ModelRepositoryV2 = Depends(get_model_repo_v2)
+    service: ProviderService = Depends(get_provider_service), model_repo: ModelRepositoryV2 = Depends(get_model_repo_v2)
 ):
     """
     Clean up ProviderVersionStatus records for providers that no longer exist.
@@ -580,8 +564,7 @@ async def cleanup_orphaned_provider_statuses(
 
 @router.post("/state/cleanup")
 async def cleanup_provider_state(
-    service: ProviderService = Depends(get_provider_service),
-    model_repo: ModelRepositoryV2 = Depends(get_model_repo_v2)
+    service: ProviderService = Depends(get_provider_service), model_repo: ModelRepositoryV2 = Depends(get_model_repo_v2)
 ):
     """Explicit maintenance action for provider state hygiene."""
     return await cleanup_orphaned_provider_statuses(service, model_repo)
@@ -606,9 +589,7 @@ async def cleanup_provider_state(
 
 
 class DeployRequest(BaseModel):
-    target: str = Field(
-        description="One of: image, tts, llm, beam, all"
-    )
+    target: str = Field(description="One of: image, tts, llm, beam, all")
     dry_run: bool = Field(
         default=False,
         description="Resolve and print what would be deployed without deploying",
@@ -621,10 +602,12 @@ class DeployRequest(BaseModel):
         ),
     )
     timeout: float | None = Field(
-        default=None, description="Seconds before the deploy is terminated",
+        default=None,
+        description="Seconds before the deploy is terminated",
     )
     stream: bool = Field(
-        default=False, description="Stream deploy output line-by-line as NDJSON",
+        default=False,
+        description="Stream deploy output line-by-line as NDJSON",
     )
 
 
@@ -653,8 +636,7 @@ async def deploy_provider_target(
     """
     if request.target not in DEPLOY_TARGETS:
         raise ValidationError(
-            f"unknown deploy target {request.target!r}. Valid targets: "
-            f"{', '.join(sorted(DEPLOY_TARGETS))}"
+            f"unknown deploy target {request.target!r}. Valid targets: {', '.join(sorted(DEPLOY_TARGETS))}"
         )
 
     transport = DEPLOY_TARGETS[request.target]["transport"]
@@ -677,9 +659,7 @@ async def deploy_provider_target(
         # matches, because deploying `beam` with Modal credentials fails inside
         # the CLI rather than here. `all` accepts either.
         wanted = None if transport == "modal+beam" else transport
-        for candidate in sorted(
-            repo.get_enabled(), key=lambda p: (p.priority, p.id)
-        ):
+        for candidate in sorted(repo.get_enabled(), key=lambda p: (p.priority, p.id)):
             if wanted is None or _transport_matches(candidate.type, wanted):
                 provider = repo.get_raw(candidate.id)
                 break
@@ -689,6 +669,7 @@ async def deploy_provider_target(
 
     if chosen_provider_id:
         from services.engines.engine_factory import get_provider_env
+
         try:
             resolved_creds.update(get_provider_env(chosen_provider_id))
         except Exception as exc:
@@ -761,7 +742,15 @@ async def get_provider_logs(
     deploy_log = get_last_deploy(provider_id=provider_id)
     if not deploy_log and provider.type:
         # Fall back to target-based deploy log if any matches this provider's category
-        target = "tts" if "tts" in provider.type else "llm" if "llm" in provider.type else "beam" if "beam" in provider.type else "image"
+        target = (
+            "tts"
+            if "tts" in provider.type
+            else "llm"
+            if "llm" in provider.type
+            else "beam"
+            if "beam" in provider.type
+            else "image"
+        )
         deploy_log = get_last_deploy(target=target)
 
     active_deploy = get_active_deploy(provider_id=provider_id)
@@ -804,12 +793,7 @@ async def get_provider_logs(
     # Fetch recent jobs (both completed and failed) with performance & timing diagnostics
     recent_jobs = []
     try:
-        stmt_all = (
-            select(Job)
-            .where(Job.provider_id == provider_id)
-            .order_by(desc(Job.created_at))
-            .limit(10)
-        )
+        stmt_all = select(Job).where(Job.provider_id == provider_id).order_by(desc(Job.created_at)).limit(10)
         jobs = session.exec(stmt_all).all()
         for j in jobs:
             diag = (j.metadata_ or {}).get("diagnostics", {}) if isinstance(j.metadata_, dict) else {}
@@ -820,18 +804,20 @@ async def get_provider_logs(
             boot_seconds = None
             if isinstance(j.metadata_, dict):
                 boot_seconds = j.metadata_.get("boot_seconds")
-            recent_jobs.append({
-                "id": j.id,
-                "task_type": j.task_type,
-                "status": j.status.value if hasattr(j.status, "value") else str(j.status),
-                "created_at": j.created_at.isoformat() if j.created_at else None,
-                "completed_at": j.completed_at.isoformat() if j.completed_at else None,
-                "duration_seconds": duration_s,
-                "boot_seconds": boot_seconds,
-                "timings": timings,
-                "error": j.error,
-                "message": j.message,
-            })
+            recent_jobs.append(
+                {
+                    "id": j.id,
+                    "task_type": j.task_type,
+                    "status": j.status.value if hasattr(j.status, "value") else str(j.status),
+                    "created_at": j.created_at.isoformat() if j.created_at else None,
+                    "completed_at": j.completed_at.isoformat() if j.completed_at else None,
+                    "duration_seconds": duration_s,
+                    "boot_seconds": boot_seconds,
+                    "timings": timings,
+                    "error": j.error,
+                    "message": j.message,
+                }
+            )
     except Exception as exc:
         logger.warning("get_provider_logs_recent_jobs_query_error", provider_id=provider_id, error=str(exc))
         recent_jobs = []
@@ -864,6 +850,7 @@ async def free_provider_vram(
         raise NotFoundError("Provider", provider_id)
 
     from services.engines.engine_factory import get_engine, can_create_engine
+
     if not can_create_engine(provider):
         raise ValidationError(f"Provider {provider_id} cannot run in-process engine")
 
@@ -896,6 +883,7 @@ async def free_provider_vram(
         logger.warning("provider_free_vram_failed", provider_id=provider_id, error=str(exc))
         raise ComfyError(f"Failed to free GPU VRAM: {exc!s}") from exc
 
+
 @router.post("/{provider_id}/vram-refresh")
 async def refresh_provider_vram(
     provider_id: str,
@@ -924,14 +912,11 @@ async def refresh_provider_vram(
         "sample": sample,
     }
 
+
 #: How long to wait for active jobs before giving up on shutdown.
-SHUTDOWN_MAX_WAIT_SECONDS = float(
-    os.getenv("COMFY_PROVIDER_SHUTDOWN_MAX_WAIT_SECONDS", "300.0")
-)
+SHUTDOWN_MAX_WAIT_SECONDS = float(os.getenv("COMFY_PROVIDER_SHUTDOWN_MAX_WAIT_SECONDS", "300.0"))
 #: How often to poll for active jobs during shutdown wait.
-SHUTDOWN_POLL_INTERVAL_SECONDS = float(
-    os.getenv("COMFY_PROVIDER_SHUTDOWN_POLL_INTERVAL_SECONDS", "2.0")
-)
+SHUTDOWN_POLL_INTERVAL_SECONDS = float(os.getenv("COMFY_PROVIDER_SHUTDOWN_POLL_INTERVAL_SECONDS", "2.0"))
 
 
 @router.post("/{provider_id}/shutdown")
@@ -1011,10 +996,7 @@ async def shutdown_provider(
     active = await run_db(_active_jobs)
 
     if active:
-        raise ValidationError(
-            f"Cannot shut down provider {provider_id}: "
-            f"{len(active)} job(s) still active"
-        )
+        raise ValidationError(f"Cannot shut down provider {provider_id}: {len(active)} job(s) still active")
 
     # Determine transport for per-transport dispatch.
     from services.engines.engine_factory import (
@@ -1035,26 +1017,16 @@ async def shutdown_provider(
     if transport == "remote":
         # Call the remote_agent sidecar /shutdown endpoint.
         if not can_create_engine(provider):
-            raise ValidationError(
-                f"Provider {provider_id} cannot run in-process engine"
-            )
+            raise ValidationError(f"Provider {provider_id} cannot run in-process engine")
         engine = get_engine(provider_id, provider)
         if not engine:
-            raise NotFoundError(
-                f"Engine for provider {provider_id} could not be initialized"
-            )
+            raise NotFoundError(f"Engine for provider {provider_id} could not be initialized")
 
-        agent_url = (
-            getattr(engine, "agent_url", None)
-            or getattr(engine, "base_url", None)
-            or ""
-        ).rstrip("/")
+        agent_url = (getattr(engine, "agent_url", None) or getattr(engine, "base_url", None) or "").rstrip("/")
         agent_token = getattr(engine, "agent_token", None)
 
         if not agent_url:
-            raise ValidationError(
-                f"Provider {provider_id} has no agent URL configured"
-            )
+            raise ValidationError(f"Provider {provider_id} has no agent URL configured")
 
         import httpx
 
@@ -1064,17 +1036,11 @@ async def shutdown_provider(
 
         async with httpx.AsyncClient(timeout=30.0) as client:
             try:
-                resp = await client.post(
-                    f"{agent_url}/shutdown", headers=headers
-                )
+                resp = await client.post(f"{agent_url}/shutdown", headers=headers)
             except httpx.ConnectError as exc:
-                raise ValidationError(
-                    f"Remote worker {provider_id} is unreachable at {agent_url}: {exc}"
-                )
+                raise ValidationError(f"Remote worker {provider_id} is unreachable at {agent_url}: {exc}")
             if resp.status_code >= 400:
-                raise ValidationError(
-                    f"Remote worker shutdown failed: HTTP {resp.status_code}: {resp.text}"
-                )
+                raise ValidationError(f"Remote worker shutdown failed: HTTP {resp.status_code}: {resp.text}")
 
     elif transport in ("modal", "beam"):
         # No runtime SDK API exists for Modal/Beam scaledown
@@ -1083,10 +1049,7 @@ async def shutdown_provider(
         invalidate_engine(provider_id)
 
     else:
-        raise ValidationError(
-            f"Shutdown is not supported for {transport or 'unknown'} "
-            f"provider type '{provider.type}'"
-        )
+        raise ValidationError(f"Shutdown is not supported for {transport or 'unknown'} provider type '{provider.type}'")
 
     _invalidate_provider_runtime_caches(provider_id)
 
@@ -1114,6 +1077,4 @@ def _transport_matches(provider_type: str | None, transport: str) -> bool:
     silently deploying with the wrong credentials.
     """
     name = str(provider_type or "")
-    return transport == "modal" and name.startswith("modal") or (
-        transport == "beam" and name.startswith("beam")
-    )
+    return transport == "modal" and name.startswith("modal") or (transport == "beam" and name.startswith("beam"))

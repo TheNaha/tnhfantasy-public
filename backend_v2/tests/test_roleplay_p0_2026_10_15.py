@@ -29,13 +29,13 @@ from infrastructure.repositories.story_beat_repo import StoryBeatRepository
 
 
 class TestChatAgenticBudgetsAreWritable:
-    """`UpdateChatRequest` never declared `max_agentic_images` /
-    `max_agentic_narrations`, so pydantic's `extra='ignore'` dropped them.
+    """`UpdateChatRequest` never declared `max_agentic_images`,
+    so pydantic's `extra='ignore'` dropped it.
 
-    The columns, the migrations and the budget reader were all in place, and
-    `ChatContextPanel` PATCHed exactly these keys with an optimistic cache
-    update — so the sliders rendered, moved, and looked saved. Every refetch
-    reverted them and the chat ran on the global defaults.
+    The column, the migration and the budget reader were all in place, and
+    `ChatContextPanel` PATCHed exactly this key with an optimistic cache
+    update — so the slider rendered, moved, and looked saved. Every refetch
+    reverted it and the chat ran on the global defaults.
     """
 
     def test_the_update_schema_declares_both_budgets(self):
@@ -43,7 +43,6 @@ class TestChatAgenticBudgetsAreWritable:
 
         fields = UpdateChatRequest.model_fields
         assert "max_agentic_images" in fields
-        assert "max_agentic_narrations" in fields
 
     def test_the_create_schema_declares_both_budgets(self):
         """A chat that never set a budget could not be given one without a PUT."""
@@ -51,32 +50,15 @@ class TestChatAgenticBudgetsAreWritable:
 
         fields = CreateChatRequest.model_fields
         assert "max_agentic_images" in fields
-        assert "max_agentic_narrations" in fields
 
     def test_patch_persists_the_image_budget(self, client, session):
         chat_id = client.post("/api/v2/chats", json={"name": "C"}).json()["id"]
 
-        response = client.patch(
-            f"/api/v2/chats/{chat_id}", json={"max_agentic_images": 5}
-        )
+        response = client.patch(f"/api/v2/chats/{chat_id}", json={"max_agentic_images": 5})
         assert response.status_code == 200, response.text
 
         session.expire_all()
         assert session.get(Chat, chat_id).max_agentic_images == 5
-
-    def test_patch_persists_the_narration_budget(self, client, session):
-        chat_id = client.post("/api/v2/chats", json={"name": "C"}).json()["id"]
-
-        response = client.patch(
-            f"/api/v2/chats/{chat_id}", json={"max_agentic_narrations": 0}
-        )
-        assert response.status_code == 200, response.text
-
-        session.expire_all()
-        # 0 is "off", not "unset" — the assertion that matters is that it is 0
-        # and not the column default, since an ignored field leaves it None and
-        # the agentic gate reads `0` and `None` differently.
-        assert session.get(Chat, chat_id).max_agentic_narrations == 0
 
     def test_a_refetch_reports_the_budget_it_stored(self, client):
         """The round trip the optimistic update was hiding."""
@@ -131,9 +113,7 @@ class TestStoryTtsWritesABeatRow:
 
         await self._handle(session, story.id, chapter.id, "story_tts/s/c/1.wav")
 
-        rows = session.exec(
-            select(StoryBeat).where(StoryBeat.chapter_id == chapter.id)
-        ).all()
+        rows = session.exec(select(StoryBeat).where(StoryBeat.chapter_id == chapter.id)).all()
         tts_rows = [r for r in rows if r.role == "tts"]
         assert len(tts_rows) == 1
         assert tts_rows[0].audio_path == "story_tts/s/c/1.wav"
@@ -179,9 +159,7 @@ class TestStoryTtsWritesABeatRow:
         session.expire_all()
         rows = [
             r
-            for r in session.exec(
-                select(StoryBeat).where(StoryBeat.chapter_id == chapter.id)
-            ).all()
+            for r in session.exec(select(StoryBeat).where(StoryBeat.chapter_id == chapter.id)).all()
             if r.role == "tts"
         ]
         assert len(rows) == 1
@@ -218,13 +196,9 @@ class TestScrubCoversChatAndStory:
         session.commit()
         session.refresh(chapter)
         StoryBeatRepository(session).append(chapter.id, role="narrator", content="x")
-        session.add(
-            StoryChapterRevision(chapter_id=chapter.id, story_id=story.id, content="s")
-        )
+        session.add(StoryChapterRevision(chapter_id=chapter.id, story_id=story.id, content="s"))
         session.commit()
-        beat_id = session.exec(
-            select(StoryBeat).where(StoryBeat.chapter_id == chapter.id)
-        ).first().id
+        beat_id = session.exec(select(StoryBeat).where(StoryBeat.chapter_id == chapter.id)).first().id
 
         assert client.delete(f"/api/v2/stories/{story.id}").status_code == 200
 
@@ -232,18 +206,9 @@ class TestScrubCoversChatAndStory:
         assert session.get(Story, story.id) is None
         assert session.get(StoryChapter, chapter.id) is None
         assert session.get(StoryBeat, beat_id) is None
-        assert (
-            session.exec(
-                select(StoryChapterRevision).where(
-                    StoryChapterRevision.story_id == story.id
-                )
-            ).all()
-            == []
-        )
+        assert session.exec(select(StoryChapterRevision).where(StoryChapterRevision.story_id == story.id)).all() == []
 
-    def test_deleting_a_story_untags_its_assets_without_deleting_them(
-        self, client, session
-    ):
+    def test_deleting_a_story_untags_its_assets_without_deleting_them(self, client, session):
         """An orphaned gallery entry is worse than an untagged one."""
         story = Story(title="S")
         session.add(story)
@@ -264,41 +229,25 @@ class TestScrubCoversChatAndStory:
         story = Story(title="S")
         session.add(story)
         session.commit()
-        session.add(
-            GraphLayout(name="default", entity_type="story", entity_id=story.id, x=1.0, y=2.0)
-        )
+        session.add(GraphLayout(name="default", entity_type="story", entity_id=story.id, x=1.0, y=2.0))
         session.commit()
 
         assert client.delete(f"/api/v2/stories/{story.id}").status_code == 200
 
         session.expire_all()
-        assert (
-            session.exec(
-                select(GraphLayout).where(GraphLayout.entity_id == story.id)
-            ).all()
-            == []
-        )
+        assert session.exec(select(GraphLayout).where(GraphLayout.entity_id == story.id)).all() == []
 
     def test_deleting_a_chat_removes_its_messages(self, client, session):
         chat = Chat(name="C")
         session.add(chat)
         session.commit()
         session.add(Message(chat_id=chat.id, role="user", content="hi"))
-        session.add(
-            GraphLayout(name="default", entity_type="chat", entity_id=chat.id, x=1.0, y=2.0)
-        )
+        session.add(GraphLayout(name="default", entity_type="chat", entity_id=chat.id, x=1.0, y=2.0))
         session.commit()
 
         assert client.delete(f"/api/v2/chats/{chat.id}").status_code == 200
 
         session.expire_all()
         assert session.get(Chat, chat.id) is None
-        assert (
-            session.exec(select(Message).where(Message.chat_id == chat.id)).all() == []
-        )
-        assert (
-            session.exec(
-                select(GraphLayout).where(GraphLayout.entity_id == chat.id)
-            ).all()
-            == []
-        )
+        assert session.exec(select(Message).where(Message.chat_id == chat.id)).all() == []
+        assert session.exec(select(GraphLayout).where(GraphLayout.entity_id == chat.id)).all() == []

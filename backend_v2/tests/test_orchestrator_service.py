@@ -20,6 +20,7 @@ def _tool(name: str) -> dict:
 
 # ── filter_agentic_tools ────────────────────────────────────────────────────
 
+
 def test_filter_agentic_tools_none_returns_empty():
     assert filter_agentic_tools(None) == []
     assert filter_agentic_tools([]) == []
@@ -39,6 +40,7 @@ def test_filter_agentic_tools_blocks_image_when_disallowed():
 
 # ── depth helpers ─────────────────────────────────────────────────────────
 
+
 def test_get_agentic_depth_reads_metadata():
     assert get_agentic_depth(None) == 0
     assert get_agentic_depth({}) == 0
@@ -52,6 +54,7 @@ def test_can_continue_agentic_boundary():
 
 
 # ── execute_tool dispatch ───────────────────────────────────────────────────
+
 
 @pytest.mark.asyncio
 async def test_execute_tool_unknown_returns_error():
@@ -91,6 +94,7 @@ async def test_execute_tool_generate_image_dispatches(monkeypatch):
 
 # ── process_tool_calls_and_chain: follow-up tool gating (Batch 1.5) ──────────
 
+
 class _FakeJob:
     """Minimal stand-in for a Job row used by the chain helper."""
 
@@ -124,9 +128,20 @@ def _chain_fixtures(monkeypatch, assistant_tool_calls, allowed_tools=None):
     # has no `character_system_prompt` parameter any more: the key it wrote
     # (`workflow["character_system_prompt"]`) was read by nothing, and the
     # character card is already the first message in `messages`.
-    def fake_build_llm_workflow(*, messages, type_, chat_id, character_id,
-                                model, workspace, parent_job_id, extra_metadata, samplers=None,
-                                story_id=None, chapter_id=None):
+    def fake_build_llm_workflow(
+        *,
+        messages,
+        type_,
+        chat_id,
+        character_id,
+        model,
+        workspace,
+        parent_job_id,
+        extra_metadata,
+        samplers=None,
+        story_id=None,
+        chapter_id=None,
+    ):
         wf = {"messages": messages, "type": type_, "model": model}
         if samplers:
             wf.update(samplers)
@@ -173,7 +188,8 @@ async def test_followup_workflow_tools_filtered_by_allowlist(monkeypatch):
 @pytest.mark.asyncio
 async def test_followup_workflow_full_tools_when_no_allowlist(monkeypatch):
     chain, AGENTIC_TOOLS, captured, job_service, enqueue = _chain_fixtures(
-        monkeypatch, [_tool_call("generate_image", "c1")],
+        monkeypatch,
+        [_tool_call("generate_image", "c1")],
     )
     result = await chain(
         job=_FakeJob(),
@@ -192,7 +208,8 @@ async def test_followup_workflow_full_tools_when_no_allowlist(monkeypatch):
 @pytest.mark.asyncio
 async def test_followup_all_tools_filtered_returns_false(monkeypatch):
     chain, AGENTIC_TOOLS, captured, job_service, enqueue = _chain_fixtures(
-        monkeypatch, [_tool_call("generate_image", "c1")],
+        monkeypatch,
+        [_tool_call("generate_image", "c1")],
     )
     result = await chain(
         job=_FakeJob(),
@@ -223,7 +240,8 @@ def test_story_agentic_tools_only_image():
 @pytest.mark.asyncio
 async def test_followup_story_mode_builds_story_continue(monkeypatch):
     chain, _AGENTIC_TOOLS, captured, job_service, enqueue = _chain_fixtures(
-        monkeypatch, [_tool_call("generate_image", "c1")],
+        monkeypatch,
+        [_tool_call("generate_image", "c1")],
         allowed_tools={"generate_image"},
     )
     result = await chain(
@@ -248,14 +266,13 @@ async def test_followup_story_mode_builds_story_continue(monkeypatch):
 @pytest.mark.asyncio
 async def test_followup_story_mode_filters_chat_only_tools(monkeypatch):
     chain, _AGENTIC_TOOLS, captured, job_service, enqueue = _chain_fixtures(
-        monkeypatch, [_tool_call("other_tool", "c1"), _tool_call("generate_image", "c2")],
+        monkeypatch,
+        [_tool_call("other_tool", "c1"), _tool_call("generate_image", "c2")],
         allowed_tools={"other_tool", "generate_image"},
     )
     result = await chain(
         job=_FakeJob(),
-        assistant_output={
-            "tool_calls": [_tool_call("other_tool", "c1"), _tool_call("generate_image", "c2")]
-        },
+        assistant_output={"tool_calls": [_tool_call("other_tool", "c1"), _tool_call("generate_image", "c2")]},
         final_result={},
         chat_id=None,
         character_id=None,
@@ -312,13 +329,11 @@ class TestImageToolDoesNotBlock:
 
         monkeypatch.setattr("services.image_submission.submit_image_job", fake_submit)
         monkeypatch.setattr(
-            "services.model_availability_service.ModelAvailabilityService"
-            ".get_available_checkpoint",
+            "services.model_availability_service.ModelAvailabilityService.get_available_checkpoint",
             lambda self, name=None: "sd-comfy.safetensors",
         )
         monkeypatch.setattr(
-            "services.model_availability_service.ModelAvailabilityService"
-            ".get_available_lora",
+            "services.model_availability_service.ModelAvailabilityService.get_available_lora",
             lambda self, name=None: None,
         )
         return orch, captured
@@ -345,7 +360,9 @@ class TestImageToolDoesNotBlock:
         monkeypatch.setattr("infrastructure.deps.get_session_context", lambda: _Ctx())
         self._submit(monkeypatch, **kw)
         return await orch._tool_generate_image(
-            {"prompt": "a castle at dusk"}, chat_id="chat-1", character_id=None,
+            {"prompt": "a castle at dusk"},
+            chat_id="chat-1",
+            character_id=None,
             source_job_id=None,
         )
 
@@ -364,9 +381,7 @@ class TestImageToolDoesNotBlock:
 
         assert result["status"] == "queued", result
         assert result["job_id"] == "job-image-1"
-        assert "background" in result["note"], (
-            "the model must be told not to claim the image exists yet"
-        )
+        assert "background" in result["note"], "the model must be told not to claim the image exists yet"
         assert not waited, "the tool waited for the image job"
 
     @pytest.mark.asyncio
@@ -384,11 +399,7 @@ class TestImageToolDoesNotBlock:
         # Check the executed statements, not the text: the explanatory comment
         # quotes the old call, and a text match would flag its own prose.
         tree = ast.parse(inspect.getsource(fn))
-        awaits = {
-            ast.unparse(n)
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Await) and isinstance(n.value, ast.Call)
-        }
+        awaits = {ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Await) and isinstance(n.value, ast.Call)}
         blocking = [a for a in awaits if "wait_for_job_completion" in a]
         assert not blocking, f"the image tool still awaits: {blocking}"
 
@@ -595,13 +606,9 @@ def test_budget_metadata_for_stamps_every_costed_tool():
 
     class _Entity:
         max_agentic_images = 3
-        max_agentic_narrations = 0
 
     stamped = budget_metadata_for(_Entity())
     assert stamped["max_agentic_images"] == 3
-    # `max_agentic_narrations` remains a DB column for compat but is no longer
-    # a costed tool, so it is not stamped.
-    assert "max_agentic_narrations" not in stamped
     # Everything the table declares, so a new costed tool shows up here without
     # a test change — which is the point of reading the table.
     from services.orchestrator_service import TOOL_BUDGETS
@@ -616,7 +623,6 @@ def test_budget_metadata_for_skips_unset_columns():
 
     class _Entity:
         max_agentic_images = None
-        max_agentic_narrations = None
 
     assert budget_metadata_for(_Entity()) == {}
 
