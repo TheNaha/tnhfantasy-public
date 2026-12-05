@@ -14,11 +14,14 @@ voice library, and style control — and it supports Japanese. That combination 
 what makes a cast's voices obtainable with no reference audio and no expertise,
 which was the actual blocker.
 
-Three graphs:
+Two graphs:
 
     `build_voice_design_workflow`   describe N voices in one job
     `build_voice_speak_workflow`    speak text in an adopted voice
-    `build_voice_clone_workflow`    clone from an uploaded reference
+
+    (A `build_voice_clone_workflow` existed here with zero callers and was
+    deleted in the 2026-12-06 pass-2 sweep; re-add it with its route if
+    voice cloning becomes a feature.)
 
 Batching is the cost lever, not a convenience. A TTS container cold start is
 ~44s in-container (measured — see `docs/audit-2026-09-29.md`), so N separate jobs
@@ -36,7 +39,6 @@ from core.exceptions import ValidationError
 # tests can assert against the same constants the graphs use.
 NODE_DESIGN = "QwenTTSVoiceDesign"
 NODE_SPEAK = "QwenTTSSpeak"
-NODE_CLONE = "QwenTTSVoiceClone"
 NODE_SAVE = "SaveAudio"
 
 # Upper bound on one design job. A batch is a UI affordance — "design the cast" —
@@ -215,51 +217,3 @@ def build_voice_speak_workflow(
     return {"prompt": prompt, "client_id": client_id, "type": "tts"}, metadata
 
 
-def build_voice_clone_workflow(
-    text: str,
-    reference_audio: str,
-    *,
-    reference_text: str | None = None,
-    language: str | None = None,
-    filename_prefix: str = "tts_clone",
-    client_id: str | None = None,
-    extra_metadata: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Clone a voice from an uploaded reference and speak with it.
-
-    The third path, for a user who already has audio they want. `reference_audio`
-    is a path already present on the worker's volume — the caller uploads it
-    first, rather than this function taking an upload, so a 30-second clip does
-    not travel through the API twice.
-    """
-    if not (text or "").strip():
-        raise ValueError("build_voice_clone_workflow requires non-empty text")
-    if not (reference_audio or "").strip():
-        raise ValueError("build_voice_clone_workflow requires a reference audio path")
-    prompt = {
-        "10": {
-            "class_type": NODE_CLONE,
-            "inputs": {
-                "text": text,
-                "reference_audio": reference_audio,
-                **({"reference_text": reference_text} if reference_text else {}),
-                **({"language": language} if language else {}),
-            },
-            "_meta": {"title": "Clone and speak"},
-        },
-        "11": {
-            "class_type": NODE_SAVE,
-            "inputs": {"audio": ["10", 0], "filename_prefix": filename_prefix},
-            "_meta": {"title": "Save audio"},
-        },
-    }
-    metadata: dict[str, Any] = {
-        "type": "tts",
-        "text": text,
-        "reference_audio": reference_audio,
-    }
-    if language:
-        metadata["language"] = language
-    if extra_metadata:
-        metadata.update(extra_metadata)
-    return {"prompt": prompt, "client_id": client_id, "type": "tts"}, metadata

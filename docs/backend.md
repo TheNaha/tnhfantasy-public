@@ -373,7 +373,7 @@ The venv is **`.venv`** (not `venv`). `setup_jules.sh` creates `backend_v2/.venv
    pip install -r requirements.txt
    ```
 3. Copy `.env.example` to `.env` **at the repository root** and fill in the necessary tokens (`HF_TOKEN`, `CIVITAI_TOKEN`, provider credentials). `config.py` resolves `<repo-root>/.env`. A `backend_v2/.env` is gitignored and read by nothing.
-4. Note that this path uses **SQLite**, not the Compose stack's PostgreSQL. `setup_jules.sh` and `cd backend_v2 && uvicorn` both resolve to `sqlite:///./data/db/comfy.db` (the `config.py` default), while Compose runs `postgresql://…@db/comfy`. They are different databases, so a character you create in one is invisible in the other. (`backend_v2/scripts/backfill_download_urls.py` defaults to the same `sqlite:///./data/db/comfy.db` and says so in a comment — it must match `config.py`, because a path that does not exist makes the script create an empty file, find zero rows and exit 0.)
+4. Note that this path uses **SQLite**, not the Compose stack's PostgreSQL. `setup_jules.sh` and `cd backend_v2 && uvicorn` both resolve to `sqlite:///./data/db/comfy.db` (the `config.py` default), while Compose runs `postgresql://…@db/comfy`. They are different databases, so a character you create in one is invisible in the other.
 5. Run the server (loopback only):
    ```bash
    .venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8002 --reload
@@ -406,7 +406,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 ### Backend maintenance scripts (`backend_v2/scripts/`)
 
 - `migrate_sqlite_to_postgres.py`, `migrate_output.py`, `migrate_unet_models.py` — data migrations.
-- `reindex_asset_loras.py`, `backfill_download_urls.py`, `clean_preview_cache.py`, `benchmark_statistics.py` — one-off maintenance.
+- `reindex_asset_loras.py` — one-off maintenance. (`backfill_download_urls.py`, `clean_preview_cache.py`, `benchmark_statistics.py` were deleted as orphans in the 2026-12-06 pass-2 sweep.)
 - `external_worker_client.py` — reference client for the `external_worker` transport (see `docs/scripts.md`).
 
 ### Flagged configuration (present but not fully wired)

@@ -1343,7 +1343,7 @@ worth doing:
 10. **Three orphaned scripts.** `backend_v2/scripts/{backfill_download_urls,
     benchmark_statistics,clean_preview_cache}.py` (286 lines) are referenced
     from nothing but a `.kilo/plans` file. Safe to delete once that plan file
-    is retired.
+    is retired. (Deleted in the 2026-12-06 pass-2 sweep.)
 
 ### Added by the 2026-09-28 audit
 
