@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
     AlertCircle,
     Check,
@@ -14,6 +14,11 @@ import { copyToClipboard } from '../../utils/clipboard';
 
 export default function ActionOutputModal({ output, onClose }) {
     const [copied, setCopied] = useState(false);
+    const copiedTimerRef = useRef(null);
+
+    useEffect(() => () => {
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    }, []);
 
     if (!output) return null;
 
@@ -32,7 +37,8 @@ export default function ActionOutputModal({ output, onClose }) {
         const ok = await copyToClipboard(text);
         if (ok) {
             setCopied(true);
-            setTimeout(() => setCopied(false), 2000);
+            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+            copiedTimerRef.current = setTimeout(() => setCopied(false), 2000);
             toast.success('Copied to clipboard');
         }
     };

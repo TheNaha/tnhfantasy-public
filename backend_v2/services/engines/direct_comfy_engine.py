@@ -1254,6 +1254,8 @@ class DirectComfyEngine(InProcessEngine):
         storage_path: str,
         token: Optional[str] = None,
         timeout: float = 1800.0,
+        preview_url: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Download one model via the agent /download-model route.
 
@@ -1270,6 +1272,11 @@ class DirectComfyEngine(InProcessEngine):
                 "url": download_url,
                 "path": storage_path,
                 "token": token if token is not None else self.download_token_for_url(download_url),
+                # Forwarded like the Modal/Remote engines: the agent's
+                # DownloadRequest accepts both sidecars. (HybridRemoteEngine
+                # forwards unconditionally, so this signature must too.)
+                "preview_url": preview_url,
+                "metadata": metadata,
             },
             timeout=timeout,
         )

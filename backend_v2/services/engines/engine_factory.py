@@ -495,6 +495,18 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
                 token_secret=token_secret,
                 app_name=app_name,
                 cls_name=cls_name,
+                hf_token=(
+                    creds.get("hf_token")
+                    or env_vars.get("HF_TOKEN")
+                    or os.getenv("HF_TOKEN")
+                    or ""
+                ),
+                civitai_token=(
+                    creds.get("civitai_token")
+                    or env_vars.get("CIVITAI_TOKEN")
+                    or os.getenv("CIVITAI_TOKEN")
+                    or ""
+                ),
             )
             return _store_engine(provider_id, engine)
 

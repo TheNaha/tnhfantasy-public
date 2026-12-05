@@ -1,5 +1,5 @@
 import { X, Copy, Check, ExternalLink, AlertCircle, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { sanitizeHtml } from '../utils/sanitize';
 import { copyToClipboard } from '../utils/clipboard';
@@ -70,6 +70,11 @@ function ModelMetadataHeader({
 
 export default function ModelMetadataModal({ metadata, onClose, providers = [], providersLoading = false, onAddTriggerWords = null }) {
     const [copied, setCopied] = useState(null);
+    const copiedTimerRef = useRef(null);
+
+    useEffect(() => () => {
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    }, []);
     const [activeImage, setActiveImage] = useState(null);
     const [showSearchModal, setShowSearchModal] = useState(false);
 
@@ -225,7 +230,8 @@ export default function ModelMetadataModal({ metadata, onClose, providers = [], 
         if (success) {
             setCopied(key);
             toast.success("Copied to clipboard!");
-            setTimeout(() => setCopied(null), 2000);
+            if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+            copiedTimerRef.current = setTimeout(() => setCopied(null), 2000);
         } else {
             toast.error("Failed to copy");
         }

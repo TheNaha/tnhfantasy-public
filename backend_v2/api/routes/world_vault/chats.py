@@ -634,8 +634,23 @@ def _import_chat_sync(
     if primary is None and source_chat.get("character_id"):
         primary = character_repo.get(source_chat["character_id"])
 
-    all_characters = session.exec(select(Character)).all()
-    char_by_name = {c.name.strip().lower(): c for c in all_characters if c.name}
+    # Only the speakers this import actually names. This used to load
+    # every Character row (all columns, vault-sized) to build the map.
+    speaker_names = {
+        str(obj.get("name") or "").strip().lower()
+        for obj in raw_messages
+        if str(obj.get("name") or "").strip()
+    }
+    char_by_name = {}
+    if primary is not None and primary.name:
+        char_by_name[primary.name.strip().lower()] = primary
+    if speaker_names:
+        lowered = func.lower(func.trim(Character.name))
+        for row in session.exec(
+            select(Character).where(lowered.in_(speaker_names))
+        ).all():
+            if row.name:
+                char_by_name[row.name.strip().lower()] = row
 
     base_ts = datetime.now(timezone.utc) - timedelta(minutes=len(raw_messages))
 

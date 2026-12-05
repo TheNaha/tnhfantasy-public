@@ -453,6 +453,8 @@ class RemoteAgentFileMixin:
         storage_path: str,
         token: str | None = None,
         timeout: float = 3600.0,
+        preview_url: str | None = None,
+        metadata: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         """Download one model into the agent's storage, awaiting completion.
 
@@ -472,6 +474,12 @@ class RemoteAgentFileMixin:
                     "path": storage_path,
                     "directory": os.path.dirname(storage_path),
                     "token": token,
+                    # The agent's DownloadRequest accepts both and the
+                    # Modal/Beam engines forward them; without this the
+                    # preview/metadata sidecars never reached remote
+                    # providers (and generic kwargs callers TypeError'd).
+                    "preview_url": preview_url,
+                    "metadata": metadata,
                 },
                 timeout=clamp_timeout(timeout, default=3600.0),
             )
