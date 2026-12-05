@@ -254,7 +254,9 @@ def _delete_thumbnails(local_path: str, session: Session | None = None) -> None:
 
     # Unindexed: catch any stragglers elsewhere in the thumb tree (same basename).
     thumb_root = os.path.join(OUTPUT_DIR, "thumb")
-    for pattern in (f"**/{name_only}.webp", f"**/{name_only}.png"):
+    # Escaped: name_only derives from a client-visible filename; the
+    # sibling read/delete globs escape for the same reason (audit B-10).
+    for pattern in (f"**/{glob.escape(name_only)}.webp", f"**/{glob.escape(name_only)}.png"):
         for match in glob.glob(os.path.join(thumb_root, pattern), recursive=True):
             try:
                 os.remove(match)
@@ -1957,7 +1959,7 @@ def _serve_thumbnail_sync(size: str, filename: str):
     # Search recursively for the filename in the thumb directory
     # Note: If optimization above worked, we wouldn't be here.
     if "/" in filename:
-        webp_pattern = os.path.join(thumb_dir, "**", f"{name_only}.webp")
+        webp_pattern = os.path.join(thumb_dir, "**", f"{glob.escape(name_only)}.webp")
         webp_matches = glob.glob(webp_pattern, recursive=True)
         
         if webp_matches:
