@@ -104,32 +104,6 @@ def get_settings_schema() -> dict[str, Any]:
         Settings schema dictionary
     """
     schema = {
-        "worker": {
-            "description": "Background worker configuration",
-            "fields": {
-                "poll_interval": {
-                    "type": "number",
-                    "description": "Seconds between job checks",
-                    "min": 0.1,
-                    "max": 10,
-                    "default": _default("worker.poll_interval")
-                },
-                "retry_delay": {
-                    "type": "integer",
-                    "description": "Seconds to wait after error before retrying",
-                    "min": 1,
-                    "max": 60,
-                    "default": _default("worker.retry_delay")
-                },
-                "poll_limit": {
-                    "type": "integer",
-                    "description": "Number of jobs worker fetches per iteration",
-                    "min": 1,
-                    "max": 200,
-                    "default": _default("worker.poll_limit")
-                }
-            }
-        },
         "jobs": {
             "description": "Job management configuration",
             "fields": {
@@ -216,75 +190,6 @@ def get_settings_schema() -> dict[str, Any]:
                 }
             }
         },
-        "model_sync": {
-            "description": "Model synchronization configuration",
-            "fields": {
-                "interval": {
-                    "type": "integer",
-                    "description": "Seconds between model syncs",
-                    "min": 60,
-                    "max": 3600,
-                    "default": _default("model_sync.interval")
-                },
-                "retry_delay": {
-                    "type": "integer",
-                    "description": "Seconds to wait after sync error",
-                    "min": 1,
-                    "max": 60,
-                    "default": _default("model_sync.retry_delay")
-                },
-                "reconciliation_interval": {
-                    "type": "integer",
-                    "description": "Seconds between reconciliation checks",
-                    "min": 60,
-                    "max": 600,
-                    "default": _default("model_sync.reconciliation_interval")
-                }
-            }
-        },
-        "downloads": {
-            "description": "Download management configuration",
-            "fields": {
-                "chunk_size": {
-                    "type": "integer",
-                    "description": "Bytes per download chunk",
-                    "min": 1024,
-                    "max": 1048576,
-                    "default": _default("downloads.chunk_size")
-                },
-                "auto_remove_delay": {
-                    "type": "integer",
-                    "description": "Seconds before auto-removing completed downloads",
-                    "min": 0,
-                    "max": 300,
-                    "default": _default("downloads.auto_remove_delay")
-                }
-            }
-        },
-        "jobs_cleanup": {
-            "description": "Job cleanup configuration",
-            "fields": {
-                "max_age_hours": {
-                    "type": "integer",
-                    "description": "Maximum age in hours for completed jobs",
-                    "min": 1,
-                    "max": 168,
-                    "default": _default("jobs_cleanup.max_age_hours")
-                },
-                "auto_cleanup": {
-                    "type": "boolean",
-                    "description": "Enable automatic cleanup of old jobs",
-                    "default": _default("jobs_cleanup.auto_cleanup")
-                },
-                "cleanup_interval": {
-                    "type": "integer",
-                    "description": "Interval between auto-cleanup runs (seconds)",
-                    "min": 60,
-                    "max": 86400,
-                    "default": _default("jobs_cleanup.cleanup_interval")
-                }
-            }
-        },
         "image_processing": {
             "description": "Image thumbnail and BlurHash processing configuration",
             "fields": {
@@ -350,33 +255,6 @@ def get_settings_schema() -> dict[str, Any]:
                     "type": "string",
                     "description": "Label on an image turn, so the model knows an illustration happened where it happened. Empty means send it unlabelled",
                     "default": _default("roleplay.image_prefix")
-                }
-            }
-        },
-        "modal": {
-            "description": "Modal.com infrastructure configuration (read-only)",
-            "readonly": True,
-            "fields": {
-                "timeout": {
-                    "type": "integer",
-                    "description": "Timeout for Modal function calls (seconds)",
-                    "min": 60,
-                    "max": 3600,
-                    "default": _default("modal.timeout")
-                },
-                "max_containers": {
-                    "type": "integer",
-                    "description": "Maximum number of containers",
-                    "min": 1,
-                    "max": 10,
-                    "default": _default("modal.max_containers")
-                },
-                "scaledown_window": {
-                    "type": "integer",
-                    "description": "Scaledown window (seconds)",
-                    "min": 0,
-                    "max": 600,
-                    "default": _default("modal.scaledown_window")
                 }
             }
         },
@@ -571,7 +449,6 @@ class SettingsUpdate(BaseModel):
     """
     model_config = ConfigDict(extra="forbid")
 
-    worker: dict[str, Any] | None = None
     jobs: dict[str, Any] | None = None
     api: dict[str, Any] | None = None
     generator: dict[str, Any] | None = None
@@ -581,7 +458,6 @@ class SettingsUpdate(BaseModel):
     # or the settings route silently drops it: `model_dump(exclude_none=True)`
     # can only forward fields the model knows about.
     roleplay: dict[str, Any] | None = None
-    jobs_cleanup: dict[str, Any] | None = None
 
 
 @router.put("")

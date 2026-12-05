@@ -65,9 +65,9 @@ const DEFAULT_SETTINGS = {
     models: {
         itemsPerPage: 20             // models shown per page in Model Manager
         // `autoRemoveDownloads` was removed with its Settings switch. It had no
-        // reader anywhere; the backend's equivalent is
-        // `downloads.auto_remove_delay` in config.json. See
-        // src/test/settingsKeysHaveReaders.test.js for the guard.
+        // reader anywhere (and neither did the backend's
+        // `downloads.auto_remove_delay`, removed with the inert config
+        // sections in the 2026-12-06 pass-2 sweep).
     },
     // SERVER-CONFIG MIRRORS live in `generator` (prompt_shortcuts,
     // defaultCheckpoint) and in `ai` below: copies of config.json values, not

@@ -342,8 +342,11 @@ class TestUnvalidatedSectionsRejectJunk:
             with pytest.raises(ValueError):
                 cfg._validate_config({"ai": bad})
 
-    def test_existing_worker_validation_still_fires(self, client):
-        assert client.put("/api/settings", json={"worker": {"poll_interval": -1}}).status_code == 400
+    def test_removed_worker_section_is_rejected(self, client):
+        # The inert `worker` section was removed in the 2026-12-06 pass-2
+        # sweep; SettingsUpdate is extra="forbid", so it now 422s instead
+        # of validating-then-ignoring.
+        assert client.put("/api/settings", json={"worker": {"poll_interval": -1}}).status_code == 422
 
 
 class TestValidWritesPersist:
@@ -521,7 +524,9 @@ class TestSchedulerEndpoint:
         finally:
             remove_job("test_dummy_job")
 class TestJobsCleanupAndCharGenPrompts:
-    def test_jobs_cleanup_persists(self, client):
+    def test_jobs_cleanup_section_is_gone(self, client):
+        # Removed in the 2026-12-06 pass-2 sweep (inert: nothing read it);
+        # SettingsUpdate is extra="forbid", so writes now 422.
         response = client.put("/api/settings", json={
             "jobs_cleanup": {
                 "max_age_hours": 48,
@@ -529,11 +534,8 @@ class TestJobsCleanupAndCharGenPrompts:
                 "cleanup_interval": 7200,
             }
         })
-        assert response.status_code == 200
-        cfg_data = cfg.get_config()["jobs_cleanup"]
-        assert cfg_data["max_age_hours"] == 48
-        assert cfg_data["auto_cleanup"] is True
-        assert cfg_data["cleanup_interval"] == 7200
+        assert response.status_code == 422
+        assert "jobs_cleanup" not in cfg.get_config()
 
     def test_chargen_prompts_roundtrip(self, client):
         prompts = client.get("/api/settings/system-prompts").json()["blocks"]

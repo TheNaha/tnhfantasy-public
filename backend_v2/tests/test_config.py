@@ -15,33 +15,19 @@ from config import (
     get_blurhash_resize_max,
     get_config,
     get_cors_origins,
-    get_download_auto_remove_delay,
-    get_download_chunk_size,
     get_embed_metadata_in_png,
     get_gzip_minimum_size,
     get_job_max_retries,
     get_job_retry_base_delay,
     get_job_retry_max_delay,
     get_job_timeout,
-    get_jobs_cleanup_auto,
-    get_jobs_cleanup_interval,
-    get_jobs_cleanup_max_age,
-    get_modal_max_containers,
-    get_modal_scaledown_window,
-    get_modal_timeout,
-    get_model_sync_interval,
-    get_model_sync_retry_delay,
     get_output_date_hierarchy,
-    get_reconciliation_interval,
     get_settings,
     get_thumbnail_directory,
     get_thumbnail_format,
     get_thumbnail_quality,
     get_thumbnail_sizes,
     get_worker_backend_url,
-    get_worker_poll_interval,
-    get_worker_poll_limit,
-    get_worker_retry_delay,
     load_config,
     reset_config,
     update_config,
@@ -113,11 +99,11 @@ class TestDeepMerge:
         assert result == {"a": 1, "b": 3, "c": 4}
 
     def test_nested_merge(self):
-        base = {"worker": {"poll_interval": 0.3, "retry_delay": 5}}
-        updates = {"worker": {"poll_interval": 1.0}}
+        base = {"jobs": {"timeout": 3600, "max_retries": 3}}
+        updates = {"jobs": {"timeout": 60}}
         result = _deep_merge(base, updates)
-        assert result["worker"]["poll_interval"] == 1.0
-        assert result["worker"]["retry_delay"] == 5
+        assert result["jobs"]["timeout"] == 60
+        assert result["jobs"]["max_retries"] == 3
 
     def test_deep_nested_merge(self):
         base = {"a": {"b": {"c": 1, "d": 2}}}
@@ -148,14 +134,6 @@ class TestValidateConfig:
     def test_valid_empty_config(self):
         _validate_config({})  # Should not raise
 
-    def test_invalid_poll_interval(self):
-        with pytest.raises(ValueError):
-            _validate_config({"worker": {"poll_interval": -1}})
-
-    def test_invalid_retry_delay(self):
-        with pytest.raises(ValueError):
-            _validate_config({"worker": {"retry_delay": -1}})
-
     def test_invalid_max_concurrent(self):
         with pytest.raises(ValueError):
             _validate_config({"jobs": {"max_concurrent": 0}})
@@ -171,10 +149,6 @@ class TestValidateConfig:
     def test_invalid_cors_origins_type(self):
         with pytest.raises(ValueError):
             _validate_config({"api": {"cors_origins": "not-a-list"}})
-
-    def test_invalid_cleanup_age(self):
-        with pytest.raises(ValueError):
-            _validate_config({"jobs_cleanup": {"max_age_hours": 0}})
 
     def test_invalid_thumbnail_quality_too_low(self):
         with pytest.raises(ValueError):
@@ -205,12 +179,12 @@ class TestLoadConfig:
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", delete=False
         ) as f:
-            json.dump({"worker": {"poll_interval": 2.5}}, f)
+            json.dump({"jobs": {"timeout": 250}}, f)
             tmp_path = f.name
 
         try:
             result = load_config(tmp_path)
-            assert result["worker"]["poll_interval"] == 2.5
+            assert result["jobs"]["timeout"] == 250
         finally:
             os.unlink(tmp_path)
 
@@ -218,7 +192,7 @@ class TestLoadConfig:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_path = os.path.join(tmpdir, "config.json")
             result = load_config(tmp_path)
-            assert "worker" in result
+            assert "jobs" in result
             assert os.path.exists(tmp_path)
 
     def test_falls_back_to_defaults_on_bad_json(self):
@@ -231,7 +205,7 @@ class TestLoadConfig:
         try:
             # Should not raise, returns defaults
             result = load_config(tmp_path)
-            assert "worker" in result
+            assert "jobs" in result
         finally:
             os.unlink(tmp_path)
 
@@ -239,14 +213,14 @@ class TestLoadConfig:
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", delete=False
         ) as f:
-            json.dump({"worker": {"poll_interval": 5.0}}, f)
+            json.dump({"jobs": {"timeout": 500}}, f)
             tmp_path = f.name
 
         try:
             result = load_config(tmp_path)
-            # Should have poll_interval from file + retry_delay from defaults
-            assert result["worker"]["poll_interval"] == 5.0
-            assert "retry_delay" in result["worker"]
+            # Should have timeout from file + max_retries from defaults
+            assert result["jobs"]["timeout"] == 500
+            assert "max_retries" in result["jobs"]
         finally:
             os.unlink(tmp_path)
 
@@ -298,26 +272,26 @@ class TestUpdateConfig:
     def test_updates_value(self):
         import config as cfg_module
         cfg_module._config = DEFAULT_CONFIG.copy()
-        update_config({"worker": {"poll_interval": 99.0}}, persist=False)
-        assert cfg_module._config["worker"]["poll_interval"] == 99.0
+        update_config({"jobs": {"timeout": 99}}, persist=False)
+        assert cfg_module._config["jobs"]["timeout"] == 99
 
     def test_returns_updated_config(self):
         import config as cfg_module
         cfg_module._config = DEFAULT_CONFIG.copy()
-        result = update_config({"worker": {"poll_interval": 10.0}}, persist=False)
-        assert result["worker"]["poll_interval"] == 10.0
+        result = update_config({"jobs": {"timeout": 10}}, persist=False)
+        assert result["jobs"]["timeout"] == 10
 
     def test_raises_on_invalid_values(self):
         import config as cfg_module
         cfg_module._config = DEFAULT_CONFIG.copy()
         with pytest.raises(ValueError):
-            update_config({"worker": {"poll_interval": -1}}, persist=False)
+            update_config({"jobs": {"timeout": -1}}, persist=False)
 
 
 class TestResetConfig:
     def test_resets_to_defaults(self):
         import config as cfg_module
-        cfg_module._config = {"worker": {"poll_interval": 999}}
+        cfg_module._config = {"jobs": {"timeout": 999}}
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", delete=False
         ) as f:
@@ -325,7 +299,7 @@ class TestResetConfig:
         cfg_module._config_path = tmp_path
         try:
             reset_config()
-            assert cfg_module._config["worker"]["poll_interval"] == DEFAULT_CONFIG["worker"]["poll_interval"]
+            assert cfg_module._config["jobs"]["timeout"] == DEFAULT_CONFIG["jobs"]["timeout"]
         finally:
             os.unlink(tmp_path)
 
@@ -335,15 +309,6 @@ class TestConvenienceFunctions:
     def setup_default_config(self):
         import config as cfg_module
         cfg_module._config = DEFAULT_CONFIG.copy()
-
-    def test_get_worker_poll_interval(self):
-        assert get_worker_poll_interval() == 0.3
-
-    def test_get_worker_retry_delay(self):
-        assert get_worker_retry_delay() == 5
-
-    def test_get_worker_poll_limit(self):
-        assert get_worker_poll_limit() == 50
 
     def test_the_dead_job_accessors_are_gone(self):
         """`get_default_jobs_limit`, `get_max_jobs_in_memory` and
@@ -376,45 +341,12 @@ class TestConvenienceFunctions:
     def test_get_job_retry_max_delay(self):
         assert isinstance(get_job_retry_max_delay(), float)
 
-    def test_get_model_sync_interval(self):
-        assert get_model_sync_interval() == 300
-
-    def test_get_model_sync_retry_delay(self):
-        assert get_model_sync_retry_delay() == 10
-
-    def test_get_reconciliation_interval(self):
-        assert get_reconciliation_interval() == 120
-
-    def test_get_download_chunk_size(self):
-        assert get_download_chunk_size() == 8192
-
-    def test_get_download_auto_remove_delay(self):
-        assert get_download_auto_remove_delay() == 5
-
-    def test_get_modal_timeout(self):
-        assert get_modal_timeout() == 300
-
-    def test_get_modal_max_containers(self):
-        assert get_modal_max_containers() == 1
-
-    def test_get_modal_scaledown_window(self):
-        assert get_modal_scaledown_window() == 5
-
     def test_get_cors_origins(self):
         result = get_cors_origins()
         assert isinstance(result, list)
 
     def test_get_gzip_minimum_size(self):
         assert get_gzip_minimum_size() == 1000
-
-    def test_get_jobs_cleanup_max_age(self):
-        assert get_jobs_cleanup_max_age() == 24
-
-    def test_get_jobs_cleanup_auto(self):
-        assert get_jobs_cleanup_auto() is False
-
-    def test_get_jobs_cleanup_interval(self):
-        assert get_jobs_cleanup_interval() == 3600
 
     def test_get_thumbnail_sizes(self):
         sizes = get_thumbnail_sizes()

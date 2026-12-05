@@ -443,16 +443,6 @@ const BACKEND_GROUPS = [
         ],
     },
     {
-        section: 'jobs_cleanup',
-        title: 'Job History Cleanup',
-        description: 'Automatic housekeeping of completed and failed inference jobs',
-        fields: [
-            { key: 'auto_cleanup', label: 'Auto Cleanup Enabled', hint: 'Periodically remove old job records from the database' },
-            { key: 'max_age_hours', label: 'Max Job Age (hours)', hint: 'Jobs older than this will be pruned' },
-            { key: 'cleanup_interval', label: 'Cleanup Interval (s)', hint: 'Interval between auto-cleanup runs in seconds' },
-        ],
-    },
-    {
         section: 'api',
         title: 'API Server',
         description: 'Bound once at startup, so changes here only take effect after a backend restart',
