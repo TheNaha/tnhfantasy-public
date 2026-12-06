@@ -215,6 +215,16 @@ describe('ChatWorkspace page', () => {
         mockActiveChatId.mockReturnValue(null);
         renderWithProviders(<ChatWorkspace />);
         expect(screen.getByText(/Select a chat or create a new one to begin your roleplay/)).toBeInTheDocument();
+        // The sidebar has its own "New chat" button, so this matches >1.
+        expect(screen.getAllByRole('button', { name: /New chat/i }).length).toBeGreaterThan(0);
+        expect(screen.getByRole('button', { name: /Browse scenarios/i })).toBeInTheDocument();
+    });
+
+    it('shows character chips in the empty state', () => {
+        mockActiveChatId.mockReturnValue(null);
+        mockCharacters.mockReturnValue({ data: [{ id: 'c1', name: 'Aria' }], isLoading: false });
+        renderWithProviders(<ChatWorkspace />);
+        expect(screen.getByRole('button', { name: 'Aria' })).toBeInTheDocument();
     });
 
     it('renders the Chats sidebar header', () => {
