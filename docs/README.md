@@ -83,6 +83,7 @@ code. Know which is which:
 | A failed asset-index lookup on a DELETE never reaches the recursive basename glob | `tests/test_files_helpers.py` |
 | A preview upstream outage is a 503, not a cached 404 | `tests/test_models_v2_preview_cache.py` |
 | A failed query never renders as an empty list (and every exemption is justified) | `frontend_v2/src/test/queryErrorInvariants.test.jsx` |
+| Every request-making `queryFn` in `hooks/`+`components/`+`pages/` forwards the React Query `AbortSignal` (two named no-request exemptions; signal-pending table empty) | `frontend_v2/src/test/querySignalInvariants.test.js` |
 | The chat stall watchdog is per job, not per hook | `frontend_v2/src/hooks/useChatStreaming.test.js` |
 | A gallery `sort=random` page answers 200 on SQLite, and the same seed gives the same order | `tests/test_assets_random_sort.py` |
 | Cross-process NOTIFY reuses one connection, and a broken one reconnects | `tests/test_event_notify_reuse.py` |

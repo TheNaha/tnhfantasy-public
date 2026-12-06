@@ -411,11 +411,16 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 
 ### Flagged configuration (present but not fully wired)
 
-- `jobs_cleanup` (`max_age_hours`, `auto_cleanup`, `cleanup_interval`) is defined in `config.py`, validated, exposed via Settings, and tested, but no scheduler consumes `get_jobs_cleanup_*` — the knobs are inert today (`docs/maintenance/audit-2026-11-09.md` finding F1). Do not assume enabling `auto_cleanup` cleans anything yet.
-- The same is true of whole settings groups: `worker`, `model_sync`, `downloads`
-  and `modal` persist and validate, but nothing reads them (`docs/config.md`
-  says so per section; `docs/maintenance/audit-2026-11-22.md` §6.3 lists the
-  values that look like knobs and are not).
+- Five settings sections — `worker`, `model_sync`, `downloads`, `modal`,
+  `jobs_cleanup` — were deleted on 2026-12-06 (pass-2 sweep, commit
+  `23410d40`) with their getters (`get_worker_poll_*`, `get_model_sync_*`,
+  `get_download_*`, `get_modal_*`, `get_jobs_cleanup_*`), validation
+  branches, settings-schema entries and the one Settings UI group. Nothing
+  read them (the queue idle-waits on its fixed ladder, reconciliation runs
+  on `IN_PROCESS_RECONCILE_INTERVAL_SECONDS` = 7200, the jobs table is
+  never pruned by a scheduler — the old F1 finding). A `config.json` still
+  carrying those keys loads harmlessly unread; a PUT naming them now 422s
+  via `extra="forbid"` on `SettingsUpdate`. See `docs/config.md`.
 - `prune_stale_providers` (in `run_data_cleanup`) only trusts
   `config["_server_last_seen_at"]`, which nothing writes, and
   `provider_service` strips both liveness keys from client payloads. The pruning

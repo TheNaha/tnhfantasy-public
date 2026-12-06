@@ -6,25 +6,26 @@ layer: the leaves of `DEFAULT_CONFIG` in `backend_v2/config.py`, persisted to
 `config.json`.
 
 **Not every leaf is writable through the Settings UI.** `PUT /api/settings`
-accepts exactly the sections declared on `SettingsUpdate` in
-`backend_v2/api/routes/settings.py`: `worker`, `jobs`, `api`, `generator`, `ai`,
-`image_processing`, `roleplay`, `jobs_cleanup`. `model_sync`, `downloads` and
-`modal` are **not** on that model (and `modal` is marked `readonly` in
-`GET /api/settings/schema`), so a PUT naming them is a 422. Change those by
-editing `config.json` and restarting.
+accepts exactly the six sections declared on `SettingsUpdate` in
+`backend_v2/api/routes/settings.py`: `jobs`, `api`, `generator`, `ai`,
+`image_processing`, `roleplay`. A PUT naming any other section is a 422
+(`extra="forbid"`).
 
-**Not every leaf is consumed, either.** `worker`, `model_sync`, `downloads`,
-`modal` and `jobs_cleanup` each have getters, validation and persistence, but no
-production code calls those getters — the queue's idle wait follows a fixed
-ladder (`_IDLE_BACKOFF_SECONDS` in `services/job_queue.py`) rather than
-`worker.poll_interval`, reconciliation uses
-`IN_PROCESS_RECONCILE_INTERVAL_SECONDS` (7200) rather than
-`model_sync.reconciliation_interval`, and the Modal deployables own their own
-timeouts. `worker` and `jobs_cleanup` are on `SettingsUpdate`, so a PUT naming
-them answers 200 and changes nothing at runtime; `model_sync`, `downloads` and
-`modal` are not on the model, so a PUT naming them is a 422. The sections below
-mark each leaf group accordingly; do not treat a value there as a knob until
-something reads it. (`docs/maintenance/audit-2026-11-22.md` §6.3.)
+Five sections that used to exist — `worker`, `model_sync`, `downloads`,
+`modal` and `jobs_cleanup` — were removed on 2026-12-06 (pass-2 sweep,
+commit `23410d40`) together with their getters, validation branches,
+settings-schema entries and the one Settings UI group. Nothing in
+production read them: the queue's idle wait follows the fixed
+`_IDLE_BACKOFF_SECONDS` ladder in `services/job_queue.py`,
+`IN_PROCESS_RECONCILE_INTERVAL_SECONDS` (7200) drives reconciliation, and
+the Modal deployables own their own timeouts. A `config.json` that still
+carries those keys keeps loading (the loader deep-merges over
+`DEFAULT_CONFIG` and nothing reads the leftovers); a PUT naming them 422s.
+The old per-section tables are gone because the leaves are gone — the
+historical record is in `docs/.audit/docs-audit-2026-11-22.md` §6.3 and
+`docs/maintenance/audit-2026-11-09.md` finding F1 (`jobs_cleanup` was never
+consumed; `run_data_cleanup()` prunes provider-state artifacts, stale
+providers and orphaned models only, never old jobs).
 
 ## Precedence (highest to lowest)
 
@@ -32,8 +33,7 @@ something reads it. (`docs/maintenance/audit-2026-11-22.md` §6.3.)
    guards**, i.e. the entries of `ENV_VAR_OVERRIDES` in `backend_v2/config.py`
    (`jobs.timeout`, `jobs.max_retries`, `jobs.retry_base_delay`,
    `jobs.retry_max_delay`, `api.cors_origins`, `api.gzip_minimum_size`) plus
-   `jobs.5xx_max_retries`. `worker.*`, `model_sync.*`, `downloads.*` and
-   `modal.*` have **no** environment form.
+   `jobs.5xx_max_retries`.
 2. `config.json` — runtime-editable via the Settings UI for the sections above,
    written atomically
 3. `DEFAULT_CONFIG` in `backend_v2/config.py` — compiled-in fallback
@@ -53,35 +53,13 @@ Inside a section, an unknown **leaf** becomes a domain `ValidationError` → 400
 
 Leaf allow-listing against `SECTION_LEAF_ALLOW_LISTS` is enforced by
 `_reject_unknown_leaves`, which runs for `jobs.llm`, `ai`, `generator` and
-`system_prompts` only. The other sections (`worker`, `jobs`, `model_sync`,
-`roleplay`, `downloads`, `modal`, `api`, `jobs_cleanup`, `image_processing`)
-range-check the keys they know about but deep-merge anything else — a
-misspelled leaf there persists silently.
+`system_prompts` only. The other sections (`jobs`, `roleplay`, `api`,
+`image_processing`) range-check the keys they know about but deep-merge
+anything else — a misspelled leaf there persists silently.
 
 Range rules live in `_validate_config`. `null` clears an optional override;
 `""` on `generator.default_checkpoint` means "unset" and falls back to
 `DEFAULT_CHECKPOINT` (`sd_xl_base_1.0.safetensors`).
-
-`jobs_cleanup.*` is a documented exception: the leaves exist, are validated and
-persisted, but nothing consumes them — the `jobs` table is not pruned by any
-scheduled job today. `run_data_cleanup()` prunes provider-state artifacts,
-stale providers and orphaned models only, and stale-provider pruning is itself
-a no-op until something writes `config["_server_last_seen_at"]`. See
-`docs/maintenance/audit-2026-11-09.md` finding F1.
-
-## Section: `worker`
-
-| Leaf | Type | Default | Range / rule | Purpose |
-|---|---|---|---|---|
-| `poll_interval` | float | `0.3` | `> 0` | Seconds the job-queue worker loop sleeps between polls. |
-| `retry_delay` | int | `5` | `>= 0` | Seconds between job-retry attempts. |
-| `poll_limit` | int | `50` | `> 0` | Max jobs fetched per poll cycle. |
-
-Env overrides: none of these have a `COMFY_*` form; they live only in
-`config.json`. **None is consumed**: the queue's idle wait follows a fixed
-ladder (`_IDLE_BACKOFF_SECONDS`, 1 → 2 → 4 → 5 s, in `services/job_queue.py`),
-and `get_worker_poll_interval()` /
-`get_worker_retry_delay()` / `get_worker_poll_limit()` have no production caller.
 
 ## Section: `jobs`
 
@@ -102,21 +80,6 @@ and `get_worker_poll_interval()` /
 | `max_retries` | int | `2` | `>= 0` | LLM job max retries. |
 | `stagger_delay` | float | `2.0` | `>= 0` | Stagger between LLM failover attempts. |
 
-## Section: `model_sync`
-
-Not writable through `PUT /api/settings`, and no `COMFY_*` variable reaches any
-of these leaves — `get_model_sync_interval()` and friends read `config.json`
-directly. **Nothing consumes them either**: the reconciliation timer uses
-`IN_PROCESS_RECONCILE_INTERVAL_SECONDS` (7200) from
-`services/in_process_reconciliation.py`, and the getters have no production
-caller.
-
-| Leaf | Type | Default | Range / rule | Purpose |
-|---|---|---|---|---|
-| `interval` | int | `300` | `> 0` | Model-sync interval, seconds. |
-| `retry_delay` | int | `10` | `>= 0` | Retry delay after a sync failure. |
-| `reconciliation_interval` | int | `120` | — | Model-reconciliation interval. |
-
 ## Section: `roleplay`
 
 | Leaf | Type | Default | Purpose |
@@ -124,36 +87,6 @@ caller.
 | `label_speakers` | bool | `true` | Prefix each speaking turn with the speaker's name; noise in single-character chats, the only turn discriminator in multi-character ones. |
 | `narrator_prefix` | string | `"[Narration]"` | Prefix for narrator turns. Never sent as `role: "system"` (providers that concatenate system messages would bury narration at the end of instructions). |
 | `image_prefix` | string | `"[Scene]"` | Prefix for image turns, kept in position so the model knows an illustration happened where it happened. |
-
-## Section: `downloads`
-
-Not writable through `PUT /api/settings`; no env override — `get_download_chunk_size()`
-and `get_download_auto_remove_delay()` read `config.json`. **No production caller
-reads either**, so the values are inert; downloads use their own constants in the
-model-downloader engines.
-
-| Leaf | Type | Default | Range / rule | Purpose |
-|---|---|---|---|---|
-| `chunk_size` | int | `8192` | `> 0` | Bytes per download chunk. |
-| `auto_remove_delay` | int | `5` | `>= 0` | Seconds before a downloaded model file is auto-removed. |
-
-## Section: `modal`
-
-Read-only in the Settings schema (`GET /api/settings/schema` marks it
-`readonly`), not accepted by `PUT /api/settings`, and with no env override —
-`get_modal_timeout()` and friends read `config.json`. **Nothing consumes them**:
-the Modal deployables own their own timeouts and container settings, and the
-backend cannot import `deployables/`.
-
-| Leaf | Type | Default | Range / rule | Purpose |
-|---|---|---|---|---|
-| `timeout` | int | `300` | `> 0` | Modal call timeout. |
-| `max_containers` | int | `1` | `> 0` | Max concurrent Modal containers. |
-| `scaledown_window` | int | `5` | `>= 0` | Modal scale-down window. |
-
-The removed `modal.vllm` block (gpu_type / timeout_seconds / max_model_len) is
-deliberately absent: nothing read it, and the LLM Modal engine reads its own
-`MODAL_VLLM_*` environment variables instead.
 
 ## Section: `api`
 
@@ -165,25 +98,16 @@ listed in `RESTART_REQUIRED_PATHS` and the Settings UI surfaces that.
 | Leaf | Type | Default | Range / rule | Purpose |
 |---|---|---|---|---|
 | `gzip_minimum_size` | int | `1000` | `>= 0` | Responses below this many bytes are not gzipped. Env override: `COMFY_GZIP_MINIMUM_SIZE`. |
-| `cors_origins` | list of strings | six origins | — | Every origin the stack is reached on; port and scheme matter (e.g. `https://100.150.0.4` does not match `http://100.150.0.4:5174`). Omitting the frontend's direct origin makes socket.io return 400 and realtime stays dead while HTTP looks fine. Env override: `COMFY_CORS_ORIGINS`. The compose stack passes its own literal, which is the one that governs it — see `docs/deployment.md`. |
+| `cors_origins` | list of strings | six origins | — | Every origin the stack is reached on; port and scheme matter (e.g. `https://100.150.0.4` does not match `http://100.150.0.4:5174`). Omitting the frontend's direct origin makes socket.io return 400 and realtime stays dead while HTTP looks fine. Env override: `COMFY_CORS_ORIGINS`. Compose passes
+`${COMFY_CORS_ORIGINS:-[…]}` — an interpolated default — so a value set in
+`.env` **wins** over the compose literal (`10.10.0.1` list); the two lists
+name a different mesh address, which is why the governed one matters. See
+`docs/deployment.md`. |
 
 The default list:
 `http://localhost:5174`, `http://localhost:8002`, `http://127.0.0.1:5174`,
 `https://comfy.lan.thenaha.my.id`, `https://100.150.0.4`,
 `http://100.150.0.4:5174`.
-
-## Section: `jobs_cleanup`
-
-| Leaf | Type | Default | Range / rule | Consumed? |
-|---|---|---|---|---|
-| `max_age_hours` | int | `24` | `> 0` | No (F1 — see above) |
-| `auto_cleanup` | bool | `false` | boolean | No (F1 — see above) |
-| `cleanup_interval` | int | `3600` | `> 0` | No (F1 — see above) |
-
-These are validated and persisted through Settings but `run_data_cleanup()`
-prunes provider-state artifacts, stale providers, and orphaned models only —
-never old jobs. Flagged for operator decision because enabling consumption
-deletes user data.
 
 ## Section: `image_processing`
 
@@ -270,4 +194,5 @@ without touching the schema.
 - `docs/deployment.md` — `COMFY_CONFIG_PATH` and the production config.json
   durability pitfall.
 - `docs/maintenance/audit-2026-11-09.md` — finding F1 (`jobs_cleanup` never
-  consumed) and F3 (`charGen*` prompts hardcoded/duplicated in the frontend).
+  consumed; the section was deleted in the 2026-12-06 pass-2 sweep) and
+  F3 (`charGen*` prompts hardcoded/duplicated in the frontend).

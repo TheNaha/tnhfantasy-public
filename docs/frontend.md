@@ -184,3 +184,12 @@ it now validates through `filesApi.uploadInput` and renders the limit from
 ## Styling
 
 Tailwind CSS v4 with the `@tailwindcss/postcss` plugin, configured in `postcss.config.js`. Base styles are in `src/index.css` (`@import "tailwindcss"`).
+
+## Voices
+
+The Voices page (`src/pages/Voices.jsx`) edits the TTS voice catalogue. For a
+`qwen3_preset` voice it shows a "Preset Voice" select bound to `voice_preset`
+(the preset timbre the speak paths read before the voice's own prompt
+fields); the edit form round-trips it into the create/update payload. Create
+and update both accept the field server-side (`VoiceModelCreate` /
+`VoiceModelUpdate`) — it is not a UI-only extra.

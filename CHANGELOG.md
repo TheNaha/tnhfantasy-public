@@ -4,6 +4,49 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-06
+
+Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-06.md`.
+No source, config or test files were changed — documentation only (plus the
+gitignored audit record, force-added). Baseline is HEAD `0a657b82`, which
+includes the merged 2026-12-06 maintenance passes; this pass documents
+committed HEAD only and does not touch the working tree's uncommitted WIP
+(server-clock `client.js`, provider-client reducer, project-map).
+
+### Fixed
+- **`docs/config.md` documented five settings sections that no longer
+  exist.** The pass-2 sweep (`23410d40`) deleted `worker`, `model_sync`,
+  `downloads`, `modal` and `jobs_cleanup` with their getters and Settings
+  surface; the reference still presented them as present-but-inert and said
+  a PUT naming `worker`/`jobs_cleanup` answered 200. They now 422
+  (`extra="forbid"`); the page says so, keeps one removal note, and drops
+  the five tables. The same page's CORS row got the precedence correction
+  the 12-05 pass applied to `.env.example` and `docs/deployment.md` but
+  missed there.
+- **Contract prose caught up with the pass-2 behaviour changes.**
+  `DELETE /providers/{id}/models` is strict-502 on an unconfirmed unlink
+  (C1), not success-on-failure; `GET /api/files` rejects an output
+  `limit > 200` with 400 instead of clamping (C4); `DELETE /api/jobs`
+  refuses while PENDING/active jobs exist (C-4); `check beam` fails without
+  a resolvable key or CLI token (C3). The dated "302 paths / 390
+  operations" header in `docs/api.md` is gone (live: 303/391).
+- **Audit pointers and suite numbers** in `AGENTS.md` / `docs/STATUS.md`
+  now name `audit-2026-12-06.md` and this audit, with counts measured at
+  HEAD here (backend 4,588 passed / 7 skipped; frontend 2,174 / 254 files).
+  The maintenance audit's 4,651 figure disagrees with HEAD's 4,595
+  collected tests and is flagged unreconciled rather than repeated.
+
+### Added
+- **Prose for endpoints the generated index already listed**:
+  `GET /api/jobs/stats/costs` (whole-table per-provider aggregation; no
+  `?by=` on `/stats/summary`), `voice_preset` on voice create/update,
+  lorebook-entries `offset`, `PUT /api/settings/system-prompts` 400-on-
+  unknown/clear-on-empty semantics, asset move/copy destination refusal,
+  and the full explicit-null guard list.
+- **Beam TTS inline audio** and the `BEAM_TTS_MAX_INLINE_BYTES` knob in
+  `deployables/README.md`; a Voices note in `docs/frontend.md`; a
+  `querySignalInvariants` guard row in `docs/README.md`.
+
 ## [Unreleased] — 2026-12-05
 
 Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-05.md`.
