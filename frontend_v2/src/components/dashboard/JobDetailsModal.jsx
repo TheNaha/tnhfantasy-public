@@ -3,6 +3,7 @@ import toast from 'react-hot-toast';
 import { useConfirmation } from '../../store/confirmationStore';
 import { getProviderDisplayName } from '../../utils/providerUtils';
 import { formatElapsed, formatTimestamp } from '../../utils/dateTime';
+import { serverNow } from '../../api/client';
 import { JOB_STATUS, isJobCancelled, isJobComplete, isJobFailed, isJobRunning, jobMetadata } from '../../utils/jobStatus';
 
 import { memo } from 'react';
@@ -63,7 +64,7 @@ export default memo(function JobDetailsModal({ job, onClose, onCancel, onDelete,
     };
 
     // Calculate elapsed time
-    const getElapsedTime = () => formatElapsed(job.created_at, job.completed_at);
+    const getElapsedTime = () => formatElapsed(job.created_at, job.completed_at || serverNow());
 
     const formatDuration = (seconds) => {
         if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null;

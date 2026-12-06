@@ -3,6 +3,7 @@ import { Loader2, Server, Cpu, Layers, Box, Clock, X, Send, Zap, RefreshCw, EyeO
 import { useQueryClient } from '@tanstack/react-query';
 import { getProviderDisplayName } from '../../utils/providerUtils';
 import { formatElapsed } from '../../utils/dateTime';
+import { serverNow } from '../../api/client';
 import { useJobStatus } from '../../hooks/useJobStatus';
 import useGlobalClock from '../../hooks/useGlobalClock';
 import { checkpointName } from '../../utils/modelDisplay';
@@ -49,7 +50,7 @@ const ElapsedTime = memo(function ElapsedTime({ createdAt, isProcessing }) {
     return (
         <span className="text-xs text-gray-600 flex items-center gap-1 flex-shrink-0">
             <Clock size={10} />
-            {formatElapsed(createdAt)}
+            {formatElapsed(createdAt, serverNow())}
         </span>
     );
 });

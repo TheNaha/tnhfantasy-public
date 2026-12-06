@@ -1,35 +1,25 @@
 # TNHFantasy — Project Map
 
-**Recorded commit:** `1079a568`
-**Commit date:** 2026-11-19 (branch `maint-pass-2026-11-19`)
-**Env vars:** this map abbreviates the env list; `.env.example`, `.env.example.provider.engines` and `remote_agent/.env.example` are canonical. **Route groups:** see `docs/api.md`, which is generated from the live schema.
+**Recorded commit:** `a419085d` (merge of `maint-pass-2026-12-05`)
+**Commit date:** 2026-12-05
+**Previous map:** `1079a568` (2026-11-19). Re-investigated every area changed by the 169 commits between them: LLM pipeline/structured output, job+model path, story pages, frontend shell/cache, infra/workers, World Vault CRUD. Unchanged claims were re-checked where cheap; anything not re-read is marked **unverified**.
+**Working tree:** one modified file, `backend_v2/services/provider_client.py` (removes a shadowed `_LLMReducer`, passes the resolved model into the in-loop reducer; §8). Every other traced claim matches `a419085d`; the ~2,750-line WIP described in `audit-2026-12-05.md` is now committed as `f6f7803b`.
 
-> **Re-verified 2026-11-19** against the tree above. Since the 2026-11-18
-> re-verification the code changed only by the 2026-11-19 maintenance pass
-> (`1079a568` and the two commits before it: `MAX_AGENTIC_OVERRIDE` request
-> bounds, `thread_scope`, `set_pagination_headers`, the story context-token
-> delegation, and three lifecycle cleanups; recorded in
-> `docs/maintenance/audit-2026-11-19.md`), so no path or flow in this map moved.
-> Treat every path
-> here as a pointer to check, not as a fact; `AGENTS.md`,
-> `docs/architecture.md` and `docs/.audit/docs-audit-2026-11-19.md` are the
-> maintained descriptions. Commit hashes in this tree may not resolve — the
-> history was rewritten for the public remote.
-
-This map is dense and scannable, not a code dump. File/module paths are absolute under the repo root `/home/thenaha/containers/stacks/comfyui`. Claims marked `unverified` were not directly confirmed by reading code.
+**Canonical live docs:** `docs/api.md` (generated route surface), `docs/backend.md` (job/LLM contracts), `docs/architecture.md`, `docs/maintenance/audit-2026-12-05.md` (newest audit). This map is a pointer table, not a guarantee. Paths are relative to the repo root.
 
 ---
 
 ## 1. What this is and who uses it
 
-TNHFantasy is an AI fantasy engine with three pillars sharing one data layer (the **World Vault**): image generation, roleplay chat, and a story sandbox. The end user opens the Web UI on port **5174** and, within a single app, generates images, chats with characters (autonomous agentic turns that can narrate scenes or generate images), and edits AI Dungeon–style story chapters with comic/webtoon export. Everything is backed by PostgreSQL 16 + pgvector. There is **no authentication** — the backend binds loopback/named addresses only (`COMFY_BACKEND_BIND`, never `0.0.0.0`).
+TNHFantasy is a self-hosted AI fantasy engine. One web app (frontend on port **5174**) over three pillars that share one data layer (the **World Vault**, PostgreSQL 16 + pgvector):
 
-Three pillars over one World Vault:
-1. **Image generation** — original core. Jobs dispatched by load balancer to provider workers (Modal, Beam, direct ComfyUI, remote agent).
-2. **Roleplay chat** — SillyTavern-style, agentic multi-turn pipeline (triage → act → audit → update → illustrate → chain).
-3. **Story sandbox** — chapter editor with branches, revisions, illustrations, comic/webtoon export.
+1. **Image generation** — ComfyUI workflows dispatched to a provider the load balancer picks (Modal, Beam, direct ComfyUI, remote agent).
+2. **Roleplay chat** — SillyTavern-style messages with autonomous agentic turns: a director/triage layer, a statekeeper that edits world state, scene illustration, and multi-turn chaining.
+3. **Story sandbox** — AI-Dungeon-style chapter/beat editor, AI continuations, branching, revisions, comic/webtoon export, public share links.
 
-Any change must keep working across all three pillars (a stated design rule).
+There is **no authentication**. The backend binds loopback or one named address (`COMFY_BACKEND_BIND`); never `0.0.0.0`. The user is a single owner running it on their own host/GPU rig.
+
+Since the last map the biggest user-visible additions are: **streaming chat replies**, **structured LLM output** (`LLMResult`/`Usage`, JSON schemas for the Statekeeper and memory extraction), **Laya questions / Decision Trace** tabs in LLM Studio, **model autopopulate / batch resync**, **Image-to-Story**, **Batch Story**, **World Map**, **Relationship Timeline**, **Provider cost dashboard**, **Background Tasks** page, and error/retry states instead of silent empty screens.
 
 ---
 
@@ -37,195 +27,280 @@ Any change must keep working across all three pillars (a stated design rule).
 
 | Layer | Lives in | Technology | Role |
 |---|---|---|---|
-| Frontend | `frontend_v2/` | React 19 + Vite + Zustand + React Query | UI, gallery, chat workspace, story sandbox, provider management. Port 5174. Bun only. |
-| Backend | `backend_v2/` | FastAPI + SQLModel + Python 3.13 | Orchestrator: routes → services → repositories. Port 8002 (loopback only, no auth). |
-| In-process engines | `backend_v2/services/engines/` | Python (modal/beam SDKs, httpx) | Execute inference against provider workers; never run ComfyUI locally. |
-| Cloud worker source | `deployables/` | Modal apps + Beam deployments | Runs in Modal/Beam on the other end of engine calls. Deployed from the host (`scripts/deploy.sh`) or through `POST /api/v2/providers/deploy` when the backend serves on that host; not imported by the backend. |
-| Remote agent sidecar | `remote_agent/` | Python + ComfyUI host | Optional self-hosted GPU rig; backend reaches it through `external_worker`. |
-| Database | compose `db` service | PostgreSQL 16 + pgvector | The World Vault — jobs, providers, characters, chats, stories, assets. |
+| Frontend | `frontend_v2/` | React 19, Vite, React Router 7, Zustand (UI/drafts), React Query (all server data + realtime writes), Socket.IO client | UI; bun only |
+| Backend | `backend_v2/` | FastAPI, SQLModel, in-process provider engines, Socket.IO ASGI app | Only user-facing HTTP surface |
+| Data | PostgreSQL 16 + pgvector | SQLModel tables, no ORM-level migrations | World Vault + jobs/providers/assets |
+| Cloud workers | `deployables/` | Modal (`comfy-modal-stack`, `comfy-modal-tts`, `tnh-llm`) and 6 Beam deployments | Serverless inference; backend does not import this tree |
+| Remote agent | `remote_agent/` | Standalone runtime for a Colab/ComfyUI host, `provider_core` | Optional GPU rig reached over HTTP/WebSocket |
+| Scripts | `scripts/` | `preflight.sh`, `deploy.sh`, `generate_api_docs.py`, Colab notebook updater | Host operations |
 
-**Communication:** The backend is the only **user-facing** HTTP surface (the remote agent and the Modal/Beam deployables are HTTP services too, but the UI never talks to them). Frontend talks to backend via REST (`/api`, `/api/v2`) and Socket.IO (`/socket.io`). External workers attach on `/ws/worker/{provider_id}` (the `external_worker` runtime; see `docs/architecture.md`). Engines call provider workers over the network. No provider sidecar containers in this stack; no standalone provider websocket hook — provider data flows through `useProvidersPageData`.
+**Communication:** browser ↔ backend over REST (`/api`, `/api/v2`) and Socket.IO (`/socket.io`). External workers attach on `/ws/worker/{provider_id}`. There is no SSE and no `download.*` event family; model download status is polled/emitted per job.
 
-**Backend entry:** `backend_v2/api/main.py` — lifespan → `api/lifecycle.py` `startup_application`, whose `startup_init` phase markers are the source of truth: database + migrations → provider-state cleanup → job processor → asset-migration thread → worker pool → provider hosts → job queue → provider monitor → telemetry → job recovery → scheduler → data cleanup → CivitAI resync → in-process reconcile → Socket.IO + broadcast → cross-process dispatch listener → world integration. `configure_app()` in `api/app_setup.py` mounts routers, CORS, gzip, security headers, exception handlers.
+**Backend entry:** `backend_v2/api/main.py` (`lifespan` → `api/lifecycle.py::startup_application`, then `process_job` into the queue). `api/app_setup.py` mounts routers, CORS, gzip, security headers, exception handlers.
 
-**Route groups** (`api/routes/`): `gallery`, `jobs`, `generation`, `health`, `interrogate`, `models`, `models_external`, `nodes`, `prompts`, `providers`, `statistics`, `websocket`, `worker_ws`, `files`, `collections`, `settings`, `world_vault` (prefix `/api/v2`).
+**Startup phases** (`startup_init phase=…` log lines are the source of truth): `database` (create_all + 116 `MigrationStep`s under an advisory lock) → `provider_state_cleanup` → `job_processor` → background `asset_migration` → `worker_pool` → provider-host reconciliation → `job_queue.start` → optional `warm_local_models` (`COMFY_WARM_LOCAL_MODELS`, skipped under pytest) → `provider_monitor` → `provider_telemetry` → `job_recovery` (`recover_post_processing_jobs` **before** `recover_pending_jobs`) → `scheduler` (host refresh 60 s, vacuum daily, preview prefetch, cleanup hourly, reaper 300 s, CivitAI resync, in-process reconcile) → `websocket` → `cross_process_dispatch` → `world_integration` → `startup_complete`. Shutdown reverses it; only SENT/CONNECTED/PRE_GENERATION/GENERATING jobs are re-queued.
 
-**World Vault routes** (`api/routes/world_vault/__init__.py`): registers `characters`, `chats` (+ `branches` nested), `lorebooks`, `memories`, `scenarios`, `personas`, `worlds`, `stories` (+ chapters/revisions/beats nested), `voices`, `world_hub`, `locations`, `timeline`, `graph_layout`, `graph_edges`, `util`, `onboarding`, `agents`, `llm_config`.
+**Route groups** (`api/routes/`): `gallery`, `jobs`, `generation`, `health`, `interrogate`, `models`, `models_external`, `nodes`, `prompts`, `providers`, `statistics`, `websocket`, `worker_ws`, `files`, `collections`, `settings`, `world_vault`.
+World Vault registration (`api/routes/world_vault/__init__.py`) mounts: `/api/v2/characters`, `/chats` (plus branch routes under `/chats`), `/lorebooks`, `/memories`, `/scenarios`, `/personas`, `/worlds`, `/stories`, `/voices`, `/world-vault` (hub + timeline + graph + util), `/locations`, `/llm`, `/agents`, `/world-vault/onboarding`. LLM/agent routers are mounted **once** (not under `/world-vault`).
 
-**Frontend entry:** `frontend_v2/src/main.jsx` → `App.jsx` (React Router v6, lazy pages, `QueryClientProvider`, `ErrorBoundary`, `ConfirmationHost`, `toast`). Sidebar nav from `constants/navigation.js` (`EXPERT_TOOLS`) rendered in `components/Layout.jsx` and `RoleplayWorkspace.jsx`. Auth: none.
+**Realtime:** in-process typed event bus (`core/events.py`); Socket.IO `AsyncServer` in `api/routes/websocket.py` re-broadcasts to rooms named after `EventType` prefixes. Cross-process fan-out is PostgreSQL `LISTEN/NOTIFY` on `tnhfantasy_job_events` (small origin-tagged payloads, reconnect backoff 1 s→30 s). Replay buffer 100; per-queue broadcast cap 500 dropping rather than blocking.
 
-**State split (frontend):** Zustand holds UI state and form drafts only. React Query holds all server data **and** the realtime job updates (`useJobsRealtime` writes `['jobs', …]`). Rule: do not store server data in Zustand. Stores: `useStore.js` (activeCollection only), `generatorStore.js` (generation drafts, persisted localStorage), `settingsStore.js`, `worldVaultStore.js`, `confirmationStore.js`.
+**Workers:** `api/routes/worker_ws.py` authenticates `?token=` against `provider.config["worker_token"]` (close 4001/4002), registers in memory + `provider_ws_connections`, and speaks the frame set declared in `infrastructure/worker_registry.py` (heartbeat, job_started/progress/completed/failed, get_pending_models; outbound job/cancel_job/...). Dispatch is a local future when possible, else an outbox row + `NOTIFY worker_dispatch` + wait on `worker_dispatch_result`. Heartbeat timeout 90 s.
 
-**DB sessions:** request-scoped `Session` via `api/deps.py get_session`; services create their own repositories internally. Tests must override BOTH `api.deps.get_session` and `infrastructure.database.get_session`.
-
-**Config precedence:** `COMFY_*` env vars > `config.json` > `DEFAULT_CONFIG` in `config.py`. `.env` (Pydantic Settings) carries infrastructure secrets (`COMFY_DATABASE_URL`, `OUTPUT_DIR`, `INPUT_DIR`, `COMFY_PREVIEW_CACHE_DIR`, `HF_TOKEN`, `CIVITAI_TOKEN`, `MODAL_TOKEN_*`, `BEAM_API_KEY`, `COMFY_CORS_ORIGINS`, `COMFY_WORKER_BACKEND_URL`). `config.json` carries runtime app behavior (job concurrency, timeouts, retries, image processing, scheduler intervals) and is UI-editable via API.
-
-**Entity aliasing:** Python models use `metadata_`, aliased to `metadata` in API payloads.
-
-**Migrations:** No Alembic. `infrastructure/migrations/steps.py` — `MigrationStep(version, description, apply_fn)`; 114 steps, versions `001_jobs_started_completed` … `114_job_cost_tracking` (the count moves — `grep -c "MigrationStep("` is the check, not this line). `schema_migrations` records applied versions; each step is idempotent (checks columns/tables before `ALTER TABLE ... ADD COLUMN`). `run_migrations(engine)` acquires a Postgres advisory lock at startup. Steps run once at startup and are recorded. `test_database` asserts subsets only.
+**Frontend entry:** `frontend_v2/src/main.jsx` → `App.jsx`. One front door: `/` redirects to `/roleplay`. Routes are lazy; each is wrapped in an error boundary keyed so a crash resets on navigation; `/chat` and `/story` collapse param-only navigations so composers/modals survive. `GlobalHooks` owns job notifications, model-sync toasts, and the legacy-collection migration.
 
 ---
 
 ## 3. User-facing glossary
 
-**Sidebar / navigation** — `components/Layout.jsx` + `constants/navigation.js` (`EXPERT_TOOLS`). Entries: World Vault (`/world-vault`), World Architect (`/world-architect`), Characters (`/characters`), Personas (`/personas`), Activity (`/activity`), World Graph (`/world-graph`), Locations (`/locations`), Scenarios (`/scenarios`), Voices (`/voices`), Lorebooks (`/lorebooks`), LLM Studio (`/llm-studio`). Expert tools appear behind a disclosure control on both Layout sidebar and Roleplay Home. If a user says "the thing in the sidebar doesn't update," look at `EXPERT_TOOLS` (shared list, kept in sync) + `Layout.jsx` active state + React Query invalidation for that page.
+### Shell and navigation
 
-**Dashboard** — `pages/Dashboard.jsx`. Gallery of generated images; realtime WS job events; lightbox delete (`Dashboard.lightboxDelete.test.jsx`); auto-refresh hook `useGalleryAutoRefresh.js`.
+- **Sidebar** — `components/Layout.jsx`. Groups and labels:
+  - **Roleplay**: Home (`/roleplay`), Play (`/chat`), Stories (`/story`), World (`/worlds`), plus an **Expert tools** disclosure.
+  - **Image generation**: Gallery (`/gallery`), Simple Generate (`/generate`), Batch Generate (`/batch-generate`), Prompt Library (`/prompts`), Img2Img (`/img2img`), Inpaint (`/inpaint`), Advanced (`/advanced`).
+  - **Resources**: Installed Models, Discover Models, Providers, LLM Studio.
+  - **System**: Background Tasks, Statistics. Footer: Quick search (⌘/Ctrl-K), Settings, Shortcuts.
+  - **Expert tools** = `constants/navigation.js::EXPERT_TOOLS` (one shared list rendered by both the sidebar and the Roleplay front door): World Vault, World Architect, Characters, Personas, Activity, World Graph, Locations, Scenarios, Voices, Lorebooks, LLM Studio. A new entry must be added here, not hand-copied.
+- **Command palette** — `components/GlobalCommandPalette.jsx`; `NAV_ITEMS` + `EXPERT_TOOLS` + quick actions. No `/worlds` row (see §8). Shortcuts in `hooks/useKeyboardShortcuts.js`.
+- **Sidebar collapsed state** — localStorage key `tnh_sidebar_collapsed`.
+- **Provider status panel** — footer/sidebar panel from `useProvidersPageData`; summarized by `utils/providerStatus.js`.
 
-**Generator pages** — `SimpleGenerator.jsx` (t2i preset), `AdvancedGenerator.jsx` (custom ReactFlow graph compiled by `utils/WorkflowCompiler`), `BatchGenerate.jsx`, `Img2ImgGenerator.jsx`, `InpaintGenerator.jsx`. Draft lives in `store/generatorStore.js` (Zustand, persisted localStorage). "Generate" → `api/jobs.js` `POST /api/jobs` `{workflow, metadata, task_type: "image"}` + `Idempotency-Key` header. If a user says "that button does nothing" after import/generation, look here → job submission → engine → WS event → gallery.
+### Screens (`App.jsx` route → page), with alternate names
 
-**ChatWorkspace** — `pages/ChatWorkspace.jsx` + context `contexts/ChatWorkspaceContext.jsx` (`useChatWorkspaceMutations`). Send path: user types → `sendMessage` mutation → `POST /api/v2/chats/{chat_id}/messages` → `api/routes/world_vault/chats.py` `add_message` → `_send_message` → `pipeline_runner.run_from("triage", ctx)`.
+| URL | Page | What it is |
+|---|---|---|
+| `/roleplay` | `RoleplayWorkspace` | "Home", "Roleplay Home": launcher for chats and stories; hosts first-run onboarding; gallery-ish chat cards |
+| `/gallery` | `Dashboard` | "Gallery", "dashboard": generated images, filters, sessions, queue/failure panels, lightbox |
+| `/generate` | `SimpleGenerator` | "Simple Generate", "t2i" |
+| `/img2img`, `/inpaint`, `/advanced` | corresponding generator pages | image-to-image, masked edit, raw/visual ComfyUI graph |
+| `/batch-generate` | `BatchGenerate` | prompt-list batch generation, presets |
+| `/chat`, `/chat/:chatId` | `ChatWorkspace` | "Play", chat workspace; send/stream logic lives in `contexts/ChatWorkspaceContext.jsx` + `hooks/useChatWorkspaceMutations.js`, not the page |
+| `/story`, `/story/:id`, `/story/:id/chapter/:cid` | `StorySandbox` | "Stories", chapter/beat editor |
+| `/read/story/:token` | `StoryReader` | public published-story reader (no nav) |
+| `/characters` | `Characters` | cast, appearances, voices, lorebook links |
+| `/personas` | `Personas` | "who you are": `{{user}}` name and global system prompt |
+| `/lorebooks` | `Lorebooks` | lore entries injected into prompts |
+| `/scenarios` | `Scenarios` | reusable starting situations |
+| `/voices` | `Voices` (page title "Voice Models") | TTS/voice presets, narration voices |
+| `/worlds` | `Worlds` | "World"/"Worlds"; renamed from Campaigns |
+| `/world-architect` | `WorldArchitect` | onboarding/blueprint import: cards, PDFs, stories, crossovers, world tick |
+| `/world-vault` | `WorldVaultHub` | "Search everything": counts, recent, relationships |
+| `/world-graph` | `RelationshipGraph` | relationship graph |
+| `/relationship-timeline` | `RelationshipTimeline` | two-character message chronology (URL-only) |
+| `/world-map/:worldId?` | `WorldMap` | draggable pins on world map (URL-only) |
+| `/locations` | `Locations` | places, imagery |
+| `/activity` | `Activity` | renamed from "World Timeline": merged messages/chapters/memories/assets |
+| `/image-to-story` | `ImageToStory` | one image → new Story + opening prose (URL-only) |
+| `/batch-story` | `BatchStory` | one premise → N chapter openings (URL-only) |
+| `/models/installed` | `InstalledModels` | "Model Manager", "Installed Models" |
+| `/models/discover` | `DiscoverModels` | CivitAI/HF search and import |
+| `/providers` | `Providers` | provider fleet dashboard |
+| `/providers/cost` | `ProviderCostDashboard` | cost rollup (URL-only) |
+| `/llm-studio` | `LLMStudio` | "LLM Studio": models, agents, pipeline, gates, traces |
+| `/tasks` | `BackgroundTasks` | "Background Tasks", old `/settings/background-tasks` |
+| `/statistics` | `Statistics` | usage stats |
+| `/settings` | `Settings` | app/backend settings, system prompts, diagnostics |
+| `/prompts` | `Prompts` | prompt library |
 
-**RoleplayWorkspace** — `pages/RoleplayWorkspace.jsx`. Gallery/launcher listing chats and stories; clicking a chat navigates into ChatWorkspace.
+Aliases: `/avatar-gallery`→`/characters`, `/world-timeline`→`/activity`, `/campaigns`→`/worlds`, `/models`→`/models/installed`, `/settings/background-tasks`→`/tasks`.
 
-**LLM Studio** — `pages/LLMStudio.jsx`. Models, agents, and the roleplay pipeline. Serves the pipeline manifest (`GET /api/v2/llm/pipeline` — backend `services/chat_pipeline.py` is authoritative; `GET /api/v2/llm/director/gates` for gates). AgentPromptVariant (`variant:<slug>`) editable here; overrides prompt+samplers; wired into job_processing, chats, simulate.
+### Chat concepts (what a user may call them)
 
-**StorySandbox** — `pages/StorySandbox.jsx`. Chapter editor; branches; revisions; AI continuations; comic/webtoon export (`services/comic_exporter.py`). `StoryReader.jsx` for reading.
+- **Play / Chat** — message thread, composer, character/agent picker, branch switcher.
+- **Director / Laya / System 1** — the pre-generation decision layer (`services/decision_service.py`, `laya_runner.py`). Its four-tier cascade: remote `/v1/decisions` → local CPU Laya → util-LLM JSON → heuristic.
+- **Triage / Audit / Chaining** — pipeline stages. Triage runs before the reply, audit after, chaining decides another autonomous turn.
+- **Gates / 16 Gates / Gate threshold** — the 16 statekeeper gate keys (`decision_schema.UPDATER_GATE_KEYS`); **55 %** is the updater gate threshold, **65 %** the illustration threshold, **40–60 %** the Laya uncertainty band where a syntax check decides.
+- **Statekeeper / Updater** — LLM job that returns a gate-filtered state delta, applied to `Chat.state_snapshot`; sole writer of state, plus episodic memory extraction.
+- **Illustrator Agent / autonomous images** — scene-image jobs triggered from the reply (max 2 per turn).
+- **Autonomous turns / chaining** — up to 4; continuation attempts up to 4. Limits live only in `core/pipeline_limits.py`.
+- **Agent / sub-variant / prompt variant** — `AgentProfile` (`/agents`) and `variant:<slug>` prompt/sampler bundles; selected per stage.
+- **Decision Trace / Context Trace** — `DirectorTrace` rows and the message's `context_trace`; Studio's `traces` tab.
+- **Laya questions / custom questions / directive** — `LayaQuestionOverride` rows editable in Studio; a custom question emits a `directive` crossing a threshold.
+- **Narrate** — two different things: an LLM narrator turn (`request.narrate` / agent `narrator`) and a TTS narration of one message (`POST /chats/{id}/messages/{id}/narrate`).
+- **Streaming reply** — Socket.IO `job.progress` deltas rendered by `hooks/useChatStreaming.js` (100 ms throttle, 300 s stall watchdog, phase labels from `JOB_STATUS`).
 
-**Characters / Personas / Lorebooks / Worlds / Locations / Scenarios / Voices** — CRUD pages under `pages/` + World Vault routes. `Characters.jsx` has `confirmationStore` mock in tests (gotcha: page tests need confirmationStore mock).
+### Story concepts
 
-**Providers** — `pages/Providers.jsx` + `Providers.realtime.test.jsx`. Fleet dashboard: overview strip, transport grouping, lifecycle chips, VRAM chart, boot times, toasts. Shutdown endpoint + UI control (`POST /api/v2/providers/{id}/shutdown` uses `ValidationError` 400 not `ComfyError` 500). Continuous telemetry polling; telemetry status engine; warm-window lifecycle.
+- **Chapter, beat, prose** — beats are rows (`story_beats`); `story_chapters.beats` is a render cache, `content` is prose. Only `append_beat`/`write_beats`/`sync_from_rows`/`sync_chapter_prose` may write them.
+- **Continue / retry / alternate** — Continue appends an LLM `story_continue` job; retry snapshots `pre_retry` and creates a new take in `alternates`; "select alternate" switches the active take.
+- **Revision / restore** — manual snapshots (max 20/chapter); restore rewinds beats + prose.
+- **Branch** — fork a new chapter at a beat anchor.
+- **Export** — `ExportModal`: Markdown/JSON/EPUB, static comic/webtoon (PIL), and a **paid AI comic** job (`/export-comic` → CBZ/HTML with per-panel image generations). "Comic" is overloaded; see §8.
+- **Publish / share link** — `POST /stories/{id}/publish` returns a `/read/story/:token` URL; public payload strips ids/beats/lorebooks.
+- **World tick / compile to story** — in World Architect/onboarding: advance the world clock/character locations; compile a chat transcript into a Story.
 
-**Notifications** — `react-hot-toast` toasts (top-right, dark theme). `ConfirmationHost`/`ConfirmationModal` + `confirmationStore.js` for destructive actions.
+### Model manager and providers
 
-**Global command palette** — `components/GlobalCommandPalette.jsx`; keyboard shortcuts via `useKeyboardShortcuts.js`.
-
-**Jobs / queue** — `components/QueueVisualization.jsx`; realtime via `useJobsRealtime.jsx`, `useJobStatus.js`, `useJobRecovery.js`. Job events over Socket.IO `tnhfantasy_job_events` channel.
+- **Installed** — `InstalledTab`: category strip, search, base-model/type/availability/NSFW/tag filters, storage breakdown, refresh, **Batch autopopulate**, **Resync all**, cleanup orphans, select-mode sync/delete, details modal with per-provider state and user tags.
+- **Discover** — `DiscoverTab`: CivitAI/HF search, URL import, version picker, Install All.
+- **Autopopulate** — match an installed file to a CivitAI model by sha256/filename and pull metadata/previews. **Resync** — re-apply CivitAI metadata in bulk (keeps user tags, deletes only `source='civitai'`).
+- **Sync / install to provider** — per-provider model availability; `pending` then in-process download and reconciliation.
+- **Providers page** — filters (All/Image/LLM/Voice/Hybrid/Needs Attention), search, transport sections, detail tabs Runtime / Active Jobs / Activity & Logs / Deploy Worker / Model Sync / Credentials / Diagnostics.
+- **Cold / cooling / warm** — inferred Modal serverless lifecycle; "cold" does not mean dispatch is broken. **Needs attention** should not include `enabled:false` (owner-paused).
 
 ---
 
 ## 4. Key flows traced end to end
 
-### A. Image generation (UI click → gallery refresh)
-1. Frontend generator page (`SimpleGenerator`/`AdvancedGenerator`) builds ComfyUI workflow + metadata from `generatorStore` draft. `useGeneratorJob` wires `handleGenerate`.
-2. `api/jobs.js` `POST /api/jobs` `{workflow, metadata, task_type:"image"}` + idempotency key. `frontend_v2/src/api/websocket.js` `cancelJob`, Socket.IO on `/socket.io`, subscribes to `job.*` events.
-3. Backend `api/routes/jobs.py` `create_job` → `JobSubmissionService` → `JobService.create_job` → validation → DB insert (initial status) → `job_queue.enqueue`.
-4. Worker pool claims the row → `execute_job()`: `load_balancer` picks provider (gates on `status=="healthy"`), `engine_factory` builds engine, `provider_client.call_in_process_*` runs it (or `worker_registry.dispatch_job_to_worker` for the `external_worker` runtime), and the engine calls the provider worker over network (Modal/Beam HTTP/WebSocket, direct URL, or remote agent). Retries via a hand-rolled equal-jitter backoff in `job_runner` (base 1s, max 60s); 4xx bypasses retries; `COMFY_JOB_TIMEOUT` (default 3600s) client stream timeout.
-5. Images returned → `asset_reconciler` → `/api/files` (thumbnails + blurhash) → `job.status = COMPLETED` → WebSocket event (`emit_job_event`, `CROSS_PROCESS_EVENT_CHANNEL = tnhfantasy_job_events`) → frontend gallery refresh.
-6. Error paths: retryable vs non-retryable; job failure states. `enabled:false` on a provider means paused on purpose — never treated as broken.
+### A. Image generation (click → image in gallery)
+1. Generator page (`SimpleGenerator`, `AdvancedGenerator`, …) reads its draft from `store/generatorStore.js` and calls `useGeneratorJob` → `useWorkflowBuilder(...)` / `useGenerationPreflight`.
+2. `POST /api/generate` (`kind: guided|graph`, auto `Idempotency-Key`) → `api/routes/generation.py` compiles the workflow with `WorkflowBuilder` and calls `JobSubmissionService.create_and_enqueue_job`.
+3. Submission resolves the provider, runs `ModelAvailabilityService.check_availability` (missing models → 400), `JobService.create_job` (PENDING, `JOB_CREATED`), then `queue_manager.enqueue` (`enqueued_at`, wakeup, `NOTIFY job_queue_wake`); the row is deleted if enqueue fails.
+4. Pool claim: Postgres advisory lock + `FOR UPDATE SKIP LOCKED` + `queue_priority` ascending (0 interactive, 10 background, 100 keyless) + lease timeout.
+5. `api/main.py::process_job` → `job_runner.execute_job` (FSM writes, retries with jitter/5xx cap, failover) → `engines/engine_factory` → `provider_client.call_in_process_image_provider` (`PRE_GENERATION`, `GENERATING`, progress).
+6. `job_processing.finalize_successful_job` writes output + sidecar under `output/{user}/{workspace}/YYYY/MM/DD/`, then `finalize_persisted_job_outputs` → background `complete_when_ready`: `asset_reconciler.reconcile_asset` (thumbnail/blurhash/`assets` row) → `job.completed`.
+7. Frontend `useJobsRealtime` → `invalidateGalleryAggregates`, `refetchNewestGalleryPage`, page-0 `setQueryData`, toast. Dashboard reads assets through `useGallery` (facet/search/sort/paginate) and renders via `utils/dashboardItems`.
 
-### B. Roleplay chat turn (send message → state update → image)
-1. `ChatWorkspace` `sendMessage` → `POST /api/v2/chats/{chat_id}/messages` → `chats.py` `add_message` → `_send_message`: inserts user message row, loads chat/messages/characters/ctx_overrides, builds pipeline context dict.
-2. `pipeline_runner.run_from("triage", ctx)` walks manifest stages (`services/chat_pipeline.py`): triage → act → audit → update → illustrate → chain. Executors in `pipeline_stages.py` resolved by dotted path at call time.
-   - **Triage (Laya System 1):** routes speaker, evaluates pacing, Fate & Skill anti-godmoding check.
-   - **Act (Actor Agent):** generation by Character/Narrator/Custom Agent with tailored prompt, variant, directive. LLM call via `llm_engine` / `engine_factory` / `load_balancer`.
-   - **Audit (Laya System 1):** evaluates completion; audits 16 narrative state gates.
-   - **Update (Statekeeper/Updater):** gated — runs only when a `gate_*` probability crosses `UPDATER_GATE_THRESHOLD` (0.55) or manually triggered. Writes JSON state deltas restricted to fired gates. `GATE_FIELD_MAP` + `allowed_updater_fields` (None/wild=all, []=scene_summary). **Affinity written only by updater.**
-   - **Illustrate (Illustrator Agent):** if `IMAGE_TRIGGER_THRESHOLD` (0.65) crossed, formulates ComfyUI visual prompt → image job. `IMAGE_TRIGGER 0.65`.
-   - **Chain (Laya System 1):** multi-turn conductor deciding next speaker (up to `MAX_AUTONOMOUS_TURNS=4` autonomous turns) or yielding to user. If `updater_job_id` set, chain is deferred to updater job's completion hook.
-3. `is_complete`: bands <0.4 incomplete / >0.6 complete else syntax; `snapshot completion_policy` overrides.
-4. Continuations: parent job id in `metadata.continuation_of_job_id`; resolved at write to message via `message_metadata.source_job_id`; same-bubble merge; `continuation_job_ids` stamped on parent. `MAX_CONTINUATION_ATTEMPTS=4` total attempts per turn (confirmed by user).
-5. Completion → WS event → frontend updates chat transcript. AgentPromptVariant migration 103: globally unique slug, per-agent `is_active`; `resolve_agent()` accepts `variant:<slug>`; overrides prompt+samplers.
+### B. Model import, autopopulate, resync
+1. Discover tab → `useCivitaiSearch` → `GET /api/v2/models/external/civitai`; import card → `POST /api/v2/models/` → `model_service`/`model_civitai_sync` create or add versions.
+2. `ModelDownloader.trigger_download_to_providers` writes `pending` provider-version rows for model-managing in-process engines and starts `in_process_reconciliation`; its worker downloads under a semaphore and emits `MODEL_SYNC_*` (batch-scoped progress, not per-file bytes).
+3. Autopopulate: `GET /models/autopopulate-pending` → per-model candidates (sha256 → filename id → filtered → unfiltered → progressive words) → `POST /models/{id}/autopopulate` or `/autopopulate-all`; >5 models runs in the background with `AUTOPOPULATE_PROGRESS`. Frontend invalidates `[MODELS]`, `['model-directory']`, pending list, installed-version key.
+4. Resync: `POST /models/maintenance/resync-all` → background `RESYNC_PROGRESS` with 429 backoff. `useModelDirectories` truncates past 20 000 entries.
 
-### C. Story sandbox edit → chapter revision
-`StorySandbox` → story CRUD via `api/routes/world_vault/stories.py`; chapters nested `/stories/{id}/chapters`; revisions via story revision repo. `character_ids`/`lorebook_ids` persisted through `updateStory.mutate` (not transient UI state). Images finalize → `asset_reconciler` → `/api/files`. Comic/webtoon export via `comic_exporter.py`. `reference_cleanup.scrub_entity_references` scrubs Story+Chat references on delete.
+### C. Roleplay chat turn (send → stream → state → illustration)
+1. `ChatWorkspace` → `ChatWorkspaceContext.handleSendMessage` → `useSendMessage` → `POST /api/v2/chats/{id}/messages` (`Idempotency-Key`) → `chats.py::add_message` (in-process dedup) → `_send_message` inserts the user row and loads context.
+2. If the Director is enabled: `pipeline_runner.run_from("triage", ctx)` → `triage_stage` → `DecisionService.evaluate_pre_generation_triage` → Laya questions → 4-tier cascade → `record_director_decision` writes `Chat.state_snapshot` (tension/fate/`last_director_decision`), sets `director_directive`.
+3. Actor resolution (`agent_variants.resolve_agent`) → `context_builder.build_context` (persona, RAG memories/lore, recent messages, `context_trace`) → `llm_workflow.build_chat_llm_workflow` with provider/model from `llm_router`/`llm_config` → `submit_llm_job`. HTTP returns `{user_message_id, job_id, director_decision, context_trace}`; the reply is **not** in the response.
+4. Engine (OpenAI-compatible/Anthropic/Google/Modal-llama.cpp) streams deltas; `provider_client` publishes `job.progress` → Socket.IO → `api/websocket.js` → `useChatStreaming` → `MessageTimeline`.
+5. `job_processing._finalize_llm_job` classifies the job type → `world_integration_service` writes the assistant message (`context_trace`, `token_usage`, `source_job_id`).
+6. Post-reply pipeline: `audit_stage` (18 completion gates, continuation on `finish_reason=="length"`) → `illustrate_stage` (image budget, ≤2) → `update_stage` (Statekeeper schema) → `chain_stage` (budget + re-triage). Memory extraction is enqueued when the updater is idle and the durable-memory gate ≥0.55 (or audit failed).
 
-### D. Provider lifecycle
-Register/update via `services/provider_service.py` `ProviderService` (`create_provider`, `update_provider`; the payload's `config` is **merged over** the stored config, so a null does not remove a key — revoke/`_base_config` is the removal path). `enabled` defaults True. `enabled:false` = paused on purpose. Setup via `provider_lifecycle_service.py` `setup_provider` (requires in-process engine; 30s `wait_for` `engine.setup_models()`). Health: `check_health` config-only; `load_balancer` gates `status=="healthy"`. Telemetry continuous polling; telemetry status engine; warm-window lifecycle; boot times; VRAM chart. Deploy via `scripts/deploy.sh` {image,tts,llm,beam,all} [--dry-run] from repo root, or `POST /api/v2/providers/deploy` (same script, synchronous, NDJSON with `stream:true`).
+### D. Story: create → continue → export
+1. `POST /stories` creates the Story + empty Chapter 1. Chapters via `POST /stories/{id}/chapters`.
+2. Editor autosaves (2 s debounce) to `PUT /chapters/{cid}`: changed prose snapshots a `manual` revision; `absorb_prose_edit` folds prose onto beats.
+3. `POST /chapters/{cid}/continue` → `_enqueue_story_continuation`: context = up to 4 prior chapters + current beats + director preset, `build_llm_workflow(type_="story_continue")`, agentic image tool only if image budget and `max_agentic_depth`. Deliberately **no** Laya/audit/chain.
+4. Tokens stream to the editor (`useStoryStreaming`); completion appends one NARRATOR beat (idempotent on `source_job_id`).
+5. `GET /stories/{id}/export?format=md|json|epub|comic|webtoon` or `POST /chapters/{cid}/export-comic` (paid per-panel image jobs through `comic_exporter`, output under `OUTPUT_DIR/{user}/comics/comics/…`). Publish → `/read/story/:token`.
 
-### E. WebSocket / realtime
-`api/routes/websocket.py` `ws_manager`; Socket.IO app `socket_app` on `/socket.io`; cross-process NOTIFY channel `tnhfantasy_job_events`; each worker's `WebSocketManager` LISTENs and re-broadcasts to local Socket.IO clients. Frontend `api/websocket.js` `cancelJob` + `job.*` subscriptions.
+### E. Image-to-Story and Batch Story
+- **ImageToStory**: multipart image → `Stories` + empty Chapter 1 → `image_to_story` LLM job → one NARRATOR beat; UI invalidates chapters and offers "Open Story".
+- **BatchStory**: one `story_batch_generate` LLM job returns `### VARIANT N` prose; the page splits client-side. "Continue with Selected" posts a Story then a Chapter. **This currently fails with a 422** (see §8).
+
+### F. Provider lifecycle
+`services/provider_service.ProviderService` creates/updates providers; `config` is merged over the stored config (a null does not remove a key). `provider_lifecycle_service.setup_provider` requires an engine and waits up to 30 s. Health: Modal tiers (container state → management plane → config verdict) then remote/direct round-trip (`/vram/status`) then inferred warm window. `LoadBalancer` gates on `healthy`; `enabled:false` is intentional. Deploy: `bash scripts/deploy.sh {list,check,image,tts,llm,beam,all} [--dry-run]`, also reachable at `POST /api/v2/providers/deploy` only when the backend runs on a host with the vendor CLI.
+
+### G. Deleting a file
+`DELETE /api/files/{filename}` → `get_safe_path` → remove file + `.json` sidecar → `_delete_thumbnails` → `_soft_delete_assets` (stamp `deleted_at`; scrub `StoryChapter.image_paths`, `Message.image_path`, `CollectionImage`, session counters). All deletion paths funnel here; add new references to the scrub list here.
 
 ---
 
 ## 5. State and data
 
-**Source of truth:** PostgreSQL 16 + pgvector (World Vault). Tables/repos: Character/character_repo, Chat/chat_repo (get only), Message/message_repo, Story/story_repo, StoryChapter/story_chapter_repo, StoryChapterRevision/story_revision_repo, StoryBeat/story_beat_repo (row-based; beats also JSON on chapter), Lorebook/lorebook_repo, LorebookEntry/lorebook_entry_repo, Persona/persona_repo, World/world_repo, Location/location_repo, Scenario/scenario_repo, VoiceModel/voice_model_repo, CharacterMemory. All in `core/entities.py` + `infrastructure/repositories/`.
+**Source of truth:** PostgreSQL 16 + pgvector. Core entities (`core/entities.py`): Character, Chat, Message, Story, StoryChapter, StoryChapterRevision, StoryBeat, Lorebook, LorebookEntry, Persona, World, Location, Scenario, VoiceModel, CharacterMemory, Provider, Job, Asset, Collection, DirectorTrace. Repositories in `infrastructure/repositories/`. Assets are also indexed in the `assets` table; output files exist on disk.
 
-**Persists:** jobs, providers, characters, chats, messages, stories, chapters, revisions, lorebooks, personas, worlds, locations, scenarios, voices, memories, assets, schema_migrations.
+**Persisted config/state:**
+- `Chat.state_snapshot` — world clock, tension/fate, last director decision, character state. Writers must start from `updater_service.snapshot_copy`; shallow copies share nested dicts and a flush can emit no UPDATE.
+- `DATA_DIR/llm_config.json` (`services/llm_config.py`, atomic write, mtime cache) — `provider_id`, `model_id`, `active_rp`/`active_util`/`active_decisions`/`active_image`.
+- `config.json` (`COMFY_CONFIG_PATH`) — runtime behavior (concurrency, timeouts, scheduler, image processing), UI-editable; env wins.
+- localStorage — generator drafts, sidebar collapse, UI settings, `tnhfantasy_setup_complete`, `tnh_selected_template`; `utils/safeStorage.safeSetItem` swallows quota/private-mode throws on new writes.
+- React Query cache — all server data; defaults `staleTime` 5 min, `gcTime` 30 min, `retry` 1 for queries and **0 for mutations**, no refocus refetch. UI settings can change stale/gc only.
 
-**Does not persist (ephemeral/UI only):** Zustand `useStore` (activeCollection only), `generatorStore` drafts (persisted to localStorage, not DB — a draft survives refresh but not a different device unless synced), `settingsStore`, `confirmationStore`, React Query server cache.
+**Frontend state rule:** Zustand holds UI/drafts (`useStore`, `generatorStore`, `settingsStore`, `worldVaultStore`, `confirmationStore`); React Query holds server data and realtime job/cache updates. Do not put server data in Zustand.
 
-**MutableList gotcha:** in-place dict mutation inside a `MutableList` does not persist — reassign the column.
+**Cache keys:** World Vault keys are `buildQueryKey(QUERY_KEYS.X)` → `['world_vault', X, …]` (`constants/queryKeys.js`). Non-vault namespaces are literals: `['gallery']`, `['providers-page']`, `['models']`, `['model-directory']`, `['llm']`, `['scheduler_status']`.
+Composite invalidation: `useWorldVaultResource.invalidateVaultAggregates` (timeline/dashboard/search/entity), `invalidateWorldMembership` (whole `worlds`), entity-specific readers in `STATE_MANAGEMENT.md`; `utils/modelCacheInvalidation.invalidateModelCaches`; `useGallery.invalidateGalleryAggregates`; `useProvidersPageData.invalidateProviders`. A mutation that writes a story/character etc. without calling these leaves the sidebar/story lists stale for up to 5 min.
 
-**Startup recovery:** re-enqueues PENDING and RUNNING jobs (preserve when changing lifecycle code).
+**Ephemeral:** query cache, streamed text, modal state, queue visualization, toasts, confirmation dialogs.
+
+**Startup recovery:** PENDING/RUNNING jobs are re-enqueued (and POST_PROCESSING is completed, not re-run); preserve this when touching lifecycle code.
 
 ---
 
 ## 6. Config and external dependencies
 
-**Env vars (`.env.example` canonical):** `COMFY_DATABASE_URL`, `OUTPUT_DIR`, `INPUT_DIR`, `COMFY_PREVIEW_CACHE_DIR`, `HF_TOKEN`, `CIVITAI_TOKEN`, `MODAL_TOKEN_*`, `BEAM_API_KEY`, `COMFY_CORS_ORIGINS`, `COMFY_WORKER_BACKEND_URL`, `COMFY_BACKEND_BIND` (bind address, loopback only), `COMFY_JOB_TIMEOUT`. `PGVECTOR_TEST_URL` for Postgres/pgvector tests (only set in CI).
+**Env (`COMFY_*`, `.env.example*` canonical):** `COMFY_DATABASE_URL`, `OUTPUT_DIR`, `INPUT_DIR`, `COMFY_PREVIEW_CACHE_DIR`, `HF_TOKEN`, `CIVITAI_TOKEN`, `MODAL_TOKEN_ID/SECRET`, `BEAM_API_KEY`, `COMFY_CORS_ORIGINS` (`.env` beats compose's interpolated default), `COMFY_WORKER_BACKEND_URL`, `COMFY_BACKEND_BIND`, `COMFY_FRONTEND_BIND` (compose default `127.0.0.2`), `COMFY_WARM_LOCAL_MODELS`, DB pool vars, `COMFY_PROVIDER_TOKEN`. `PGVECTOR_TEST_URL` enables Postgres/pgvector tests.
+**Runtime settings** (`config.json`): job concurrency/timeouts/retries, scheduler intervals, `ai.*` (max context, temperature, RAG/memory toggles, `default_llm_model`), prompt blocks.
 
-**External services:** Modal (comfy-modal-stack, comfy-modal-tts, tnh-llm llama.cpp), Beam (comfy-gpu, comfy-storage, comfy-download, comfyui-extractor, comfy-llm, comfy-tts), direct ComfyUI URL, remote agent (ComfyUI host), Civitai API, HuggingFace. `modal_llm` alias `modal_vllm` runs llama.cpp not vLLM.
+**External services:** Modal (image, TTS, `tnh-llm` llama.cpp), Beam (GPU, storage, download, extractor, LLM, TTS), direct ComfyUI URL, remote agent, CivitAI API, HuggingFace. `modal_llm` alias `modal_vllm` is llama.cpp, not vLLM.
 
-**What breaks when missing:** DB down → startup fails (migrations can't run); provider down → load balancer excludes it (gates on healthy), `enabled:false` is intentional pause not breakage; Modal/Beam credentials missing → those provider engines can't call workers but others still work.
+**When missing:** DB down → startup fails (migrations can't run). No Modal/Beam creds → only those providers fail; others still work. CivitAI/HF down → Discover/autopopulate/resync fail, generation unaffected. Missing required models → `POST /generate` returns 400 `MissingModelsError`, not a queued job. Engine absent → provider is `unavailable`/excluded, not crashed.
 
-**Contracts (tests that pin behavior):** `test_deployable_contract.py` AST-parses `services/engines/` vs `deployables/` both directions (do not unify). `test_provider_core_parity.py` pins `deployables/provider_worker_core` ↔ `remote_agent/provider_core` fork (do not unify). `test_api_docs_contract.py` checks `docs/api.md` (generated) for drift — after router changes run `cd backend_v2 && .venv/bin/python ../scripts/generate_api_docs.py`.
+**Contracts pinned by tests:** `test_deployable_contract.py` (AST both directions), `test_provider_core_parity.py` (deliberate fork, do not unify), `test_api_docs_contract.py` + `scripts/generate_api_docs.py`, `test_env_contracts.py`, frontend `vaultQueryKeyInvariants` / `queryErrorInvariants`.
+
+**Docker:** `docker-compose.yml` = `db` (pgvector/pg16) → `backend_v2` (mounts `./data:/data`, `./:/comfyui:ro`, loopback `8002` plus optional `COMFY_BACKEND_BIND`) → `frontend_v2` (nginx, `5174`). Dev override mounts `./backend_v2:/app` and enables uvicorn reload; without it edits do not reach the backend. `scripts/preflight.sh` creates the external `metrics`/`proxy` networks; compose fails with an unrelated error without them.
 
 ---
 
 ## 7. Symptom → suspect table
 
-| User symptom | Most likely places to look (in order) |
+| User says | Look first (in order) |
 |---|---|
-| "The thing in the sidebar doesn't update" | `constants/navigation.js` `EXPERT_TOOLS` (shared list), `components/Layout.jsx` active-state, React Query invalidation for the page, `useProvidersPageData` |
-| "That button does nothing" (generate/send) | `pages/*Generator.jsx` → `api/jobs.js` POST /api/jobs; `ChatWorkspaceContext` `sendMessage` → `chats.py` `_send_message`; check WS `job.*` events / 400 bypassing retries |
-| "Data missing after refresh" | `generatorStore` drafts are localStorage-only (not DB); `useStore` activeCollection only; server data is React Query (refetch on invalidate) |
-| "Stale view" / gallery not showing new images | WS event path `emit_job_event` → `CROSS_PROCESS_EVENT_CHANNEL` → `WebSocketManager` LISTEN; `useGalleryAutoRefresh`; `useJobsRealtime` |
-| "Feels slow after I import" | `services/character_portability.py` / `reference_cleanup` import; `model_sync` interval 300s; provider health checks / load balancer; large context `MAX_CONTEXT_MESSAGES` |
-| "Agent doesn't respond / turn hangs" | `pipeline_runner.run_from` stage walk; `DIRECTOR_TIMEOUT_SECONDS=15`; LLM engine/provider load balancer; `halt` key; chain deferral to updater completion hook |
-| "Image not generated from chat" | `illustrate` stage + `IMAGE_TRIGGER_THRESHOLD=0.65`; image submission `services/image_submission.py`; `asset_reconciler` |
-| "Provider card says broken but it's paused" | `enabled:false` handling — never treat as broken; `provider_service.get_enabled_providers()` |
+| "The thing in the sidebar doesn't update" | React Query cache key/invalidation for that entity: `useWorldVaultResource`, `invalidateVaultAggregates`, `utils/modelCacheInvalidation`, `useGallery`; 5-min `staleTime` makes a missed invalidation look permanent; `EXPERT_TOOLS` for a nav mismatch |
+| "That button does nothing" | Global mutation error toast (`MutationCache.onError`), a 422 validation (`extra='forbid'` fields — BatchStory), a disabled guard (`GuardedChat`/`GuardedStory`), a route not in the sidebar → check `App.jsx` and network tab; `RouteQueryGuard` redirects on 404 |
+| "It feels slow after I import" | `in_process_reconciliation` downloads/semaphore, model sync toasts, `useModelDirectories` (20k cap), gallery page-0 refetch, `wait_for_gallery_outputs`, provider cold start (Modal `cold`) |
+| "It's stuck / spinner forever" | pre-`c7599a5f` failed fetches rendered as loading/empty; now `QueryState.QueryErrorState`; check `isError`, backend route 500, `api/client.js` timeout (408) |
+| "Chat stops mid-reply" | Socket.IO disconnect (reconnect 1→30 s), 300 s stream watchdog, `job.progress` throttle, provider timeout/`context_length` (prune-and-retry), notification origin filtering |
+| "Chat reply has no images / Statekeeper did nothing" | image budget (`MAX_AGENTIC_IMAGES`, `gate_illustrate` 0.65), updater gate 0.55, provider dropped `response_format`, Director disabled suppresses memory extraction |
+| "Images are missing after generation" | finalization/reconcile (`asset_reconciler`), `wait_for_gallery_outputs`, `POST_PROCESSING` recovery, asset soft-delete/scrub path |
+| "Story I made from Batch doesn't open" | known `sequence` 422 in `BatchStory.handleContinue` vs `ChapterCreate(extra='forbid')` |
+| "New story doesn't appear in sidebar" | missing `invalidateVaultAggregates`/STORIES invalidation in a raw-client create path |
+| "Export/comic takes forever" | paid per-panel image jobs in `comic_exporter` (up to 3 concurrent, 300 s each); static comic is PIL only |
+| "Provider shows offline but works" | telemetry polling misses, `enabled:false`, warm-window inference, `check_health` config-only; Modal "cold" is normal |
+| "Job timer starts at minutes instead of 0" | `JobCard.ElapsedTime` now uses `serverNow()` (`api/client.js`), anchored to the HTTP `Date` header, so client clock skew no longer shifts it. If a number still looks wrong, compare `metadata_.client_submitted_at` (browser) with `metadata_.api_received_at` (server) on the job row. |
+| "Settings don't stick / restart loses them" | `config.json` vs `.env` precedence; UI settings localStorage; `llm_config.json` atomic write |
+| "Chat lost its world state / clock" | `snapshot_copy` rule, `MutableList` in-place mutation, updater gate filtering |
+| "Voice presets don't apply" | `VoiceModelCreate/Update` omit `voice_preset` in `extra='ignore'` requests (see §8) |
+| "Search returns nothing for a type" | type-filtered SQL search guard; `?type=` singular vocabulary; RAG distance config |
 
 ---
 
-## 8. Fragile or surprising areas
+## 8. Fragile or surprising (verified unless marked)
 
-- `MutableList` in-place dict mutation doesn't persist — reassign column (backend convention).
-- `edit-tool` substring hazards; re-read after edit (project memory).
-- Frontend `vi.mock` factories must enumerate EVERY page hook; page tests need `confirmationStore` mock.
-- `test_deployable_contract.py` / `test_provider_core_parity.py` pin engine↔deployable and provider_core forks — do NOT unify.
-- `docs/api.md` is generated; drift fails `test_api_docs_contract.py`. Regenerate after router changes.
-- No Alembic; migrations appended to `steps.py` and run once at startup with advisory lock.
-- `config.json` keys that nothing reads (e.g., `max_concurrent`, `timeout` semantics) — settings page may promise an effect that never happened (config.py notes).
-- `comfy.db` SQLite + `config.json` present at repo root of backend_v2 (dev/local).
-- `remote_agent/` and `deployables/` are separate trees not imported by backend; engines name every class/function in them.
-- `LoadBalancer` keeps class-level state — do not add more shared mutable globals; don't fire async tasks without tracking.
-- Container tests are host-independent as of 2026-11-16: the 14 failures that used to be environmental were tests reading the container's `COMFY_CORS_ORIGINS`/`POSTGRES_HOST`/pool size or `/data/config.json`, and they now pin their own inputs (0 failed in that container; see `docs/maintenance/audit-2026-11-16.md` → Verification).
-- ST JSONL: `export?format=jsonl` + import multipart.
-- `ValidationError` → 400; `RequestValidationError.errors()` no `include_url`.
-- `UpdateStoryRequest`/`UpdateChatRequest` explicit allowed-field whitelists — add new fields to the model *and* the route's `allowed` set; `null` clears only nullable columns (NOT NULL → 422 on characters/scenarios/voices/personas, ignored on chats).
-- `test_database` asserts subsets only; migrations recorded on minimal fixtures.
+- **Batch Story is broken**: `BatchStory.handleContinue` posts `{title, content, sequence: 1}`; `ChapterCreate` is `extra='forbid'` and has no `sequence`, so the chapter request 422s and the toast says "Failed to create story". Read in both files; not executed.
+- **`story_batch_generate` has no classifier**: it falls through as `chat_reply` with no `chat_id`; variant prose exists only in the job output and is never persisted server-side.
+- **Two different comics**: `?format=comic|webtoon` is a static PIL render of text+existing images; `/export-comic` is a paid AI panel generator writing under `comics/comics/…`.
+- **Pipeline order contradiction**: `audit.next_stages` runs `illustrate` before `update`, while the manifest numbers and docstring say update=4, illustrate=5. Execution follows `next_stages`.
+- **Triage writes no `DirectorTrace`**: `triage_stage` calls the evaluator without `chat_id`/turn, so Studio's "pre-generation triage" trace claim is only partly true.
+- **Structured output is provider-dependent**: only OpenAI-compatible and Google engines honor `response_format`; `ModalLlamaCPPEngine` and `external_worker` drop it silently. No schema validator and no retry — the Statekeeper/memory parsers are lenient.
+- **`DIRECTOR_TIER3_SCHEMA` has zero callers** (documented in `docs/backend.md` as well).
+- **Director-off chats lost memory extraction**: the former `elif character_id` fallback in `_finalize_llm_job` is gone; with the Director disabled, no episodic memories are extracted.
+- **Pagination headers are backend-only**: `X-Total-Count/Limit/Offset/Has-More` are written but no frontend code reads them; pages still fetch whole tables. `total_rows()` runs even when no page was requested.
+- **Null guards are inconsistent**: `LorebookUpdate`/`EntryUpdate` lack `reject_explicit_null` (the 500-and-poisoned-session bug the helper exists for). Five other update models were fixed on 12-05.
+- **Voice presets are unreachable**: `Voices.jsx` writes `voice_preset`, but `VoiceModelCreate/Update` omit it, and the default `extra='ignore'` drops it.
+- **`useAgents` sends `include_disabled`; the route reads `enabled_only`** — ignored parameter.
+- **Personas are global**, unlike every other vault member (`world_id` absent; not in `MEMBER_TABLES`).
+- **Palette has no Worlds entry** although its comments claim `EXPERT_TOOLS` supplies one; `/worlds` is sidebar-only.
+- **Unlinked routes**: `/world-map`, `/relationship-timeline`, `/image-to-story`, `/batch-story`, `/providers/cost` have no nav/palette entry.
+- **Two update vocabularies**: `CharacterCreateRequest` forbids extras, `CharacterUpdateRequest` ignores them — a typo'd field returns 200 and does nothing.
+- **`MutableList` + shallow-copied `state_snapshot`** loses in-place writes (see §5).
+- **`_prior_chapter_messages` limits to 4 before breaking** on the current chapter, so a late chapter can get no prior context.
+- **Worker heartbeats open a new psycopg2 connection each time** (`worker_registry.py`); only the NOTIFY publisher was pooled.
+- **`prune_stale_providers` is a no-op**; nothing writes `config["_server_last_seen_at"]`.
+- **`build_voice_clone_workflow` has no caller**; voice cloning is implemented but unreachable.
+- **`llm_trace` is write-only**; `GET /api/v2/memories` and semantic reindex routes have no frontend consumers.
+- **Uncommitted work in this checkout**: `backend_v2/services/provider_client.py` deletes a shadowed `_LLMReducer` and passes the resolved model into the reducer (small, intentional-looking).
+- **Job elapsed time is server-anchored** (2026-12-05): `api/client.js` records the offset from the response `Date` header and exposes `serverNow()`; `JobCard` and `JobDetailsModal` pass it to `formatElapsed`. Before this, a browser clock 3m52 fast opened every new job card at "3m 52s". The same skew still makes `client_upload_seconds` negative, so `job_processing.py` skips that telemetry (`>= 0` guard) — the timer fix does not repair that server-side field.
+- **`docs/api.md` is generated**; after router changes regenerate it or `test_api_docs_contract.py` fails.
 
 ---
 
-## 9. How to run, build, and test
+## 9. How to run, build, test
 
-**New host:** `bash scripts/preflight.sh` (creates external `metrics`/`proxy` networks; reports config that silently disables features). Then:
-```
+```bash
+# New host
+bash scripts/preflight.sh
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
-```
-(`-V` matters in dev; frontend `node_modules` anonymous volume.) Containers: `tnhfantasy-backend`, `tnhfantasy-frontend`, `tnhfantasy-db`. Dev override mounts `./backend_v2:/app` and repo at `/comfyui`; without it code edits don't reach the running backend. Frontend on port **5174**. Backend bound to loopback/named address via `COMFY_BACKEND_BIND`.
-
-**Backend tests (in container):**
-```
-docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py
-docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py::test_create_job_returns_job
-```
-Full suite collects ~4,360 tests (~6 min with `-n 2`); host OOMs at 18GB — run targeted files, never vitest concurrent with docker pytest. Tests that read the checkout locate it through `tests/repo_paths.py` (ancestors → `TNH_REPO_ROOT` → `/comfyui`). `pytest.ini` `addopts = -n auto` (xdist). Postgres/pgvector tests only when `PGVECTOR_TEST_URL` set.
-
-**Backend lint (host):** `cd backend_v2 && ruff check .` (F only; F401 on; `deployables/` has own ruff.toml; repo root ruff reports ~450 unrelated style errors).
-
-**Frontend (bun only; preinstall guard rejects npm/pnpm/yarn):**
-```
-cd frontend_v2 && bun run lint && bun run test && bun run build   # == bun run verify
-bun run test -- src/path/to/file.test.jsx   # single file
-bun run test:e2e                             # Playwright, dev server 5174
+# Containers: tnhfantasy-backend, tnhfantasy-frontend, tnhfantasy-db
 ```
 
-**Backend outside Docker:** `cd backend_v2 && .venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8002 --reload`
-
-**Deploy:** `bash scripts/deploy.sh {image,tts,llm,beam,all} [--dry-run]` from the host (the script `cd`s to the repo root); the same script runs synchronously from `POST /api/v2/providers/deploy` when the backend serves on a host with the vendor CLI.
+- Dev override mounts `./backend_v2:/app` and the repo at `/comfyui`; without it code edits do not reach the backend. Frontend **5174**; backend **8002** on loopback (optional named bind).
+- Backend tests (prefer in-container): `docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py`; single test with `::test_name`. `pytest.ini` sets `-n auto`; host OOM'd at 18 GB, so use targeted files and `-n 2` for a full run. Never run vitest concurrently with backend pytest.
+- Test gotchas: override **both** `api.deps.get_session` and `infrastructure.database.get_session`; use the `session` fixture; repo-root lookups go through `tests/repo_paths.py`; Postgres/pgvector tests need `PGVECTOR_TEST_URL`.
+- Lint: `cd backend_v2 && ruff check .` (F only, F401 on; deployables have their own `ruff.toml`; root ruff reports ~450 unrelated errors).
+- Frontend: `cd frontend_v2 && bun run verify` (= lint → test → build); single file `bun run test -- src/path/file.test.jsx`; e2e `bun run test:e2e` (own server on 5174).
+- Regenerate API docs after router changes: `cd backend_v2 && .venv/bin/python ../scripts/generate_api_docs.py`.
+- Deploy workers from the host: `bash scripts/deploy.sh {list,check,image,tts,llm,beam,all} [--dry-run]`.
+- Backend outside Docker: `cd backend_v2 && .venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8002 --reload`.
 
 ---
 
 ## 10. Unverified or unclear
 
-- Exact caller in `ChatWorkspaceContext.jsx` that invokes `sendMessage` on Enter vs send button (referenced but not re-read in this session).
-- Whether `Backend outside Docker` `.venv` exists in this checkout — re-checked 2026-11-16: it does not, so the host path starts with `python3 -m venv .venv`.
-- Exact line counts / line numbers for most stage executors (map intentionally avoids line numbers).
-- `frontend_v2/src/pages/` role of `WorldVaultHub.jsx` vs `World Architect` page relationship — not traced.
-- The `schedule`/`openspec` directory (`openspec/config.yaml`, `changes/`, `specs/`) purpose not investigated beyond a config read.
-- `.poolside/`, `.opencode/` and `.openchamber/` root directories — tool-specific
-  state for coding agents; not read by the app and not investigated.
-- `LLMStudio` test file exists (`LLMStudio.test.jsx`) but pipeline-manifest→UI wiring details not re-verified.
+- Exact runtime status codes/behavior for several claims above were read from code, not executed (no live API calls were made during this pass).
+- Whether `ModelDetailsModal`'s sync payload always carries `file_id` (rows key on `file.name`); if absent it posts empty id lists.
+- Actual provider behavior of `strict:false` JSON schemas, and `stream_options={"include_usage": true}` against Ollama/LM Studio.
+- `worker_transport_engines`' two historical env knobs and their current wiring.
+- Whether every raw `WorldMap` location write calls `invalidateLocationReaders` on every branch.
+- Exact source of the random-sort mismatch (md5 keyset page ordering vs age-weighted client ordering); both were read, the interaction at page boundaries was not executed.
+- Several UI paths (Provider detail live probe, telemetry refcount cleanup) were traced statically only.
+- `docs/features/` planning drafts were not read; they may describe unfinished behavior.

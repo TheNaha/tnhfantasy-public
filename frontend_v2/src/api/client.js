@@ -118,6 +118,44 @@ export function createIdempotencyKey(scope = 'request') {
     }
     return `${scope}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
+/*
+ * Server-anchored clock.
+ *
+ * Job cards show "elapsed since created_at", where created_at comes from the
+ * backend. Subtracting it from the browser's `Date.now()` makes the number
+ * wrong by the client's clock error: a browser 4 minutes fast shows a brand-new
+ * job at 4m 0s. The HTTP `Date` header is set by the server (and passed through
+ * by nginx), so the first JSON response gives us the offset. The header has
+ * one-second resolution; that is finer than the one-second ticker it feeds.
+ *
+ * `serverNow()` falls back to the local clock until a response has supplied
+ * the header, so this is never worse than the previous behavior.
+ */
+const SERVER_CLOCK_RESYNC_THRESHOLD_MS = 2000;
+let serverClockOffsetMs = 0;
+let serverClockSynced = false;
+
+function noteServerClock(response, receivedAt) {
+    const header = response?.headers?.get?.('date');
+    if (!header) return;
+    const serverMs = Date.parse(header);
+    if (!Number.isFinite(serverMs)) return;
+
+    const nextOffset = serverMs - receivedAt;
+    // Re-sync only on a real change: the header is second-resolution, so
+    // recomputing on every poll would jitter the ticker by up to a second.
+    // A genuine clock correction (NTP while the tab is open) moves it far more.
+    if (!serverClockSynced || Math.abs(nextOffset - serverClockOffsetMs) > SERVER_CLOCK_RESYNC_THRESHOLD_MS) {
+        serverClockOffsetMs = nextOffset;
+        serverClockSynced = true;
+    }
+}
+
+/** Current time on the backend server (falls back to the local clock). */
+export function serverNow() {
+    return new Date(Date.now() + serverClockOffsetMs);
+}
+
 
 /**
  * Base fetch wrapper with error handling
@@ -209,6 +247,7 @@ async function request(endpoint, options = {}) {
         const response = await fetch(url, config);
         clearTimeout(abortTimeout);
         detachUserSignal();
+        noteServerClock(response, Date.now());
 
         // Handle non-JSON responses (like file downloads)
         const contentType = response.headers?.get?.('content-type');

@@ -510,7 +510,7 @@ async def call_in_process_llm_provider(
     provider_id: str = "",
 ) -> dict:
     messages = list(workflow.get("messages") or [])
-    reducer = _LLMReducer(job_id, job_service, provider_id, workflow)
+
     await job_service.update_job(job_id, status=JobStatus.CONNECTED, message=f"Connected to {provider_id}...")
     try:
         from config import get_config
@@ -564,7 +564,9 @@ async def call_in_process_llm_provider(
             "job_id": job_id,
             "timeout_seconds": timeout,
         }
-        reducer = _LLMReducer(job_id, job_service, provider_id, {**workflow, "messages": messages})
+        reducer = _LLMReducer(
+            job_id, job_service, provider_id, {**workflow, "messages": messages, "model": resolved_model}
+        )
 
         # Same timeout ownership as the image path: a hung engine must fail the
         # job, not hang it forever. The container fns owned their own timeout
