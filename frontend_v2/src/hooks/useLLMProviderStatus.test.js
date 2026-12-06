@@ -153,6 +153,24 @@ describe('useLLMProviderStatus mutations', () => {
         // old winner keeps its badge while the new winner gets none.
         expect(invalidate).toHaveBeenCalledWith({ queryKey: LLM_PROVIDERS_KEY });
     });
+
+    it('useSetLLMDefault forwards per-role model pins when provided', async () => {
+        apiMock.put.mockResolvedValue({ ok: true });
+        const { wrapper } = createWrapper();
+        const { result } = renderHook(() => useSetLLMDefault(), { wrapper });
+        await act(async () => result.current.mutateAsync({
+            provider_id: 'llm-local',
+            model_id: 'model-a',
+            default_rp_model: 'rp-1',
+            default_util_model: '',
+        }));
+        expect(apiMock.put).toHaveBeenCalledWith('/api/v2/llm/default-provider', {
+            provider_id: 'llm-local',
+            model_id: 'model-a',
+            default_rp_model: 'rp-1',
+            default_util_model: '',
+        });
+    });
 });
 
 describe('useLLMRuntimeDefaults', () => {

@@ -57,18 +57,26 @@ def default_context_budget(kind: str = "chat_reply", session=None) -> int:
             except KeyError:
                 # Arbitrary direct-provider id: no registry window known.
                 return DEFAULT_MAX_TOKENS
-            return max(entry.ctx - CONTEXT_OUTPUT_HEADROOM, 1024)
+            ctx = int(getattr(entry, "ctx", 0) or 0)
+            if ctx > 0:
+                return max(ctx - CONTEXT_OUTPUT_HEADROOM, 1024)
+            return DEFAULT_MAX_TOKENS
         except Exception as exc:
+            # A session was supplied but resolution failed: use the safe
+            # default rather than sizing to a different (router) model.
             logger.debug("resolver_context_budget_failed", kind=kind, error=str(exc))
+            return DEFAULT_MAX_TOKENS
     try:
         from services.llm_router import get_router
 
         router = get_router()
         primary = router.primary_for_kind(kind)
-        return max(primary.ctx - CONTEXT_OUTPUT_HEADROOM, 1024)
+        ctx = int(getattr(primary, "ctx", 0) or 0)
+        if ctx > 0:
+            return max(ctx - CONTEXT_OUTPUT_HEADROOM, 1024)
     except Exception as exc:
         logger.debug("default_context_budget_failed", kind=kind, error=str(exc))
-        return DEFAULT_MAX_TOKENS
+    return DEFAULT_MAX_TOKENS
 
 
 # keeping the stamp to a few KB.

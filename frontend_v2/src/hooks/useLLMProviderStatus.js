@@ -168,8 +168,13 @@ export function useProvidersHealth(options = {}) {
 export function useSetLLMDefault() {
     const queryClient = useQueryClient();
     return useMutation({
-        mutationFn: ({ provider_id, model_id }) =>
-            api.put(`${API_V2_BASE}/llm/default-provider`, { provider_id, model_id }),
+        mutationFn: ({ provider_id, model_id, default_rp_model, default_util_model }) =>
+            api.put(`${API_V2_BASE}/llm/default-provider`, {
+                provider_id,
+                model_id,
+                ...(default_rp_model !== undefined ? { default_rp_model } : {}),
+                ...(default_util_model !== undefined ? { default_util_model } : {}),
+            }),
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: LLM_DEFAULT_KEY });
             queryClient.invalidateQueries({ queryKey: LLM_MODELS_KEY });

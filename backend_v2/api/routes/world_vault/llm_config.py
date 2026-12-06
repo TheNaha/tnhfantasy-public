@@ -21,6 +21,9 @@ router = APIRouter()
 class DefaultProviderResponse(BaseModel):
     provider_id: str
     model_id: str
+    # Per-role pins currently on the provider's config (None = unset).
+    default_rp_model: str | None = None
+    default_util_model: str | None = None
 
 
 class UpdateActiveModelsRequest(BaseModel):
@@ -199,7 +202,14 @@ def get_default_provider(session: Session = Depends(get_session)):
     resolved = resolve_default_provider(session)
     if not resolved:
         return None
-    return DefaultProviderResponse(provider_id=resolved[0], model_id=resolved[1])
+    provider = session.get(Provider, resolved[0])
+    cfg = getattr(provider, "config", None) or {} if provider else {}
+    return DefaultProviderResponse(
+        provider_id=resolved[0],
+        model_id=resolved[1],
+        default_rp_model=cfg.get("default_rp_model") or None,
+        default_util_model=cfg.get("default_util_model") or None,
+    )
 
 @router.get("/routing")
 def get_llm_routing():
@@ -284,6 +294,10 @@ def get_director_gates():
 class UpdateProviderRequest(BaseModel):
     provider_id: str
     model_id: str
+    # Per-role provider config pins (llm_config._provider_role_model).
+    # None = leave unchanged; "" = clear the pin.
+    default_rp_model: str | None = None
+    default_util_model: str | None = None
 
 @router.put("/default-provider")
 def set_default_provider_endpoint(request: UpdateProviderRequest, session: Session = Depends(get_session)):
@@ -293,6 +307,22 @@ def set_default_provider_endpoint(request: UpdateProviderRequest, session: Sessi
     if not (provider.worker_type in ("llm", "hybrid") or (hasattr(provider, "serves") and provider.serves("llm"))):
         raise ValidationError("LLM provider", request.provider_id)
     set_default_provider(request.provider_id, request.model_id)
+    # Per-role pins live on the provider config (the resolver's step 2).
+    # Reassign the dict: in-place mutation of a JSON column does not flush.
+    updates = {}
+    if request.default_rp_model is not None:
+        updates["default_rp_model"] = request.default_rp_model
+    if request.default_util_model is not None:
+        updates["default_util_model"] = request.default_util_model
+    if updates:
+        cfg = dict(getattr(provider, "config", None) or {})
+        for key, value in updates.items():
+            if value:
+                cfg[key] = value
+            else:
+                cfg.pop(key, None)
+        provider.config = cfg
+        session.commit()
     return {"status": "success"}
 
 def _normalize_model_entries(files: Any) -> list[dict[str, str]]:

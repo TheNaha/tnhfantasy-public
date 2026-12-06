@@ -1534,17 +1534,26 @@ function AISettings({ settings, onUpdate, onSync, onReset }) {
 
     const [providerId, setProviderId] = useState('');
     const [modelId, setModelId] = useState('');
+    const [rpModelId, setRpModelId] = useState('');
+    const [utilModelId, setUtilModelId] = useState('');
 
     useEffect(() => {
         if (llmStatus.defaultProvider) {
             setProviderId(llmStatus.defaultProvider.provider_id || '');
             setModelId(llmStatus.defaultProvider.model_id || '');
+            setRpModelId(llmStatus.defaultProvider.default_rp_model || '');
+            setUtilModelId(llmStatus.defaultProvider.default_util_model || '');
         }
     }, [llmStatus.defaultProvider]);
 
     const handleSaveProvider = async () => {
         try {
-            await setDefaultMutation.mutateAsync({ provider_id: providerId, model_id: modelId });
+            await setDefaultMutation.mutateAsync({
+                provider_id: providerId,
+                model_id: modelId,
+                default_rp_model: rpModelId,
+                default_util_model: utilModelId,
+            });
             toast.success('Default LLM provider updated');
         } catch (err) {
             toast.error(err?.message ? `Failed to update LLM provider: ${err.message}` : 'Failed to update LLM provider');
@@ -1893,6 +1902,46 @@ function AISettings({ settings, onUpdate, onSync, onReset }) {
                                     <option key={m.id || m} value={m.id || m}>{m.name || m.id || m}</option>
                                 ))}
                             </select>
+                        </div>
+                    </div>
+                    <div className="grid gap-4 md:grid-cols-2 mt-4">
+                        <div>
+                            <label htmlFor="llm-default-rp-model" className="block text-sm font-bold uppercase tracking-widest text-gray-400 mb-2">Roleplay model</label>
+                            <select
+                                id="llm-default-rp-model"
+                                value={rpModelId}
+                                onChange={(e) => setRpModelId(e.target.value)}
+                                className="w-full bg-gray-900 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-blue-500"
+                                disabled={llmStatus.isModelsLoading}
+                            >
+                                <option value="">Provider default</option>
+                                {rpModelId && !(llmStatus.availableModels || []).some(m => (m.id || m) === rpModelId) && (
+                                    <option value={rpModelId}>{rpModelId}</option>
+                                )}
+                                {(llmStatus.availableModels || []).map(m => (
+                                    <option key={m.id || m} value={m.id || m}>{m.name || m.id || m}</option>
+                                ))}
+                            </select>
+                            <p className="text-xs text-gray-500 mt-1">Chat replies and story generation.</p>
+                        </div>
+                        <div>
+                            <label htmlFor="llm-default-util-model" className="block text-sm font-bold uppercase tracking-widest text-gray-400 mb-2">Utility model</label>
+                            <select
+                                id="llm-default-util-model"
+                                value={utilModelId}
+                                onChange={(e) => setUtilModelId(e.target.value)}
+                                className="w-full bg-gray-900 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-blue-500"
+                                disabled={llmStatus.isModelsLoading}
+                            >
+                                <option value="">Provider default</option>
+                                {utilModelId && !(llmStatus.availableModels || []).some(m => (m.id || m) === utilModelId) && (
+                                    <option value={utilModelId}>{utilModelId}</option>
+                                )}
+                                {(llmStatus.availableModels || []).map(m => (
+                                    <option key={m.id || m} value={m.id || m}>{m.name || m.id || m}</option>
+                                ))}
+                            </select>
+                            <p className="text-xs text-gray-500 mt-1">Memory extraction, summaries, and idle simulation.</p>
                         </div>
                     </div>
                 </div>

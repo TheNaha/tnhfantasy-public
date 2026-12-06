@@ -67,6 +67,8 @@ const ASSOCIATED = [
     ['pages/Lorebooks.jsx', 'lorebook-form-description'],
     ['pages/Settings.jsx', 'llm-default-provider'],
     ['pages/Settings.jsx', 'llm-default-model'],
+    ['pages/Settings.jsx', 'llm-default-rp-model'],
+    ['pages/Settings.jsx', 'llm-default-util-model'],
     ['pages/Scenarios.jsx', 'scenario-default-checkpoint'],
     ['pages/Voices.jsx', 'voice-type'],
 ];
