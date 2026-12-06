@@ -175,6 +175,7 @@ async def _handle_impersonation(job_data: dict[str, Any], session: Any = None):
                     character_id=_chat.character_id,
                     # The character card is the first system message in `messages`.
                     model=_impersonation_reply_model(_chat, session),
+                    session=session,
                     workspace="chat",
                 )
                 _reply_job = await _reply_job_svc.create_job(

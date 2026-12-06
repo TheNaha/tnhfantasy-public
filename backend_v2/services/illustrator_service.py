@@ -282,6 +282,7 @@ async def enqueue_scene_illustration_job(
         chat_id=chat_id,
         character_id=character.id if character else None,
         model=model_for_kind("illustrator", chat.llm_model, session),
+        session=session,
         workspace="chat",
         source="scene_graph" if use_scene_graph else "scene_prompt",
         parent_job_id=source_job_id,

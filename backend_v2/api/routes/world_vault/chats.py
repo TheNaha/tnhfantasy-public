@@ -1406,6 +1406,7 @@ async def _send_message(
                     character_id=request.target_character_id or chat.character_id,
                     # The character card is the first system message in `messages`.
                     model=_model_for_kind("narrator", chat.llm_model, session),
+                    session=session,
                     samplers=sampler_overrides(chat),
                     type_="narrator",
                     source="narrator",

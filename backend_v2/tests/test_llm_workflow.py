@@ -107,16 +107,15 @@ def _role_sampler_base(type_: str) -> dict:
     from services.llm_router import get_router
 
     try:
-        return get_router().registry.role_sampler(
-            get_router().role_for_kind(type_)
-        )
+        return get_router().registry.role_sampler(get_router().role_for_kind(type_))
     except Exception:
         return {}
 
 
 def test_role_sampler_is_the_base_layer():
     workflow, _ = build_llm_workflow(
-        messages=[], type_="memory_extraction",
+        messages=[],
+        type_="memory_extraction",
     )
     base = _role_sampler_base("memory_extraction")
     if "temperature" in base:
@@ -125,7 +124,53 @@ def test_role_sampler_is_the_base_layer():
 
 def test_caller_sampler_overrides_the_role_layer():
     workflow, _ = build_llm_workflow(
-        messages=[], type_="memory_extraction",
+        messages=[],
+        type_="memory_extraction",
         samplers={"temperature": 0.77},
     )
     assert workflow["temperature"] == 0.77
+
+
+class TestSubmissionStamping:
+    """Model resolved ONCE at submission; dispatch never re-decides.
+
+    With a session, `build_llm_workflow` stamps the concrete model head
+    (via `resolve_fallback_chain`, same authority submission-time
+    `model_for_kind` uses) plus `role`. Without a session (tests, scripts)
+    the legacy router-only chain is preserved byte-for-byte.
+    """
+
+    def test_session_build_stamps_concrete_model_and_role(self, session):
+        from core.entities import Provider
+        from services.llm_config import resolve_fallback_chain
+        from services.llm_workflow import build_llm_workflow
+
+        session.add(
+            Provider(
+                id="stamp-test",
+                type="openai_compat",
+                worker_type="llm",
+                enabled=True,
+                credentials={"api_key": "t"},
+                config={"default_rp_model": "stamp-rp-model"},
+            )
+        )
+        session.commit()
+        workflow, _ = build_llm_workflow(
+            messages=[],
+            type_="chat_reply",
+            session=session,
+        )
+        assert workflow["model"] == "stamp-rp-model"
+        assert workflow["role"] == "rp"
+        chain = resolve_fallback_chain("chat_reply", session=session)
+        assert workflow["_llm_fallback_models"][0] == workflow["model"] == chain[0]
+
+    def test_sessionless_build_keeps_legacy_chain(self):
+        from services.llm_router import get_router
+        from services.llm_workflow import build_llm_workflow
+
+        workflow, _ = build_llm_workflow(messages=[], type_="chat_reply")
+        assert workflow["model"] is None
+        ids = [m.id for m in get_router().models_for_kind("chat_reply")[:8]]
+        assert workflow["_llm_fallback_models"] == ids

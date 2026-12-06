@@ -852,6 +852,7 @@ async def enqueue_state_updater_if_needed(
         workspace="chat",
         source="state_updater",
         model=model_for_kind("state_updater", None, session),
+        session=session,
         # Sampling travels in `samplers`, not as loose kwargs. `build_llm_workflow`
         # has a closed keyword-only signature with no `temperature` /
         # `max_output_tokens` parameters, and passing them directly raised a

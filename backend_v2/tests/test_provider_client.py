@@ -108,3 +108,40 @@ async def test_call_in_process_llm_provider_auth_error_raises_non_retryable_call
         )
     assert exc_info.value.is_retryable is False
 
+
+@pytest.mark.asyncio
+async def test_dispatch_passes_stamped_model_to_engine_unmodified():
+    """Dispatch trusts submission stamp: concrete model id built
+    `build_llm_workflow` reaches engine verbatim. Re-resolution at this
+    layer is what could bill one model while metadata claimed another."""
+    from unittest.mock import AsyncMock
+
+    from services.provider_client import call_in_process_llm_provider
+
+    captured = {}
+
+    class CapturingEngine:
+        async def run_inference(self, **kwargs):
+            captured["workflow"] = kwargs.get("workflow", {})
+            yield {
+                "event": "completed",
+                "model": "stamp-rp-model",
+                "outputs": [],
+            }
+
+    mock_job_service = AsyncMock()
+    workflow = {
+        "messages": [{"role": "user", "content": "hi"}],
+        "type": "chat_reply",
+        "model": "stamp-rp-model",
+        "role": "rp",
+    }
+    await call_in_process_llm_provider(
+        engine=CapturingEngine(),
+        workflow=workflow,
+        job_id="test-job",
+        job_service=mock_job_service,
+        timeout=10.0,
+        provider_id="llm-test",
+    )
+    assert captured["workflow"]["model"] == "stamp-rp-model"

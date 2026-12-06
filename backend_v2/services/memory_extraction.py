@@ -193,6 +193,7 @@ async def enqueue_memory_extraction(
         # from. Same mechanism that already suppresses a swipe, extended to
         # background work generally.
         model=memory_extraction_model(session),
+        session=session,
         background=True,
         response_format=MEMORY_EXTRACTION_SCHEMA,
         extra_metadata={"branch_id": branch_id} if branch_id else None,

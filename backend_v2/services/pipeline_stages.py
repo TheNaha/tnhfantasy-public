@@ -323,6 +323,7 @@ async def _enqueue_continuation(ctx: dict[str, Any], *, finish_reason: str) -> s
         # The character card is the first system message in `messages`.
         model=model_for_kind("chat_reply", chat_obj.llm_model, session),
         samplers={**sampler_overrides(chat_obj), **cont_samplers},
+        session=session,
         type_="chat_reply",
         source="continuation",
         extra_metadata={
@@ -732,6 +733,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             # The character card is the first system message in `messages`.
             model=model_for_kind("narrator", chat_obj.llm_model, session),
             samplers={**sampler_overrides(chat_obj), **(resolved_agent.sampler_overrides() if resolved_agent else {})},
+            session=session,
             type_="narrator",
             source="narrator",
             extra_metadata={
@@ -789,6 +791,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             character_id=secondary_id,
             # The character card is the first system message in `messages`.
             model=model_for_kind("chat_reply", chat_obj.llm_model, session),
+            session=session,
             samplers={**sampler_overrides(chat_obj), **(resolved_agent.sampler_overrides() if resolved_agent else {})},
             type_="chat_reply",
             source="character",
@@ -836,6 +839,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             character_id=char_obj.id,
             # The character card is the first system message in `messages`.
             model=model_for_kind("chat_reply", chat_obj.llm_model, session),
+            session=session,
             samplers={**sampler_overrides(chat_obj), **(resolved_agent.sampler_overrides() if resolved_agent else {})},
             type_="chat_reply",
             source="character",
@@ -879,6 +883,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             character_id=char_obj.id if char_obj else None,
             # The character card is the first system message in `messages`.
             model=model_for_kind(custom_agent.model_target, custom_agent.model_override or chat_obj.llm_model, session),
+            session=session,
             samplers={**sampler_overrides(chat_obj), **resolved_agent.sampler_overrides()},
             type_="chat_reply",
             source="custom_agent",

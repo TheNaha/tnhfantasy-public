@@ -677,6 +677,7 @@ async def process_tool_calls_and_chain(
         character_id=character_id,
         # The character card is the first system message in `messages`.
         model=followup_model,
+        session=getattr(job_service, "session", None),
         workspace="story" if is_story_chain else "chat",
         parent_job_id=job.id,
         samplers=followup_samplers or None,

@@ -214,6 +214,7 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
                 character_id=chat.character_id,
                 # The character card is the first system message in `messages`.
                 model=_idle_sim_model(chat, session),
+                session=session,
                 type_="chat_reply",
                 source="idle_simulation",
                 # Honour the chat's own sampler settings. Every other

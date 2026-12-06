@@ -34,6 +34,7 @@ def build_llm_workflow(
     response_format: dict[str, Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
     background: bool = False,
+    session: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build a standardized LLM job workflow + metadata pair.
 
@@ -103,25 +104,47 @@ def build_llm_workflow(
     # The ordered chain this job may advance through on a retryable failure.
     # `provider_client` walks it inside one dispatch; the provider fallback in
     # `job_runner` still walks providers.
+    #
+    # With a session, the chain comes from the single resolver
+    # (`resolve_fallback_chain`): its head IS the resolved primary model, so
+    # it is stamped as `workflow["model"]` when the caller passed no concrete
+    # model — submission is the one place resolution happens, and dispatch
+    # (`provider_client`) and the engines consume the stamp verbatim. Without
+    # a session (tests, scripts) the router-only chain below preserves the
+    # previous behaviour exactly.
+    _pinned = model not in (None, "", "default", "rp", "util", "same_as_rp", "same")
     try:
-        from services.llm_router import get_router
+        if session is not None:
+            from services.llm_config import resolve_fallback_chain
 
-        router = get_router()
-        chain = router.models_for_kind(type_)
-        if chain:
-            ids = [m.id for m in chain[:8]]
-            # If the caller named a concrete model already in the chain, rotate
-            # the chain to start there so the pin is honoured but fallback still works.
-            # A genuine per-chat pin (chat/story.llm_model) is passed by the caller as
-            # `model`; it collapses the chain to that single model.
-            pinned = model not in (None, "", "default", "rp", "util", "same_as_rp", "same")
-            if pinned and model in ids:
-                idx = ids.index(model)
-                workflow["_llm_fallback_models"] = ids[idx:] + ids[:idx]
-            elif not pinned and ids:
-                workflow["_llm_fallback_models"] = ids
-            elif pinned:
-                workflow["_llm_fallback_models"] = [model]
+            chain_ids = resolve_fallback_chain(type_, session=session, override=model if _pinned else None)
+            if chain_ids:
+                workflow["_llm_fallback_models"] = chain_ids
+                if not _pinned:
+                    workflow["model"] = chain_ids[0]
+            try:
+                from services.llm_router import get_router
+
+                workflow["role"] = get_router().role_for_kind(type_)
+            except Exception:
+                pass
+        else:
+            from services.llm_router import get_router
+
+            chain = get_router().models_for_kind(type_)
+            if chain:
+                ids = [m.id for m in chain[:8]]
+                # If the caller named a concrete model already in the chain, rotate
+                # the chain to start there so the pin is honoured but fallback still works.
+                # A genuine per-chat pin (chat/story.llm_model) is passed by the caller as
+                # `model`; it collapses the chain to that single model.
+                if _pinned and model in ids:
+                    idx = ids.index(model)
+                    workflow["_llm_fallback_models"] = ids[idx:] + ids[:idx]
+                elif not _pinned and ids:
+                    workflow["_llm_fallback_models"] = ids
+                elif _pinned:
+                    workflow["_llm_fallback_models"] = [model]
     except Exception:
         pass
     if samplers:
@@ -173,6 +196,7 @@ def build_chat_llm_workflow(
     samplers: dict[str, Any] | None = None,
     response_format: dict[str, Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
+    session: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build an LLM workflow for a chat reply with pre-filled common metadata.
 
@@ -207,4 +231,5 @@ def build_chat_llm_workflow(
         samplers=samplers,
         response_format=response_format,
         extra_metadata=metadata,
+        session=session,
     )
