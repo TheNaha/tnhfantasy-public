@@ -115,6 +115,26 @@ export function useLLMAvailableModels() {
     });
 }
 
+export const LLM_PROVIDER_MODELS_KEY = (providerId) => ['llm', 'provider-models', providerId];
+
+/**
+ * Models one specific LLM provider advertises.
+ *
+ * `/available-models` only asks the single "default" provider, so a role
+ * pinned to another provider had no way to discover that provider's models.
+ * The picker accepts free text regardless; this only fills the suggestions.
+ */
+export function useLLMProviderModels(providerId, options = {}) {
+    return useQuery({
+        queryKey: LLM_PROVIDER_MODELS_KEY(providerId),
+        queryFn: ({ signal }) => api.get(`${API_V2_BASE}/llm/providers/${providerId}/models`, { signal }),
+        enabled: Boolean(providerId),
+        staleTime: LLM_METADATA_STALE_TIME,
+        ...options,
+    });
+}
+
+
 /**
  * Test connectivity to a specific LLM provider.
  * Calls POST /api/v2/llm/providers/{providerId}/test
@@ -163,34 +183,24 @@ export function useProvidersHealth(options = {}) {
 
 
 /**
- * Set the default LLM provider and model.
+ * Set one role's (provider, model) target. The only editable routing write.
+ * `model_id` empty/null clears the target; `decisions` accepts `disabled`.
+ * Free-text model ids are accepted verbatim by the backend.
  */
-export function useSetLLMDefault() {
+export function useSetRoleTarget() {
     const queryClient = useQueryClient();
     return useMutation({
-        mutationFn: ({ provider_id, model_id, default_rp_model, default_util_model }) =>
-            api.put(`${API_V2_BASE}/llm/default-provider`, {
-                provider_id,
-                model_id,
-                ...(default_rp_model !== undefined ? { default_rp_model } : {}),
-                ...(default_util_model !== undefined ? { default_util_model } : {}),
-            }),
+        mutationFn: ({ role, model_id, provider_id }) =>
+            api.put(`${API_V2_BASE}/llm/role-targets`, { role, model_id: model_id ?? null, provider_id: provider_id ?? null }),
         onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: LLM_DEFAULT_KEY });
-            queryClient.invalidateQueries({ queryKey: LLM_MODELS_KEY });
-            // The providers list carries `is_default` per row, so the old
-            // winner keeps its badge while the new winner gets none: the UI
-            // reports the new default and marks the old one at the same time.
-            queryClient.invalidateQueries({ queryKey: LLM_PROVIDERS_KEY });
-            // The routing table is a *description* of how kinds resolve, and a
-            // provider change can change which model a role actually reaches:
-            // `resolve_model_for_kind` only routes to the registry's primary
-            // when a real provider serves it. Without this the panel keeps
-            // showing the role's primary as reachable after it stopped being.
             queryClient.invalidateQueries({ queryKey: LLM_ROUTING_KEY });
+            queryClient.invalidateQueries({ queryKey: LLM_DEFAULT_KEY });
+            queryClient.invalidateQueries({ queryKey: LLM_CATALOG_KEY });
         },
+        onError: (error) => reportError('set role target', error),
     });
 }
+
 
 
 /**
@@ -226,19 +236,6 @@ export function useLLMCatalog(options = {}) {
     });
 }
 
-/** Set the active models (rp, util, decisions, image) in backend. */
-export function useSetActiveModels() {
-    const queryClient = useQueryClient();
-    return useMutation({
-        mutationFn: ({ active_rp, active_util, active_decisions, active_image }) =>
-            api.put(`${API_V2_BASE}/llm/catalog/active`, { active_rp, active_util, active_decisions, active_image }),
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: LLM_CATALOG_KEY });
-            queryClient.invalidateQueries({ queryKey: LLM_ROUTING_KEY });
-        },
-        onError: (error) => reportError('update active models', error),
-    });
-}
 
 /** Live playground evaluation of the System 1 Director (13 parallel typed questions). */
 export function useEvaluateDirectorDecisions() {

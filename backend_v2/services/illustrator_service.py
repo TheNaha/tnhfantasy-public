@@ -107,10 +107,7 @@ def _illustration_context(
         lines.extend(scene_lines)
 
     lines.append("")
-    lines.append(
-        "Write the image prompt now. Respond with the prompt text only (comma-separated "
-        "Danbooru tags)."
-    )
+    lines.append("Write the image prompt now. Respond with the prompt text only (comma-separated Danbooru tags).")
     return "\n".join(lines)
 
 
@@ -179,10 +176,7 @@ def _load_session_messages(
     thread = thread_scope(branch_id)
     newest = list(
         session.exec(
-            select(Message)
-            .where(Message.chat_id == chat_id, thread)
-            .order_by(Message.created_at.desc())
-            .limit(limit)
+            select(Message).where(Message.chat_id == chat_id, thread).order_by(Message.created_at.desc()).limit(limit)
         ).all()
     )
     newest.reverse()
@@ -216,11 +210,11 @@ async def enqueue_scene_illustration_job(
     if not chat:
         return None
 
-    use_scene_graph = (
-        bool(chat.scene_graph_enabled) if scene_graph is None else bool(scene_graph)
-    )
+    use_scene_graph = bool(chat.scene_graph_enabled) if scene_graph is None else bool(scene_graph)
 
-    character = session.get(Character, character_id or chat.character_id) if (character_id or chat.character_id) else None
+    character = (
+        session.get(Character, character_id or chat.character_id) if (character_id or chat.character_id) else None
+    )
 
     from services.agent_variants import resolve_agent
 
@@ -271,8 +265,9 @@ async def enqueue_scene_illustration_job(
             logger.debug("illustrator_checkpoint_resolution_failed", chat_id=chat_id, error=str(exc))
 
     from services.job_queue import queue_manager
-    from services.llm_config import model_for_kind
+    from services.llm_config import resolve_llm_target
     from services.llm_workflow import build_llm_workflow
+
     workflow, metadata = build_llm_workflow(
         messages=[
             {"role": "system", "content": system_prompt},
@@ -281,7 +276,7 @@ async def enqueue_scene_illustration_job(
         type_="illustrator",
         chat_id=chat_id,
         character_id=character.id if character else None,
-        model=model_for_kind("illustrator", chat.llm_model, session),
+        model=resolve_llm_target("illustrator", session, chat_model=chat.llm_model).model_id,
         session=session,
         workspace="chat",
         source="scene_graph" if use_scene_graph else "scene_prompt",
@@ -309,4 +304,3 @@ async def enqueue_scene_illustration_job(
     except Exception as exc:
         logger.error("illustrator_agent_job_failed", chat_id=chat_id, error=str(exc), exc_info=True)
         return None
-

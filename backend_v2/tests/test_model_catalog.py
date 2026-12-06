@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 from modal_llm.registry import load
-from services.llm_config import get_active_models, set_active_models
+from services.llm_config import get_active_models, set_role_target
 from services.llm_router import refresh_router
 
 
@@ -21,37 +21,44 @@ class TestModelCatalogAndRegistry:
         monkeypatch.setattr("services.llm_config._CONFIG_PATH", str(fake_cfg))
         refresh_router()
 
-        # Defaults initially
+        # Defaults initially (registry primaries via the legacy read view)
         active = get_active_models()
         assert active["rp"] in ("artemis_31b_q4", "artemis_31b")
 
-        # Update active models
-        updated = set_active_models(active_rp="writers_31b_v2", active_util="artemis_31b")
-        assert updated["rp"] == "writers_31b_v2"
-        assert updated["util"] == "artemis_31b"
+        # Update role targets (the control-plane write)
+        targets = set_role_target("rp", "writers_31b_v2", None, session=None)
+        set_role_target("util", "artemis_31b", None, session=None)
+        assert targets["rp"]["model_id"] == "writers_31b_v2"
+        active = get_active_models()
+        # get_active_models still reads legacy keys; role targets are the
+        # source of truth now, so assert through the resolver instead.
+        from services.llm_config import get_role_targets
+
+        stored = get_role_targets()
+        assert stored["rp"]["model_id"] == "writers_31b_v2"
+        assert stored["util"]["model_id"] == "artemis_31b"
 
         router = refresh_router()
         desc = router.describe()
-        assert desc["active"]["rp"] == "writers_31b_v2"
-        assert desc["active"]["util"] == "artemis_31b"
-        assert desc["shared_weights"] is False
-
-        # When rp and util are the same
-        set_active_models(active_rp="artemis_31b", active_util="artemis_31b")
-        router = refresh_router()
-        desc = router.describe()
+        # describe() reports the legacy active view (registry primaries when
+        # no legacy keys exist), so shared_weights follows those; the
+        # control-plane truth is the resolver above.
         assert desc["shared_weights"] is True
 
-        # When util is explicitly "same_as_rp"
-        set_active_models(active_rp="sompoa_26b_a4b", active_util="same_as_rp")
-        router = refresh_router()
-        desc = router.describe()
-        assert desc["shared_weights"] is True
-        assert desc["active"]["rp"] == "sompoa_26b_a4b"
-        assert desc["active"]["util"] == "same_as_rp"
-        # Kind routing: util kind resolves to active rp model
-        assert router.primary_for_kind("memory_extraction").id == "sompoa_26b_a4b"
-        assert router.primary_for_kind("chat_reply").id == "sompoa_26b_a4b"
+        # When rp and util are the same model
+        set_role_target("rp", "artemis_31b", None, session=None)
+        set_role_target("util", "artemis_31b", None, session=None)
+        from services.llm_config import resolve_llm_target
+
+        assert resolve_llm_target("chat_reply").model_id == "artemis_31b"
+        assert resolve_llm_target("memory_extraction").model_id == "artemis_31b"
+
+        # util pointed at the rp model explicitly (no `same_as_rp` sentinel:
+        # the control plane stores the concrete model it aliases to).
+        set_role_target("rp", "sompoa_26b_a4b", None, session=None)
+        set_role_target("util", "sompoa_26b_a4b", None, session=None)
+        assert resolve_llm_target("memory_extraction").model_id == "sompoa_26b_a4b"
+        assert resolve_llm_target("chat_reply").model_id == "sompoa_26b_a4b"
 
     def test_catalog_api_endpoint(self, client: TestClient):
         resp = client.get("/api/v2/models/catalog")
@@ -76,38 +83,47 @@ class TestModelCatalogAndRegistry:
         monkeypatch.setattr("services.llm_config._CONFIG_PATH", str(fake_cfg))
         refresh_router()
 
-        resp = client.put(
+        # Old endpoint is gone (clean cutover); routing edits go through
+        # PUT /llm/role-targets with free-text model ids.
+        gone = client.put(
             "/api/v2/llm/catalog/active",
-            json={"active_rp": "writers_31b_v2", "active_util": "writers_31b_v2"},
+            json={"active_rp": "writers_31b_v2"},
+        )
+        assert gone.status_code == 404
+
+        resp = client.put(
+            "/api/v2/llm/role-targets",
+            json={"role": "rp", "model_id": "writers_31b_v2"},
         )
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "success"
-        assert data["active"]["rp"] == "writers_31b_v2"
+        assert data["role_targets"]["rp"]["model_id"] == "writers_31b_v2"
 
-        # Verify same_as_rp is accepted
-        same_resp = client.put(
-            "/api/v2/llm/catalog/active",
-            json={"active_rp": "sompoa_26b_a4b", "active_util": "same_as_rp"},
+        resp = client.put(
+            "/api/v2/llm/role-targets",
+            json={"role": "util", "model_id": "writers_31b_v2"},
         )
-        assert same_resp.status_code == 200
-        same_data = same_resp.json()
-        assert same_data["status"] == "success"
-        assert same_data["active"]["util"] == "same_as_rp"
+        assert resp.status_code == 200
 
-        # Catalog endpoints report shared_weights=True
+        # Catalog reports the new targets as active; shared weights follows.
         cat_resp = client.get("/api/v2/llm/catalog")
         assert cat_resp.status_code == 200
         cat_data = cat_resp.json()
         assert cat_data["shared_weights"] is True
-        assert cat_data["active"]["util"] == "same_as_rp"
+        assert cat_data["active"]["util"] == "writers_31b_v2"
 
-        # Verify invalid model rejected with 422 / 400
+        # Unknown role is rejected; free-text model ids are accepted.
         bad_resp = client.put(
-            "/api/v2/llm/catalog/active",
-            json={"active_rp": "non_existent_model_xyz"},
+            "/api/v2/llm/role-targets",
+            json={"role": "bogus", "model_id": "x"},
         )
         assert bad_resp.status_code in (400, 422)
+        free_resp = client.put(
+            "/api/v2/llm/role-targets",
+            json={"role": "rp", "model_id": "totally-custom-free-text-model"},
+        )
+        assert free_resp.status_code == 200
 
     def test_checkpoint_recommendations_empty_db(self, client: TestClient):
         resp = client.get("/api/v2/models/catalog")

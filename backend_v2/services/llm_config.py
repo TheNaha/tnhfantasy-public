@@ -3,13 +3,14 @@
 import json
 import os
 import threading
+from dataclasses import dataclass
 from typing import Any
 
 from sqlmodel import Session, select
 
 from core.entities import Provider
+from core.exceptions import ServiceUnavailableError
 from infrastructure.logging import get_logger
-from infrastructure.db_recovery import _rollback_if_poisoned
 
 _CONFIG_PATH = os.path.join(os.environ.get("DATA_DIR", "/data"), "llm_config.json")
 
@@ -27,6 +28,40 @@ _read_cache: dict[str, Any] = {"mtime": None, "data": None}
 # cannot read the same llm_config.json, merge differently, and have the second
 # atomic write overwrite the first.
 _write_lock = threading.Lock()
+
+# ---------------------------------------------------------------------------
+# Unified LLM control plane.
+#
+# One resolver (`resolve_llm_target`) picks provider+model per role; engines
+# only execute. Role targets live in `llm_config.json` under `role_targets`:
+# `{rp, util, decisions} -> {provider_id, model_id}` (provider optional,
+# model required). Precedence, highest first:
+#   1. Explicit pin: caller override, then chat/story `llm_model` pin.
+#   2. `role_targets[role]`.
+#   3. Registry primary for the role (only when no pin/target exists); the
+#      registry fallback chain applies inside the registry-backed provider.
+#   4. Fail visibly naming the role. `disabled` is legal only for
+#      `decisions` (explicit user choice -> heuristic Director path).
+# Arbitrary model ids are honored end-to-end for direct providers; explicit
+# pins/targets are never gated on `_served_models`/the registry.
+# ---------------------------------------------------------------------------
+ROLE_NAMES = ("rp", "util", "decisions")
+DIRECT_PROVIDER_TYPES = ("openai_compat", "ollama", "anthropic", "google", "direct_url")
+REGISTRY_PROVIDER_TYPES = ("modal_llm", "modal_vllm", "beam_llm", "beam_vllm")
+_LEGACY_CONFIG_KEYS = ("provider_id", "model_id", "active_rp", "active_util", "active_decisions")
+_PLACEHOLDER_MODEL_IDS = ("", "default", "rp", "util", "decisions", "same_as_rp", "same", "same_as_util")
+_KIND_ROLE_OVERRIDES = {"director": "decisions"}
+
+
+@dataclass(frozen=True)
+class ResolvedLLMTarget:
+    """The one (provider, model) decision for a role's work."""
+
+    role: str
+    model_id: str
+    provider_id: str | None = None
+    source: str = ""
+
 
 logger = get_logger("llm_config")
 
@@ -158,62 +193,10 @@ def resolve_default_provider(session: Session) -> tuple[str, str] | None:
 # resolving exactly as it did, and the router only takes over once a provider
 # actually serves the model the registry names.
 # ---------------------------------------------------------------------------
-def _served_models(session: Session) -> set[str]:
-    """Model ids an enabled LLM provider is willing to serve.
-
-    Read from each provider's `config.default_model`, which is what the engine
-    actually sends upstream. A model no provider declares cannot be routed to,
-    so the caller falls back to the single-model answer instead of dispatching a
-    job to a model nothing serves.
-    """
-    served: set[str] = set()
-    try:
-        providers = session.exec(
-            select(Provider).where(
-                Provider.worker_type.in_(["llm", "hybrid"]),
-                Provider.enabled == True,  # noqa: E712
-            )
-        ).all()
-    except Exception as exc:
-        logger.warning("llm_served_models_query_failed", error=str(exc))
-        # See `model_availability_service.get_available_models`: a failed
-        # statement can leave the caller's session pending-rollback.
-        _rollback_if_poisoned(session)
-        return served
-    for provider in providers:
-        config = getattr(provider, "config", None) or {}
-        for key in (
-            "default_model",
-            "model",
-            "default_rp_model",
-            "default_util_model",
-            "active_rp",
-            "active_util",
-        ):
-            value = config.get(key)
-            if value:
-                served.add(str(value))
-        for key in ("served_models", "models"):
-            value = config.get(key)
-            if isinstance(value, (list, tuple, set)):
-                for item in value:
-                    if item:
-                        served.add(str(item))
-        if getattr(provider, "type", None) in ("modal_llm", "modal_vllm"):
-            try:
-                from services.llm_router import get_router
-
-                reg = get_router().registry
-                for m in reg.models.values():
-                    if m.enabled:
-                        served.add(m.id)
-            except Exception as exc:
-                logger.debug("served_models_resolve_failed", error=str(exc))
-    return served
 
 
-def _provider_role_model(session: Session, role: str) -> str | None:
-    """The resolved default provider's configured model for `role`, if any.
+def _provider_role_model_for(session: Session, provider_id: str | None, role: str) -> str | None:
+    """A provider row's configured model for `role`, if any.
 
     Two key tiers, by provider kind:
 
@@ -223,44 +206,24 @@ def _provider_role_model(session: Session, role: str) -> str | None:
       (`openai_compat`, `ollama`, `anthropic`, `google`), where the config
       IS the operator's choice of upstream model id (arbitrary ids must
       pass through verbatim). For worker providers those keys merely
-      *declare* what the worker serves, so they stay subject to the
-      `_served_models` check on the router branch instead of short-
-      circuiting it — otherwise a misdeclared model would dispatch to a
-      model nothing can reach.
+      *declare* what the worker serves, so they are not pins here.
     """
-    try:
-        prov_info = resolve_default_provider(session)
-    except Exception as exc:
-        logger.debug("provider_role_model_failed", error=str(exc))
+    if not provider_id:
         return None
-    if not prov_info:
-        return None
-    prov = session.get(Provider, prov_info[0])
+    prov = session.get(Provider, provider_id)
     if not prov:
         return None
     cfg = getattr(prov, "config", None) or {}
     if role in ("util", "decisions"):
         keys = (
             ("default_util_model", "model", "default_model")
-            if prov.type
-            in (
-                "openai_compat",
-                "ollama",
-                "anthropic",
-                "google",
-            )
+            if prov.type in ("openai_compat", "ollama", "anthropic", "google")
             else ("default_util_model",)
         )
     else:
         keys = (
             ("default_rp_model", "model", "default_model")
-            if prov.type
-            in (
-                "openai_compat",
-                "ollama",
-                "anthropic",
-                "google",
-            )
+            if prov.type in ("openai_compat", "ollama", "anthropic", "google")
             else ("default_rp_model",)
         )
     for key in keys:
@@ -269,67 +232,263 @@ def _provider_role_model(session: Session, role: str) -> str | None:
     return None
 
 
-def resolve_model_for_kind(
-    kind: str | None,
-    *,
-    session: Session,
-    override: str | None = None,
-) -> str:
-    """The model id a job of this kind should run on. The single authority.
+def _provider_role_model(session: Session, role: str) -> str | None:
+    """The resolved default provider's configured model for `role`, if any."""
+    try:
+        prov_info = resolve_default_provider(session)
+    except Exception as exc:
+        logger.debug("provider_role_model_failed", error=str(exc))
+        return None
+    if not prov_info:
+        return None
+    return _provider_role_model_for(session, prov_info[0], role)
 
-    Precedence, highest first:
-      1. `override` — a per-chat or per-story pin. The user chose it, so it
-         wins over every automatic decision, and it is honoured even if the
-         registry disagrees.
-      2. The resolved default provider's per-role config
-         (`default_rp_model` / `default_util_model`) — an explicit
-         operator pin, honoured for every provider type. Direct providers
-         additionally honour `model` / `default_model` here, which is what
-         makes an arbitrary OpenAI-compatible model id (one no registry
-         lists) reachable: set it on the provider and it is honoured
-         verbatim. Worker providers' `default_model` is a declaration, not
-         a pin, so it stays subject to the served-check at step 3.
-      3. The rp/util/decisions router's primary model for the kind — but
-         only when a real provider serves it (`_served_models`). That
-         condition is what keeps a one-provider deployment on its existing
-         model instead of routing it to a model nothing can reach.
-      4. `get_default_llm_model()` — the previous behaviour, unchanged.
 
-    An unknown `kind` routes to the router's default role rather than
-    raising, for the same reason the router does: a new workflow kind
-    should still produce a reply.
-    """
-    if override:
-        return override
-
-    role = "rp"
+def _role_for_kind(kind: str | None) -> str:
+    """Job kind -> role (`rp`/`util`/`decisions`); unknown kinds default to `rp`."""
+    if kind in ROLE_NAMES:
+        return kind
+    if kind in _KIND_ROLE_OVERRIDES:
+        return _KIND_ROLE_OVERRIDES[kind]
     try:
         from services.llm_router import get_router
 
         role = get_router().role_for_kind(kind)
+        if role in ROLE_NAMES:
+            return role
     except Exception:
         pass
+    return "rp"
 
-    configured = _provider_role_model(session, role)
-    if configured:
-        return configured
 
+def _clean_model_id(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _normalize_role_targets(raw: Any) -> dict[str, dict[str, Any]]:
+    targets: dict[str, dict[str, Any]] = {}
+    if not isinstance(raw, dict):
+        return targets
+    for role in ROLE_NAMES:
+        entry = raw.get(role)
+        if not isinstance(entry, dict):
+            continue
+        model_id = _clean_model_id(entry.get("model_id"))
+        if not model_id:
+            continue
+        targets[role] = {
+            "model_id": model_id,
+            "provider_id": _clean_model_id(entry.get("provider_id")),
+        }
+    return targets
+
+
+def _effective_role_targets(session: Session | None, data: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    """The role targets in force, migrating legacy keys in memory.
+
+    Migrated files (with `role_targets`) return as stored. Un-migrated files
+    resolve through the *effective* legacy chain so no write is needed for
+    correct routing — and so the first write can seed `role_targets` from
+    exactly what resolution already does today:
+
+      provider pin (`_provider_role_model_for`: `default_rp/util_model`, plus
+      `model`/`default_model` for direct providers)
+      > `active_*` (with `same_as_rp`/`same_as_util` resolved to the actual
+        model they alias — never seeded as a literal target)
+      > legacy single `model_id`.
+
+    Seeding only from `active_*`/legacy default would silently drop
+    per-provider role pins, so the provider tier comes first.
+    """
+    if data is None:
+        data = _read_config() or {}
+    if isinstance(data.get("role_targets"), dict):
+        return _normalize_role_targets(data.get("role_targets"))
+
+    legacy_provider_id: str | None = None
+    provider_pin: dict[str, str] = {}
+    if session is not None:
+        try:
+            resolved = resolve_default_provider(session)
+        except Exception:
+            resolved = None
+        if resolved:
+            legacy_provider_id = resolved[0]
+            for role in ROLE_NAMES:
+                pin = _provider_role_model_for(session, legacy_provider_id, role)
+                if pin:
+                    provider_pin[role] = pin
+
+    active_rp = _clean_model_id(data.get("active_rp"))
+    active_util = _clean_model_id(data.get("active_util"))
+    active_decisions = _clean_model_id(data.get("active_decisions"))
+    legacy_model = _clean_model_id(data.get("model_id"))
+
+    targets: dict[str, dict[str, Any]] = {}
+
+    rp_model = provider_pin.get("rp") or active_rp or legacy_model
+    if rp_model and rp_model not in ("same_as_rp", "same"):
+        targets["rp"] = {"model_id": rp_model, "provider_id": legacy_provider_id}
+
+    util_model = provider_pin.get("util")
+    if not util_model:
+        if active_util in ("same_as_rp", "same"):
+            util_model = rp_model
+        elif active_util:
+            util_model = active_util
+        else:
+            util_model = legacy_model
+    if util_model and util_model not in ("same_as_rp", "same", "disabled"):
+        targets["util"] = {"model_id": util_model, "provider_id": legacy_provider_id}
+
+    # `active_decisions` outranks the provider pin: DecisionService read it
+    # (incl. the explicit `disabled`/`same_as_util` sentinels) directly, so
+    # honoring a provider `default_util_model` here would silently turn a
+    # rules-only Director back into an LLM one after the cutover.
+    decisions_model = active_decisions or provider_pin.get("decisions")
+    if decisions_model == "same_as_util":
+        decisions_model = targets.get("util", {}).get("model_id") or "same_as_util"
+    elif not decisions_model:
+        decisions_model = legacy_model
+    if decisions_model and decisions_model not in ("same_as_rp", "same"):
+        targets["decisions"] = {"model_id": decisions_model, "provider_id": legacy_provider_id}
+    return targets
+
+
+def get_role_targets(session: Session | None = None) -> dict[str, dict[str, Any]]:
+    """Configured role targets (`{role: {model_id, provider_id}}`), effective view."""
+    return _effective_role_targets(session)
+
+
+def can_provider_serve_model(provider: Any, model_id: str | None) -> bool:
+    """Whether `provider` can run exactly `model_id` (same-model failover).
+
+    Direct API providers pass arbitrary ids through verbatim, so they can
+    serve any concrete model. Registry-backed workers (modal/beam LLM)
+    serve registry models. Other workers serve what their config declares
+    (`default_model`/`model`/per-role keys/`served_models`/`models`); with
+    no declaration their capacity is unknown and they are not excluded.
+    Placeholder ids (`default`, role names) are remapped by the engines, so
+    every provider "serves" them here.
+    """
+    if provider is None:
+        return False
+    if getattr(provider, "enabled", True) is False:
+        return False
+    model = _clean_model_id(model_id)
+    if model is None or model in _PLACEHOLDER_MODEL_IDS or model == "disabled":
+        return True
+    ptype = getattr(provider, "type", None) or ""
+    if ptype in DIRECT_PROVIDER_TYPES:
+        return True
+    cfg = getattr(provider, "config", None) or {}
+    declared: set[str] = set()
+    for key in ("default_model", "model", "default_rp_model", "default_util_model", "active_rp", "active_util"):
+        value = _clean_model_id(cfg.get(key))
+        if value:
+            declared.add(value)
+    for key in ("served_models", "models"):
+        value = cfg.get(key)
+        if isinstance(value, (list, tuple, set)):
+            for item in value:
+                cleaned = _clean_model_id(item)
+                if cleaned:
+                    declared.add(cleaned)
+    if ptype in REGISTRY_PROVIDER_TYPES:
+        if model in declared:
+            return True
+        try:
+            from services.llm_router import get_router
+
+            entry = get_router().registry.models.get(model)
+            return bool(entry is not None and getattr(entry, "enabled", True))
+        except Exception as exc:
+            logger.debug("can_provider_serve_model_registry_failed", error=str(exc))
+            return False
+    if declared:
+        return model in declared
+    return True
+
+
+def set_role_target(
+    role: str,
+    model_id: str | None,
+    provider_id: str | None = None,
+    session: Session | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Upsert (or, with no `model_id`, clear) one role target.
+
+    The first write migrates `llm_config.json`: legacy keys are seeded into
+    `role_targets` from the effective legacy resolution (see
+    `_effective_role_targets`) and then dropped — atomically, under
+    `_write_lock`, so a concurrent reader never sees a partial file.
+    Returns the full stored targets mapping.
+    """
+    if role not in ROLE_NAMES:
+        raise ValueError(f"unknown LLM role {role!r}; expected one of {ROLE_NAMES}")
+    cleaned_model = _clean_model_id(model_id)
+    if cleaned_model == "disabled" and role != "decisions":
+        raise ValueError("the `disabled` sentinel is only legal for the `decisions` role")
+    cleaned_provider = _clean_model_id(provider_id)
+    with _write_lock:
+        current = _read_config() or {}
+        if isinstance(current.get("role_targets"), dict):
+            targets = _normalize_role_targets(current.get("role_targets"))
+            payload = dict(current)
+        else:
+            targets = _effective_role_targets(session, data=current)
+            payload = {k: v for k, v in current.items() if k not in _LEGACY_CONFIG_KEYS}
+        if cleaned_model:
+            targets[role] = {"model_id": cleaned_model, "provider_id": cleaned_provider}
+        else:
+            targets.pop(role, None)
+        payload["role_targets"] = targets
+        _atomic_write_config(payload)
+    return targets
+
+
+def resolve_llm_target(
+    kind: str | None,
+    session: Session | None = None,
+    *,
+    override: str | None = None,
+    chat_model: str | None = None,
+    story_model: str | None = None,
+) -> ResolvedLLMTarget:
+    """The single control-plane decision: provider+model for `kind`'s role.
+
+    Precedence (see module header): override > chat/story pin > role target
+    > registry primary > fail naming the role. Explicit pins/targets honor
+    arbitrary model ids verbatim — no registry/served gate.
+    """
+    role = _role_for_kind(kind)
+    if override:
+        return ResolvedLLMTarget(role=role, model_id=override, provider_id=None, source="override")
+    if chat_model:
+        return ResolvedLLMTarget(role=role, model_id=chat_model, provider_id=None, source="pin")
+    if story_model:
+        return ResolvedLLMTarget(role=role, model_id=story_model, provider_id=None, source="pin")
+    target = _effective_role_targets(session).get(role)
+    if target and target.get("model_id"):
+        return ResolvedLLMTarget(
+            role=role,
+            model_id=target["model_id"],
+            provider_id=target.get("provider_id"),
+            source="role_target",
+        )
     try:
         from services.llm_router import get_router
 
-        model = get_router().primary_for_kind(kind)
-        if model.id in _served_models(session):
-            return model.id
+        primary = get_router().registry.primary(role)
+        return ResolvedLLMTarget(role=role, model_id=primary.id, provider_id=None, source="registry")
     except Exception as exc:
-        # The registry being absent or malformed must degrade to the old
-        # answer, not break every chat message.
-        logger.warning(
-            "llm_router_resolution_failed",
-            kind=kind,
-            error=str(exc),
-        )
-
-    return get_default_llm_model()
+        raise ServiceUnavailableError(
+            f"no model configured for role `{role}` (kind {kind!r}): set a {role} role target in LLM Studio routing",
+            service=f"llm:{role}",
+        ) from exc
 
 
 def resolve_fallback_chain(
@@ -337,70 +496,36 @@ def resolve_fallback_chain(
     *,
     session: Session,
     override: str | None = None,
+    chat_model: str | None = None,
+    story_model: str | None = None,
 ) -> list[str]:
     """The ordered model ids a job of this kind may advance through.
 
-    The companion to `resolve_model_for_kind`: head is the primary (same
-    precedence), tail is the router's fallback order for the kind. A pin
-    outside the chain collapses it to just the pin (the user chose one
-    model; silent fallback to another would bill a different model than
-    the metadata claims). A pin inside the chain rotates it to the front
-    so fallback still works when the pin is unreachable. Returns `[]` only
-    when the registry is unavailable and nothing is configured — callers
-    then stamp just the resolved primary.
+    Registry-resolved jobs keep the registry chain (primary first) — the
+    fallback happens *inside* the registry-backed provider at dispatch.
+    Every explicit pin/target collapses to exactly `[model]`: the control
+    plane never silently substitutes a different model.
     """
-    if override:
-        head = resolve_model_for_kind(kind, session=session, override=override)
-        try:
-            from services.llm_router import get_router
-
-            ids = [m.id for m in get_router().models_for_kind(kind)[:8]]
-        except Exception:
-            ids = []
-        if head in ids:
-            idx = ids.index(head)
-            return ids[idx:] + ids[:idx]
-        return [head]
-
-    head = resolve_model_for_kind(kind, session=session, override=None)
+    try:
+        target = resolve_llm_target(kind, session, override=override, chat_model=chat_model, story_model=story_model)
+    except ServiceUnavailableError:
+        return [get_default_llm_model()]
+    if target.source != "registry":
+        return [target.model_id]
     try:
         from services.llm_router import get_router
 
-        ids = [m.id for m in get_router().models_for_kind(kind)[:8]]
+        ids = [m.id for m in get_router().registry.enabled_for(target.role)][:8]
     except Exception:
-        ids = []
-    if head in ids:
-        idx = ids.index(head)
+        return [target.model_id]
+    if not ids:
+        return [target.model_id]
+    if ids[0] == target.model_id:
+        return ids
+    if target.model_id in ids:
+        idx = ids.index(target.model_id)
         return ids[idx:] + ids[:idx]
-    # Resolved from provider config / global default: that model leads,
-    # router fallbacks follow only if the head is a registry model.
-    return [head] + [m for m in ids if m != head] if ids else [head]
-
-
-def model_for_kind(kind: str | None, override: str | None, session) -> str:
-    """The model id a job of `kind` should run on, honouring a pin.
-
-    The single entry point for the whole roleplay surface. It used to be a
-    wrapper re-declared verbatim in `api/routes/world_vault/chats.py` and
-    `stories.py`, which is the shape that lets the two route files drift on
-    precedence — and one of them already had, using `"suggest_reply"` for the
-    primary reply path while every sibling path used `"chat_reply"`.
-
-    Named so the call site says what is being decided (a *kind* of work) rather
-    than which default was reached for.
-    """
-    return resolve_model_for_kind(kind, session=session, override=override)
-
-
-def resolve_chat_reply_model(chat, session) -> str:
-    """The model a chat reply for this chat should run on.
-
-    Single authority for every reply path (idle simulation, impersonation
-    chaining, and the normal chats.py path): the per-chat pin first, then the
-    rp/util router, then the default. Keeping it here keeps idle simulation and
-    impersonation from drifting onto a different model than a normal reply.
-    """
-    return model_for_kind("chat_reply", chat.llm_model, session)
+    return [target.model_id] + [mid for mid in ids if mid != target.model_id]
 
 
 def model_scopes_for_kind(kind: str | None, override: str | None, session) -> set[str]:
@@ -418,7 +543,7 @@ def model_scopes_for_kind(kind: str | None, override: str | None, session) -> se
     """
     scopes: set[str] = set()
     try:
-        model = model_for_kind(kind, override, session)
+        model = resolve_llm_target(kind, session, override=override).model_id
     except Exception:
         model = None
     if model:
@@ -462,22 +587,6 @@ def _atomic_write_config(payload: dict[str, Any]) -> None:
     _invalidate_cache()
 
 
-def set_default_provider(provider_id: str, model_id: str) -> None:
-    """Persist the user-selected default LLM provider/model to llm_config.json.
-
-    Writes to a temp file and renames, so a concurrent reader can never observe
-    a truncated/partial JSON document. The previous truncate-then-write left a
-    window where get_default_llm_model() — called on every chat message — could
-    parse a half-written file and silently fall back to the default model.
-    """
-    with _write_lock:
-        current = _read_config() or {}
-        payload = dict(current)
-        payload["provider_id"] = provider_id
-        payload["model_id"] = model_id
-        _atomic_write_config(payload)
-
-
 def get_active_models(registry: Any = None) -> dict[str, str]:
     """Return active model IDs for rp, util, decisions, and image roles."""
     data = _read_config() or {}
@@ -515,25 +624,3 @@ def get_active_models(registry: Any = None) -> dict[str, str]:
         "decisions": active_decisions,
         "image": active_image,
     }
-
-
-def set_active_models(
-    active_rp: str | None = None,
-    active_util: str | None = None,
-    active_decisions: str | None = None,
-    active_image: str | None = None,
-) -> dict[str, str]:
-    """Persist active model choices in llm_config.json."""
-    with _write_lock:
-        current = _read_config() or {}
-        updated = dict(current)
-        if active_rp is not None:
-            updated["active_rp"] = active_rp
-        if active_util is not None:
-            updated["active_util"] = active_util
-        if active_decisions is not None:
-            updated["active_decisions"] = active_decisions
-        if active_image is not None:
-            updated["active_image"] = active_image
-        _atomic_write_config(updated)
-    return get_active_models()

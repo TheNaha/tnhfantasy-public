@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 import LLMStudio from './LLMStudio';
 
 // Mock confirmation store
@@ -59,8 +60,10 @@ vi.mock('../hooks/useLLMProviderStatus', () => ({
         isHealthy: true,
         isModelsLoading: false,
     }),
-    useSetLLMDefault: () => ({
+    useLLMProviderModels: () => ({ data: [] }),
+    useSetRoleTarget: () => ({
         mutateAsync: vi.fn().mockResolvedValue({}),
+        mutate: vi.fn(),
         isPending: false,
     }),
     useLLMCatalog: () => ({
@@ -73,10 +76,6 @@ vi.mock('../hooks/useLLMProviderStatus', () => ({
             },
         },
         isLoading: false,
-    }),
-    useSetActiveModels: () => ({
-        mutate: vi.fn(),
-        isPending: false,
     }),
     useEvaluateDirectorDecisions: () => ({
         mutate: mockEvaluateDirector,
@@ -312,7 +311,9 @@ const renderStudio = () => {
     });
     return render(
         <QueryClientProvider client={queryClient}>
-            <LLMStudio />
+            <MemoryRouter>
+                <LLMStudio />
+            </MemoryRouter>
         </QueryClientProvider>
     );
 };
@@ -393,7 +394,8 @@ describe('LLMStudio Page', () => {
         expect(screen.getByText(/Roleplay Engine \(RP\)/i)).toBeInTheDocument();
         expect(screen.getByText(/Utility Engine \(Util\)/i)).toBeInTheDocument();
         expect(screen.getByText(/Director Classifier \(Laya\)/i)).toBeInTheDocument();
-        expect(screen.getByText(/Default LLM Provider & Model/i)).toBeInTheDocument();
+        expect(screen.getByText(/One control plane: each role below resolves/i)).toBeInTheDocument();
+        expect(screen.getByText('Effective runtime')).toBeInTheDocument();
     });
 
     it('navigates to Inference & Runtime tab and renders settings', async () => {

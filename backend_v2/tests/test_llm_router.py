@@ -47,7 +47,7 @@ def router():
 class TestRoleByKind:
     def test_the_kinds_the_codebase_actually_emits(self):
         """Every `type_=` string in chats/stories/memory_extraction."""
-        from services.llm_config import resolve_model_for_kind  # noqa: F401
+        from services.llm_config import resolve_llm_target  # noqa: F401
 
         for kind in (
             "chat_reply",
@@ -281,7 +281,7 @@ class TestKindResolutionKeepsOneModelWorking:
         from core.entities import Provider
         from sqlmodel import Session, SQLModel, create_engine
 
-        from services.llm_config import resolve_model_for_kind
+        from services.llm_config import resolve_llm_target
 
         engine = create_engine("sqlite:///:memory:")
         SQLModel.metadata.create_all(engine)
@@ -300,28 +300,24 @@ class TestKindResolutionKeepsOneModelWorking:
                     )
                 )
                 s.commit()
-                return resolve_model_for_kind(kind, session=s, **kwargs)
+                return resolve_llm_target(kind, session=s, **kwargs).model_id
         finally:
             db.engine = original_engine
 
-    def test_a_role_nothing_serves_falls_back_to_the_single_model_answer(self):
-        """The router only takes over when a real provider serves the model.
+    def test_a_role_nothing_serves_resolves_to_the_registry_primary(self):
+        """Post-cutover there is no served-gate and no silent substitution.
 
-        This is the property that makes the two-model split safe to land on an
-        existing one-provider deployment: a kind whose model has nothing behind
-        it resolves to `get_default_llm_model()` — the previous behaviour,
-        unchanged — rather than dispatching to a model nothing can reach.
-
-        Asserted with a model the provider does not declare, so it holds
-        whatever `models.json` currently points each role at. Testing it by
-        naming the rp model instead couples it to one registry revision and
-        breaks the moment the two roles share weights, which is a supported
-        setting.
+        With no pin and no `role_targets` entry, a kind resolves to its
+        role's registry primary — even when no enabled provider declares
+        it. Dispatch then fails visibly (same-model failover finds no
+        server) instead of quietly billing a different model. This replaces
+        the pre-unification property that an unserved role fell back to the
+        single-model answer.
         """
-        from services.llm_config import get_default_llm_model
+        from services.llm_router import get_router
 
-        # No provider serves this at all.
-        assert self._resolve_with_provider("not_a_real_model", "memory_extraction") == get_default_llm_model()
+        util_primary = get_router().registry.primary("util").id
+        assert self._resolve_with_provider("not_a_real_model", "memory_extraction") == util_primary
 
     def test_a_served_model_takes_over_from_the_default(self):
         """The other half: when a provider DOES declare it, the router wins."""
@@ -340,7 +336,7 @@ class TestKindResolutionKeepsOneModelWorking:
         pointing `util` at the same weights as `rp`, which is a supported
         setting rather than a regression.
         """
-        from services.llm_config import resolve_model_for_kind
+        from services.llm_config import resolve_llm_target
         from services.llm_router import get_router
 
         import infrastructure.database as db
@@ -378,8 +374,8 @@ class TestKindResolutionKeepsOneModelWorking:
                     )
                 )
                 s.commit()
-                assert resolve_model_for_kind("chat_reply", session=s) == rp_model
-                assert resolve_model_for_kind("memory_extraction", session=s) == util_model
+                assert resolve_llm_target("chat_reply", session=s).model_id == rp_model
+                assert resolve_llm_target("memory_extraction", session=s).model_id == util_model
         finally:
             db.engine = original_engine
 
@@ -395,7 +391,7 @@ class TestKindResolutionKeepsOneModelWorking:
         from core.entities import Provider
         from sqlmodel import Session, SQLModel, create_engine
 
-        from services.llm_config import resolve_fallback_chain, resolve_model_for_kind
+        from services.llm_config import resolve_fallback_chain, resolve_llm_target
 
         engine = create_engine("sqlite:///:memory:")
         SQLModel.metadata.create_all(engine)
@@ -414,7 +410,7 @@ class TestKindResolutionKeepsOneModelWorking:
                     )
                 )
                 s.commit()
-                model = resolve_model_for_kind(kind, session=s, **kwargs)
+                model = resolve_llm_target(kind, session=s, **kwargs).model_id
                 chain = resolve_fallback_chain(kind, session=s, **kwargs)
                 return model, chain
         finally:
@@ -466,11 +462,9 @@ class TestKindResolutionKeepsOneModelWorking:
         )
         assert chain == ["totally-custom-model"]
 
-    def test_a_missing_registry_degrades_to_the_old_answer(self, monkeypatch):
-        """Registry malformed must not break every chat message."""
-        from services import llm_config
-
-        monkeypatch.setattr(llm_config, "get_default_llm_model", lambda: "legacy-model")
+    def test_a_missing_registry_fails_naming_the_role(self, monkeypatch):
+        """A broken registry no longer silently falls back to the legacy model."""
+        from core.exceptions import ServiceUnavailableError
 
         def _boom():
             raise ValueError("registry is broken")
@@ -480,7 +474,8 @@ class TestKindResolutionKeepsOneModelWorking:
         monkeypatch.setattr(router_mod, "load", _boom)
         monkeypatch.setattr(router_mod, "_ROUTER", None)
 
-        assert self._resolve_with_provider("artemis_31b", "chat_reply") == "legacy-model"
+        with pytest.raises(ServiceUnavailableError, match="no model configured for role `rp`"):
+            self._resolve_with_provider("artemis_31b", "chat_reply")
 
 
 class TestSharedModelRoles:

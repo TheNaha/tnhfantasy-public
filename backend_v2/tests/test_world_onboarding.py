@@ -8,7 +8,6 @@ from services.context_builder import build_system_prompt_sections
 from services.decision_schema import heuristic_director_decision
 
 
-
 class TestToggleableFateCheckAndSkillsets:
     def test_fate_check_disabled_by_default(self):
         res = heuristic_director_decision(
@@ -73,7 +72,7 @@ class TestTurnZeroStateSeedingAndMultiRelationships:
             description="An elven spellblade wearing a midnight-blue velvet cloak and carrying a runed rapier. Master of swordplay and arcane magic.",
             personality="Guarded, observant, fiercely loyal.",
             scenario="Meeting {{user}}, her new bodyguard, in the Moonlit Courtyard at Midnight.",
-            first_mes="*Seraphina adjusts her midnight-blue velvet cloak as she watches you step into the Moonlit Courtyard.* \"You're late.\"",
+            first_mes='*Seraphina adjusts her midnight-blue velvet cloak as she watches you step into the Moonlit Courtyard.* "You\'re late."',
             default_location="Moonlit Courtyard",
             default_time="Midnight",
             world_id=world.id,
@@ -131,7 +130,12 @@ class TestTurnZeroStateSeedingAndMultiRelationships:
                 "relationship_status": "Cautious allies",
                 "relationships": [
                     {"target_name": "Kael", "target_type": "user", "status": "Sworn protector", "affinity": "trusted"},
-                    {"target_name": "Vaelen", "target_type": "character", "status": "Rival captain", "affinity": "tense"},
+                    {
+                        "target_name": "Vaelen",
+                        "target_type": "character",
+                        "status": "Rival captain",
+                        "affinity": "tense",
+                    },
                 ],
                 "character_skills": ["Swordplay", "Arcane Magic"],
                 "user_skills": ["Tactical Defense", "Perception"],
@@ -140,7 +144,12 @@ class TestTurnZeroStateSeedingAndMultiRelationships:
                     "time_of_day": "Dawn",
                     "location": "Moonlit Courtyard",
                     "chronology_log": [
-                        {"day": 1, "time": "Midnight", "location": "Courtyard", "event": "Survived the assassin ambush."}
+                        {
+                            "day": 1,
+                            "time": "Midnight",
+                            "location": "Courtyard",
+                            "event": "Survived the assassin ambush.",
+                        }
                     ],
                 },
                 "crossover_context": "CROSSOVER CANON: Seraphina was pulled from Aethelgard into Neo-Tokyo.",
@@ -172,7 +181,7 @@ class TestWorldOnboardingStudioRoutes:
                 "description": "Astraea is a cyber-valkyrie with silver hair and glowing blue eyes wearing a white chrono-armor suit. She guards the Astral Citadel.",
                 "personality": "Noble, analytical, protective.",
                 "scenario": "{{user}} is a dimensional engineer who just arrived at the Astral Citadel at Starlight Dusk.",
-                "first_mes": "*Astraea lowers her plasma lance inside the Astral Citadel.* \"State your coordinates, traveler.\"",
+                "first_mes": '*Astraea lowers her plasma lance inside the Astral Citadel.* "State your coordinates, traveler."',
                 "alternate_greetings": [
                     "*In the Under-City Hangar at Midnight, Astraea repairs herdamaged wing-thrusters.*"
                 ],
@@ -228,7 +237,7 @@ class TestWorldOnboardingStudioRoutes:
         prose = (
             "Aldric stood atop the Obsidian Watchtower as the crimson eclipse darkened the sky. "
             "Beside him, Lyris adjusted her emerald cloak and gripped her enchanted bow.\n\n"
-            "\"The Shadow Vanguard will breach the Iron Gate before midnight,\" Lyris warned. "
+            '"The Shadow Vanguard will breach the Iron Gate before midnight," Lyris warned. '
             "Aldric drew his sun-forged greatsword, his mastery of pyromancy and swordplay ready for the siege."
         )
         resp = client.post(
@@ -323,7 +332,9 @@ class TestWorldOnboardingStudioRoutes:
 
 
 class TestOnboardingCanonicalTaskEvents:
-    async def test_run_llm_json_and_text_parse_canonical_delta_and_completed_events(self, session: Session, monkeypatch):
+    async def test_run_llm_json_and_text_parse_canonical_delta_and_completed_events(
+        self, session: Session, monkeypatch
+    ):
         from core.entities import Provider
         from services.world_onboarding_service import _run_llm_json, _run_llm_text
 
@@ -343,8 +354,17 @@ class TestOnboardingCanonicalTaskEvents:
                 yield {"event": "delta", "text": '{"world_name": '}
                 yield {"event": "completed", "outputs": [{"role": "assistant", "content": '{"world_name": "Eldoria"}'}]}
 
-        monkeypatch.setattr("services.world_onboarding_service.resolve_default_provider", lambda s: ("llm-onboard-test", "m1"))
-        monkeypatch.setattr("services.world_onboarding_service.model_for_kind", lambda kind, ov, s: "m1")
+        from services.llm_config import ResolvedLLMTarget
+
+        monkeypatch.setattr(
+            "services.llm_config.resolve_llm_target",
+            lambda kind, sess, **kw: ResolvedLLMTarget(
+                role="util", model_id="m1", provider_id="llm-onboard-test", source="role_target"
+            ),
+        )
+        monkeypatch.setattr(
+            "services.world_onboarding_service.resolve_default_provider", lambda s: ("llm-onboard-test", "m1")
+        )
         monkeypatch.setattr("services.engines.engine_factory.get_engine", lambda pid, prov=None: FakeEngine())
 
         parsed, label = await _run_llm_json(session, kind="world_tick", system_prompt="sys", user_content="usr")

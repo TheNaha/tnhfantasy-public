@@ -50,9 +50,9 @@ def memory_extraction_model(session) -> str:
     back to whatever the selected provider declares. An extraction could
     therefore bill a model the router had explicitly ruled out for it.
     """
-    from services.llm_config import model_for_kind
+    from services.llm_config import resolve_llm_target
 
-    return model_for_kind("memory_extraction", None, session)
+    return resolve_llm_target("memory_extraction", session).model_id
 
 
 def memory_extraction_enabled() -> bool:

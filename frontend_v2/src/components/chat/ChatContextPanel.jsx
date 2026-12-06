@@ -25,6 +25,7 @@ import ContextField from './ContextField';
 import ContextSlider from './ContextSlider';
 import SamplingControls from '../common/SamplingControls';
 import { QueryErrorState } from '../common/QueryState';
+import ModelPicker from '../llm/ModelPicker';
 import SystemPromptPanel from './SystemPromptPanel';
 import ExpressionSelector from './ExpressionSelector';
 import MemoriesPanel from './MemoriesPanel';
@@ -757,17 +758,21 @@ function ChatContextPanel() {
                         <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-widest flex items-center gap-1.5 mb-2">
                             <Sparkles size={12} /> AI Model
                         </h4>
-                        <select
+                        <ModelPicker
+                            idBase="chat-ai-model"
+                            ariaLabel="Per-chat model"
                             value={activeChat?.llm_model || ''}
-                            onChange={(e) => onChatUpdate({ llm_model: e.target.value || null })}
-                            className="w-full bg-gray-800 border border-gray-700 text-xs rounded px-2 py-1.5 text-gray-300 focus:outline-none"
-                            title="Per-chat model override (falls back to the global default)"
-                        >
-                            <option value="">Default ({defaultLlmConfig?.model_id || 'default'})</option>
-                            {availableModels.map(m => (
-                                <option key={m.id} value={m.id}>{m.name}</option>
-                            ))}
-                        </select>
+                            onChange={(value) => onChatUpdate({ llm_model: value || null })}
+                            options={(availableModels || [])
+                                .filter((m) => !m?.is_placeholder)
+                                .map((m) => ({
+                                    id: typeof m === 'string' ? m : m.id,
+                                    label: typeof m === 'string' ? m : (m.name || m.id),
+                                }))}
+                            placeholder={`Default (${defaultLlmConfig?.model_id || 'default'})`}
+                            onClear={() => onChatUpdate({ llm_model: null })}
+                            caption="Model pin only — the provider is the RP role target."
+                        />
                     </div>
 
                     {/* Context window size */}

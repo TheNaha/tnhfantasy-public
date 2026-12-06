@@ -12,11 +12,22 @@ from infrastructure.http_client import get_http_client
 from infrastructure.logging import get_logger
 from services.agent_variants import resolve_agent
 from core.entities import AgentProfile, AgentPromptVariant
-from services.llm_config import resolve_default_provider, set_default_provider
+from services.llm_config import resolve_default_provider
 from services.provider_runtime import resolve_provider_runtime_async
 
 logger = get_logger("llm_config_route")
 router = APIRouter()
+
+
+class RoleTargetRequest(BaseModel):
+    # One role-target upsert. `role` is `rp` | `util` | `decisions`;
+    # empty/null `model_id` clears the target. Free-text model ids are
+    # accepted verbatim (no registry validation for direct providers).
+    # `decisions` also accepts the `disabled` sentinel (rules-only mode).
+    role: str
+    model_id: str | None = None
+    provider_id: str | None = None
+
 
 class DefaultProviderResponse(BaseModel):
     provider_id: str
@@ -24,13 +35,6 @@ class DefaultProviderResponse(BaseModel):
     # Per-role pins currently on the provider's config (None = unset).
     default_rp_model: str | None = None
     default_util_model: str | None = None
-
-
-class UpdateActiveModelsRequest(BaseModel):
-    active_rp: str | None = None
-    active_util: str | None = None
-    active_decisions: str | None = None
-    active_image: str | None = None
 
 
 class EvaluateDecisionsRequest(BaseModel):
@@ -47,22 +51,29 @@ class EvaluateDecisionsRequest(BaseModel):
 
 
 @router.get("/catalog")
-def get_model_catalog():
-    """Return the complete model catalog, roles, active selections, and download specifications."""
-    from services.llm_config import get_active_models
+def get_model_catalog(session: Session = Depends(get_session)):
+    """Return the complete model catalog, roles, active selections, and download specifications.
+
+    `active` now reports the effective control-plane targets (configured
+    `role_targets` where present, else registry primaries) — the legacy
+    `active_*` keys are read only through the migration view in
+    `llm_config.get_role_targets`.
+    """
+    from services.llm_config import get_active_models, get_role_targets
     from services.llm_router import get_router
 
     router_inst = get_router()
     registry = router_inst.registry
     active = get_active_models(registry)
-    rp_active = active.get("rp") or registry.primary("rp").id
-    util_raw = active.get("util")
+    targets = get_role_targets(session) or {}
+    rp_active = targets.get("rp", {}).get("model_id") or active.get("rp") or registry.primary("rp").id
+    util_raw = targets.get("util", {}).get("model_id") or active.get("util")
     util_active = rp_active if util_raw in ("same_as_rp", "same") else (util_raw or registry.primary("util").id)
     try:
         decisions_default = registry.primary("decisions").id
     except LookupError:
         decisions_default = "laya_multilingual"
-    decisions_active = active.get("decisions") or decisions_default
+    decisions_active = targets.get("decisions", {}).get("model_id") or active.get("decisions") or decisions_default
     shared_weights = (rp_active == util_active) or (util_raw in ("same_as_rp", "same"))
 
     checkpoint_recommendations = {}
@@ -70,11 +81,11 @@ def get_model_catalog():
         from infrastructure.deps import get_session_sync
         from services.checkpoint_recommendations import get_checkpoint_recommendations
 
-        session = get_session_sync()
+        ckpt_session = get_session_sync()
         try:
-            checkpoint_recommendations = get_checkpoint_recommendations(session)
+            checkpoint_recommendations = get_checkpoint_recommendations(ckpt_session)
         finally:
-            session.close()
+            ckpt_session.close()
     except Exception as exc:
         logger.warning("checkpoint_recommendations_failed", error=str(exc))
 
@@ -99,36 +110,56 @@ def get_model_catalog():
     }
 
 
-@router.put("/catalog/active")
-def set_active_models_endpoint(request: UpdateActiveModelsRequest):
-    """Update active rp, util, decisions, and image models."""
-    from services.llm_config import set_active_models
-    from services.llm_router import get_router, refresh_router
+def _routing_payload(session: Session) -> dict[str, Any]:
+    """Per-role resolved + configured targets with sources (routing view)."""
+    from services.context_builder import default_context_budget
+    from services.llm_config import ROLE_NAMES, get_role_targets, resolve_llm_target
+    from services.llm_router import get_router
 
-    registry = get_router().registry
-    if request.active_rp and request.active_rp not in registry.models:
-        raise ValidationError(f"Model '{request.active_rp}' not found in registry")
-    if (
-        request.active_util
-        and request.active_util not in ("same_as_rp", "same")
-        and request.active_util not in registry.models
-    ):
-        raise ValidationError(f"Model '{request.active_util}' not found in registry")
-    if (
-        request.active_decisions
-        and request.active_decisions not in ("same_as_util", "disabled")
-        and request.active_decisions not in registry.models
-    ):
-        raise ValidationError(f"Model '{request.active_decisions}' not found in registry")
+    described = get_router().describe()
+    configured = get_role_targets(session) or {}
+    roles: dict[str, Any] = {}
+    for role in ROLE_NAMES:
+        info = dict(described.get("roles", {}).get(role, {}))
+        try:
+            resolved = resolve_llm_target(role, session)
+            info["resolved"] = {
+                "model_id": resolved.model_id,
+                "provider_id": resolved.provider_id,
+                "source": resolved.source,
+            }
+        except Exception as exc:
+            info["resolved"] = {"model_id": None, "provider_id": None, "source": "unconfigured", "error": str(exc)}
+        info["configured"] = configured.get(role)
+        info["context_budget"] = None
+        if not (role == "decisions" and info["resolved"].get("model_id") in ("disabled", "same_as_util")):
+            try:
+                info["context_budget"] = default_context_budget(role, session=session)
+            except Exception:
+                info["context_budget"] = None
+        roles[role] = info
+    return {**described, "roles": roles, "role_targets": configured}
 
-    active = set_active_models(
-        active_rp=request.active_rp,
-        active_util=request.active_util,
-        active_decisions=request.active_decisions,
-        active_image=request.active_image,
-    )
-    refresh_router()
-    return {"status": "success", "active": active}
+
+@router.put("/role-targets")
+def set_role_target_endpoint(request: RoleTargetRequest, session: Session = Depends(get_session)):
+    """Upsert one role's (provider, model) target. Accepts free-text model ids."""
+    from services.llm_config import ROLE_NAMES, set_role_target
+
+    if request.role not in ROLE_NAMES:
+        raise ValidationError(f"role must be one of {list(ROLE_NAMES)}")
+    if request.provider_id:
+        provider = session.get(Provider, request.provider_id)
+        if provider is None or not provider.enabled:
+            raise ValidationError("LLM provider", request.provider_id)
+        if not (provider.worker_type in ("llm", "hybrid") or (hasattr(provider, "serves") and provider.serves("llm"))):
+            raise ValidationError("LLM provider", request.provider_id)
+    model_id = (request.model_id or "").strip() or None
+    try:
+        targets = set_role_target(request.role, model_id, request.provider_id, session=session)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+    return {"status": "success", "role_targets": targets}
 
 
 @router.post("/decisions/evaluate")
@@ -160,12 +191,12 @@ async def evaluate_director_playground(
             {
                 "role": "char",
                 "speaker": request.character_name,
-                "content": "*She leans against the stone balustrade, her silver cloak catching the moonlight as she hands you an ancient brass key.* \"Promise me you won't open the vault beneath the cathedral until dawn.\"",
+                "content": '*She leans against the stone balustrade, her silver cloak catching the moonlight as she hands you an ancient brass key.* "Promise me you won\'t open the vault beneath the cathedral until dawn."',
             },
             {
                 "role": "user",
                 "speaker": request.user_name,
-                "content": "*I take the brass key and slip it into my coat pocket, stepping closer to look into her eyes.* \"I promise. Let's head inside the tavern before the storm hits.\"",
+                "content": '*I take the brass key and slip it into my coat pocket, stepping closer to look into her eyes.* "I promise. Let\'s head inside the tavern before the storm hits."',
             },
         ]
 
@@ -185,48 +216,39 @@ async def evaluate_director_playground(
 
 @router.get("/default-provider", response_model=DefaultProviderResponse | None)
 def get_default_provider(session: Session = Depends(get_session)):
-    """Return the resolved default LLM provider/model, or `null` if there is none.
+    """Read-only shim: the configured `rp` target, for chat/story pickers.
 
-    "No LLM provider is configured yet" is a normal state, not a missing
-    resource, so it answers 200 with a null body. This used to raise
-    `NotFoundError("LLM provider", "default")` — "default" is a placeholder, not
-    a provider id, so the response was the nonsense message
-    `LLM provider 'default' not found`. On a fresh install with no LLM provider
-    enabled that 404 fired on every page load of /chat, /story and /roleplay,
-    and the frontend had to special-case it
-    (frontend_v2/src/hooks/useLLMProviderStatus.js:29-33).
-
-    200 + `null` satisfies that hook without the special case: it reads the
-    JSON and treats a falsy value as "no default".
+    Routing is edited only in LLM Studio (`PUT /llm/role-targets`); this GET
+    answers 200 + `null` when no `rp` target is configured (never a 404, and
+    never a registry primary masquerading as a configured default), so pages
+    that display the effective model keep working without a special case.
     """
-    resolved = resolve_default_provider(session)
-    if not resolved:
+    from services.llm_config import get_role_targets
+
+    configured = (get_role_targets(session) or {}).get("rp")
+    if not configured:
         return None
-    provider = session.get(Provider, resolved[0])
+    provider_id = configured.get("provider_id") or ""
+    provider = session.get(Provider, provider_id) if provider_id else None
     cfg = getattr(provider, "config", None) or {} if provider else {}
     return DefaultProviderResponse(
-        provider_id=resolved[0],
-        model_id=resolved[1],
+        provider_id=provider_id,
+        model_id=configured["model_id"],
         default_rp_model=cfg.get("default_rp_model") or None,
         default_util_model=cfg.get("default_util_model") or None,
     )
 
+
 @router.get("/routing")
-def get_llm_routing():
-    """Describe the rp/util model router.
+def get_llm_routing(session: Session = Depends(get_session)):
+    """Per-role resolved targets + configured targets + sources, plus the
+    registry fallback chains and kind->role table behind them.
 
-    The two-role split exists because an rp model is chosen for prose and a util
-    model for structure, and neither does the other's job. This is what makes
-    that legible: which model each role resolves to, the fallback chain behind
-    it, and which job kinds belong to which role.
-
-    Without it the split is invisible — a user cannot tell why a chat reply comes
-    from one model and a memory extraction from another, nor that editing
-    `modal_llm/models.json` is how it changes.
+    This is the one editable-routing read surface (LLM Studio). Editing goes
+    through `PUT /llm/role-targets`; the single global default provider on
+    this module is gone.
     """
-    from services.llm_router import get_router
-
-    return get_router().describe()
+    return _routing_payload(session)
 
 
 @router.get("/director/gates")
@@ -291,40 +313,6 @@ def get_director_gates():
     }
 
 
-class UpdateProviderRequest(BaseModel):
-    provider_id: str
-    model_id: str
-    # Per-role provider config pins (llm_config._provider_role_model).
-    # None = leave unchanged; "" = clear the pin.
-    default_rp_model: str | None = None
-    default_util_model: str | None = None
-
-@router.put("/default-provider")
-def set_default_provider_endpoint(request: UpdateProviderRequest, session: Session = Depends(get_session)):
-    provider = session.get(Provider, request.provider_id)
-    if provider is None or not provider.enabled:
-        raise ValidationError("LLM provider", request.provider_id)
-    if not (provider.worker_type in ("llm", "hybrid") or (hasattr(provider, "serves") and provider.serves("llm"))):
-        raise ValidationError("LLM provider", request.provider_id)
-    set_default_provider(request.provider_id, request.model_id)
-    # Per-role pins live on the provider config (the resolver's step 2).
-    # Reassign the dict: in-place mutation of a JSON column does not flush.
-    updates = {}
-    if request.default_rp_model is not None:
-        updates["default_rp_model"] = request.default_rp_model
-    if request.default_util_model is not None:
-        updates["default_util_model"] = request.default_util_model
-    if updates:
-        cfg = dict(getattr(provider, "config", None) or {})
-        for key, value in updates.items():
-            if value:
-                cfg[key] = value
-            else:
-                cfg.pop(key, None)
-        provider.config = cfg
-        session.commit()
-    return {"status": "success"}
-
 def _normalize_model_entries(files: Any) -> list[dict[str, str]]:
     models: list[dict[str, str]] = []
     for m in files or []:
@@ -359,6 +347,30 @@ async def _fetch_remote_list_models(base_url: str) -> list[Any]:
         if isinstance(files, dict):
             files = files.get("files", [])
     return files if isinstance(files, list) else []
+
+
+async def _list_provider_models(provider: Provider) -> list[dict[str, str]]:
+    """Models one LLM provider currently advertises.
+
+    Unlike `/available-models`, this never invents a placeholder row: a
+    picker can still accept a free-text id, and a fake entry is worse than
+    an empty list.
+    """
+    try:
+        runtime = await resolve_provider_runtime_async(provider)
+        if runtime.mode == "in_process":
+            from services.engines.engine_factory import get_engine
+
+            engine = get_engine(provider.id, provider)
+            if engine is None:
+                return []
+            return _normalize_model_entries(await engine.list_models(""))
+        if not runtime.worker_url:
+            return []
+        return _normalize_model_entries(await _fetch_remote_list_models(runtime.worker_url.rstrip("/")))
+    except Exception as exc:
+        logger.debug("llm_provider_models_failed", provider_id=provider.id, error=str(exc))
+        return []
 
 
 @router.get("/available-models")
@@ -517,9 +529,18 @@ def _llm_provider_row(session: Session, provider_id: str) -> Provider:
     be a plain `def` route and this lookup would run on the event loop.
     """
     provider = session.get(Provider, provider_id)
-    if not provider or (provider.worker_type not in ("llm", "hybrid") and not (hasattr(provider, "serves") and provider.serves("llm"))):
+    if not provider or (
+        provider.worker_type not in ("llm", "hybrid") and not (hasattr(provider, "serves") and provider.serves("llm"))
+    ):
         raise NotFoundError("LLM provider", provider_id)
     return provider
+
+
+@router.get("/providers/{provider_id}/models")
+async def list_provider_models(provider_id: str, session: Session = Depends(get_session)):
+    """Models advertised by one LLM provider, for the shared model picker."""
+    provider = await asyncio.to_thread(_llm_provider_row, session, provider_id)
+    return await _list_provider_models(provider)
 
 
 async def _check_single_provider_health(provider: Provider) -> dict:
@@ -671,9 +692,7 @@ def list_agents_with_variants(session: Session = Depends(get_session)):
     ).all()
 
     all_variants = session.exec(
-        select(AgentPromptVariant).order_by(
-            AgentPromptVariant.is_active.desc(), AgentPromptVariant.name.asc()
-        )
+        select(AgentPromptVariant).order_by(AgentPromptVariant.is_active.desc(), AgentPromptVariant.name.asc())
     ).all()
     variants_by_agent: dict[str, list[AgentPromptVariant]] = {}
     for v in all_variants:
@@ -686,46 +705,48 @@ def list_agents_with_variants(session: Session = Depends(get_session)):
         active_variant_slug = resolved.variant_slug if resolved else None
         resolved_template = resolved.prompt_template if resolved else profile.system_prompt_template
 
-        result.append({
-            "id": profile.id,
-            "slug": profile.slug,
-            "name": profile.name,
-            "agent_type": profile.agent_type,
-            "description": profile.description,
-            "system_prompt_template": profile.system_prompt_template,
-            "model_target": profile.model_target,
-            "model_override": profile.model_override,
-            "is_builtin": profile.is_builtin,
-            "enabled": bool(profile.enabled),
-            "temperature": profile.temperature,
-            "top_p": profile.top_p,
-            "max_tokens": profile.max_tokens,
-            "avatar_path": profile.avatar_path,
-            "active_variant_slug": active_variant_slug,
-            "resolved_prompt_template": resolved_template,
-            "variants": [
-                {
-                    "id": v.id,
-                    "agent_id": v.agent_id,
-                    "slug": v.slug,
-                    "name": v.name,
-                    "description": v.description,
-                    "system_prompt_template": v.system_prompt_template,
-                    "temperature": v.temperature,
-                    "top_p": v.top_p,
-                    "max_tokens": v.max_tokens,
-                    "is_active": bool(v.is_active),
-                    "selection_hint": v.selection_hint,
-                    "tags": v.tags,
-                    # The scopes, so a client can tell WHICH situations a
-                    # variant applies to without a second request — and so the
-                    # cross-agent prompt library can show them.
-                    "model_scope": v.model_scope,
-                    "gate_scope": v.gate_scope,
-                }
-                for v in variants
-            ],
-        })
+        result.append(
+            {
+                "id": profile.id,
+                "slug": profile.slug,
+                "name": profile.name,
+                "agent_type": profile.agent_type,
+                "description": profile.description,
+                "system_prompt_template": profile.system_prompt_template,
+                "model_target": profile.model_target,
+                "model_override": profile.model_override,
+                "is_builtin": profile.is_builtin,
+                "enabled": bool(profile.enabled),
+                "temperature": profile.temperature,
+                "top_p": profile.top_p,
+                "max_tokens": profile.max_tokens,
+                "avatar_path": profile.avatar_path,
+                "active_variant_slug": active_variant_slug,
+                "resolved_prompt_template": resolved_template,
+                "variants": [
+                    {
+                        "id": v.id,
+                        "agent_id": v.agent_id,
+                        "slug": v.slug,
+                        "name": v.name,
+                        "description": v.description,
+                        "system_prompt_template": v.system_prompt_template,
+                        "temperature": v.temperature,
+                        "top_p": v.top_p,
+                        "max_tokens": v.max_tokens,
+                        "is_active": bool(v.is_active),
+                        "selection_hint": v.selection_hint,
+                        "tags": v.tags,
+                        # The scopes, so a client can tell WHICH situations a
+                        # variant applies to without a second request — and so the
+                        # cross-agent prompt library can show them.
+                        "model_scope": v.model_scope,
+                        "gate_scope": v.gate_scope,
+                    }
+                    for v in variants
+                ],
+            }
+        )
     return result
 
 
@@ -739,7 +760,9 @@ def get_runtime_defaults():
 
     router_inst = get_router()
     role_sampler = router_inst.registry.role_sampler("rp")
-    ai_cfg = get_config().get("ai") or {}
+    cfg = get_config()
+    ai_cfg = cfg.get("ai") or {}
+    llm_job = (cfg.get("jobs") or {}).get("llm") or {}
     return {
         "max_context_tokens": ai_cfg.get("maxContextTokens") or DEFAULT_MAX_TOKENS,
         "max_output_tokens": role_sampler.get("max_tokens") or role_sampler.get("max_output_tokens") or 2048,
@@ -750,6 +773,15 @@ def get_runtime_defaults():
         "director_mode": "steered",
         "gate_threshold": UPDATER_GATE_THRESHOLD,
         "image_threshold": IMAGE_TRIGGER_THRESHOLD,
+        "rag_enabled": ai_cfg.get("ragEnabled", True),
+        "rag_max_distance": ai_cfg.get("ragMaxDistance", 0.6),
+        "memory_extraction_enabled": ai_cfg.get("memoryExtractionEnabled", True),
+        "tts_enabled": ai_cfg.get("ttsEnabled", True),
+        "idle_sim_enabled": ai_cfg.get("idleSimEnabled", False),
+        "idle_sim_interval_seconds": ai_cfg.get("idleSimIntervalSeconds", 600),
+        "llm_timeout": llm_job.get("timeout"),
+        "llm_max_retries": llm_job.get("max_retries"),
+        "llm_stagger_delay": llm_job.get("stagger_delay"),
     }
 
 
@@ -773,6 +805,7 @@ class CreateCustomQuestionRequest(BaseModel):
 def get_chat_pipeline():
     """Return the declarative 6-stage chat pipeline manifest and stage limits."""
     from services.chat_pipeline import get_pipeline_manifest
+
     return get_pipeline_manifest()
 
 
@@ -780,6 +813,7 @@ def get_chat_pipeline():
 def get_pipeline_questions(session: Session = Depends(get_session)):
     """Return all Laya questions across triage, audit, and chaining stages with active override status."""
     from services.laya_questions import list_all_pipeline_questions
+
     return list_all_pipeline_questions(session)
 
 
@@ -792,6 +826,7 @@ def update_pipeline_question_override(
 ):
     """Enable/disable a question or update its wording, option hints, or thresholds."""
     from services.laya_questions import save_or_update_question_override
+
     updated = save_or_update_question_override(
         session,
         stage,
@@ -823,6 +858,7 @@ def create_pipeline_custom_question(
 ):
     """Author a new custom boolean question with an actor directive in LLM Studio."""
     from services.laya_questions import save_or_update_question_override
+
     created = save_or_update_question_override(
         session,
         stage,
@@ -853,7 +889,6 @@ def delete_pipeline_question_override(
 ):
     """Reset a built-in question to default or delete a user-authored custom question."""
     from services.laya_questions import delete_question_override
+
     success = delete_question_override(session, stage, key)
     return {"success": success}
-
-

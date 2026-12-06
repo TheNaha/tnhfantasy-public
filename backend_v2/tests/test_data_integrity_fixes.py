@@ -39,6 +39,7 @@ import services.world_integration_service as wis
 # lorebook reindex bounding
 # ════════════════════════════════════════════════════════════════════════════
 
+
 class _RecordingEmbeddingService:
     """Stands in for the real model. Counts single and batch calls."""
 
@@ -64,11 +65,13 @@ def _seed_lorebook(session: Session, count: int) -> str:
     session.commit()
     session.refresh(lorebook)
     for index in range(count):
-        session.add(LorebookEntry(
-            lorebook_id=lorebook.id,
-            content=f"entry {index}",
-            keys=[f"key{index}"],
-        ))
+        session.add(
+            LorebookEntry(
+                lorebook_id=lorebook.id,
+                content=f"entry {index}",
+                keys=[f"key{index}"],
+            )
+        )
     session.commit()
     return lorebook.id
 
@@ -77,9 +80,7 @@ def test_lorebook_reindex_is_bounded_at_the_default_limit(session, monkeypatch):
     """Was `select(...).where(embedding IS NULL)` with no LIMIT, one model call
     per entry, in a single commit, on the request the UI calls."""
     service = _RecordingEmbeddingService()
-    monkeypatch.setattr(
-        "services.embedding_service.get_embedding_service", lambda: service
-    )
+    monkeypatch.setattr("services.embedding_service.get_embedding_service", lambda: service)
     total = rag_pipeline.LOREBOOK_REINDEX_DEFAULT_LIMIT + 5
     _seed_lorebook(session, total)
 
@@ -87,17 +88,13 @@ def test_lorebook_reindex_is_bounded_at_the_default_limit(session, monkeypatch):
 
     assert embedded == rag_pipeline.LOREBOOK_REINDEX_DEFAULT_LIMIT
     # It stopped at the bound and left the rest for a later call.
-    remaining = session.exec(
-        select(LorebookEntry).where(LorebookEntry.embedding.is_(None))
-    ).all()
+    remaining = session.exec(select(LorebookEntry).where(LorebookEntry.embedding.is_(None))).all()
     assert len(remaining) == 5
 
 
 def test_lorebook_reindex_respects_an_explicit_limit(session, monkeypatch):
     service = _RecordingEmbeddingService()
-    monkeypatch.setattr(
-        "services.embedding_service.get_embedding_service", lambda: service
-    )
+    monkeypatch.setattr("services.embedding_service.get_embedding_service", lambda: service)
     lorebook_id = _seed_lorebook(session, 10)
 
     embedded = rag_pipeline.backfill_lorebook_embeddings(session, lorebook_id, limit=3)
@@ -108,9 +105,7 @@ def test_lorebook_reindex_respects_an_explicit_limit(session, monkeypatch):
 def test_lorebook_reindex_batches_instead_of_one_call_per_entry(session, monkeypatch):
     """4 chunks of 32, not 100 individual model calls."""
     service = _RecordingEmbeddingService()
-    monkeypatch.setattr(
-        "services.embedding_service.get_embedding_service", lambda: service
-    )
+    monkeypatch.setattr("services.embedding_service.get_embedding_service", lambda: service)
     _seed_lorebook(session, 100)
 
     rag_pipeline.backfill_lorebook_embeddings(session)
@@ -124,27 +119,22 @@ def test_lorebook_reindex_batches_instead_of_one_call_per_entry(session, monkeyp
 def test_lorebook_reindex_commits_per_batch_so_partial_work_survives(session, monkeypatch):
     """A batch failure must not roll back the batches that already succeeded."""
     service = _RecordingEmbeddingService()
-    monkeypatch.setattr(
-        "services.embedding_service.get_embedding_service", lambda: service
-    )
+    monkeypatch.setattr("services.embedding_service.get_embedding_service", lambda: service)
     _seed_lorebook(session, 32)
 
     rag_pipeline.backfill_lorebook_embeddings(session)
 
     # A full batch of 32 with batch_size 32: the commit happened, so the rows
     # carry vectors rather than the whole run being discarded.
-    assert session.exec(
-        select(LorebookEntry).where(LorebookEntry.embedding.is_not(None))
-    ).all()
+    assert session.exec(select(LorebookEntry).where(LorebookEntry.embedding.is_not(None))).all()
 
 
 def test_lorebook_reindex_falls_back_to_per_row_when_the_batch_call_fails(
-    session, monkeypatch,
+    session,
+    monkeypatch,
 ):
     service = _RecordingEmbeddingService(fail_batches=True)
-    monkeypatch.setattr(
-        "services.embedding_service.get_embedding_service", lambda: service
-    )
+    monkeypatch.setattr("services.embedding_service.get_embedding_service", lambda: service)
     _seed_lorebook(session, 5)
 
     embedded = rag_pipeline.backfill_lorebook_embeddings(session)
@@ -155,26 +145,20 @@ def test_lorebook_reindex_falls_back_to_per_row_when_the_batch_call_fails(
 
 def test_lorebook_reindex_is_scoped_to_one_lorebook(session, monkeypatch):
     service = _RecordingEmbeddingService()
-    monkeypatch.setattr(
-        "services.embedding_service.get_embedding_service", lambda: service
-    )
+    monkeypatch.setattr("services.embedding_service.get_embedding_service", lambda: service)
     wanted = _seed_lorebook(session, 2)
     _seed_lorebook(session, 3)
 
     embedded = rag_pipeline.backfill_lorebook_embeddings(session, wanted)
 
     assert embedded == 2
-    untouched = session.exec(
-        select(LorebookEntry).where(LorebookEntry.embedding.is_(None))
-    ).all()
+    untouched = session.exec(select(LorebookEntry).where(LorebookEntry.embedding.is_(None))).all()
     assert len(untouched) == 3
 
 
 def test_lorebook_reindex_with_nothing_missing_is_a_noop(session, monkeypatch):
     service = _RecordingEmbeddingService()
-    monkeypatch.setattr(
-        "services.embedding_service.get_embedding_service", lambda: service
-    )
+    monkeypatch.setattr("services.embedding_service.get_embedding_service", lambda: service)
 
     assert rag_pipeline.backfill_lorebook_embeddings(session) == 0
     assert service.batch_calls == []
@@ -184,14 +168,13 @@ def test_lorebook_reindex_with_nothing_missing_is_a_noop(session, monkeypatch):
 # memory extraction: the swallowed embedding failure
 # ════════════════════════════════════════════════════════════════════════════
 
+
 class _ExplodingEmbeddingService:
     def generate_embedding(self, text):
         raise RuntimeError("FAKE-OOM embedding model unloaded")
 
 
-def test_memory_extraction_records_an_embedding_failure_instead_of_swallowing_it(
-    session, monkeypatch
-):
+def test_memory_extraction_records_an_embedding_failure_instead_of_swallowing_it(session, monkeypatch):
     """`except Exception: pass` committed embedding=NULL with no trace, so a
     pgvector cosine search could never match the row again."""
     from core.entities import CharacterMemory
@@ -216,9 +199,7 @@ def test_memory_extraction_records_an_embedding_failure_instead_of_swallowing_it
     original_service = embedding_module.get_embedding_service
     embedding_module.get_embedding_service = _ExplodingEmbeddingService
     try:
-        created = create_memories_from_extraction(
-            session, character.id, ["likes tea", "hates rain"]
-        )
+        created = create_memories_from_extraction(session, character.id, ["likes tea", "hates rain"])
     finally:
         extraction.logger.warning = original_warning
         embedding_module.get_embedding_service = original_service
@@ -235,10 +216,7 @@ def test_memory_extraction_records_an_embedding_failure_instead_of_swallowing_it
     # ...and the failure is now visible in the logs instead of nowhere.
     logged = [event for event, _kw in warnings]
     assert logged.count("memory_extraction_embedding_failed") == 2
-    failure = next(
-        kw for event, kw in warnings
-        if event == "memory_extraction_embedding_failed"
-    )
+    failure = next(kw for event, kw in warnings if event == "memory_extraction_embedding_failed")
     assert failure["character_id"] == character.id
     assert "unloaded" in failure["error"]
 
@@ -273,12 +251,14 @@ def test_memory_extraction_leaves_the_tag_off_when_embedding_works(session, monk
 # cache aliasing
 # ════════════════════════════════════════════════════════════════════════════
 
+
 def test_unknown_cache_name_is_rejected_instead_of_aliasing_to_stats():
     """`cache_map.get(cache_name, _stats_cache)` turned a typo into a silent
     write into the statistics cache, and made the matching invalidate a no-op."""
     from infrastructure.cache import KNOWN_CACHE_NAMES, _stats_cache, cached
 
     with pytest.raises(ValueError, match="unknown cache name"):
+
         @cached("model_lsts")
         def typo():
             return 1
@@ -303,6 +283,7 @@ def test_known_cache_names_still_resolve():
 
     invalidate_cache("all")
     try:
+
         @cached("model")
         def f(x):
             return x
@@ -330,6 +311,7 @@ def test_decorator_registry_and_invalidator_share_one_map():
 # model availability: deterministic fallback + cache
 # ════════════════════════════════════════════════════════════════════════════
 
+
 @pytest.fixture(autouse=True)
 def _clear_model_cache():
     from services.model_availability_service import clear_available_models_cache
@@ -342,9 +324,7 @@ def _clear_model_cache():
 def _seed_ready_checkpoint(session: Session, filename: str, provider_id: str = "p1") -> None:
     provider = session.get(Provider, provider_id)
     if provider is None:
-        provider = Provider(
-            id=provider_id, type="modal", enabled=True, priority=1, credentials={}, config={}
-        )
+        provider = Provider(id=provider_id, type="modal", enabled=True, priority=1, credentials={}, config={})
         session.add(provider)
     model = ModelV2(name=filename, type="Checkpoint", directory="checkpoints")
     session.add(model)
@@ -352,9 +332,7 @@ def _seed_ready_checkpoint(session: Session, filename: str, provider_id: str = "
     version = ModelVersion(model_id=model.id, name="v1")
     session.add(version)
     session.commit()
-    file = ModelFile(
-        version_id=version.id, original_filename=filename, storage_filename=filename
-    )
+    file = ModelFile(version_id=version.id, original_filename=filename, storage_filename=filename)
     session.add(file)
     session.commit()
     session.add(ProviderVersionStatus(file_id=file.id, provider_id=provider_id, status="ready"))
@@ -456,6 +434,7 @@ def test_disabled_provider_models_are_not_offered(session):
 # lost chat reply reconciliation
 # ════════════════════════════════════════════════════════════════════════════
 
+
 @pytest.fixture
 def wired_engine(engine, monkeypatch):
     from infrastructure import database as infra_database
@@ -512,18 +491,20 @@ def test_persisted_chat_reply_is_not_reported(session, wired_engine):
     session.refresh(chat)
 
     _completed_chat_reply_job(session, chat.id, "the reply", "job-ok")
-    asyncio.run(wis._handle_chat_reply({
-        "id": "job-ok",
-        "metadata": {"chat_id": chat.id},
-        "outputs": [{"role": "assistant", "content": "the reply"}],
-    }))
+    asyncio.run(
+        wis._handle_chat_reply(
+            {
+                "id": "job-ok",
+                "metadata": {"chat_id": chat.id},
+                "outputs": [{"role": "assistant", "content": "the reply"}],
+            }
+        )
+    )
 
     assert wis.find_unpersisted_chat_replies(session) == []
 
 
-def test_reconciler_reports_a_handler_that_wrote_nothing_as_failed(
-    session, wired_engine, monkeypatch
-):
+def test_reconciler_reports_a_handler_that_wrote_nothing_as_failed(session, wired_engine, monkeypatch):
     """A handler that swallows its own write failure must not read as a repair.
 
     `_write_chat_reply` rolls back and returns normally when the insert fails,
@@ -610,13 +591,15 @@ def test_non_chat_reply_jobs_are_ignored(session, wired_engine):
     session.commit()
     session.refresh(chat)
 
-    session.add(Job(
-        task_type="llm",
-        status=JobStatus.COMPLETED,
-        workflow={"type": "story_continue", "story_id": "s1"},
-        metadata_={"type": "story_continue"},
-        outputs=[{"content": "chapter text"}],
-    ))
+    session.add(
+        Job(
+            task_type="llm",
+            status=JobStatus.COMPLETED,
+            workflow={"type": "story_continue", "story_id": "s1"},
+            metadata_={"type": "story_continue"},
+            outputs=[{"content": "chapter text"}],
+        )
+    )
     session.commit()
 
     assert wis.find_unpersisted_chat_replies(session) == []
@@ -641,13 +624,15 @@ def test_a_lost_narrator_is_recoverable(session, wired_engine):
     session.commit()
     session.refresh(chat)
 
-    session.add(Job(
-        task_type="llm",
-        status=JobStatus.COMPLETED,
-        workflow={"type": "narrator", "chat_id": chat.id},
-        metadata_={"type": "narrator", "chat_id": chat.id, "source": "narrator"},
-        outputs=[{"role": "assistant", "content": "The harbour goes quiet."}],
-    ))
+    session.add(
+        Job(
+            task_type="llm",
+            status=JobStatus.COMPLETED,
+            workflow={"type": "narrator", "chat_id": chat.id},
+            metadata_={"type": "narrator", "chat_id": chat.id, "source": "narrator"},
+            outputs=[{"role": "assistant", "content": "The harbour goes quiet."}],
+        )
+    )
 
     session.commit()
 
@@ -682,16 +667,18 @@ def test_a_lost_chat_image_is_recoverable(session, wired_engine):
     session.commit()
     session.refresh(chat)
 
-    session.add(Job(
-        task_type="image",
-        status=JobStatus.COMPLETED,
-        workflow={"type": "chat_image", "chat_id": chat.id},
-        # `source`, not `type`. The runtime event is decided from the output
-        # path by `artifact_event_type`, and this is the shape an illustration
-        # actually carries.
-        metadata_={"chat_id": chat.id, "source": "chat_image"},
-        outputs=[{"relative_path": "2026/08/11/scene_0.png"}],
-    ))
+    session.add(
+        Job(
+            task_type="image",
+            status=JobStatus.COMPLETED,
+            workflow={"type": "chat_image", "chat_id": chat.id},
+            # `source`, not `type`. The runtime event is decided from the output
+            # path by `artifact_event_type`, and this is the shape an illustration
+            # actually carries.
+            metadata_={"chat_id": chat.id, "source": "chat_image"},
+            outputs=[{"relative_path": "2026/08/11/scene_0.png"}],
+        )
+    )
     session.commit()
 
     found = wis.find_unpersisted_chat_replies(session)
@@ -734,13 +721,15 @@ def test_an_audio_output_is_not_mistaken_for_an_image(session, wired_engine):
     session.commit()
     session.refresh(msg)
 
-    session.add(Job(
-        task_type="tts",
-        status=JobStatus.COMPLETED,
-        workflow={"type": "chat_tts", "chat_id": chat.id},
-        metadata_={"chat_id": chat.id, "message_id": msg.id, "source": "chat_tts"},
-        outputs=[{"relative_path": "2026/08/11/narration.mp3"}],
-    ))
+    session.add(
+        Job(
+            task_type="tts",
+            status=JobStatus.COMPLETED,
+            workflow={"type": "chat_tts", "chat_id": chat.id},
+            metadata_={"chat_id": chat.id, "message_id": msg.id, "source": "chat_tts"},
+            outputs=[{"relative_path": "2026/08/11/narration.mp3"}],
+        )
+    )
     session.commit()
 
     assert [kind for kind, _ in wis.find_unpersisted_chat_replies(session)] == ["chat_tts"]
@@ -771,20 +760,24 @@ def test_reconcile_endpoint_reports_the_kinds_it_found(client, session, wired_en
     session.refresh(chat)
 
     _completed_chat_reply_job(session, chat.id, "a reply", "job-dry")
-    session.add(Job(
-        task_type="llm",
-        status=JobStatus.COMPLETED,
-        workflow={"type": "narrator", "chat_id": chat.id},
-        metadata_={"type": "narrator", "chat_id": chat.id, "source": "narrator"},
-        outputs=[{"role": "assistant", "content": "a narration"}],
-    ))
-    session.add(Job(
-        task_type="image",
-        status=JobStatus.COMPLETED,
-        workflow={"type": "chat_image", "chat_id": chat.id},
-        metadata_={"chat_id": chat.id, "source": "chat_image"},
-        outputs=[{"relative_path": "2026/08/11/a_0.png"}],
-    ))
+    session.add(
+        Job(
+            task_type="llm",
+            status=JobStatus.COMPLETED,
+            workflow={"type": "narrator", "chat_id": chat.id},
+            metadata_={"type": "narrator", "chat_id": chat.id, "source": "narrator"},
+            outputs=[{"role": "assistant", "content": "a narration"}],
+        )
+    )
+    session.add(
+        Job(
+            task_type="image",
+            status=JobStatus.COMPLETED,
+            workflow={"type": "chat_image", "chat_id": chat.id},
+            metadata_={"chat_id": chat.id, "source": "chat_image"},
+            outputs=[{"relative_path": "2026/08/11/a_0.png"}],
+        )
+    )
     session.commit()
 
     resp = client.post("/api/jobs/reconcile-chat-replies?dry_run=true")
@@ -808,13 +801,15 @@ def test_reconcile_endpoint_repairs_every_kind(client, session, wired_engine):
     session.refresh(chat)
 
     _completed_chat_reply_job(session, chat.id, "the reply", "job-r")
-    session.add(Job(
-        task_type="image",
-        status=JobStatus.COMPLETED,
-        workflow={"type": "chat_image", "chat_id": chat.id},
-        metadata_={"chat_id": chat.id, "source": "chat_image"},
-        outputs=[{"relative_path": "2026/08/11/b_0.png"}],
-    ))
+    session.add(
+        Job(
+            task_type="image",
+            status=JobStatus.COMPLETED,
+            workflow={"type": "chat_image", "chat_id": chat.id},
+            metadata_={"chat_id": chat.id, "source": "chat_image"},
+            outputs=[{"relative_path": "2026/08/11/b_0.png"}],
+        )
+    )
     session.commit()
 
     img_job_id = session.exec(select(Job).where(Job.task_type == "image")).all()[0].id
@@ -877,14 +872,24 @@ def test_reconcile_endpoint_repairs(client, session, wired_engine):
 # GET /api/v2/llm/default-provider
 # ════════════════════════════════════════════════════════════════════════════
 
+
 class TestDefaultProviderEndpoint:
+    @pytest.fixture(autouse=True)
+    def _isolate_config(self, tmp_path, monkeypatch):
+        from services import llm_config
+
+        monkeypatch.setattr(llm_config, "_CONFIG_PATH", str(tmp_path / "llm_config.json"))
+        monkeypatch.setattr(llm_config, "_read_cache", {"mtime": None, "data": None})
+
     def test_answers_200_with_null_when_nothing_is_configured(self, client, session):
-        """"Nothing is configured yet" is a normal state, not a 404.
+        """ "Nothing is configured yet" is a normal state, not a 404.
 
         The old response was `LLM provider 'default' not found` — "default" is
         a placeholder, not a provider id — and it fired on every page load of
         /chat, /story and /roleplay, which is why the frontend had to swallow
-        404s (useLLMProviderStatus.js:29-33).
+        404s (useLLMProviderStatus.js:29-33). Post-cutover the shim answers the
+        configured `rp` target only; with no target configured it is null
+        (config isolated above so the operator's migrated file cannot leak in).
         """
         resp = client.get("/api/v2/llm/default-provider")
 
@@ -892,23 +897,28 @@ class TestDefaultProviderEndpoint:
         assert resp.json() is None
 
     def test_answers_200_with_the_resolved_provider_when_one_exists(self, client, session):
-        session.add(Provider(
-            id="llm-local",
-            type="direct_url",
-            worker_type="llm",
-            enabled=True,
-            priority=1,
-            credentials={},
-            config={},
-        ))
+        session.add(
+            Provider(
+                id="llm-local",
+                type="direct_url",
+                worker_type="llm",
+                enabled=True,
+                priority=1,
+                credentials={},
+                config={},
+            )
+        )
         session.commit()
+        from services.llm_config import set_role_target
+
+        set_role_target("rp", "rp-model-1", "llm-local", session=session)
 
         resp = client.get("/api/v2/llm/default-provider")
 
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["provider_id"] == "llm-local"
-        assert body["model_id"]
+        assert body["model_id"] == "rp-model-1"
 
     def test_available_models_still_answers_200_with_an_empty_list(self, client):
         resp = client.get("/api/v2/llm/available-models")
@@ -917,10 +927,17 @@ class TestDefaultProviderEndpoint:
         assert resp.json() == []
 
     def test_providers_still_answers_200(self, client, session):
-        session.add(Provider(
-            id="llm-one", type="direct_url", worker_type="llm", enabled=True,
-            priority=1, credentials={}, config={},
-        ))
+        session.add(
+            Provider(
+                id="llm-one",
+                type="direct_url",
+                worker_type="llm",
+                enabled=True,
+                priority=1,
+                credentials={},
+                config={},
+            )
+        )
         session.commit()
 
         resp = client.get("/api/v2/llm/providers")
@@ -963,17 +980,19 @@ class TestStoryArtifactRecovery:
         )
 
         _story_id, chapter = _story
-        session.add(Job(
-            task_type="llm",
-            status=JobStatus.COMPLETED,
-            workflow={"type": "story_continue", "story_id": chapter.story_id},
-            metadata_={
-                "type": "story_continue",
-                "story_id": chapter.story_id,
-                "chapter_id": chapter.id,
-            },
-            outputs=[{"role": "assistant", "content": "The harbour went dark."}],
-        ))
+        session.add(
+            Job(
+                task_type="llm",
+                status=JobStatus.COMPLETED,
+                workflow={"type": "story_continue", "story_id": chapter.story_id},
+                metadata_={
+                    "type": "story_continue",
+                    "story_id": chapter.story_id,
+                    "chapter_id": chapter.id,
+                },
+                outputs=[{"role": "assistant", "content": "The harbour went dark."}],
+            )
+        )
         session.commit()
 
         found = find_unpersisted_chat_replies(session)
@@ -992,9 +1011,7 @@ class TestStoryArtifactRecovery:
             assert any(b.get("content") == "The harbour went dark." for b in reread.beats)
 
     @pytest.mark.asyncio
-    async def test_a_redelivered_story_continue_does_not_duplicate(
-        self, session, wired_engine, _story
-    ):
+    async def test_a_redelivered_story_continue_does_not_duplicate(self, session, wired_engine, _story):
         """`_handle_story_continue` appends, so the guard is what makes it safe.
 
         `story_image` and `story_tts` are idempotent by construction (path dedupe
@@ -1020,9 +1037,7 @@ class TestStoryArtifactRecovery:
             assert reread.content.count("The harbour went dark.") == 1
             assert len([b for b in reread.beats if b.get("content") == "The harbour went dark."]) == 1
 
-    def test_a_repaired_story_is_stamped_so_it_is_not_found_again(
-        self, session, wired_engine, _story
-    ):
+    def test_a_repaired_story_is_stamped_so_it_is_not_found_again(self, session, wired_engine, _story):
         import asyncio
 
         from services.world_integration_service import (
@@ -1030,17 +1045,19 @@ class TestStoryArtifactRecovery:
         )
 
         _story_id, chapter = _story
-        session.add(Job(
-            task_type="llm",
-            status=JobStatus.COMPLETED,
-            workflow={"type": "story_continue", "story_id": chapter.story_id},
-            metadata_={
-                "type": "story_continue",
-                "story_id": chapter.story_id,
-                "chapter_id": chapter.id,
-            },
-            outputs=[{"role": "assistant", "content": "Once."}],
-        ))
+        session.add(
+            Job(
+                task_type="llm",
+                status=JobStatus.COMPLETED,
+                workflow={"type": "story_continue", "story_id": chapter.story_id},
+                metadata_={
+                    "type": "story_continue",
+                    "story_id": chapter.story_id,
+                    "chapter_id": chapter.id,
+                },
+                outputs=[{"role": "assistant", "content": "Once."}],
+            )
+        )
         session.commit()
 
         asyncio.run(wis.reconcile_unpersisted_chat_replies())
@@ -1076,9 +1093,7 @@ def _tts_chat(session, wired_engine):
 
 
 class TestChatTtsIsRecoverable:
-    def test_a_completed_tts_job_is_found_when_its_audio_is_missing(
-        self, session, wired_engine, _tts_chat
-    ):
+    def test_a_completed_tts_job_is_found_when_its_audio_is_missing(self, session, wired_engine, _tts_chat):
         import asyncio
 
         from services.world_integration_service import (
@@ -1086,18 +1101,20 @@ class TestChatTtsIsRecoverable:
         )
 
         chat, msg = _tts_chat
-        session.add(Job(
-            task_type="tts",
-            status=JobStatus.COMPLETED,
-            workflow={"type": "chat_tts", "chat_id": chat.id},
-            metadata_={
-                "type": "chat_tts",
-                "chat_id": chat.id,
-                "message_id": msg.id,
-                "source": "chat_tts",
-            },
-            outputs=[{"relative_path": "2026/08/12/narration.mp3"}],
-        ))
+        session.add(
+            Job(
+                task_type="tts",
+                status=JobStatus.COMPLETED,
+                workflow={"type": "chat_tts", "chat_id": chat.id},
+                metadata_={
+                    "type": "chat_tts",
+                    "chat_id": chat.id,
+                    "message_id": msg.id,
+                    "source": "chat_tts",
+                },
+                outputs=[{"relative_path": "2026/08/12/narration.mp3"}],
+            )
+        )
         session.commit()
 
         assert [kind for kind, _ in find_unpersisted_chat_replies(session)] == ["chat_tts"]
@@ -1109,9 +1126,7 @@ class TestChatTtsIsRecoverable:
             reread = check.get(Message, msg.id)
         assert reread.message_metadata["audio_path"] == "2026/08/12/narration.mp3"
 
-    def test_a_tts_stamp_uses_its_own_key_and_does_not_erase_the_reply_stamp(
-        self, session, wired_engine, _tts_chat
-    ):
+    def test_a_tts_stamp_uses_its_own_key_and_does_not_erase_the_reply_stamp(self, session, wired_engine, _tts_chat):
         """The reason this kind needs a second key at all.
 
         The message already carries the REPLY job's `source_job_id`. Overwriting
@@ -1129,20 +1144,22 @@ class TestChatTtsIsRecoverable:
         session.add(msg)
         session.commit()
 
-        asyncio.run(wis._handle_chat_tts({
-            "id": "tts-job-1",
-            "metadata": {"chat_id": chat.id, "message_id": msg.id},
-            "outputs": [{"relative_path": "2026/08/12/a.mp3"}],
-        }))
+        asyncio.run(
+            wis._handle_chat_tts(
+                {
+                    "id": "tts-job-1",
+                    "metadata": {"chat_id": chat.id, "message_id": msg.id},
+                    "outputs": [{"relative_path": "2026/08/12/a.mp3"}],
+                }
+            )
+        )
 
         with Session(wired_engine) as check:
             reread = check.get(Message, msg.id)
         assert reread.message_metadata["source_job_id"] == "the-reply-job"
         assert reread.message_metadata["tts_source_job_id"] == "tts-job-1"
 
-    def test_a_written_tts_is_not_found_again(
-        self, session, wired_engine, _tts_chat
-    ):
+    def test_a_written_tts_is_not_found_again(self, session, wired_engine, _tts_chat):
         import asyncio
 
         from services.world_integration_service import (
@@ -1150,18 +1167,20 @@ class TestChatTtsIsRecoverable:
         )
 
         chat, msg = _tts_chat
-        session.add(Job(
-            task_type="tts",
-            status=JobStatus.COMPLETED,
-            workflow={"type": "chat_tts", "chat_id": chat.id},
-            metadata_={
-                "type": "chat_tts",
-                "chat_id": chat.id,
-                "message_id": msg.id,
-                "source": "chat_tts",
-            },
-            outputs=[{"relative_path": "2026/08/12/b.mp3"}],
-        ))
+        session.add(
+            Job(
+                task_type="tts",
+                status=JobStatus.COMPLETED,
+                workflow={"type": "chat_tts", "chat_id": chat.id},
+                metadata_={
+                    "type": "chat_tts",
+                    "chat_id": chat.id,
+                    "message_id": msg.id,
+                    "source": "chat_tts",
+                },
+                outputs=[{"relative_path": "2026/08/12/b.mp3"}],
+            )
+        )
         session.commit()
 
         asyncio.run(wis.reconcile_unpersisted_chat_replies())
@@ -1199,9 +1218,7 @@ class TestImpersonationIsRecoverable:
             "type": "impersonation",
         }
 
-    def test_a_second_delivery_writes_nothing_and_chains_nothing(
-        self, session, wired_engine, monkeypatch
-    ):
+    def test_a_second_delivery_writes_nothing_and_chains_nothing(self, session, wired_engine, monkeypatch):
         """The whole reason this kind was left unrecoverable, inverted.
 
         It inserts a USER message and then enqueues a `chat_reply` from it, so a
@@ -1222,33 +1239,31 @@ class TestImpersonationIsRecoverable:
         asyncio.run(wis._handle_impersonation(self._payload(chat.id)))
 
         with Session(wired_engine) as check:
-            rows = check.exec(
-                select(Message).where(Message.chat_id == chat.id)
-            ).all()
+            rows = check.exec(select(Message).where(Message.chat_id == chat.id)).all()
         assert len(rows) == 1, "the impersonation was written twice"
         # The expensive half: no second reply was enqueued either.
         assert enqueue.await_count == 0
 
-    def test_a_lost_impersonation_is_found_and_restored(
-        self, session, wired_engine, monkeypatch
-    ):
+    def test_a_lost_impersonation_is_found_and_restored(self, session, wired_engine, monkeypatch):
         import asyncio
         from unittest.mock import AsyncMock
 
         import services.world_integration_service as wis
 
         chat = self._seed(session)
-        session.add(Job(
-            task_type="llm",
-            status=JobStatus.COMPLETED,
-            workflow={"type": "impersonation", "chat_id": chat.id},
-            metadata_={
-                "type": "impersonation",
-                "chat_id": chat.id,
-                "source": "impersonation",
-            },
-            outputs=[{"role": "assistant", "content": "I draw my blade."}],
-        ))
+        session.add(
+            Job(
+                task_type="llm",
+                status=JobStatus.COMPLETED,
+                workflow={"type": "impersonation", "chat_id": chat.id},
+                metadata_={
+                    "type": "impersonation",
+                    "chat_id": chat.id,
+                    "source": "impersonation",
+                },
+                outputs=[{"role": "assistant", "content": "I draw my blade."}],
+            )
+        )
         session.commit()
 
         enqueue = AsyncMock(return_value=True)
@@ -1256,9 +1271,7 @@ class TestImpersonationIsRecoverable:
         asyncio.run(wis.reconcile_unpersisted_chat_replies())
 
         with Session(wired_engine) as check:
-            rows = check.exec(
-                select(Message).where(Message.chat_id == chat.id)
-            ).all()
+            rows = check.exec(select(Message).where(Message.chat_id == chat.id)).all()
         assert [r.content for r in rows] == ["I draw my blade."]
         # And the chained reply was spent, which is the point of recovering it.
         assert enqueue.await_count == 1
@@ -1303,9 +1316,7 @@ class TestStoryArtefactsAreDetectable:
             outputs=[{"relative_path": p} for p in paths],
         )
 
-    def test_a_story_image_is_not_found_again_after_it_is_written(
-        self, session, wired_engine, _chapter
-    ):
+    def test_a_story_image_is_not_found_again_after_it_is_written(self, session, wired_engine, _chapter):
         import asyncio
 
         from services.world_integration_service import (
@@ -1323,9 +1334,7 @@ class TestStoryArtefactsAreDetectable:
         # ...and the next sweep is clean, which is the part that never held.
         assert find_unpersisted_chat_replies(session) == []
 
-    def test_a_partially_written_story_image_is_still_found(
-        self, session, wired_engine, _chapter
-    ):
+    def test_a_partially_written_story_image_is_still_found(self, session, wired_engine, _chapter):
         """Two images, one written: the artefact is not complete."""
         from services.world_integration_service import find_unpersisted_chat_replies
 
@@ -1338,9 +1347,7 @@ class TestStoryArtefactsAreDetectable:
 
         assert [kind for kind, _ in find_unpersisted_chat_replies(session)] == ["story_image"]
 
-    def test_a_story_tts_is_not_found_again_after_it_is_written(
-        self, session, wired_engine, _chapter
-    ):
+    def test_a_story_tts_is_not_found_again_after_it_is_written(self, session, wired_engine, _chapter):
         import asyncio
 
         from services.world_integration_service import (
@@ -1348,18 +1355,20 @@ class TestStoryArtefactsAreDetectable:
         )
 
         story, chapter = _chapter
-        session.add(Job(
-            task_type="tts",
-            status=JobStatus.COMPLETED,
-            workflow={"type": "story_tts", "story_id": story.id},
-            metadata_={
-                "type": "story_tts",
-                "story_id": story.id,
-                "chapter_id": chapter.id,
-                "source": "story_tts",
-            },
-            outputs=[{"relative_path": "2026/08/12/chapter.mp3"}],
-        ))
+        session.add(
+            Job(
+                task_type="tts",
+                status=JobStatus.COMPLETED,
+                workflow={"type": "story_tts", "story_id": story.id},
+                metadata_={
+                    "type": "story_tts",
+                    "story_id": story.id,
+                    "chapter_id": chapter.id,
+                    "source": "story_tts",
+                },
+                outputs=[{"relative_path": "2026/08/12/chapter.mp3"}],
+            )
+        )
         session.commit()
 
         asyncio.run(wis.reconcile_unpersisted_chat_replies())
@@ -1419,9 +1428,7 @@ def test_lorebook_reindex_does_not_count_a_rolled_back_batch(session, monkeypatc
     had been rebuilt.
     """
     service = _RecordingEmbeddingService()
-    monkeypatch.setattr(
-        "services.embedding_service.get_embedding_service", lambda: service
-    )
+    monkeypatch.setattr("services.embedding_service.get_embedding_service", lambda: service)
     _seed_lorebook(session, 3)
 
     real_commit = Session.commit
@@ -1454,11 +1461,7 @@ def test_comic_panel_outputs_are_not_chapter_illustrations():
         "chapter_id": "chapter-1",
         "workspace": "comics",
     }
-    assert artifact_event_type(
-        comic_meta, "u1/comics/comics/story-1/chapter_1/pages/page_0001.png"
-    ) is None
+    assert artifact_event_type(comic_meta, "u1/comics/comics/story-1/chapter_1/pages/page_0001.png") is None
 
     illustration_meta = {"story_id": "story-1", "chapter_id": "chapter-1"}
-    assert artifact_event_type(
-        illustration_meta, "u1/story/2026/11/28/beat_0001.png"
-    ) == "story_image"
+    assert artifact_event_type(illustration_meta, "u1/story/2026/11/28/beat_0001.png") == "story_image"

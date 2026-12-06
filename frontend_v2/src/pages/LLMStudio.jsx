@@ -23,7 +23,6 @@ import {
     useUpdateAgentVariant,
     useDeleteAgentVariant,
     useActivateAgentVariant,
-    useLLMDefaultProvider,
     useLLMAvailableModels,
     useLLMRouting,
     useLLMRuntimeDefaults,
@@ -31,11 +30,11 @@ import {
 } from '../hooks/useWorldVault';
 import {
     useLLMProviderStatus,
-    useSetLLMDefault,
     useLLMCatalog,
-    useSetActiveModels,
+    useSetRoleTarget,
     useEvaluateDirectorDecisions,
     LLM_RUNTIME_DEFAULTS_KEY,
+    useLLMProviderModels,
 } from '../hooks/useLLMProviderStatus';
 import useProvidersPageData from '../hooks/useProvidersPageData';
 import { useSettings, useUpdateSettings } from '../store/settingsStore';
@@ -48,6 +47,8 @@ import { CHAR_GEN_PROMPTS } from '../constants/charGenPrompts';
 import WorkflowTab from '../components/llm/WorkflowTab';
 import LayaQuestionsTab from '../components/llm/LayaQuestionsTab';
 import DecisionTraceTab from '../components/llm/DecisionTraceTab';
+import ModelPicker from '../components/llm/ModelPicker';
+import EffectiveRuntimePanel from '../components/llm/EffectiveRuntimePanel';
 
 const GATE_CATEGORY_STYLES = {
     affect: { icon: Activity, color: 'text-pink-400 border-pink-500/20 bg-pink-500/5' },
@@ -377,6 +378,84 @@ const SYSTEM_PROMPT_METADATA = [
     },
 ];
 
+function RoleModelFields({
+    role,
+    info,
+    draft,
+    onDraftChange,
+    llmProviders,
+    defaultModels,
+    providerHealthy,
+    isDecisions,
+    onSave,
+    isSaving,
+    catalog,
+}) {
+    const { data: providerModels = [] } = useLLMProviderModels(draft.providerId);
+
+    const options = useMemo(() => {
+        const out = [];
+        for (const model of providerModels || []) {
+            out.push({ id: model.id, label: model.name || model.id });
+        }
+        if (!draft.providerId) {
+            for (const model of defaultModels || []) {
+                if (!model?.is_placeholder) {
+                    const id = typeof model === 'string' ? model : model.id;
+                    if (id) out.push({ id, label: typeof model === 'string' ? model : (model.name || id) });
+                }
+            }
+        }
+        for (const modelId of info.chain || []) {
+            const meta = catalog?.catalog?.[modelId];
+            const badges = [];
+            if (meta?.engine_type === 'system1_laya') badges.push('🧠 CPU/RAM');
+            if (meta?.has_vision) badges.push('👁️ Vision');
+            if (modelId.includes('a4b')) badges.push('⚡ Fast MoE');
+            if (modelId.includes('q4')) badges.push('Q4');
+            const suffix = badges.length > 0 ? ` (${badges.join(', ')})` : '';
+            out.push({ id: modelId, label: `${modelId}${suffix}` });
+        }
+        return out;
+    }, [providerModels, draft.providerId, defaultModels, info.chain, catalog]);
+
+    const extraOptions = isDecisions
+        ? [
+            { id: 'same_as_util', label: 'Same as Util (structured JSON fallback)' },
+            { id: 'disabled', label: 'Disabled (rules only)' },
+        ]
+        : [];
+
+    return (
+        <div className="space-y-2">
+            <ModelPicker
+                idBase={`role-model-${role}`}
+                ariaLabel={`${role} model ID`}
+                value={draft.modelId}
+                onChange={(value) => onDraftChange(role, { modelId: value })}
+                options={options}
+                extraOptions={extraOptions}
+                providers={(llmProviders || []).map((p) => ({ id: p.id }))}
+                providerId={draft.providerId}
+                onProviderChange={(value) => onDraftChange(role, { providerId: value })}
+                onClear={() => onDraftChange(role, { modelId: '' })}
+                clearLabel={`Use registry primary (${info.primary || '—'})`}
+                placeholder={`Registry primary (${info.primary || '—'})`}
+                caption={`Resolved: ${info.resolved?.model_id || '—'} via ${info.resolved?.source || 'registry'}${draft.providerId && !providerHealthy ? ' · ⚠️ provider not enabled' : ''}`}
+            />
+            <button
+                type="button"
+                onClick={() => onSave(role)}
+                disabled={isSaving}
+                className="mt-2 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-md shadow-blue-500/20 transition-all disabled:opacity-50"
+            >
+                {isSaving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+                <span>Save {role} target</span>
+            </button>
+        </div>
+    );
+}
+
 export default function LLMStudio() {
     const getInitialTab = () => {
         if (typeof window !== 'undefined' && window.location?.search) {
@@ -435,17 +514,15 @@ export default function LLMStudio() {
     const deleteAgentMutation = useDeleteAgent();
     const simulateMutation = useSimulateWorkflow();
 
-    const { data: defaultProvider } = useLLMDefaultProvider();
     const { data: availableModels = [] } = useLLMAvailableModels();
     const { data: routing = {} } = useLLMRouting();
     const { data: runtimeDefaults } = useLLMRuntimeDefaults();
     const { data: gateRegistry } = useLLMDirectorGates();
     const catalog = useLLMCatalog();
-    const setActiveModelsMutation = useSetActiveModels();
+    const setRoleTargetMutation = useSetRoleTarget();
 
     const { providers = [] } = useProvidersPageData?.() || {};
     const llmStatus = useLLMProviderStatus?.() || { enabledProviders: [], isLoading: false };
-    const setDefaultMutation = useSetLLMDefault();
 
     const llmProviders = useMemo(() => {
         return (providers || []).filter(p =>
@@ -456,23 +533,27 @@ export default function LLMStudio() {
         );
     }, [providers]);
 
-    const [providerId, setProviderId] = useState('');
-    const [modelId, setModelId] = useState('');
+    // Per-role draft edits for the routing cards: { [role]: { providerId, modelId } }.
+    const [roleDrafts, setRoleDrafts] = useState({});
+    const roleDraft = (role, configured) =>
+        roleDrafts[role] ?? {
+            providerId: configured?.provider_id || '',
+            modelId: configured?.model_id || '',
+        };
+    const setRoleDraft = (role, patch) =>
+        setRoleDrafts(prev => ({ ...prev, [role]: { ...(prev[role] || roleDraft(role, routing?.role_targets?.[role])), ...patch } }));
 
-    useEffect(() => {
-        const resolvedDefault = llmStatus?.defaultProvider || defaultProvider;
-        if (resolvedDefault) {
-            setProviderId(resolvedDefault.provider_id || '');
-            setModelId(resolvedDefault.model_id || '');
-        }
-    }, [llmStatus?.defaultProvider, defaultProvider]);
-
-    const handleSaveDefaultProvider = async () => {
+    const handleSaveRoleTarget = async (role) => {
+        const draft = roleDraft(role, routing?.role_targets?.[role]);
         try {
-            await setDefaultMutation.mutateAsync({ provider_id: providerId, model_id: modelId });
-            toast.success('Default LLM provider updated');
+            await setRoleTargetMutation.mutateAsync({
+                role,
+                model_id: draft.modelId || null,
+                provider_id: draft.providerId || null,
+            });
+            toast.success(`${role} target updated`);
         } catch {
-            toast.error('Failed to update LLM provider');
+            toast.error(`Failed to update ${role} target`);
         }
     };
 
@@ -1290,69 +1371,29 @@ export default function LLMStudio() {
                                 )}
                             </div>
 
-                            {/* Default Provider & Model Form */}
+                            {/* Routing explainer (editing lives on the role cards below) */}
                             <div className="lg:col-span-7 glass-panel p-5 rounded-2xl border border-white/10 space-y-3">
                                 <div className="flex items-center justify-between pb-2 border-b border-white/5">
                                     <div>
                                         <h3 className="font-bold text-xs uppercase tracking-wider text-white">
-                                            Default LLM Provider &amp; Model
+                                            Model Routing
                                         </h3>
                                         <p className="text-3xs text-gray-400">
-                                            Fallback provider and model target for conversational turns without overrides.
+                                            One control plane: each role below resolves to exactly one (provider, model) pair. Failover stays on that exact model — no silent substitution.
                                         </p>
                                     </div>
-                                    <button
-                                        type="button"
-                                        onClick={handleSaveDefaultProvider}
-                                        disabled={setDefaultMutation.isPending}
-                                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-md shadow-blue-500/20 transition-all disabled:opacity-50"
-                                    >
-                                        {setDefaultMutation.isPending ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
-                                        <span>Save Default</span>
-                                    </button>
                                 </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                                    <div>
-                                        <label htmlFor="llm-default-provider-input" className="text-3xs font-semibold text-gray-400 uppercase tracking-wider block mb-1">
-                                            Provider
-                                        </label>
-                                        <select
-                                            id="llm-default-provider-input"
-                                            value={providerId}
-                                            onChange={(e) => setProviderId(e.target.value)}
-                                            className="w-full bg-gray-900/80 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                                        >
-                                            <option value="">Auto-detect</option>
-                                            {llmProviders.map(p => (
-                                                <option key={p.id} value={p.id}>{p.id}</option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label htmlFor="llm-default-model-input" className="text-3xs font-semibold text-gray-400 uppercase tracking-wider block mb-1">
-                                            Model ID (Optional)
-                                            {llmStatus.isModelsLoading && <Loader2 size={10} className="inline ml-1 animate-spin" />}
-                                        </label>
-                                        <select
-                                            id="llm-default-model-input"
-                                            value={modelId}
-                                            onChange={(e) => setModelId(e.target.value)}
-                                            className="w-full bg-gray-900/80 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                                            disabled={llmStatus.isModelsLoading}
-                                        >
-                                            <option value="">Default Model</option>
-                                            {availableModels.map(m => (
-                                                <option
-                                                    key={m.id || m}
-                                                    value={m.id || m}
-                                                    disabled={m.is_placeholder}
-                                                    title={m.is_placeholder ? 'The provider could not be asked for its model list' : undefined}
-                                                >
-                                                    {m.is_placeholder ? `${m.name || m.id || m} (model list unavailable)` : (m.name || m.id || m)}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </div>
+                                <div className="space-y-1 pt-1">
+                                    {['rp', 'util', 'decisions'].map((role) => {
+                                        const info = routing?.roles?.[role] || {};
+                                        return (
+                                            <div key={role} className="flex items-center gap-2 text-xs">
+                                                <span className="font-bold uppercase text-3xs text-gray-300 w-20">{role}</span>
+                                                <span className="font-mono text-gray-200">{info.resolved?.model_id || info.configured?.model_id || info.primary || '—'}</span>
+                                                <span className="text-gray-500">via {info.resolved?.source || 'registry'}</span>
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             </div>
                         </div>
@@ -1373,11 +1414,10 @@ export default function LLMStudio() {
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                                 {['rp', 'util', 'decisions'].map((role) => {
                                     const info = routing?.roles?.[role] || {};
-                                    const currentActive = role === 'rp'
-                                        ? (catalog.data?.active?.rp || info.active || info.primary)
-                                        : role === 'util'
-                                            ? (catalog.data?.active?.util || info.active || info.primary)
-                                            : (catalog.data?.active?.decisions || info.active || info.primary || 'laya_english');
+                                    const configured = info.configured || routing?.role_targets?.[role] || null;
+                                    const draft = roleDraft(role, configured);
+                                    const currentActive = draft.modelId || info.resolved?.model_id || info.configured?.model_id || info.active || info.primary;
+                                    const providerHealthy = !draft.providerId || (llmStatus.enabledProviders || []).some(p => p.provider_id === draft.providerId);
 
                                     const isRp = role === 'rp';
                                     const isUtil = role === 'util';
@@ -1419,51 +1459,19 @@ export default function LLMStudio() {
                                                     </div>
                                                 )}
 
-                                                <div className="space-y-1">
-                                                    <label htmlFor={`active-model-${role}`} className="text-3xs font-semibold uppercase tracking-wider text-gray-400 block">
-                                                        Active Model
-                                                    </label>
-                                                    <select
-                                                        id={`active-model-${role}`}
-                                                        aria-label={`Active ${role} model`}
-                                                        value={currentActive || ''}
-                                                        onChange={(e) => {
-                                                            const val = e.target.value;
-                                                            const activeRp = isRp ? val : (catalog.data?.active?.rp || routing?.roles?.rp?.primary);
-                                                            const activeUtil = isUtil ? val : (catalog.data?.active?.util || routing?.roles?.util?.primary);
-                                                            const activeDecisions = isDecisions ? val : (catalog.data?.active?.decisions || routing?.roles?.decisions?.primary || 'laya_english');
-                                                            setActiveModelsMutation.mutate({
-                                                                active_rp: activeRp,
-                                                                active_util: activeUtil,
-                                                                active_decisions: activeDecisions,
-                                                            });
-                                                        }}
-                                                        className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                                                        disabled={setActiveModelsMutation.isPending}
-                                                    >
-                                                        {isUtil && (
-                                                            <option value="same_as_rp">⚡ Same as RP Model (Unified VRAM / Faster)</option>
-                                                        )}
-                                                        {isDecisions && (
-                                                            <>
-                                                                <option value="same_as_util">🔄 Fallback: Use Util LLM (JSON Schema)</option>
-                                                                <option value="disabled">⏸️ Disabled (Direct Turn / No Director)</option>
-                                                            </>
-                                                        )}
-                                                        {info.chain?.map((mid) => {
-                                                            const modelMeta = catalog.data?.catalog?.[mid];
-                                                            const badges = [];
-                                                            if (modelMeta?.engine_type === 'system1_laya') badges.push('🧠 CPU/RAM');
-                                                            if (modelMeta?.has_vision) badges.push('👁️ Vision');
-                                                            if (mid.includes('a4b')) badges.push('⚡ Fast MoE');
-                                                            if (mid.includes('q4')) badges.push('Q4');
-                                                            const badgeStr = badges.length > 0 ? ` (${badges.join(', ')})` : '';
-                                                            return (
-                                                                <option key={mid} value={mid}>{mid}{badgeStr}</option>
-                                                            );
-                                                        })}
-                                                    </select>
-                                                </div>
+                                                <RoleModelFields
+                                                    role={role}
+                                                    info={info}
+                                                    draft={draft}
+                                                    onDraftChange={setRoleDraft}
+                                                    llmProviders={llmProviders}
+                                                    defaultModels={llmStatus.availableModels || []}
+                                                    providerHealthy={providerHealthy}
+                                                    isDecisions={isDecisions}
+                                                    onSave={handleSaveRoleTarget}
+                                                    isSaving={setRoleTargetMutation.isPending}
+                                                    catalog={catalog.data || null}
+                                                />
 
                                                 {/* Role Explanations */}
                                                 {isUtil && currentActive === 'same_as_rp' ? (
@@ -1541,6 +1549,8 @@ export default function LLMStudio() {
                                 </div>
                             </details>
                         </div>
+
+                        <EffectiveRuntimePanel routing={routing} runtimeDefaults={runtimeDefaults} />
                     </div>
                 )}
 
@@ -2774,20 +2784,20 @@ function AgentModal({ agent, availableModels = [], onClose, onSave }) {
                             <label className="text-3xs font-semibold text-gray-400 uppercase tracking-wider block mb-1">
                                 Model Override (Optional)
                             </label>
-                            <input
-                                type="text"
-                                list="available-models-list"
+                            <ModelPicker
+                                idBase="agent-model-override"
+                                ariaLabel="Agent model override"
                                 value={modelOverride}
-                                onChange={(e) => setModelOverride(e.target.value)}
-                                disabled={isBuiltin}
-                                placeholder="Default cluster"
-                                className="w-full bg-gray-900 border border-white/10 rounded-xl px-3 py-1.5 text-gray-200 placeholder-gray-600 focus:outline-none focus:border-blue-500/50 disabled:opacity-50"
-                            />
-                            <datalist id="available-models-list">
-                                {availableModels.map((m) => (
-                                    <option key={m} value={m} />
+                                onChange={setModelOverride}
+                                options={(availableModels || []).map((m) => (
+                                    typeof m === 'string'
+                                        ? { id: m, label: m }
+                                        : { id: m.id, label: m.name || m.id }
                                 ))}
-                            </datalist>
+                                placeholder="Default cluster"
+                                disabled={isBuiltin}
+                                caption="Overrides this agent's role target; the provider follows the role target."
+                            />
                         </div>
                     </div>
 

@@ -8,6 +8,7 @@ from core.workflow_parser import extract_models_from_workflow, extract_sampler_s
 from infrastructure.logging import get_logger
 from services.job_processing import finalize_successful_job
 from config import get_job_5xx_max_retries
+
 # `ProviderService` is the accessor the load-balancing configuration is read
 # through (`ProviderService.get_load_balancing_config`), and it is also the
 # `monkeypatch.setattr` target the job-processing tests use. It used to be
@@ -53,9 +54,7 @@ def track_attempt(job_service, job_id: str, *, provider_id: str | None, attempt:
                 duration_seconds=round(duration, 3),
             )
         except Exception as exc:  # pragma: no cover - record_attempt already guards
-            logger.warning(
-                "job_attempt_record_failed", job_id=job_id, provider=provider_id, error=str(exc)
-            )
+            logger.warning("job_attempt_record_failed", job_id=job_id, provider=provider_id, error=str(exc))
 
     return _record
 
@@ -103,6 +102,8 @@ async def select_next_provider(
     exhausted_providers: set[str],
     preferred_provider_id: str | None,
     required_models: dict | None = None,
+    required_model_id: str | None = None,
+    required_role: str | None = None,
     sampler_name: str | None = None,
     scheduler_name: str | None = None,
     task_type: str = "image",
@@ -127,20 +128,15 @@ async def select_next_provider(
         await job_service.update_job(
             job_id,
             status=JobStatus.FAILED,
-            message=(
-                f"Provider {tried} failed and fallback is disabled — the job was "
-                "not retried on another provider"
-            ),
-            error=(
-                f"Provider {tried} failed and fallback is disabled, so the job "
-                "was not retried on another provider"
-            ),
+            message=(f"Provider {tried} failed and fallback is disabled — the job was not retried on another provider"),
+            error=(f"Provider {tried} failed and fallback is disabled, so the job was not retried on another provider"),
         )
         return None
 
     provider = await load_balancer.get_next_provider(
         preferred_provider_id=preferred_provider_id,
         required_models=required_models,
+        required_model_id=required_model_id,
         sampler_name=sampler_name,
         scheduler_name=scheduler_name,
         exclude_provider_ids=exhausted_providers,
@@ -150,19 +146,36 @@ async def select_next_provider(
     if provider:
         return provider
 
+    # Same-model exhaustion names the role/model that could not be served,
+    # so "no provider can run this exact model" is distinguishable from a
+    # generic empty pool.
     if not exhausted_providers:
-        logger.warning("no_providers", job_id=job_id)
-        await job_service.update_job(
-            job_id,
-            status=JobStatus.FAILED,
-            error="No available providers",
-        )
+        logger.warning("no_providers", job_id=job_id, model_id=required_model_id, role=required_role)
+        if required_model_id:
+            detail = f"No available providers can serve model {required_model_id!r}"
+            detail += f" for role `{required_role}`" if required_role else ""
+            await job_service.update_job(job_id, status=JobStatus.FAILED, error=detail)
+        else:
+            await job_service.update_job(
+                job_id,
+                status=JobStatus.FAILED,
+                error="No available providers",
+            )
     else:
-        logger.warning("providers_exhausted", job_id=job_id, tried=list(exhausted_providers))
+        logger.warning(
+            "providers_exhausted",
+            job_id=job_id,
+            tried=list(exhausted_providers),
+            model_id=required_model_id,
+            role=required_role,
+        )
+        detail = f"All providers failed: {', '.join(exhausted_providers)}"
+        if required_model_id:
+            detail += f" (model {required_model_id!r}" + (f" for role `{required_role}`" if required_role else "") + ")"
         await job_service.update_job(
             job_id,
             status=JobStatus.FAILED,
-            error=f"All providers failed: {', '.join(exhausted_providers)}",
+            error=detail,
         )
 
     return None
@@ -278,13 +291,7 @@ async def signal_provider_cancellation(*, runtime, provider_id: str, job_id: str
     return False
 
 
-async def _abort_provider_attempt(
-    runtime,
-    provider_id: str,
-    job_id: str,
-    load_balancer,
-    error_type: str
-) -> None:
+async def _abort_provider_attempt(runtime, provider_id: str, job_id: str, load_balancer, error_type: str) -> None:
     """Cancel the in-flight work on a provider and record it as failed.
 
     Renamed from `_handle_provider_failure`, and no longer claims to do two
@@ -362,6 +369,17 @@ async def execute_job(
             retry_count = 0
             max_retries_5xx = get_job_5xx_max_retries(task_type)
             required_models = extract_models_from_workflow(job.workflow) if isinstance(job.workflow, dict) else {}
+            # Same-model failover: the workflow's stamped exact model is a
+            # hard filter at selection time, not a preference. The role name
+            # rides along so exhaustion errors name it.
+            required_model_id = (
+                str(job.workflow.get("model")).strip() or None
+                if isinstance(job.workflow, dict) and job.workflow.get("model")
+                else None
+            )
+            required_role = (job.metadata_ or {}).get("llm_role") or (
+                job.workflow.get("role") if isinstance(job.workflow, dict) else None
+            )
             sampler_name, scheduler_name = (
                 extract_sampler_scheduler_from_workflow(job.workflow)
                 if isinstance(job.workflow, dict)
@@ -391,6 +409,8 @@ async def execute_job(
                         exhausted_providers=exhausted_providers,
                         preferred_provider_id=preferred_provider_id,
                         required_models=required_models,
+                        required_model_id=required_model_id,
+                        required_role=required_role,
                         sampler_name=sampler_name,
                         scheduler_name=scheduler_name,
                         task_type=task_type,
@@ -447,7 +467,9 @@ async def execute_job(
                 # attempt.
                 runtime = await resolve_provider_runtime_async(current_provider)
                 if not runtime.connected:
-                    logger.warning("provider_runtime_unavailable", job_id=job_id, provider=current_provider.id, mode=runtime.mode)
+                    logger.warning(
+                        "provider_runtime_unavailable", job_id=job_id, provider=current_provider.id, mode=runtime.mode
+                    )
                     await load_balancer.report_failure(current_provider.id)
                     await record_attempt("unavailable", f"Provider runtime {runtime.mode} unavailable")
                     await mark_provider_exhausted(
@@ -567,7 +589,9 @@ async def execute_job(
                     return
 
                 except JobCancelledError as error:
-                    logger.info("job_cancelled_by_provider", job_id=job_id, provider=current_provider.id, message=str(error))
+                    logger.info(
+                        "job_cancelled_by_provider", job_id=job_id, provider=current_provider.id, message=str(error)
+                    )
                     await record_attempt("cancelled", str(error))
                     latest_status = await _get_job_status(job_service, job_id)
                     if latest_status != JobStatus.CANCELLED:
@@ -598,7 +622,9 @@ async def execute_job(
                     if should_retry:
                         continue
 
-                    logger.warning("provider_max_retries", job_id=job_id, provider=current_provider.id, retries=retry_count)
+                    logger.warning(
+                        "provider_max_retries", job_id=job_id, provider=current_provider.id, retries=retry_count
+                    )
                     await mark_provider_exhausted(
                         load_balancer=load_balancer,
                         exhausted_providers=exhausted_providers,
@@ -618,9 +644,7 @@ async def execute_job(
                         provider_error_id=error.provider_id,
                         error=str(error),
                     )
-                    await record_attempt(
-                        "retryable_error" if error.is_retryable else "error", str(error)
-                    )
+                    await record_attempt("retryable_error" if error.is_retryable else "error", str(error))
                     await _abort_provider_attempt(runtime, current_provider.id, job_id, load_balancer, "provider_error")
                     should_retry = False
                     if error.is_retryable:
@@ -670,7 +694,9 @@ async def execute_job(
                 except asyncio.TimeoutError:
                     logger.error("job_timeout_exceeded", job_id=job_id, timeout=timeout)
                     await record_attempt("timeout", f"Timed out after {timeout}s")
-                    await _abort_provider_attempt(runtime, current_provider.id, job_id, load_balancer, "timeout_exceeded")
+                    await _abort_provider_attempt(
+                        runtime, current_provider.id, job_id, load_balancer, "timeout_exceeded"
+                    )
                     await mark_provider_exhausted(
                         load_balancer=load_balancer,
                         exhausted_providers=exhausted_providers,

@@ -14,6 +14,7 @@ from sqlmodel import select
 from core.entities import ACTIVE_JOB_STATUSES, Character, Chat, Job, JobStatus, Message
 from infrastructure.logging import get_logger
 from services.chat_utils import resolve_context_tokens as _resolve_context_tokens
+
 logger = get_logger("idle_simulation")
 
 
@@ -26,9 +27,10 @@ def _idle_sim_model(chat, session) -> str:
     entirely — so an idle reply and a normal reply could resolve to two
     different models in the same chat.
     """
-    from services.llm_config import resolve_chat_reply_model
+    from services.llm_config import resolve_llm_target
 
-    return resolve_chat_reply_model(chat, session)
+    return resolve_llm_target("chat_reply", session, chat_model=getattr(chat, "llm_model", None)).model_id
+
 
 IDLE_SIM_ACTIVITY_AGE_MINUTES = 30
 IDLE_SIM_IN_FLIGHT_LOOKBACK_MINUTES = 120
@@ -74,6 +76,7 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
     """
 
     from config import get_config
+
     idle_sim_enabled = bool(get_config().get("ai", {}).get("idleSimEnabled", False))
     if not idle_sim_enabled:
         return 0
@@ -101,12 +104,14 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
             if chat.character_id:
                 character_ids.add(chat.character_id)
             character_ids.update(chat.additional_character_ids or [])
-        characters_by_id = {
-            character.id: character
-            for character in session.exec(
-                select(Character).where(Character.id.in_(list(character_ids)))
-            ).all()
-        } if character_ids else {}
+        characters_by_id = (
+            {
+                character.id: character
+                for character in session.exec(select(Character).where(Character.id.in_(list(character_ids)))).all()
+            }
+            if character_ids
+            else {}
+        )
 
         for chat in chats:
             # Before any per-chat work, so the cap is a real ceiling on spend
@@ -123,10 +128,7 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
                 continue
 
             last_message = session.exec(
-                select(Message)
-                .where(Message.chat_id == chat.id)
-                .order_by(Message.created_at.desc())
-                .limit(1)
+                select(Message).where(Message.chat_id == chat.id).order_by(Message.created_at.desc()).limit(1)
             ).first()
             last_activity = last_message.created_at if last_message else chat.updated_at
             if last_activity is not None and last_activity.tzinfo is None:

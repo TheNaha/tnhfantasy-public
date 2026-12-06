@@ -22,7 +22,7 @@ import {
     useLLMAvailableModels,
     useLLMRuntimeDefaults,
     useLLMProviderTest,
-    useSetLLMDefault,
+    useSetRoleTarget,
     LLM_PROVIDERS_KEY,
     LLM_MODELS_KEY,
     LLM_DEFAULT_KEY,
@@ -137,38 +137,30 @@ describe('useLLMProviderStatus mutations', () => {
         expect(apiMock.post).toHaveBeenCalledWith('/api/v2/llm/providers/llm-local/test');
     });
 
-    it('useSetLLMDefault PUTs the selection and invalidates default + models + providers keys', async () => {
+    it('useSetRoleTarget PUTs one role target and invalidates routing + default keys', async () => {
         apiMock.put.mockResolvedValue({ ok: true });
         const { wrapper, queryClient } = createWrapper();
         const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
-        const { result } = renderHook(() => useSetLLMDefault(), { wrapper });
-        await act(async () => result.current.mutateAsync({ provider_id: 'llm-local', model_id: 'model-a' }));
-        expect(apiMock.put).toHaveBeenCalledWith('/api/v2/llm/default-provider', {
+        const { result } = renderHook(() => useSetRoleTarget(), { wrapper });
+        await act(async () => result.current.mutateAsync({ role: 'rp', provider_id: 'llm-local', model_id: 'free-text-model' }));
+        expect(apiMock.put).toHaveBeenCalledWith('/api/v2/llm/role-targets', {
+            role: 'rp',
+            model_id: 'free-text-model',
             provider_id: 'llm-local',
-            model_id: 'model-a',
         });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: LLM_DEFAULT_KEY });
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: LLM_MODELS_KEY });
-        // The providers list carries `is_default` per row: without this the
-        // old winner keeps its badge while the new winner gets none.
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: LLM_PROVIDERS_KEY });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ['llm', 'routing'] });
     });
 
-    it('useSetLLMDefault forwards per-role model pins when provided', async () => {
+    it('useSetRoleTarget forwards a null model to clear the target', async () => {
         apiMock.put.mockResolvedValue({ ok: true });
         const { wrapper } = createWrapper();
-        const { result } = renderHook(() => useSetLLMDefault(), { wrapper });
-        await act(async () => result.current.mutateAsync({
-            provider_id: 'llm-local',
-            model_id: 'model-a',
-            default_rp_model: 'rp-1',
-            default_util_model: '',
-        }));
-        expect(apiMock.put).toHaveBeenCalledWith('/api/v2/llm/default-provider', {
-            provider_id: 'llm-local',
-            model_id: 'model-a',
-            default_rp_model: 'rp-1',
-            default_util_model: '',
+        const { result } = renderHook(() => useSetRoleTarget(), { wrapper });
+        await act(async () => result.current.mutateAsync({ role: 'util', model_id: null, provider_id: null }));
+        expect(apiMock.put).toHaveBeenCalledWith('/api/v2/llm/role-targets', {
+            role: 'util',
+            model_id: null,
+            provider_id: null,
         });
     });
 });

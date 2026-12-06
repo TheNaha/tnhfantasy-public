@@ -8,6 +8,7 @@ import { QueryErrorState } from '../common/QueryState';
 import EntityContextInspector from '../workspace/EntityContextInspector';
 import WorldLinkRow from '../workspace/WorldLinkRow';
 import StoryOutlinePanel from './StoryOutlinePanel';
+import ModelPicker from '../llm/ModelPicker';
 
 export default React.memo(function StoryContextPanel({
     activeStory,
@@ -370,25 +371,21 @@ export default React.memo(function StoryContextPanel({
                      </div>
                      <div>
                          <label className="text-xs font-semibold text-gray-400 uppercase tracking-wider block mb-2">Text Model</label>
-                         <select
-                             className="w-full bg-gray-900 border border-gray-700/50 rounded-lg px-3 py-2 text-sm text-gray-300 focus:outline-none focus:border-indigo-500/50"
-                             value={activeStory?.llm_model || 'default'}
-                             onChange={(e) => {
-                                 onUpdateStory({ llm_model: e.target.value === 'default' ? null : e.target.value });
-                             }}
-                         >
-                             <option value="default">Provider Default ({defaultLlmConfig?.model_id || 'default'})</option>
-                             {llmModels.map(m => (
-                                 <option
-                                     key={m.id}
-                                     value={m.id}
-                                     disabled={m.is_placeholder}
-                                     title={m.is_placeholder ? 'The provider could not be asked for its model list' : undefined}
-                                 >
-                                     {m.is_placeholder ? `${m.name || m.id} (model list unavailable)` : (m.name || m.id)}
-                                 </option>
-                             ))}
-                         </select>
+                        <ModelPicker
+                            idBase="story-ai-model"
+                            ariaLabel="Per-story model"
+                            value={activeStory?.llm_model || ''}
+                            onChange={(value) => onUpdateStory({ llm_model: value || null })}
+                            options={(llmModels || [])
+                                .filter((m) => !m?.is_placeholder)
+                                .map((m) => ({
+                                    id: typeof m === 'string' ? m : m.id,
+                                    label: typeof m === 'string' ? m : (m.name || m.id),
+                                }))}
+                            placeholder={`Provider Default (${defaultLlmConfig?.model_id || 'default'})`}
+                            onClear={() => onUpdateStory({ llm_model: null })}
+                            caption="Model pin only — the provider is the rp role target."
+                        />
                          <p className="text-xs text-gray-500 mt-1">Per-story model override; used for continuations and titles.</p>
                      </div>
                      <SamplingControls values={activeStory || {}} onChange={onUpdateStory} />

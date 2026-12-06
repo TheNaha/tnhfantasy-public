@@ -2,7 +2,7 @@
 
 Four helpers catch a driver error and return an empty answer
 (`LoadBalancer.load_state_from_db`, `ModelAvailabilityService.get_available_models`,
-`llm_config._served_models`, `memory_extraction._near_duplicate_ids`). Without a
+`llm_config` role resolution, `memory_extraction._near_duplicate_ids`). Without a
 rollback the *next* statement in the request raises `PendingRollbackError`
 (Postgres: `InFailedSqlTransaction`), so the 500 names a symptom instead of the
 cause.

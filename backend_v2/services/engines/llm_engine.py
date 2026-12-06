@@ -480,7 +480,7 @@ def resolve_direct_llm_target_model(
     """Last-resort remap of model placeholders for direct LLM providers.
 
     This is NOT a resolution step: the authoritative model decision is made
-    once at submission (`llm_config.resolve_model_for_kind`, stamped into
+    once at submission (`llm_config.resolve_llm_target`, stamped into
     the workflow by `llm_workflow`). Concrete ids pass through verbatim.
     Only placeholder values (`'default'`, `'rp'`, `'util'`, `'decisions'`) and
     internal GGUF ids / `.gguf` filenames — which reach here only from

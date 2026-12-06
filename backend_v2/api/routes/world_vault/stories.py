@@ -75,16 +75,17 @@ router = APIRouter()
 MAX_STORIES_PAGE_SIZE = 200
 
 
-def _model_for_kind(kind: str, override: str | None, session):
-    """Resolve the model for a job kind, honouring a per-chat/Story pin.
+def _model_for_kind(kind: str, override: str | None, session) -> str:
+    """Resolve the model for a job kind, honouring a per-story pin.
 
-    Declared here so the ~10 call sites in this module stay short, but the
-    decision itself is `services.llm_config.model_for_kind` — the single
-    authority shared with the chat routes.
+    Declared here so the call sites in this module stay short, but the
+    decision itself is `services.llm_config.resolve_llm_target` — the single
+    control-plane authority shared with the chat routes. The pin is passed
+    as the explicit override (highest precedence, verbatim).
     """
-    from services.llm_config import model_for_kind
+    from services.llm_config import resolve_llm_target
 
-    return model_for_kind(kind, override, session)
+    return resolve_llm_target(kind, session, override=override).model_id
 
 
 class StoryContinueRequest(BaseModel):

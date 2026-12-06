@@ -80,9 +80,7 @@ async def triage_stage(ctx: dict[str, Any]) -> Any:
     past_messages = ctx.get("past_messages") or []
 
     chars_list = ctx_overrides.get("characters") or []
-    primary_char_name = (
-        chars_list[0].name if chars_list and getattr(chars_list[0], "name", None) else "Character"
-    )
+    primary_char_name = chars_list[0].name if chars_list and getattr(chars_list[0], "name", None) else "Character"
     recent_transcript = [
         {
             "role": m.role.value if hasattr(m.role, "value") else str(m.role),
@@ -243,7 +241,7 @@ async def _enqueue_continuation(ctx: dict[str, Any], *, finish_reason: str) -> s
     from services.agent_variants import resolve_agent
     from services.chat_utils import render_agent_template
     from services.llm_workflow import build_chat_llm_workflow, sampler_overrides
-    from services.llm_config import model_for_kind
+    from services.llm_config import resolve_llm_target
     from services.context_builder import build_context
     from services.job_queue import queue_manager
 
@@ -273,13 +271,15 @@ async def _enqueue_continuation(ctx: dict[str, Any], *, finish_reason: str) -> s
     )
 
     system_prompt, context, _sections = await asyncio.to_thread(
-        build_context, session, "chat", chat_obj, all_msgs_objs,
+        build_context,
+        session,
+        "chat",
+        chat_obj,
+        all_msgs_objs,
     )
 
     resolved_cont_agent = resolve_agent(session, "continuation", require_enabled=False)
-    fallback_prompt = (
-        "[System Note: Your previous response was cut off mid-thought. Continue seamlessly from the exact word where you stopped, without repeating previous text.]"
-    )
+    fallback_prompt = "[System Note: Your previous response was cut off mid-thought. Continue seamlessly from the exact word where you stopped, without repeating previous text.]"
     cont_instruction = None
     cont_agent_slug = None
     cont_variant_slug = None
@@ -321,7 +321,7 @@ async def _enqueue_continuation(ctx: dict[str, Any], *, finish_reason: str) -> s
         chat_id=chat_id,
         character_id=char_obj.id if char_obj else None,
         # The character card is the first system message in `messages`.
-        model=model_for_kind("chat_reply", chat_obj.llm_model, session),
+        model=resolve_llm_target("chat_reply", session, chat_model=chat_obj.llm_model).model_id,
         samplers={**sampler_overrides(chat_obj), **cont_samplers},
         session=session,
         type_="chat_reply",
@@ -393,9 +393,7 @@ async def illustrate_stage(ctx: dict[str, Any]) -> str | None:
     max_images = int(max_images)
     spent = get_agentic_image_count(job_meta)
     if not (
-        audit_decision.should_trigger_image
-        and getattr(chat_obj, "allow_image_generation", True)
-        and spent < max_images
+        audit_decision.should_trigger_image and getattr(chat_obj, "allow_image_generation", True) and spent < max_images
     ):
         return None
 
@@ -468,7 +466,7 @@ async def update_stage(ctx: dict[str, Any]) -> str | None:
     image_counter_key = tool_counter_key(IMAGE_TOOL_NAME)
     images_spent = int(ctx.get(image_counter_key) or 0)
 
-    should_chain = (autonomy_level != "strict" and current_turns < max_turns)
+    should_chain = autonomy_level != "strict" and current_turns < max_turns
     # `turn` is the turn that JUST RAN, not the turn to create.
     #
     # It used to be `current_turns + 1`, which made the deferred and the
@@ -480,14 +478,18 @@ async def update_stage(ctx: dict[str, Any]) -> str | None:
     #
     # One meaning, everywhere: the turn that just ran. The chain creates
     # the next one.
-    chain_payload = {
-        "turn": current_turns,
-        "max_turns": max_turns,
-        "autonomy_level": autonomy_level,
-        "branch_id": job_meta.get("branch_id"),
-        "last_speaker": ctx.get("last_speaker"),
-        image_counter_key: images_spent,
-    } if should_chain else None
+    chain_payload = (
+        {
+            "turn": current_turns,
+            "max_turns": max_turns,
+            "autonomy_level": autonomy_level,
+            "branch_id": job_meta.get("branch_id"),
+            "last_speaker": ctx.get("last_speaker"),
+            image_counter_key: images_spent,
+        }
+        if should_chain
+        else None
+    )
 
     updater_job_id = None
     if audit_decision.should_run_updater and (character_id or chat_obj.character_id):
@@ -537,7 +539,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
     from services.agent_variants import resolve_agent
     from services.chat_utils import render_agent_template
     from services.llm_workflow import build_chat_llm_workflow, sampler_overrides
-    from services.llm_config import model_for_kind
+    from services.llm_config import resolve_llm_target
     from services.context_builder import build_context
     from config import get_system_prompt_blocks
     from services.orchestrator_service import (
@@ -563,15 +565,9 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
     # does not put them in the context. The deferred path does put them there
     # (the payload carries them), and the two agree because the payload was
     # built from the same chat.
-    autonomy_level = (
-        ctx.get("autonomy_level")
-        or getattr(chat_obj, "director_autonomy_level", "balanced")
-        or "balanced"
-    )
+    autonomy_level = ctx.get("autonomy_level") or getattr(chat_obj, "director_autonomy_level", "balanced") or "balanced"
     max_turns = int(
-        ctx.get("max_turns")
-        or getattr(chat_obj, "max_autonomous_turns", MAX_AUTONOMOUS_TURNS)
-        or MAX_AUTONOMOUS_TURNS
+        ctx.get("max_turns") or getattr(chat_obj, "max_autonomous_turns", MAX_AUTONOMOUS_TURNS) or MAX_AUTONOMOUS_TURNS
     )
 
     # The budget. "Up to 4 autonomous turns" means the chain stops when the
@@ -589,8 +585,11 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
     # The turn this chain is about to create.
     next_turn = current_turns + 1
 
-    char_obj = session.get(Character, character_id or chat_obj.character_id) if (character_id or chat_obj.character_id) else None
-
+    char_obj = (
+        session.get(Character, character_id or chat_obj.character_id)
+        if (character_id or chat_obj.character_id)
+        else None
+    )
 
     msg_repo = MessageRepository(session)
     # Two windows, on purpose. The decision services take a SHORT recent
@@ -615,9 +614,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         for m in recent_msgs_objs
     ]
 
-    min_chain_prob = AUTONOMY_CHAIN_THRESHOLDS.get(
-        autonomy_level, AUTONOMY_CHAIN_THRESHOLDS["balanced"]
-    )
+    min_chain_prob = AUTONOMY_CHAIN_THRESHOLDS.get(autonomy_level, AUTONOMY_CHAIN_THRESHOLDS["balanced"])
 
     # The images THIS exchange has already spent. The counter is the key the
     # budget table declares, and it travels onto the follow-up job so the next
@@ -640,10 +637,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         turn=current_turns,
     )
 
-    if (
-        chain_decision.continue_chain_probability < min_chain_prob
-        or chain_decision.next_speaker == "user"
-    ):
+    if chain_decision.continue_chain_probability < min_chain_prob or chain_decision.next_speaker == "user":
         return None
 
     target_speaker = chain_decision.next_speaker
@@ -715,7 +709,11 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         else:
             narrator_prompt = (get_system_prompt_blocks() or {}).get("narrator") or NARRATOR_SYSTEM_PROMPT
         system_prompt, context, _sections = await asyncio.to_thread(
-            build_context, session, "chat", chat_obj, context_msgs_objs,
+            build_context,
+            session,
+            "chat",
+            chat_obj,
+            context_msgs_objs,
         )
         instruction_content = (
             f"[Scene Direction] {directive_str}: describe the scene consequences, environment, or passage of time."
@@ -731,7 +729,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             chat_id=chat_id,
             character_id=char_obj.id if char_obj else None,
             # The character card is the first system message in `messages`.
-            model=model_for_kind("narrator", chat_obj.llm_model, session),
+            model=resolve_llm_target("narrator", session, chat_model=chat_obj.llm_model).model_id,
             samplers={**sampler_overrides(chat_obj), **(resolved_agent.sampler_overrides() if resolved_agent else {})},
             session=session,
             type_="narrator",
@@ -746,7 +744,13 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         )
         followup_job = await job_service.create_job(task_type="llm", workflow=workflow, metadata=metadata)
         await queue_manager.enqueue(followup_job.id, task_type="llm")
-        logger.info("laya_conductor_narrator_chained", chat_id=chat_id, job_id=followup_job.id, turn=next_turn, variant=triage_decision.selected_variant)
+        logger.info(
+            "laya_conductor_narrator_chained",
+            chat_id=chat_id,
+            job_id=followup_job.id,
+            turn=next_turn,
+            variant=triage_decision.selected_variant,
+        )
     elif target_speaker == "secondary_character" and getattr(chat_obj, "additional_character_ids", None):
         secondary_id = chat_obj.additional_character_ids[0]
         secondary_char = session.get(Character, secondary_id)
@@ -763,9 +767,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             variant_overlay = render_agent_template(
                 resolved_agent.prompt_template,
                 character_name=(
-                    secondary_char.name
-                    if secondary_char
-                    else (char_obj.name if char_obj else "Character")
+                    secondary_char.name if secondary_char else (char_obj.name if char_obj else "Character")
                 ),
                 user_name=chat_obj.persona_name or "User",
                 story_location=chat_obj.story_location or "",
@@ -775,7 +777,12 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         if variant_overlay:
             build_kwargs["agent_variant_prompt"] = variant_overlay
         system_prompt, context, _sections = await asyncio.to_thread(
-            build_context, session, "chat", chat_obj, context_msgs_objs, **build_kwargs,
+            build_context,
+            session,
+            "chat",
+            chat_obj,
+            context_msgs_objs,
+            **build_kwargs,
         )
         instruction_content = (
             f"[Scene Direction] {directive_str}: react to the situation."
@@ -790,7 +797,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             chat_id=chat_id,
             character_id=secondary_id,
             # The character card is the first system message in `messages`.
-            model=model_for_kind("chat_reply", chat_obj.llm_model, session),
+            model=resolve_llm_target("chat_reply", session, chat_model=chat_obj.llm_model).model_id,
             session=session,
             samplers={**sampler_overrides(chat_obj), **(resolved_agent.sampler_overrides() if resolved_agent else {})},
             type_="chat_reply",
@@ -805,7 +812,14 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         )
         followup_job = await job_service.create_job(task_type="llm", workflow=workflow, metadata=metadata)
         await queue_manager.enqueue(followup_job.id, task_type="llm")
-        logger.info("laya_conductor_secondary_char_chained", chat_id=chat_id, secondary_id=secondary_id, job_id=followup_job.id, turn=next_turn, variant=triage_decision.selected_variant)
+        logger.info(
+            "laya_conductor_secondary_char_chained",
+            chat_id=chat_id,
+            secondary_id=secondary_id,
+            job_id=followup_job.id,
+            turn=next_turn,
+            variant=triage_decision.selected_variant,
+        )
     elif target_speaker == "character" and char_obj is not None:
         # The character agent speaks as the character card, so its variant is
         # an OVERLAY on that card. It used to be passed as `system_prompt=`,
@@ -823,7 +837,12 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             )
         build_kwargs = {"agent_variant_prompt": variant_overlay} if variant_overlay else {}
         system_prompt, context, _sections = await asyncio.to_thread(
-            build_context, session, "chat", chat_obj, context_msgs_objs, **build_kwargs,
+            build_context,
+            session,
+            "chat",
+            chat_obj,
+            context_msgs_objs,
+            **build_kwargs,
         )
         instruction_content = (
             f"[Scene Direction] {directive_str}: continue the scene as {char_obj.name}."
@@ -838,7 +857,7 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             chat_id=chat_id,
             character_id=char_obj.id,
             # The character card is the first system message in `messages`.
-            model=model_for_kind("chat_reply", chat_obj.llm_model, session),
+            model=resolve_llm_target("chat_reply", session, chat_model=chat_obj.llm_model).model_id,
             session=session,
             samplers={**sampler_overrides(chat_obj), **(resolved_agent.sampler_overrides() if resolved_agent else {})},
             type_="chat_reply",
@@ -853,7 +872,13 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         )
         followup_job = await job_service.create_job(task_type="llm", workflow=workflow, metadata=metadata)
         await queue_manager.enqueue(followup_job.id, task_type="llm")
-        logger.info("laya_conductor_character_chained", chat_id=chat_id, job_id=followup_job.id, turn=next_turn, variant=triage_decision.selected_variant)
+        logger.info(
+            "laya_conductor_character_chained",
+            chat_id=chat_id,
+            job_id=followup_job.id,
+            turn=next_turn,
+            variant=triage_decision.selected_variant,
+        )
     elif resolved_agent:
         custom_agent = resolved_agent.profile
         char_name = char_obj.name if char_obj else "Character"
@@ -866,7 +891,11 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             story_time=chat_obj.story_time or "",
         )
         system_prompt, context, _sections = await asyncio.to_thread(
-            build_context, session, "chat", chat_obj, context_msgs_objs,
+            build_context,
+            session,
+            "chat",
+            chat_obj,
+            context_msgs_objs,
         )
         instruction_content = (
             f"[Agent Directive: {custom_agent.name}] {directive_str}: Continue the scene according to your persona and expertise."
@@ -882,7 +911,11 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             chat_id=chat_id,
             character_id=char_obj.id if char_obj else None,
             # The character card is the first system message in `messages`.
-            model=model_for_kind(custom_agent.model_target, custom_agent.model_override or chat_obj.llm_model, session),
+            model=resolve_llm_target(
+                custom_agent.model_target or "chat_reply",
+                session,
+                override=custom_agent.model_override or chat_obj.llm_model,
+            ).model_id,
             session=session,
             samplers={**sampler_overrides(chat_obj), **resolved_agent.sampler_overrides()},
             type_="chat_reply",
@@ -898,6 +931,13 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         )
         followup_job = await job_service.create_job(task_type="llm", workflow=workflow, metadata=metadata)
         await queue_manager.enqueue(followup_job.id, task_type="llm")
-        logger.info("laya_conductor_custom_agent_chained", chat_id=chat_id, agent=target_speaker, job_id=followup_job.id, turn=next_turn, variant=triage_decision.selected_variant)
+        logger.info(
+            "laya_conductor_custom_agent_chained",
+            chat_id=chat_id,
+            agent=target_speaker,
+            job_id=followup_job.id,
+            turn=next_turn,
+            variant=triage_decision.selected_variant,
+        )
 
     return followup_job.id if followup_job is not None else None

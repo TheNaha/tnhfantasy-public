@@ -39,7 +39,7 @@ def default_context_budget(kind: str = "chat_reply", session=None) -> int:
     """The token budget for a context of this kind.
 
     With a `session`, the budget follows the model the resolver actually
-    picks for the kind (`llm_config.resolve_model_for_kind`) — a per-role
+    picks for the kind (`llm_config.resolve_llm_target`) — a per-role
     provider config model with a smaller window must shrink the budget,
     not inherit the router primary's. A resolved model absent from the
     registry (arbitrary direct-provider id) has no known window here, so
@@ -48,10 +48,10 @@ def default_context_budget(kind: str = "chat_reply", session=None) -> int:
     """
     if session is not None:
         try:
-            from services.llm_config import resolve_model_for_kind
+            from services.llm_config import resolve_llm_target
             from services.llm_router import get_router
 
-            model_id = resolve_model_for_kind(kind, session=session)
+            model_id = resolve_llm_target(kind, session).model_id
             try:
                 entry = get_router().registry.get(model_id)
             except KeyError:

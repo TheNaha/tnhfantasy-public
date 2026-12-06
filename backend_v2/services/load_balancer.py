@@ -27,8 +27,8 @@ from infrastructure.background_tasks import start_background_task
 from infrastructure.logging import get_logger
 from infrastructure.repositories.provider_repo import ProviderRepository
 from infrastructure.db_recovery import _rollback_if_poisoned
-logger = get_logger("load_balancer")
 
+logger = get_logger("load_balancer")
 
 
 MODEL_AVAILABILITY_CACHE_TTL_SECONDS = parse_positive_float(
@@ -41,8 +41,7 @@ MODEL_AVAILABILITY_CACHE_MAX_ENTRIES = parse_positive_int(
 )
 
 _model_availability_cache = TTLCache(
-    maxsize=MODEL_AVAILABILITY_CACHE_MAX_ENTRIES,
-    ttl=MODEL_AVAILABILITY_CACHE_TTL_SECONDS
+    maxsize=MODEL_AVAILABILITY_CACHE_MAX_ENTRIES, ttl=MODEL_AVAILABILITY_CACHE_TTL_SECONDS
 )
 
 _HEALTH_CACHE_TTL_SECONDS = parse_positive_float(
@@ -60,12 +59,8 @@ _provider_health_cache = TTLCache(
 # A TTLCache (not a bare dict) so entries age out even when a provider row is
 # deleted without going through `engine_factory.invalidate_engine`, and the
 # size is bounded by configuration rather than provider churn.
-_CAPABILITY_CACHE_TTL_SECONDS = parse_positive_float(
-    os.getenv("COMFY_PROVIDER_CAPABILITY_CACHE_TTL_SECONDS"), 1800.0
-)
-_CAPABILITY_CACHE_MAX_ENTRIES = parse_positive_int(
-    os.getenv("COMFY_PROVIDER_CAPABILITY_CACHE_MAX_ENTRIES"), 128
-)
+_CAPABILITY_CACHE_TTL_SECONDS = parse_positive_float(os.getenv("COMFY_PROVIDER_CAPABILITY_CACHE_TTL_SECONDS"), 1800.0)
+_CAPABILITY_CACHE_MAX_ENTRIES = parse_positive_int(os.getenv("COMFY_PROVIDER_CAPABILITY_CACHE_MAX_ENTRIES"), 128)
 _capability_cache: TTLCache[str, tuple[float, dict[str, Any] | None]] = TTLCache(
     maxsize=_CAPABILITY_CACHE_MAX_ENTRIES,
     ttl=_CAPABILITY_CACHE_TTL_SECONDS,
@@ -102,6 +97,7 @@ def streak_threshold_for(task_type: str) -> int:
     if task_type == "llm":
         return LLM_FAILURE_STREAK_THRESHOLD
     return _FAILURE_STREAK_THRESHOLD
+
 
 # Bound for the in-process engine health probe in `_check_provider_health`.
 # The health cache means this only applies to the first caller to miss.
@@ -183,6 +179,7 @@ class LoadBalancerRuntimeState:
 _runtime_states: dict[int, LoadBalancerRuntimeState] = {}
 _load_state_lock = threading.Lock()
 
+
 def get_runtime_state(state_id: int = 1) -> LoadBalancerRuntimeState:
     # The membership test and the insert have to be one critical section. Split
     # across an unlocked window, two callers can both miss and both assign — the
@@ -192,6 +189,7 @@ def get_runtime_state(state_id: int = 1) -> LoadBalancerRuntimeState:
         if state_id not in _runtime_states:
             _runtime_states[state_id] = LoadBalancerRuntimeState()
         return _runtime_states[state_id]
+
 
 def get_global_runtime_state() -> LoadBalancerRuntimeState:
     return get_runtime_state(1)
@@ -215,6 +213,7 @@ MODALITY_STATE_IDS: dict[str, int] = {
     "tts": 3,
 }
 STATE_ID_TO_MODALITY: dict[int, str] = {v: k for k, v in MODALITY_STATE_IDS.items()}
+
 
 class LoadBalancer:
     """Load balances jobs across multiple serverless providers."""
@@ -268,7 +267,9 @@ class LoadBalancer:
         cache_key = self._build_model_availability_cache_key(required_models)
         return list(_model_availability_cache[cache_key]) if cache_key in _model_availability_cache else None
 
-    def _set_cached_eligible_provider_ids(self, required_models: dict[str, list[str]], eligible_provider_ids: list[str]) -> None:
+    def _set_cached_eligible_provider_ids(
+        self, required_models: dict[str, list[str]], eligible_provider_ids: list[str]
+    ) -> None:
         cache_key = self._build_model_availability_cache_key(required_models)
         _model_availability_cache[cache_key] = tuple(eligible_provider_ids)
 
@@ -289,7 +290,7 @@ class LoadBalancer:
         _model_availability_cache.clear()
         _provider_health_cache.clear()
         _capability_cache.clear()
-    
+
     @classmethod
     def load_state_from_db(
         cls,
@@ -309,11 +310,7 @@ class LoadBalancer:
                 state_store.initializing = True
 
         try:
-            state = session.exec(
-                select(LoadBalancerState)
-                .where(LoadBalancerState.id == state_id)
-                .limit(1)
-            ).first()
+            state = session.exec(select(LoadBalancerState).where(LoadBalancerState.id == state_id).limit(1)).first()
 
             # Calculate actual running job counts from database.
             #
@@ -333,9 +330,7 @@ class LoadBalancer:
             if modality:
                 job_filters.append(Job.task_type == modality)
             counted = session.exec(
-                select(Job.provider_id, func.count(Job.id))
-                .where(*job_filters)
-                .group_by(Job.provider_id)
+                select(Job.provider_id, func.count(Job.id)).where(*job_filters).group_by(Job.provider_id)
             ).all()
 
             active_job_counts: dict[str, int] = {
@@ -371,7 +366,7 @@ class LoadBalancer:
                 state_store.initialized = True
                 state_store.initializing = False
             logger.warning("lb_state_load_failed", error=str(e))
-    
+
     @classmethod
     def save_state_to_db(
         cls,
@@ -402,9 +397,11 @@ class LoadBalancer:
         except Exception as e:
             session.rollback()
             logger.warning("lb_state_save_failed", error=str(e))
-    
+
     @classmethod
-    async def remove_provider_state(cls, session: Session, provider_id: str, runtime_state: LoadBalancerRuntimeState | None = None):
+    async def remove_provider_state(
+        cls, session: Session, provider_id: str, runtime_state: LoadBalancerRuntimeState | None = None
+    ):
         """Remove a provider's job counts and failures when the provider is deleted.
 
         The state mutation happens under the asyncio lock; the DB write happens
@@ -446,11 +443,17 @@ class LoadBalancer:
         # Lock released: blocking commit off the critical section.
         for store, state_id, snapshot in pending_persist:
             cls.save_state_to_db(session, runtime_state=store, state_id=state_id, snapshot=snapshot)
-    
-    def __init__(self, session: Session, strategy: str = "round-robin", runtime_state: LoadBalancerRuntimeState | None = None, state_id: int = 1):
+
+    def __init__(
+        self,
+        session: Session,
+        strategy: str = "round-robin",
+        runtime_state: LoadBalancerRuntimeState | None = None,
+        state_id: int = 1,
+    ):
         """
         Initialize load balancer.
-        
+
         Args:
             session: Database session
             strategy: Load balancing strategy (round-robin, random, priority)
@@ -468,7 +471,7 @@ class LoadBalancer:
 
         # Load shared state once per process/runtime container.
         LoadBalancer.load_state_from_db(session, self.runtime_state, state_id=self.state_id)
-    
+
     async def _check_provider_health(self, provider: Provider, task_type: str = "image") -> bool:
         """Probe the provider's in-process engine health, caching the result for 15 seconds."""
         cache_key = f"in_process:{provider.id}:{task_type}" if task_type else f"in_process:{provider.id}"
@@ -481,6 +484,7 @@ class LoadBalancer:
 
         # In-process compute engine health probe
         from services.engines.engine_factory import can_create_engine, get_engine
+
         if not can_create_engine(provider):
             return False
         if cache_key in _provider_health_cache:
@@ -506,9 +510,7 @@ class LoadBalancer:
                 _provider_health_cache[f"in_process:{provider.id}:{m}"] = m in ready_for
         return is_healthy
 
-    async def _get_provider_capabilities(
-        self, provider: Provider
-    ) -> dict[str, Any] | None:
+    async def _get_provider_capabilities(self, provider: Provider) -> dict[str, Any] | None:
         """Fetch and cache a provider's capability dict from its object_info graph.
 
         Calls the engine's `get_object_info()` and runs `derive_capabilities()`
@@ -585,9 +587,10 @@ class LoadBalancer:
         return caps
 
     async def get_next_provider(
-        self, 
+        self,
         preferred_provider_id: str | None = None,
         required_models: dict[str, list[str]] | None = None,
+        required_model_id: str | None = None,
         sampler_name: str | None = None,
         scheduler_name: str | None = None,
         exclude_provider_ids: set[str] | None = None,
@@ -596,7 +599,7 @@ class LoadBalancer:
     ) -> Provider | None:
         """
         Get the next provider to handle a job.
-        
+
         Args:
             preferred_provider_id: Optional specific provider to use
             required_models: Optional dict of {directory: [filenames]} for model-aware routing
@@ -610,7 +613,7 @@ class LoadBalancer:
                    `release_job` is the only decrementer, so a caller that never
                    dispatches never releases and the count leaks into
                    least-connections and the persisted snapshot.
-            
+
         Returns:
             Provider or None if no providers available
         """
@@ -642,11 +645,7 @@ class LoadBalancer:
         # since before it a `tts` job was simply handed to an image worker that
         # has no TTS nodes and failed inside the graph.
         if task_type in COMFY_CATEGORIES:
-            capable = [
-                p.id
-                for p in self.repo.get_enabled()
-                if p.serves(task_type)
-            ]
+            capable = [p.id for p in self.repo.get_enabled() if p.serves(task_type)]
             if not capable:
                 logger.warning(
                     "no_provider_declares_capability",
@@ -668,17 +667,33 @@ class LoadBalancer:
         # the first-priority provider (issue #3). Failover between providers is
         # handled by job_runner with a stagger delay between attempts.
         if task_type == "llm":
+            from services.llm_config import can_provider_serve_model
+
             eligible = [
-                p for p in providers
+                p
+                for p in providers
                 if p.id not in excluded
                 and self.runtime_state.provider_failures.get(p.id, 0) < streak_threshold_for(task_type)
+                and (not required_model_id or can_provider_serve_model(p, required_model_id))
             ]
             if not eligible:
                 # Every non-excluded provider is in a failure streak — fall back
                 # to all of them so failover still progresses (stagger-retry in
-                # job_runner will report failure again if truly dead).
-                eligible = [p for p in providers if p.id not in excluded]
+                # job_runner will report failure again if truly dead), still
+                # restricted to providers that can serve the exact model.
+                eligible = [
+                    p
+                    for p in providers
+                    if p.id not in excluded
+                    and (not required_model_id or can_provider_serve_model(p, required_model_id))
+                ]
             if not eligible:
+                if required_model_id:
+                    logger.warning(
+                        "lb_no_provider_serves_model",
+                        model_id=required_model_id,
+                        providers=[p.id for p in providers],
+                    )
                 return None
 
             # Honour an explicit user/provider override even if currently failing.
@@ -694,26 +709,27 @@ class LoadBalancer:
             if track:
                 await self._track_job(selected_provider.id)
             return selected_provider
-        
+
         # Filter by model availability if required
         if required_models:
             eligible_ids = self._get_cached_eligible_provider_ids(required_models)
             if eligible_ids is None:
                 from .model_availability_service import ModelAvailabilityService
+
                 availability_service = ModelAvailabilityService(self.session)
                 eligible_ids = availability_service.get_providers_with_models(required_models)
                 self._set_cached_eligible_provider_ids(required_models, eligible_ids)
-            
+
             if not eligible_ids:
                 # No provider has all required models
                 return None
-            
+
             # Filter to only eligible providers
             providers = [p for p in providers if p.id in eligible_ids]
-            
+
             if not providers:
                 return None
-        
+
         # Filter by sampler/scheduler capability (hard block).
         # A provider that does not advertise the job's sampler or scheduler
         # cannot run it — never select it, fail over instead.
@@ -743,7 +759,7 @@ class LoadBalancer:
             providers = capped_providers
             if not providers:
                 return None
-        
+
         # Non-health-aware routing
         if not getattr(self, "health_check_enabled", True):
             # If specific provider requested, try to use it
@@ -756,10 +772,10 @@ class LoadBalancer:
                     if track:
                         await self._track_job(provider.id)
                     return provider
-            
+
             # Apply load balancing strategy
             provider = await self._select_by_strategy(providers)
-            
+
             # Track job assigned to this provider
             if track:
                 await self._track_job(provider.id)
@@ -809,7 +825,7 @@ class LoadBalancer:
                 selected_provider = cold_candidates[0]
             else:
                 selected_provider = await self._select_by_strategy(cold_candidates)
-            
+
             # Since the selected provider is cold, trigger container startup in the
             # background and return immediately. Job selection never blocks here:
             # dispatch failures during the boot window fall through retry backoff,
@@ -834,6 +850,7 @@ class LoadBalancer:
         the next routing decision does not pay for the first probe.
         """
         from services.engines.engine_factory import can_create_engine, get_engine
+
         if not can_create_engine(provider):
             return
         engine = get_engine(provider.id, provider)
@@ -853,7 +870,6 @@ class LoadBalancer:
         except Exception as e:
             logger.warning("lb_in_process_warm_failed", provider_id=provider.id, error=str(e))
 
-    
     async def _track_job(self, provider_id: str):
         """Track that a job was assigned to a provider."""
         # Snapshot the work to do *inside* the lock, then do it outside. The
@@ -891,7 +907,7 @@ class LoadBalancer:
             logger.warning("lb_state_persist_failed", error=str(exc))
         finally:
             session.close()
-    
+
     async def _round_robin(self, providers: list[Provider]) -> Provider:
         """Round-robin selection."""
         async with self.runtime_state.get_lock():
@@ -900,11 +916,11 @@ class LoadBalancer:
             index = self.runtime_state.round_robin_index
         logger.debug("lb_round_robin_selected", provider_id=provider.id, index=index)
         return provider
-    
+
     async def _random(self, providers: list[Provider]) -> Provider:
         """Random selection."""
         return random.choice(providers)
-    
+
     async def _priority(self, providers: list[Provider]) -> Provider:
         """
         Priority-based selection.
@@ -913,7 +929,7 @@ class LoadBalancer:
         """
         sorted_providers = sorted(providers, key=lambda p: (p.priority, p.id))
         return sorted_providers[0]
-    
+
     async def _least_connections(self, providers: list[Provider]) -> Provider:
         """
         Least-connections selection.
@@ -924,10 +940,10 @@ class LoadBalancer:
         async with self.runtime_state.get_lock():
             counts = {p.id: self.runtime_state.provider_job_counts.get(p.id, 0) for p in providers}
             min_count = min(counts.values())
-        
+
         # Find all providers with minimum count (tied)
         tied_providers = [p for p in providers if counts[p.id] == min_count]
-        
+
         if len(tied_providers) == 1:
             selected = tied_providers[0]
         else:
@@ -936,16 +952,18 @@ class LoadBalancer:
                 selected = tied_providers[self.runtime_state.round_robin_index % len(tied_providers)]
                 self.runtime_state.round_robin_index += 1
 
-        logger.debug("lb_least_conn_selected", provider_id=selected.id, active_jobs=counts[selected.id], tied=len(tied_providers))
+        logger.debug(
+            "lb_least_conn_selected", provider_id=selected.id, active_jobs=counts[selected.id], tied=len(tied_providers)
+        )
         return selected
-    
+
     def _get_best_priority_tier(self, providers: list[Provider]) -> list[Provider]:
         """Get providers in the highest priority tier (lowest priority number)."""
         if not providers:
             return []
         best_priority = min(p.priority for p in providers)
         return [p for p in providers if p.priority == best_priority]
-    
+
     async def _priority_round_robin(self, providers: list[Provider]) -> Provider:
         """
         Priority + Round-Robin: Among providers with the best priority,
@@ -954,14 +972,16 @@ class LoadBalancer:
         best_tier = self._get_best_priority_tier(providers)
         if len(best_tier) == 1:
             return best_tier[0]
-        
+
         # Round-robin within the best priority tier
         async with self.runtime_state.get_lock():
             provider = best_tier[self.runtime_state.round_robin_index % len(best_tier)]
             self.runtime_state.round_robin_index += 1
-        logger.debug("lb_priority_rr_selected", provider_id=provider.id, priority=provider.priority, tier_size=len(best_tier))
+        logger.debug(
+            "lb_priority_rr_selected", provider_id=provider.id, priority=provider.priority, tier_size=len(best_tier)
+        )
         return provider
-    
+
     async def _priority_least_connections(self, providers: list[Provider]) -> Provider:
         """
         Priority + Least-Connections: Among providers with the best priority,
@@ -970,15 +990,15 @@ class LoadBalancer:
         best_tier = self._get_best_priority_tier(providers)
         if len(best_tier) == 1:
             return best_tier[0]
-        
+
         # Get job counts for best tier
         async with self.runtime_state.get_lock():
             counts = {p.id: self.runtime_state.provider_job_counts.get(p.id, 0) for p in best_tier}
             min_count = min(counts.values())
-        
+
         # Find all providers with minimum count (tied)
         tied_providers = [p for p in best_tier if counts[p.id] == min_count]
-        
+
         if len(tied_providers) == 1:
             selected = tied_providers[0]
         else:
@@ -987,9 +1007,15 @@ class LoadBalancer:
                 selected = tied_providers[self.runtime_state.round_robin_index % len(tied_providers)]
                 self.runtime_state.round_robin_index += 1
 
-        logger.debug("lb_priority_lc_selected", provider_id=selected.id, priority=selected.priority, active_jobs=counts[selected.id], tied=len(tied_providers))
+        logger.debug(
+            "lb_priority_lc_selected",
+            provider_id=selected.id,
+            priority=selected.priority,
+            active_jobs=counts[selected.id],
+            tied=len(tied_providers),
+        )
         return selected
-    
+
     async def _select_by_strategy(self, providers: list[Provider]) -> Provider:
         """Dispatch to the configured load-balancing strategy."""
         if self.strategy == "round-robin":
@@ -1007,23 +1033,23 @@ class LoadBalancer:
         else:
             logger.warning("lb_unknown_strategy", strategy=self.strategy, fallback="round-robin")
             return await self._round_robin(providers)
-    
+
     async def report_success(self, provider_id: str):
         """Report successful job completion for a provider."""
         async with self.runtime_state.get_lock():
             if provider_id in self.runtime_state.provider_failures:
                 self.runtime_state.provider_failures[provider_id] = 0
-    
+
     async def report_failure(self, provider_id: str):
         """Report job failure for a provider."""
         async with self.runtime_state.get_lock():
             if provider_id not in self.runtime_state.provider_failures:
                 self.runtime_state.provider_failures[provider_id] = 0
-                
+
             self.runtime_state.provider_failures[provider_id] += 1
             failures = self.runtime_state.provider_failures[provider_id]
         logger.warning("lb_provider_failure", provider_id=provider_id, total_failures=failures)
-    
+
     async def release_job(self, provider_id: str):
         """
         Release a job slot for a provider when job completes.
@@ -1037,7 +1063,7 @@ class LoadBalancer:
                 )
 
         logger.debug("lb_job_released", provider_id=provider_id)
-    
+
     async def get_stats(self) -> dict[str, Any]:
         """Get load balancer statistics including per-provider job counts."""
         providers = self.repo.get_enabled()
@@ -1046,20 +1072,24 @@ class LoadBalancer:
             total_jobs_assigned = sum(self.runtime_state.provider_job_counts.values())
             failure_counts = dict(self.runtime_state.provider_failures)
             job_counts = dict(self.runtime_state.provider_job_counts)
-        
+
         # Build detailed per-provider stats
         provider_stats = []
         for p in providers:
-            provider_stats.append({
-                "id": p.id,
-                "enabled": p.enabled,
-                "priority": p.priority,
-                "worker_type": p.worker_type,
-                "capabilities": list(p.capabilities) if p.capabilities else ([p.worker_type] if p.worker_type else []),
-                "jobs_assigned": job_counts.get(p.id, 0),
-                "failures": failure_counts.get(p.id, 0),
-            })
-        
+            provider_stats.append(
+                {
+                    "id": p.id,
+                    "enabled": p.enabled,
+                    "priority": p.priority,
+                    "worker_type": p.worker_type,
+                    "capabilities": list(p.capabilities)
+                    if p.capabilities
+                    else ([p.worker_type] if p.worker_type else []),
+                    "jobs_assigned": job_counts.get(p.id, 0),
+                    "failures": failure_counts.get(p.id, 0),
+                }
+            )
+
         # Build per-modality routing stats.
         #
         # Each modality's counters come from ITS OWN runtime state. Reading

@@ -44,7 +44,7 @@ from services.decision_schema import (
     DirectorDecisionResult,
     allowed_updater_fields,
 )
-from services.llm_config import model_for_kind
+from services.llm_config import resolve_llm_target
 from services.memory_extraction import create_memories_from_extraction
 
 logger = get_logger("updater_service")
@@ -851,7 +851,7 @@ async def enqueue_state_updater_if_needed(
         character_id=character_id,
         workspace="chat",
         source="state_updater",
-        model=model_for_kind("state_updater", None, session),
+        model=resolve_llm_target("state_updater", session).model_id,
         session=session,
         # Sampling travels in `samplers`, not as loose kwargs. `build_llm_workflow`
         # has a closed keyword-only signature with no `temperature` /

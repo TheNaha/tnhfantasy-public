@@ -6,7 +6,7 @@ import pytest
 from sqlmodel import Session, select
 
 from core.entities import Job, Provider
-from core.exceptions import JobError
+from core.exceptions import JobError, ValidationError
 from services.job_submission_service import JobSubmissionService
 
 
@@ -16,7 +16,9 @@ def _empty_workflow() -> dict:
 
 
 def _model_workflow() -> dict:
-    return {"nodes": {"1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "dreamshaper.safetensors"}}}}
+    return {
+        "nodes": {"1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "dreamshaper.safetensors"}}}
+    }
 
 
 def _seed_enabled_provider(session: Session) -> str:
@@ -27,6 +29,7 @@ def _seed_enabled_provider(session: Session) -> str:
 
 
 # ── validate_workflow / build_validation_response ───────────────────────────
+
 
 def test_validate_workflow_no_models_with_enabled_provider(session):
     _seed_enabled_provider(session)
@@ -65,13 +68,18 @@ def test_build_validation_response_shape(session):
     svc = JobSubmissionService(session)
     resp = svc.build_validation_response(_empty_workflow())
     assert set(resp) == {
-        "valid", "eligible_providers", "missing_models",
-        "global_missing", "can_trigger_download", "required_models",
+        "valid",
+        "eligible_providers",
+        "missing_models",
+        "global_missing",
+        "can_trigger_download",
+        "required_models",
     }
     assert resp["valid"] is True
 
 
 # ── create_and_enqueue_job ──────────────────────────────────────────────────
+
 
 @pytest.mark.asyncio
 async def test_create_and_enqueue_job_success(session, monkeypatch):
@@ -124,3 +132,118 @@ async def test_create_and_enqueue_job_enqueue_failure_compensates(session, monke
 
     # Compensating delete: no orphaned pending job survives
     assert session.exec(select(Job)).all() == []
+
+
+# ── LLM target validation ──────────────────────────────────────────────────
+
+
+def _llm_workflow(model: str | None) -> dict:
+    return {"type": "chat_reply", "model": model, "messages": []}
+
+
+def _seed_llm_provider(
+    session: Session,
+    provider_id: str,
+    provider_type: str,
+    *,
+    enabled: bool = True,
+    config: dict | None = None,
+) -> Provider:
+    provider = Provider(
+        id=provider_id,
+        type=provider_type,
+        worker_type="llm",
+        enabled=enabled,
+        priority=1,
+        credentials={},
+        config=config or {},
+    )
+    session.add(provider)
+    session.commit()
+    return provider
+
+
+@pytest.fixture(autouse=True)
+def _isolate_llm_config(tmp_path, monkeypatch):
+    """Role targets in these tests must not touch the operator's file."""
+    from services import llm_config
+
+    monkeypatch.setattr(llm_config, "_CONFIG_PATH", str(tmp_path / "llm_config.json"))
+    monkeypatch.setattr(llm_config, "_read_cache", {"mtime": None, "data": None})
+
+
+@pytest.mark.asyncio
+async def test_llm_submit_rejects_disabled_role_provider(session):
+    from services import llm_config
+
+    _seed_llm_provider(session, "llm-off", "openai_compat", enabled=False)
+    llm_config.set_role_target("rp", "model-a", "llm-off", session)
+
+    svc = JobSubmissionService(session)
+    with pytest.raises(ValidationError, match="is disabled"):
+        await svc.create_and_enqueue_job(_llm_workflow("model-a"), task_type="llm")
+
+
+@pytest.mark.asyncio
+async def test_llm_submit_rejects_model_the_provider_does_not_serve(session):
+    from services import llm_config
+
+    _seed_llm_provider(
+        session,
+        "llm-registry",
+        "modal_llm",
+        config={"models": ["served-model"]},
+    )
+    llm_config.set_role_target("rp", "not-served-model", "llm-registry", session)
+
+    svc = JobSubmissionService(session)
+    with pytest.raises(ValidationError, match="does not serve model"):
+        await svc.create_and_enqueue_job(_llm_workflow("not-served-model"), task_type="llm")
+
+
+@pytest.mark.asyncio
+async def test_llm_submit_accepts_direct_provider_with_arbitrary_model(session, monkeypatch):
+    from services import llm_config
+
+    _seed_llm_provider(session, "llm-direct", "openai_compat")
+    llm_config.set_role_target("rp", "custom-unlisted", "llm-direct", session)
+    enqueue = AsyncMock(return_value=True)
+    monkeypatch.setattr("services.job_submission_service.queue_manager.enqueue", enqueue)
+
+    svc = JobSubmissionService(session)
+    job = await svc.create_and_enqueue_job(_llm_workflow("custom-unlisted"), task_type="llm")
+
+    assert job.task_type == "llm"
+    assert job.metadata_["preferred_provider_id"] == "llm-direct"
+    enqueue.assert_awaited_once_with(job.id, task_type="llm")
+
+
+@pytest.mark.asyncio
+async def test_llm_submit_rejects_missing_role_provider(session):
+    from services import llm_config
+
+    llm_config.set_role_target("rp", "model-a", "ghost-provider", session)
+
+    svc = JobSubmissionService(session)
+    with pytest.raises(ValidationError, match="is not registered"):
+        await svc.create_and_enqueue_job(_llm_workflow("model-a"), task_type="llm")
+
+
+@pytest.mark.asyncio
+async def test_llm_submit_accepts_disabled_decisions_sentinel(session, monkeypatch):
+    """`disabled` is a Director mode, not a model id to validate."""
+    from services import llm_config
+
+    _seed_llm_provider(session, "llm-reg-decisions", "modal_llm")
+    llm_config.set_role_target("decisions", "disabled", "llm-reg-decisions", session)
+    enqueue = AsyncMock(return_value=True)
+    monkeypatch.setattr("services.job_submission_service.queue_manager.enqueue", enqueue)
+
+    svc = JobSubmissionService(session)
+    job = await svc.create_and_enqueue_job(
+        {"type": "director", "model": "disabled", "messages": []},
+        task_type="llm",
+    )
+
+    assert job.task_type == "llm"
+    enqueue.assert_awaited_once_with(job.id, task_type="llm")

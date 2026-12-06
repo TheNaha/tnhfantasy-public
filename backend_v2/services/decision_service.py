@@ -37,7 +37,7 @@ from services.decision_schema import (
 )
 from services.laya_questions import resolve_stage_questions
 from services.laya_runner import get_laya_runner
-from services.llm_config import get_active_models, resolve_default_provider
+from services.llm_config import resolve_llm_target
 
 logger = get_logger("decision_service")
 
@@ -49,8 +49,12 @@ class DecisionService:
         self.session = session
 
     def _active_decisions_model(self) -> str:
-        active = get_active_models()
-        return active.get("decisions") or "laya_multilingual"
+        """The `decisions` role target's model id (incl. sentinels)."""
+        try:
+            return resolve_llm_target("decisions", self.session).model_id
+        except Exception as exc:
+            logger.warning("director_decisions_target_resolve_failed", error=str(exc))
+            return "laya_multilingual"
 
     def _find_remote_agent_targets(self) -> List[tuple[str, str, str]]:
         """Return `[(provider_id, agent_url, agent_token), ...]` for enabled remote workers."""
@@ -278,21 +282,32 @@ class DecisionService:
         allow_narration: bool,
         state_snapshot: Optional[Dict[str, Any]] = None,
     ) -> Optional[DirectorDecisionResult]:
-        """Tier 3: Evaluate via the active `util` LLM provider using JSON output."""
-        provider = await self._select_healthy_llm_provider()
+        """Tier 3: Evaluate via the resolved `util` target using JSON output.
+
+        Provider and model come from one `resolve_llm_target("tool_call")`
+        decision: the LB only breaks ties among providers that can serve
+        that exact model.
+        """
+        from services.llm_config import resolve_llm_target
+
+        try:
+            target = resolve_llm_target("tool_call", self.session)
+        except Exception as exc:
+            logger.warning("director_util_target_resolve_failed", error=str(exc))
+            return None
+        provider = await self._select_healthy_llm_provider(provider_id=target.provider_id, model_id=target.model_id)
         if not provider:
             return None
         provider_id = provider.id
 
         try:
             from services.engines.engine_factory import get_engine
-            from services.llm_config import model_for_kind
 
             engine = get_engine(provider.id, provider)
             if engine is None:
                 return None
 
-            util_model = model_for_kind("tool_call", None, self.session)
+            util_model = target.model_id
             prompt = build_generative_fallback_prompt(
                 context_text,
                 has_secondary_character=has_secondary_character,
@@ -352,16 +367,15 @@ class DecisionService:
             logger.warning("director_generative_fallback_failed", error=str(exc))
             return None
 
-    async def _select_healthy_llm_provider(self) -> Optional[Provider]:
+    async def _select_healthy_llm_provider(
+        self, *, provider_id: str | None = None, model_id: str | None = None
+    ) -> Optional[Provider]:
         """Pick an LLM provider for Tier 3, preferring one that is actually up.
 
-        This used to call `resolve_default_provider`, which reads the
-        configured default and ignores provider health entirely: if that one
-        provider was down, Tier 3 failed instead of trying another, and the
-        Director silently degraded to the Tier 4 keyword scorer. The
-        LoadBalancer already knows which providers are enabled, un-striped by
-        failure streak, so route through it and keep the configured default as
-        the fallback.
+        The LB chooses only among providers that can serve `model_id`
+        (hard filter), preferring `provider_id` when given — the resolved
+        `util` target. Falls back to that target's provider row, never the
+        legacy default provider.
         """
         try:
             from services.load_balancer_factory import create_load_balancer
@@ -373,22 +387,31 @@ class DecisionService:
             # dispatched finishes — the Director never dispatches, so counting
             # its pick here leaked one in-flight slot per decision (up to three
             # per turn) into least-connections and the persisted snapshot.
-            provider = await lb.get_next_provider(task_type="llm", track=False)
+            provider = await lb.get_next_provider(
+                task_type="llm", track=False, preferred_provider_id=provider_id, required_model_id=model_id
+            )
             if provider is not None:
                 return provider
         except Exception as exc:
             logger.warning("director_llm_provider_selection_failed", error=str(exc))
 
-        try:
-            resolved = resolve_default_provider(self.session)
-        except Exception as exc:
-            logger.warning("director_default_provider_lookup_failed", error=str(exc))
+        # Fallback: the resolved target's provider, only when it can serve
+        # the exact model. (Never the legacy default provider.)
+        fallback_id = provider_id
+        if not fallback_id:
+            try:
+                fallback_id = resolve_llm_target("tool_call", self.session).provider_id
+            except Exception as exc:
+                logger.warning("director_util_target_lookup_failed", error=str(exc))
+                return None
+        if not fallback_id:
             return None
-        if not resolved:
-            return None
-        provider_id, _ = resolved
-        provider = self.session.get(Provider, provider_id)
+        provider = self.session.get(Provider, fallback_id)
         if not provider or not provider.enabled:
+            return None
+        from services.llm_config import can_provider_serve_model
+
+        if model_id and not can_provider_serve_model(provider, model_id):
             return None
         return provider
 

@@ -12,7 +12,15 @@ from sqlmodel import Session, select
 
 from api.routes.world_vault.crud_tails import delete_entity, get_or_404
 from api.routes.world_vault.list_pagination import set_page_headers
-from api.deps import get_session, get_chat_repo, get_message_repo, get_character_repo, get_location_repo, get_story_repo, get_job_service
+from api.deps import (
+    get_session,
+    get_chat_repo,
+    get_message_repo,
+    get_character_repo,
+    get_location_repo,
+    get_story_repo,
+    get_job_service,
+)
 from infrastructure.repositories.chat_repo import ChatRepository
 from infrastructure.repositories.message_repo import MessageRepository, thread_scope
 from infrastructure.repositories.character_repo import CharacterRepository
@@ -133,7 +141,10 @@ def _chat_context_prep_sync(
 
     past_messages = list(
         session.exec(
-            select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at.desc()).limit(MAX_CONTEXT_MESSAGES)
+            select(Message)
+            .where(Message.chat_id == chat_id)
+            .order_by(Message.created_at.desc())
+            .limit(MAX_CONTEXT_MESSAGES)
         ).all()
     )
     past_messages.reverse()
@@ -143,17 +154,17 @@ def _chat_context_prep_sync(
     return chat, past_messages, characters
 
 
+def _model_for_kind(kind: str, override: str | None, session) -> str:
+    """Resolve the model for a job kind, honouring a per-chat pin.
 
-def _model_for_kind(kind: str, override: str | None, session):
-    """Resolve the model for a job kind, honouring a per-chat/Story pin.
-
-    Declared here so the ~15 call sites in this module stay short, but the
-    decision itself is `services.llm_config.model_for_kind` — the single
-    authority shared with the story routes.
+    Declared here so the call sites in this module stay short, but the
+    decision itself is `services.llm_config.resolve_llm_target` — the single
+    control-plane authority shared with the story routes. The pin is passed
+    as the explicit override (highest precedence, verbatim).
     """
-    from services.llm_config import model_for_kind
+    from services.llm_config import resolve_llm_target
 
-    return model_for_kind(kind, override, session)
+    return resolve_llm_target(kind, session, override=override).model_id
 
 
 def _validate_autonomy_level(value: str | None) -> str | None:
@@ -167,10 +178,7 @@ def _validate_autonomy_level(value: str | None) -> str | None:
     if value is None:
         return None
     if value not in AUTONOMY_CHAIN_THRESHOLDS:
-        raise ValueError(
-            "director_autonomy_level must be one of: "
-            + ", ".join(sorted(AUTONOMY_CHAIN_THRESHOLDS))
-        )
+        raise ValueError("director_autonomy_level must be one of: " + ", ".join(sorted(AUTONOMY_CHAIN_THRESHOLDS)))
     return value
 
 
@@ -252,6 +260,7 @@ class UpdateChatRequest(BaseModel):
 
 class NarrateRequest(BaseModel):
     """Optional per-message TTS voice override."""
+
     voice_id: str | None = None
     language: str | None = None
 
@@ -319,12 +328,14 @@ class SendMessageRequest(BaseModel):
 @router.get("", response_model=list[Chat])
 def list_chats(
     response: Response,
-    session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo),
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
     limit: int = Query(50, ge=1, le=MAX_CHAT_PAGE_SIZE),
     offset: int = Query(0, ge=0),
     workspace: str | None = None,
     character_id: str | None = None,
-    q: str | None = Query(None, max_length=MAX_SEARCH_LENGTH),):
+    q: str | None = Query(None, max_length=MAX_SEARCH_LENGTH),
+):
     # Capped because `list_messages` 380 lines below this one already is, in the
     # same file, with an explicit range check. A bare `limit: int = 50` meant
     # `?limit=100000` read the whole chat table, and a reader had no local signal
@@ -360,9 +371,7 @@ def list_chats(
         stmt = stmt.where(
             or_(
                 Chat.character_id == character_id,
-                cast(Chat.additional_character_ids, String).like(
-                    like_contains(token), escape=LIKE_ESCAPE_CHAR
-                ),
+                cast(Chat.additional_character_ids, String).like(like_contains(token), escape=LIKE_ESCAPE_CHAR),
             )
         )
     if q and q.strip():
@@ -383,9 +392,7 @@ def list_chats(
     # This route has always paginated (limit=50 by default) and advertised
     # nothing. `X-Total-Count` is what lets a sidebar say "142 chats" instead of
     # counting what it happens to have loaded.
-    set_page_headers(
-        response, total=total, limit=limit, offset=offset, returned=len(rows)
-    )
+    set_page_headers(response, total=total, limit=limit, offset=offset, returned=len(rows))
     return rows
 
 
@@ -396,11 +403,7 @@ def _st_speaker_name(msg: Message, chat: Chat, char_names: dict[str, str]) -> st
         return "System"
     if msg.kind == MessageKind.NARRATOR:
         return "Narrator"
-    return (
-        char_names.get(msg.character_id or "")
-        or char_names.get(chat.character_id or "")
-        or "Assistant"
-    )
+    return char_names.get(msg.character_id or "") or char_names.get(chat.character_id or "") or "Assistant"
 
 
 def _chat_to_sillytavern_jsonl(
@@ -464,13 +467,17 @@ def _chat_to_sillytavern_jsonl(
 
 
 @router.get("/{chat_id}/export")
-def export_chat(chat_id: str, format: str = "json", session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo), character_repo: CharacterRepository = Depends(get_character_repo)):
+def export_chat(
+    chat_id: str,
+    format: str = "json",
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+):
     chat = chat_repo.get(chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
-    messages = session.exec(
-        select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at)
-    ).all()
+    messages = session.exec(select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at)).all()
     character = character_repo.get(chat.character_id) if chat.character_id else None
 
     def _serialize_message(msg: Message) -> dict:
@@ -509,14 +516,15 @@ def export_chat(chat_id: str, format: str = "json", session: Session = Depends(g
     }
     if format == "jsonl":
         group_characters = (
-            session.exec(
-                select(Character).where(Character.id.in_(chat.additional_character_ids or []))
-            ).all()
+            session.exec(select(Character).where(Character.id.in_(chat.additional_character_ids or []))).all()
             if chat.additional_character_ids
             else []
         )
         text = _chat_to_sillytavern_jsonl(chat, messages, character, group_characters)
-        safe_name = "".join(c for c in (chat.name or "chat") if c.isalnum() or c in "-_ ").strip().replace(" ", "_")[:60] or chat.id
+        safe_name = (
+            "".join(c for c in (chat.name or "chat") if c.isalnum() or c in "-_ ").strip().replace(" ", "_")[:60]
+            or chat.id
+        )
         return Response(
             content=text,
             media_type="application/x-ndjson",
@@ -572,8 +580,10 @@ async def import_chat(
     except json.JSONDecodeError as exc:
         raise ValidationError(f"Invalid JSON on first line: {exc}") from exc
 
-    st_format = isinstance(first, dict) and "messages" not in first and (
-        "chat_metadata" in first or "character_name" in first or "user_name" in first
+    st_format = (
+        isinstance(first, dict)
+        and "messages" not in first
+        and ("chat_metadata" in first or "character_name" in first or "user_name" in first)
     )
     persona_name: str | None = None
     source_chat: dict = {}
@@ -635,18 +645,14 @@ def _import_chat_sync(
     # Only the speakers this import actually names. This used to load
     # every Character row (all columns, vault-sized) to build the map.
     speaker_names = {
-        str(obj.get("name") or "").strip().lower()
-        for obj in raw_messages
-        if str(obj.get("name") or "").strip()
+        str(obj.get("name") or "").strip().lower() for obj in raw_messages if str(obj.get("name") or "").strip()
     }
     char_by_name = {}
     if primary is not None and primary.name:
         char_by_name[primary.name.strip().lower()] = primary
     if speaker_names:
         lowered = func.lower(func.trim(Character.name))
-        for row in session.exec(
-            select(Character).where(lowered.in_(speaker_names))
-        ).all():
+        for row in session.exec(select(Character).where(lowered.in_(speaker_names))).all():
             if row.name:
                 char_by_name[row.name.strip().lower()] = row
 
@@ -688,11 +694,7 @@ def _import_chat_sync(
                 stripped = [str(s).strip() for s in swipes if str(s).strip()]
                 if stripped:
                     swipe_id = obj.get("swipe_id")
-                    idx = (
-                        swipe_id
-                        if isinstance(swipe_id, int) and 0 <= swipe_id < len(stripped)
-                        else 0
-                    )
+                    idx = swipe_id if isinstance(swipe_id, int) and 0 <= swipe_id < len(stripped) else 0
                     content = stripped[idx]
                     meta = {"alternates": stripped, "active_index": idx}
             pinned = bool(obj.get("pinned"))
@@ -731,8 +733,10 @@ def _import_chat_sync(
                 role = MessageRole.CHAR
             kind_str = obj.get("kind")
             try:
-                kind = MessageKind(kind_str) if kind_str else (
-                    MessageKind.USER if role == MessageRole.USER else MessageKind.CHAR
+                kind = (
+                    MessageKind(kind_str)
+                    if kind_str
+                    else (MessageKind.USER if role == MessageRole.USER else MessageKind.CHAR)
                 )
             except ValueError:
                 kind = MessageKind.CHAR
@@ -768,7 +772,11 @@ def _import_chat_sync(
 
 
 @router.post("", response_model=Chat)
-def create_chat(req: CreateChatRequest, session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
+def create_chat(
+    req: CreateChatRequest,
+    session: Session = Depends(get_session),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+):
     character = None
     persona = None
     scenario = None
@@ -795,6 +803,7 @@ def create_chat(req: CreateChatRequest, session: Session = Depends(get_session),
     location_id = req.location_id
     if story_location and not location_id:
         from core.entities import Location
+
         loc_stmt = select(Location).where(func.lower(Location.name) == story_location.strip().lower())
         effective_world_id = req.world_id or (getattr(character, "world_id", None) if character else None)
         if effective_world_id:
@@ -806,6 +815,7 @@ def create_chat(req: CreateChatRequest, session: Session = Depends(get_session),
     additional_chars = _load_characters_ordered(session, None, req.additional_character_ids or [])
 
     from services.updater_service import seed_initial_state_snapshot
+
     initial_snapshot = dict(req.state_snapshot or {})
     if character or scenario or req.override_greeting or req.state_snapshot:
         initial_snapshot = seed_initial_state_snapshot(
@@ -841,9 +851,7 @@ def create_chat(req: CreateChatRequest, session: Session = Depends(get_session),
         # default rather than being written as null.
         director_autonomy_level=req.director_autonomy_level or "balanced",
         max_autonomous_turns=(
-            req.max_autonomous_turns
-            if req.max_autonomous_turns is not None
-            else MAX_AUTONOMOUS_TURNS
+            req.max_autonomous_turns if req.max_autonomous_turns is not None else MAX_AUTONOMOUS_TURNS
         ),
         state_snapshot=initial_snapshot,
     )
@@ -885,8 +893,11 @@ def create_chat(req: CreateChatRequest, session: Session = Depends(get_session),
 def get_chat(chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)):
     return get_or_404(chat_repo.get(chat_id), "Chat", chat_id)
 
+
 @router.delete("/{chat_id}")
-def delete_chat(chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)):
+def delete_chat(
+    chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)
+):
     chat = get_or_404(chat_repo.get(chat_id), "Chat", chat_id)
     # Deletes the messages first, as a direct SQL DELETE plus a flush, so the
     # FK constraint is satisfied before the chat row goes: the ORM unit of work
@@ -897,7 +908,16 @@ def delete_chat(chat_id: str, session: Session = Depends(get_session), chat_repo
 
 
 @router.get("/{chat_id}/messages", response_model=list[Message])
-def list_messages(chat_id: str, branch_id: str | None = None, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo),   limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0), q: str | None = Query(None, max_length=MAX_SEARCH_LENGTH), tail: bool = False):
+def list_messages(
+    chat_id: str,
+    branch_id: str | None = None,
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    q: str | None = Query(None, max_length=MAX_SEARCH_LENGTH),
+    tail: bool = False,
+):
     chat = chat_repo.get(chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
@@ -924,9 +944,7 @@ def list_messages(chat_id: str, branch_id: str | None = None, session: Session =
         # branch-scoped, which is what made the inconsistency visible.
         query = query.where(Message.branch_id.is_(None))
     if q:
-        query = query.where(
-            Message.content.ilike(like_contains(q), escape=LIKE_ESCAPE_CHAR)
-        )
+        query = query.where(Message.content.ilike(like_contains(q), escape=LIKE_ESCAPE_CHAR))
     if tail:
         rows = list(session.exec(query.order_by(Message.created_at.desc()).offset(offset).limit(limit)).all())
         rows.reverse()
@@ -935,19 +953,23 @@ def list_messages(chat_id: str, branch_id: str | None = None, session: Session =
 
 
 @router.get("/{chat_id}/system-prompt")
-async def get_chat_system_prompt(chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)):
+async def get_chat_system_prompt(
+    chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)
+):
     """Return the assembled system prompt (with per-section breakdown) for this chat."""
     from services.context_builder import estimate_tokens
 
     # The context builders below are awaited, so this route cannot be a plain
     # `def` — but everything they need is read up front, in a worker thread.
-    chat, past_messages, characters = await asyncio.to_thread(
-        _chat_context_prep_sync, session, chat_repo, chat_id
-    )
+    chat, past_messages, characters = await asyncio.to_thread(_chat_context_prep_sync, session, chat_repo, chat_id)
 
     # One assembly through the unified context builder.
     system_prompt, context, sections = await asyncio.to_thread(
-        build_context, session, "chat", chat, past_messages,
+        build_context,
+        session,
+        "chat",
+        chat,
+        past_messages,
         characters=characters,
     )
 
@@ -964,7 +986,13 @@ async def get_chat_system_prompt(chat_id: str, session: Session = Depends(get_se
 
 
 @router.patch("/{chat_id}", response_model=Chat)
-def update_chat(chat_id: str, data: UpdateChatRequest, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo), location_repo: LocationRepository = Depends(get_location_repo)):
+def update_chat(
+    chat_id: str,
+    data: UpdateChatRequest,
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+    location_repo: LocationRepository = Depends(get_location_repo),
+):
     chat = chat_repo.get(chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
@@ -988,7 +1016,9 @@ def update_chat(chat_id: str, data: UpdateChatRequest, session: Session = Depend
             if not session.get(Character, cid):
                 raise NotFoundError("Character", cid)
         if chat.character_id and chat.character_id in roster:
-            raise ValidationError("The primary character is already the speaker; it does not need to be in the group roster")
+            raise ValidationError(
+                "The primary character is already the speaker; it does not need to be in the group roster"
+            )
         # Preserve the panel's order, drop duplicates, keep it deterministic.
         update_fields["additional_character_ids"] = list(dict.fromkeys(roster))
     # Validate location_id if provided
@@ -999,6 +1029,7 @@ def update_chat(chat_id: str, data: UpdateChatRequest, session: Session = Depend
     # Validate tts_voice_id if provided
     if "tts_voice_id" in update_fields and update_fields["tts_voice_id"] is not None:
         from core.entities import VoiceModel
+
         voice = session.get(VoiceModel, update_fields["tts_voice_id"])
         if not voice:
             raise NotFoundError("VoiceModel", update_fields["tts_voice_id"])
@@ -1062,9 +1093,8 @@ def update_chat(chat_id: str, data: UpdateChatRequest, session: Session = Depend
 # ---------------------------------------------------------------------------
 # Model resolution.
 #
-# `_model_for_kind` is defined above, near the other request-scoped helpers; the
-# bare `get_default_llm_model` import that used to live here is used only inside
-# `resolve_model_for_kind` now, so a route file never names it directly.
+# `_model_for_kind` calls `resolve_llm_target` directly, so a route file never
+# names the resolver's internals.
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
@@ -1092,11 +1122,12 @@ def _add_message_prep_sync(
     if not chat:
         raise NotFoundError("Chat", chat_id)
 
-    if request.branch_id and not session.exec(
-        select(Message.id)
-        .where(Message.chat_id == chat_id, Message.branch_id == request.branch_id)
-        .limit(1)
-    ).first():
+    if (
+        request.branch_id
+        and not session.exec(
+            select(Message.id).where(Message.chat_id == chat_id, Message.branch_id == request.branch_id).limit(1)
+        ).first()
+    ):
         # A branch id from another chat, or one that was never created, would
         # write the message into a thread no read path can reach and the reply it
         # triggers would never be shown. Refuse instead of orphaning it.
@@ -1128,7 +1159,7 @@ def _add_message_prep_sync(
         image_path=request.image_path,
         branch_id=request.branch_id,
         created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc)
+        updated_at=datetime.now(timezone.utc),
     )
 
     session.add(message)
@@ -1193,14 +1224,10 @@ async def add_message(
         dedup_key = make_key("send_message", chat_id, idempotency_key.strip())
         return await deduplicated(
             dedup_key,
-            lambda: _send_message(
-                session, chat_repo, message_repo, chat_id, request
-            ),
+            lambda: _send_message(session, chat_repo, message_repo, chat_id, request),
         )
 
-    return await _send_message(
-        session, chat_repo, message_repo, chat_id, request
-    )
+    return await _send_message(session, chat_repo, message_repo, chat_id, request)
 
 
 def _resolve_actor_agent(
@@ -1267,9 +1294,7 @@ def _resolve_actor_agent(
     # chose the character but the user forced a narration, the character's
     # variant is meaningless for the narrator, and `resolve_agent` falls back
     # to the narrator's active variant rather than misapplying it.
-    resolved = resolve_agent(
-        session, chosen, variant_slug=variant_slug, model_scopes=model_scopes
-    )
+    resolved = resolve_agent(session, chosen, variant_slug=variant_slug, model_scopes=model_scopes)
 
     char_name = "Character"
     if characters:
@@ -1368,8 +1393,13 @@ async def _send_message(
         # what THIS reply was actually told.
         context_trace: dict[str, Any] = {}
         system_prompt, context, _sections = await asyncio.to_thread(
-            build_context, session, "chat", chat, past_messages,
-            trace_out=context_trace, **ctx_overrides,
+            build_context,
+            session,
+            "chat",
+            chat,
+            past_messages,
+            trace_out=context_trace,
+            **ctx_overrides,
         )
         if request.directive and request.directive.strip():
             context_trace["user_directive"] = request.directive.strip()
@@ -1391,9 +1421,7 @@ async def _send_message(
                 # between them; the hardcoded block is only the fallback for
                 # a deployment with no narrator profile.
                 narrator_prompt = (
-                    actor_prompt
-                    or (get_system_prompt_blocks() or {}).get("narrator")
-                    or NARRATOR_SYSTEM_PROMPT
+                    actor_prompt or (get_system_prompt_blocks() or {}).get("narrator") or NARRATOR_SYSTEM_PROMPT
                 )
 
                 workflow, metadata = build_chat_llm_workflow(
@@ -1435,7 +1463,9 @@ async def _send_message(
                         chat_id=chat_id,
                         character_id=request.target_character_id or chat.character_id,
                         # The character card is the first system message in `messages`.
-                        model=_model_for_kind(custom_agent.model_target, custom_agent.model_override or chat.llm_model, session),
+                        model=_model_for_kind(
+                            custom_agent.model_target, custom_agent.model_override or chat.llm_model, session
+                        ),
                         samplers={**sampler_overrides(chat), **resolved_agent.sampler_overrides()},
                         type_="chat_reply",
                         source=custom_agent.slug,
@@ -1467,7 +1497,10 @@ async def _send_message(
                     character_id=request.target_character_id or chat.character_id,
                     # The character card is the first system message in `messages`.
                     model=_model_for_kind("chat_reply", chat.llm_model, session),
-                    samplers={**sampler_overrides(chat), **(resolved_agent.sampler_overrides() if resolved_agent else {})},
+                    samplers={
+                        **sampler_overrides(chat),
+                        **(resolved_agent.sampler_overrides() if resolved_agent else {}),
+                    },
                 )
                 metadata["selected_agent"] = "character"
                 metadata["agent_slug"] = "character"
@@ -1521,22 +1554,33 @@ async def _send_message(
     return {
         "user_message_id": message_id,
         "job_id": job_id,
-        "director_decision": director_decision_dict if (message.role == MessageRole.USER and not request.no_reply) else None,
+        "director_decision": director_decision_dict
+        if (message.role == MessageRole.USER and not request.no_reply)
+        else None,
         "context_trace": context_trace if (message.role == MessageRole.USER and not request.no_reply) else None,
     }
 
+
 @router.delete("/{chat_id}/messages/{message_id}")
-def delete_message(chat_id: str, message_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)):
+def delete_message(
+    chat_id: str,
+    message_id: str,
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+):
     message = session.get(Message, message_id)
     if not message or message.chat_id != chat_id:
         raise NotFoundError("Message", message_id)
-        
+
     session.delete(message)
     session.commit()
     return {"message": "Message deleted"}
 
+
 @router.get("/{chat_id}/jobs")
-def list_chat_jobs(chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)):
+def list_chat_jobs(
+    chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)
+):
     """Recent jobs (LLM + image) assigned to this chat, newest first."""
 
     chat = chat_repo.get(chat_id)
@@ -1549,12 +1593,14 @@ def list_chat_jobs(chat_id: str, session: Session = Depends(get_session), chat_r
             # Every status except CANCELLED — the jobs a chat owns, including the
             # ones still moving. Built from the shared sets rather than listed
             # inline, which had already dropped RETRYING.
-            Job.status.in_([
-                JobStatus.PENDING,
-                *ACTIVE_JOB_STATUSES,
-                JobStatus.COMPLETED,
-                JobStatus.FAILED,
-            ]),
+            Job.status.in_(
+                [
+                    JobStatus.PENDING,
+                    *ACTIVE_JOB_STATUSES,
+                    JobStatus.COMPLETED,
+                    JobStatus.FAILED,
+                ]
+            ),
         )
         .where(Job.metadata_["chat_id"].as_string() == chat_id)
         .order_by(Job.created_at.desc())
@@ -1566,23 +1612,26 @@ def list_chat_jobs(chat_id: str, session: Session = Depends(get_session), chat_r
         meta = job.metadata_ or {}
         workflow = job.workflow or {}
         job_type = meta.get("type") or workflow.get("type") or meta.get("source") or job.task_type
-        chat_jobs.append({
-            "id": job.id,
-            "task_type": job.task_type,
-            "type": job_type,
-            "status": job.status.value,
-            "progress": job.progress,
-            "overall_progress": job.overall_progress,
-            "message": job.message,
-            "error": job.error,
-            "provider_id": job.provider_id,
-            "created_at": job.created_at.isoformat() if job.created_at else None,
-            "completed_at": job.completed_at.isoformat() if job.completed_at else None,
-            "agentic": bool(meta.get("agentic")),
-            "depth": meta.get("orchestrator_depth"),
-            "parent_job_id": meta.get("parent_job_id"),
-        })
+        chat_jobs.append(
+            {
+                "id": job.id,
+                "task_type": job.task_type,
+                "type": job_type,
+                "status": job.status.value,
+                "progress": job.progress,
+                "overall_progress": job.overall_progress,
+                "message": job.message,
+                "error": job.error,
+                "provider_id": job.provider_id,
+                "created_at": job.created_at.isoformat() if job.created_at else None,
+                "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+                "agentic": bool(meta.get("agentic")),
+                "depth": meta.get("orchestrator_depth"),
+                "parent_job_id": meta.get("parent_job_id"),
+            }
+        )
     return chat_jobs
+
 
 class EditMessageRequest(BaseModel):
     content: str
@@ -1620,17 +1669,13 @@ async def narrate_message(
         # Key includes the message, so narrating a different message is never
         # collapsed into the first, and a replayed request for the same message
         # returns the first job.
-        dedup_key = make_key(
-            "narrate_message", chat_id, message_id, idempotency_key.strip()
-        )
+        dedup_key = make_key("narrate_message", chat_id, message_id, idempotency_key.strip())
         return await deduplicated(
             dedup_key,
             lambda: _narrate_message(session, chat_repo, character_repo, chat_id, message_id, data),
         )
 
-    return await _narrate_message(
-        session, chat_repo, character_repo, chat_id, message_id, data
-    )
+    return await _narrate_message(session, chat_repo, character_repo, chat_id, message_id, data)
 
 
 async def _narrate_message(
@@ -1752,7 +1797,9 @@ def swipe_message(
     chat_id: str,
     message_id: str,
     data: SwipeRequest,
-    session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo), ):
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+):
     """Navigate between alternate replies for a character message.
 
     Alternates are stored in message_metadata:
@@ -1781,7 +1828,7 @@ def swipe_message(
         active_index = (active_index - 1) % n
     elif data.direction == "select":
         if data.index is None or data.index < 0 or data.index >= n:
-            raise ValidationError(f"Invalid index {data.index} (0–{n-1})")
+            raise ValidationError(f"Invalid index {data.index} (0–{n - 1})")
         active_index = data.index
     else:
         raise ValidationError("direction must be left | right | select")
@@ -1801,7 +1848,7 @@ async def generate_swipe(
     message_id: str,
     req: GenerateSwipeRequest | None = None,
     session: Session = Depends(get_session),
-    chat_repo: ChatRepository = Depends(get_chat_repo)
+    chat_repo: ChatRepository = Depends(get_chat_repo),
 ) -> dict:
     # Reading up to CHAT_HISTORY_HARD_CAP messages is synchronous session work
     # and the context build below is awaited, so the reads run in a thread.
@@ -1814,12 +1861,16 @@ async def generate_swipe(
 
     context_trace: dict[str, Any] = {}
     system_prompt, context, _sections = await asyncio.to_thread(
-        build_context, session, "chat", chat, remaining,
-        trace_out=context_trace, **ctx_overrides,
+        build_context,
+        session,
+        "chat",
+        chat,
+        remaining,
+        trace_out=context_trace,
+        **ctx_overrides,
     )
     if req and req.directive and req.directive.strip():
         context_trace["user_directive"] = req.directive.strip()
-
 
     workflow, metadata = build_chat_llm_workflow(
         messages=context,
@@ -1828,10 +1879,7 @@ async def generate_swipe(
         # The character card is the first system message in `messages`.
         model=_model_for_kind("chat_reply", chat.llm_model, session),
         samplers=sampler_overrides(chat),
-        extra_metadata={
-            "is_swipe": True,
-            "target_message_id": message_id
-        },
+        extra_metadata={"is_swipe": True, "target_message_id": message_id},
     )
 
     # A swipe on a message that was itself agentic must be agentic too.
@@ -1863,7 +1911,7 @@ async def generate_swipe(
         metadata["original_messages"] = context
         metadata["max_agentic_depth"] = chat.max_agentic_depth or 3
         metadata.update(budget_metadata_for(chat))
-    
+
     # This is a re-generation of a turn the user already has, not a new
     # conversational turn, so it must not trigger memory extraction.
     #
@@ -1918,10 +1966,13 @@ def _swipe_prep_sync(
     # interleaved. The message read route was already scoped this way; this is
     # the same data on the paid path.
     all_messages = session.exec(
-        select(Message).where(
+        select(Message)
+        .where(
             Message.chat_id == chat_id,
             *_branch_scope(target_msg),
-        ).order_by(Message.created_at.desc()).limit(CHAT_HISTORY_HARD_CAP)
+        )
+        .order_by(Message.created_at.desc())
+        .limit(CHAT_HISTORY_HARD_CAP)
     ).all()
     all_messages.reverse()
 
@@ -1951,7 +2002,9 @@ def pin_message(
     chat_id: str,
     message_id: str,
     data: PinMessageRequest,
-    session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo), ):
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+):
     """Toggle the pinned state of a message. Pinned messages survive context pruning."""
     message = session.get(Message, message_id)
     if not message or message.chat_id != chat_id:
@@ -1963,19 +2016,24 @@ def pin_message(
     session.refresh(message)
     return message
 
+
 class RollbackRequest(BaseModel):
     message_id: str
+
 
 class RegenerateRequest(BaseModel):
     message_id: str | None = None
     directive: str | None = None
+
 
 @router.patch("/{chat_id}/messages/{message_id}", response_model=Message)
 def edit_message(
     chat_id: str,
     message_id: str,
     data: EditMessageRequest,
-    session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo), ):
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+):
     message = session.get(Message, message_id)
     if not message or message.chat_id != chat_id:
         raise NotFoundError("Message", message_id)
@@ -2017,6 +2075,7 @@ def edit_message(
     session.commit()
     session.refresh(message)
     return message
+
 
 def _inflight_chat_job_ids_sync(session: Session, chat_id: str) -> list[str]:
     """The ids of the LLM jobs still in flight for `chat_id`.
@@ -2065,9 +2124,7 @@ async def _cancel_inflight_chat_jobs(session: Session, chat_id: str, *, reason: 
     cancelled = 0
     for job_id in in_flight:
         try:
-            await cancel_job_processing(
-                job_service=job_service, job_id=job_id, reason=reason
-            )
+            await cancel_job_processing(job_service=job_service, job_id=job_id, reason=reason)
             cancelled += 1
         except ValidationError:
             # Finished between the read and the cancel. Nothing left to stop.
@@ -2075,18 +2132,16 @@ async def _cancel_inflight_chat_jobs(session: Session, chat_id: str, *, reason: 
         except Exception as exc:
             logger.warning(
                 "chat_rollback_job_cancel_failed",
-                job_id=job_id, chat_id=chat_id, error=str(exc),
+                job_id=job_id,
+                chat_id=chat_id,
+                error=str(exc),
             )
     if cancelled:
-        logger.info(
-            "chat_rollback_jobs_cancelled", chat_id=chat_id, cancelled=cancelled
-        )
+        logger.info("chat_rollback_jobs_cancelled", chat_id=chat_id, cancelled=cancelled)
     return cancelled
 
 
-def _rollback_prep_sync(
-    session: Session, chat_repo: ChatRepository, chat_id: str, message_id: str | None
-):
+def _rollback_prep_sync(session: Session, chat_repo: ChatRepository, chat_id: str, message_id: str | None):
     """Resolve the anchor and delete from it onward. Returns the deleted count.
 
     Synchronous on purpose, and for the same reason `_regenerate_prep_sync` is:
@@ -2123,13 +2178,13 @@ def _rollback_prep_sync(
 async def rollback_chat(
     chat_id: str,
     req: RollbackRequest,
-    session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo), ):
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+):
     """Delete the target message and everything after it (undo mistakes)."""
     # Everything synchronous — the anchor read, the DELETE and the commit — runs
     # in a worker thread, so only the job cancellation below is on the loop.
-    deleted = await asyncio.to_thread(
-        _rollback_prep_sync, session, chat_repo, chat_id, req.message_id
-    )
+    deleted = await asyncio.to_thread(_rollback_prep_sync, session, chat_repo, chat_id, req.message_id)
 
     # Stop any reply that is still in flight AFTER deleting the messages it is
     # replying to.
@@ -2154,12 +2209,11 @@ async def rollback_chat(
     await _cancel_inflight_chat_jobs(session, chat_id, reason="chat rollback")
 
     def _kept_count() -> int:
-        return session.exec(
-            select(func.count(Message.id)).where(Message.chat_id == chat_id)
-        ).one()
+        return session.exec(select(func.count(Message.id)).where(Message.chat_id == chat_id)).one()
 
     kept = await asyncio.to_thread(_kept_count)
     return {"deleted": deleted, "kept": kept}
+
 
 @router.post("/{chat_id}/regenerate")
 async def regenerate_reply(
@@ -2174,9 +2228,16 @@ async def regenerate_reply(
     """
     # The delete + history load is synchronous session work and the context
     # build below is awaited, so the whole prologue runs in a worker thread.
-    chat, anchor_character_id, anchor_branch_id, deleted, prev_agentic, prev_checkpoint, remaining, ctx_overrides = await asyncio.to_thread(
-        _regenerate_prep_sync, session, chat_repo, chat_id, req.message_id
-    )
+    (
+        chat,
+        anchor_character_id,
+        anchor_branch_id,
+        deleted,
+        prev_agentic,
+        prev_checkpoint,
+        remaining,
+        ctx_overrides,
+    ) = await asyncio.to_thread(_regenerate_prep_sync, session, chat_repo, chat_id, req.message_id)
 
     # Before the new job is created, or it would cancel itself. `_regenerate_prep_sync`
     # has already deleted the messages the previous reply was going to answer, so
@@ -2189,12 +2250,16 @@ async def regenerate_reply(
 
     context_trace: dict[str, Any] = {}
     system_prompt, context, _sections = await asyncio.to_thread(
-        build_context, session, "chat", chat, remaining,
-        trace_out=context_trace, **ctx_overrides,
+        build_context,
+        session,
+        "chat",
+        chat,
+        remaining,
+        trace_out=context_trace,
+        **ctx_overrides,
     )
     if req.directive and req.directive.strip():
         context_trace["user_directive"] = req.directive.strip()
-
 
     workflow, metadata = build_chat_llm_workflow(
         messages=context,
@@ -2346,7 +2411,13 @@ class ImpersonateRequest(BaseModel):
 
 
 @router.post("/{chat_id}/impersonate")
-async def impersonate(chat_id: str, req: ImpersonateRequest, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo), character_repo: CharacterRepository = Depends(get_character_repo)) -> dict:
+async def impersonate(
+    chat_id: str,
+    req: ImpersonateRequest,
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+) -> dict:
     """Generate a user-voice message and insert it as a USER turn, then trigger the char reply.
 
     Unlike /suggest (which streams text into the input box), impersonation inserts
@@ -2362,12 +2433,18 @@ async def impersonate(chat_id: str, req: ImpersonateRequest, session: Session = 
 
     # Build world-state context without character identity (same approach as suggest)
     world_context_str = await asyncio.to_thread(
-        build_context, session, "chat", chat, None,
-        sections_only=True, **ctx_overrides,
+        build_context,
+        session,
+        "chat",
+        chat,
+        None,
+        sections_only=True,
+        **ctx_overrides,
     )
 
     hint_clause = f" Specifically: {req.hint.strip()}." if req.hint.strip() else ""
     from config import get_system_prompt_blocks
+
     blocks = get_system_prompt_blocks() or {}
     imp_template = blocks.get("chat_impersonate") or (
         "You are {user}, the human participant in this roleplay with {char}. "
@@ -2416,7 +2493,9 @@ async def impersonate(chat_id: str, req: ImpersonateRequest, session: Session = 
                 "hint": req.hint,
                 "is_impersonation": True,
                 "max_agentic_depth": chat.max_agentic_depth,
-            } if req.hint else {
+            }
+            if req.hint
+            else {
                 "is_impersonation": True,
                 "max_agentic_depth": chat.max_agentic_depth,
             },
@@ -2452,7 +2531,10 @@ def _impersonate_prep_sync(
 
     past_messages = list(
         session.exec(
-            select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at.desc()).limit(MAX_CONTEXT_MESSAGES)
+            select(Message)
+            .where(Message.chat_id == chat_id)
+            .order_by(Message.created_at.desc())
+            .limit(MAX_CONTEXT_MESSAGES)
         ).all()
     )
     past_messages.reverse()
@@ -2475,8 +2557,15 @@ def _impersonate_prep_sync(
 class SuggestReplyRequest(BaseModel):
     draft: str | None = None
 
+
 @router.post("/{chat_id}/suggest")
-async def suggest_reply(chat_id: str, req: SuggestReplyRequest, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo), character_repo: CharacterRepository = Depends(get_character_repo)) -> dict:
+async def suggest_reply(
+    chat_id: str,
+    req: SuggestReplyRequest,
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+) -> dict:
 
     # The prologue (history, character, world-state kwargs) is synchronous
     # session work and the world-state sections below are awaited, so it runs in
@@ -2488,8 +2577,13 @@ async def suggest_reply(chat_id: str, req: SuggestReplyRequest, session: Session
     from config import get_system_prompt_blocks
 
     world_context_str = await asyncio.to_thread(
-        build_context, session, "chat", chat, None,
-        sections_only=True, **ctx_overrides,
+        build_context,
+        session,
+        "chat",
+        chat,
+        None,
+        sections_only=True,
+        **ctx_overrides,
     )
 
     # Macro inputs shared by both suggest instructions: SillyTavern config
@@ -2518,14 +2612,11 @@ async def suggest_reply(chat_id: str, req: SuggestReplyRequest, session: Session
         )
     else:
         # No draft: Auto-suggest from scratch
-        suggest_instruction = (
-            (get_system_prompt_blocks() or {}).get("suggest_instruction")
-            or (
-                "CRITICAL INSTRUCTION: You are acting as {user}, the human user in this roleplay. "
-                "Based on the conversation so far, write ONE short, in-character response or action "
-                "that {user} would realistically say or do next. "
-                "Write only the raw text — no labels, no quotes around the whole reply, no meta-commentary."
-            )
+        suggest_instruction = (get_system_prompt_blocks() or {}).get("suggest_instruction") or (
+            "CRITICAL INSTRUCTION: You are acting as {user}, the human user in this roleplay. "
+            "Based on the conversation so far, write ONE short, in-character response or action "
+            "that {user} would realistically say or do next. "
+            "Write only the raw text — no labels, no quotes around the whole reply, no meta-commentary."
         )
         suggest_instruction = substitute_tavern_vars(suggest_instruction, **macro_ctx)
         suggest_system = (
@@ -2561,10 +2652,10 @@ async def suggest_reply(chat_id: str, req: SuggestReplyRequest, session: Session
 
     # Prune to stay within context budget
     all_msgs = [{"role": "system", "content": suggest_system}] + msg_list
-    
+
     if req.draft and req.draft.strip():
         all_msgs.append({"role": "user", "content": f"[User's rough draft to refine]:\n{req.draft}"})
-        
+
     all_msgs = prune_context(all_msgs, suggest_system, [], _resolve_context_tokens(chat))
 
     try:
@@ -2590,6 +2681,7 @@ async def suggest_reply(chat_id: str, req: SuggestReplyRequest, session: Session
     except Exception as e:
         raise ComfyError(str(e))
 
+
 def _suggest_prep_sync(
     session: Session,
     chat_repo: ChatRepository,
@@ -2608,7 +2700,10 @@ def _suggest_prep_sync(
 
     past_messages = list(
         session.exec(
-            select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at.desc()).limit(MAX_CONTEXT_MESSAGES)
+            select(Message)
+            .where(Message.chat_id == chat_id)
+            .order_by(Message.created_at.desc())
+            .limit(MAX_CONTEXT_MESSAGES)
         ).all()
     )
     past_messages.reverse()
@@ -2630,9 +2725,10 @@ def _suggest_prep_sync(
         past_messages,
     )
 
+
 @router.post("/{chat_id}/scene")
 async def generate_scene(
-    chat_id: str, 
+    chat_id: str,
     session: Session = Depends(get_session),
     chat_repo: ChatRepository = Depends(get_chat_repo),
     character_repo: CharacterRepository = Depends(get_character_repo),
@@ -2691,9 +2787,11 @@ def _scene_job_prep_sync(
         checkpoint = scenario_ckpt
     if not checkpoint:
         from services.model_availability_service import ModelAvailabilityService
+
         checkpoint = ModelAvailabilityService(session).resolve_checkpoint()
 
     from config import get_system_prompt_blocks
+
     blocks = get_system_prompt_blocks() or {}
     system_prompt = blocks.get("chat_scene_illustrate") or (
         "You are an AI scene director for a roleplay chat. Read the following recent "
@@ -2707,7 +2805,7 @@ def _scene_job_prep_sync(
     workflow, metadata = build_chat_llm_workflow(
         messages=[
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"Context:\n{context_text}"}
+            {"role": "user", "content": f"Context:\n{context_text}"},
         ],
         chat_id=chat_id,
         character_id=chat.character_id,
@@ -2854,7 +2952,7 @@ def _illustrate_prep_sync(
 
     character = character_repo.get(chat.character_id) if chat.character_id else None
 
-    checkpoint = (character.checkpoint if character and character.checkpoint else None)
+    checkpoint = character.checkpoint if character and character.checkpoint else None
     if not checkpoint:
         scenario_ckpt, _ = resolve_scenario_defaults(session, chat)
         checkpoint = scenario_ckpt
@@ -2876,7 +2974,9 @@ def _illustrate_prep_sync(
 
 
 @router.get("/{chat_id}/images")
-def list_chat_images(chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)):
+def list_chat_images(
+    chat_id: str, session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo)
+):
     """List all images attached to messages in this chat (workspace gallery)."""
     chat = chat_repo.get(chat_id)
     if not chat:
@@ -2907,9 +3007,7 @@ def export_chat_to_story(
     if not chat:
         raise NotFoundError("Chat", chat_id)
 
-    messages = session.exec(
-        select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at)
-    ).all()
+    messages = session.exec(select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at)).all()
 
     character = character_repo.get(chat.character_id) if chat.character_id else None
     char_name = character.name if character else "Character"
@@ -2946,7 +3044,7 @@ def export_chat_to_story(
     chapter_content = "\n".join(prose_lines).strip()
 
     char_ids = [chat.character_id] if chat.character_id else []
-    for cid in (chat.additional_character_ids or []):
+    for cid in chat.additional_character_ids or []:
         if cid and cid not in char_ids:
             char_ids.append(cid)
 
@@ -3096,9 +3194,7 @@ async def evaluate_chat_director(
         allow_image_generation=bool(chat.allow_image_generation),
         allow_narration=bool(chat.allow_narration),
     )
-    updated_snapshot = await asyncio.to_thread(
-        record_director_decision, session, chat_id, decision
-    )
+    updated_snapshot = await asyncio.to_thread(record_director_decision, session, chat_id, decision)
 
     updater_job_id = None
     if req.run_updater or req.force_updater:
@@ -3181,6 +3277,7 @@ def get_chat_director_traces(
         raise NotFoundError("Chat", chat_id)
 
     from core.entities import DirectorTrace
+
     stmt = (
         select(DirectorTrace)
         .where(DirectorTrace.chat_id == chat_id)
@@ -3204,7 +3301,3 @@ def get_chat_director_traces(
         }
         for r in rows
     ]
-
-
-
-

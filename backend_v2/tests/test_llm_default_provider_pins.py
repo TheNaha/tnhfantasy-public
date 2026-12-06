@@ -1,9 +1,11 @@
-"""Per-role model pins on PUT /api/v2/llm/default-provider.
+"""Role targets on PUT /api/v2/llm/role-targets (control-plane cutover).
 
-The pins live on the Provider row's JSON config (the resolver's step 2 in
-``services/llm_config.py``). PUT must persist them, GET must surface them for
-the Settings pickers, an empty string clears a pin, and an omitted pin is
-left unchanged.
+Per-role pins moved from provider config (`default_rp_model` /
+`default_util_model`, written by the old `PUT /llm/default-provider`) to
+`role_targets` in `llm_config.json`. PUT must persist a target, GET
+`/llm/default-provider` (read-only `rp` shim) must surface the resolved
+`rp` model, clearing a role removes its target, and an omitted role is
+left unchanged. The old PUT endpoint is gone (405).
 """
 
 import pytest
@@ -15,7 +17,7 @@ from services import llm_config
 
 @pytest.fixture(autouse=True)
 def _isolate_operator_llm_config(tmp_path, monkeypatch):
-    """`set_default_provider()` writes the operator's real `llm_config.json`
+    """`set_role_target()` writes the operator's real `llm_config.json`
     via `_CONFIG_PATH`; point it at a tmp file (and drop the mtime read-cache)
     so the test cannot clobber real config."""
     monkeypatch.setattr(llm_config, "_CONFIG_PATH", str(tmp_path / "llm_config.json"))
@@ -37,56 +39,59 @@ def _seed_provider(session: Session, provider_id: str, config: dict) -> Provider
     return provider
 
 
-def test_put_persists_and_get_surfaces_per_role_pins(client, session):
+def test_put_persists_role_targets_and_get_surfaces_rp(client, session):
     provider = _seed_provider(session, "llm-pins", {"unrelated": "keep-me"})
 
     resp = client.put(
-        "/api/v2/llm/default-provider",
-        json={
-            "provider_id": "llm-pins",
-            "model_id": "model-a",
-            "default_rp_model": "rp-1",
-            "default_util_model": "util-1",
-        },
+        "/api/v2/llm/role-targets",
+        json={"role": "rp", "provider_id": "llm-pins", "model_id": "rp-1"},
+    )
+    assert resp.status_code == 200, resp.text
+    resp = client.put(
+        "/api/v2/llm/role-targets",
+        json={"role": "util", "provider_id": "llm-pins", "model_id": "util-1"},
     )
     assert resp.status_code == 200, resp.text
 
+    targets = llm_config.get_role_targets(session)
+    assert targets["rp"] == {"model_id": "rp-1", "provider_id": "llm-pins"}
+    assert targets["util"] == {"model_id": "util-1", "provider_id": "llm-pins"}
+    # Provider config is untouched now (pins live in role_targets, not there).
     session.refresh(provider)
-    assert provider.config["default_rp_model"] == "rp-1"
-    assert provider.config["default_util_model"] == "util-1"
-    assert provider.config["unrelated"] == "keep-me"
+    assert provider.config == {"unrelated": "keep-me"}
 
     body = client.get("/api/v2/llm/default-provider").json()
-    assert body["default_rp_model"] == "rp-1"
-    assert body["default_util_model"] == "util-1"
+    assert body["provider_id"] == "llm-pins"
+    assert body["model_id"] == "rp-1"
 
 
-def test_put_with_empty_pin_clears_it_and_omitted_pin_is_unchanged(client, session):
-    provider = _seed_provider(
-        session,
-        "llm-pins-2",
-        {"default_rp_model": "rp-old", "default_util_model": "util-old"},
-    )
-
+def test_old_default_provider_put_is_gone(client, session):
+    _seed_provider(session, "llm-pins-2", {})
     resp = client.put(
         "/api/v2/llm/default-provider",
-        json={
-            "provider_id": "llm-pins-2",
-            "model_id": "model-a",
-            "default_util_model": "",
-        },
+        json={"provider_id": "llm-pins-2", "model_id": "model-a"},
     )
+    assert resp.status_code == 405, resp.text
+
+
+def test_clearing_a_role_removes_only_that_target(client, session):
+    _seed_provider(session, "llm-pins-3", {})
+    client.put("/api/v2/llm/role-targets", json={"role": "rp", "model_id": "rp-1"})
+    client.put("/api/v2/llm/role-targets", json={"role": "util", "model_id": "util-1"})
+
+    resp = client.put("/api/v2/llm/role-targets", json={"role": "util", "model_id": ""})
     assert resp.status_code == 200, resp.text
 
-    session.refresh(provider)
-    assert provider.config["default_rp_model"] == "rp-old"
-    assert "default_util_model" not in provider.config
+    targets = llm_config.get_role_targets(session)
+    assert "util" not in targets
+    assert targets["rp"]["model_id"] == "rp-1"
 
 
-def test_get_surfaces_existing_pins(client, session):
+def test_get_surfaces_seeded_provider_pins_via_migration(client, session):
+    """Effective legacy pins (provider config) still resolve pre-migration."""
     _seed_provider(
         session,
-        "llm-pins-3",
+        "llm-pins-4",
         {"default_rp_model": "rp-seeded", "default_util_model": "util-seeded"},
     )
 
@@ -94,6 +99,7 @@ def test_get_surfaces_existing_pins(client, session):
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["provider_id"] == "llm-pins-3"
+    assert body["provider_id"] == "llm-pins-4"
+    assert body["model_id"] == "rp-seeded"
     assert body["default_rp_model"] == "rp-seeded"
     assert body["default_util_model"] == "util-seeded"

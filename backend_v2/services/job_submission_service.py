@@ -3,11 +3,13 @@ import time
 from typing import Any
 from sqlmodel import Session
 
-from core.exceptions import JobError, MissingModelsError
+from core.entities import Provider
+from core.exceptions import JobError, MissingModelsError, ValidationError
 from core.workflow_parser import extract_models_from_workflow
 from infrastructure.logging import get_logger
 from services.job_queue import queue_manager
 from services.job_service import JobService
+from services.llm_config import can_provider_serve_model
 from services.model_availability_service import (
     AvailabilityResult,
     ModelAvailabilityService,
@@ -89,24 +91,46 @@ class JobSubmissionService:
             """
             resolved_metadata = dict(metadata or {})
             resolved_provider_id = preferred_provider_id
-            if task_type == "llm" and not resolved_provider_id:
-                from services.llm_config import resolve_default_provider
+            if task_type == "llm":
+                # The control plane outranks any caller preference: resolve
+                # the role target for this workflow's kind once, here, and
+                # stamp it. A job that arrives without a concrete model
+                # (session-less builders, legacy callers) gets the resolved
+                # (provider, model) pair together — never the legacy default
+                # provider paired with a role-resolved model.
+                from services.llm_config import resolve_llm_target
 
                 try:
-                    resolved = resolve_default_provider(self.session)
+                    target = resolve_llm_target(workflow.get("type"), self.session)
                 except Exception as exc:
-                    # A DB failure here is not "no default provider": the job
-                    # then runs with no preferred provider and no llm_model,
-                    # and the failure surfaces later as "all providers failed"
-                    # with nothing pointing at the real cause.
                     logger.warning(
-                        "default_llm_provider_resolve_failed",
+                        "llm_role_target_resolve_failed",
+                        kind=workflow.get("type"),
                         error=str(exc),
                     )
-                    resolved = None
-                if resolved:
-                    resolved_provider_id = resolved[0]
-                    resolved_metadata.setdefault("llm_model", resolved[1])
+                    target = None
+                if target is not None:
+                    if target.provider_id:
+                        resolved_provider_id = target.provider_id
+                    resolved_metadata.setdefault("llm_model", target.model_id)
+                    resolved_metadata.setdefault("llm_role", target.role)
+                    resolved_metadata.setdefault("llm_target_source", target.source)
+            if task_type == "llm" and resolved_provider_id:
+                provider = self.session.get(Provider, resolved_provider_id)
+                if provider is None:
+                    raise ValidationError(
+                        f"LLM provider {resolved_provider_id!r} is not registered; fix the role target in LLM Studio."
+                    )
+                if getattr(provider, "enabled", True) is False:
+                    raise ValidationError(
+                        f"LLM provider {resolved_provider_id!r} is disabled; enable it or clear the role provider."
+                    )
+                model = workflow.get("model")
+                if model and not can_provider_serve_model(provider, model):
+                    raise ValidationError(
+                        f"LLM provider {resolved_provider_id!r} does not serve model "
+                        f"{model!r}; update the role target or choose a served model."
+                    )
             if resolved_provider_id:
                 resolved_metadata = {
                     **resolved_metadata,
@@ -118,9 +142,7 @@ class JobSubmissionService:
             )
             return resolved_metadata, resolved_provider_id, required, avail
 
-        metadata, preferred_provider_id, required_models, availability = (
-            await asyncio.to_thread(_resolve_and_validate)
-        )
+        metadata, preferred_provider_id, required_models, availability = await asyncio.to_thread(_resolve_and_validate)
 
         if required_models and not availability.valid:
             logger.warning("job_creation_missing_models", global_missing=availability.global_missing)

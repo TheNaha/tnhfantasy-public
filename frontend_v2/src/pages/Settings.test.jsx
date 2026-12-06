@@ -211,12 +211,16 @@ describe('Settings - AI / LLM tab', () => {
         fireEvent.click(aiTab);
 
         expect(await screen.findByText('Unified LLM & Agent Studio')).toBeInTheDocument();
-        expect(screen.getByRole('link', { name: /open llm studio/i })).toHaveAttribute('href', '/llm-studio');
+        expect(screen.getByRole('link', { name: /^open llm studio$/i })).toHaveAttribute('href', '/llm-studio');
         expect(screen.getByText('Agent Studio')).toBeInTheDocument();
         expect(screen.getByText('16-Gate Studio')).toBeInTheDocument();
         expect(screen.getByText('Model Cluster')).toBeInTheDocument();
-        expect(screen.getByText('Inference & Runtime')).toBeInTheDocument();
+        expect(screen.getAllByText('Inference & Runtime').length).toBeGreaterThan(0);
         expect(screen.getByText('Simulator')).toBeInTheDocument();
+        expect(
+            screen.getByRole('link', { name: /LLM Studio → Inference & Runtime/i })
+        ).toHaveAttribute('href', '/llm-studio?tab=runtime');
+        expect(screen.queryByLabelText('Temperature')).not.toBeInTheDocument();
     });
 });
 

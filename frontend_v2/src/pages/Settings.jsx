@@ -11,8 +11,7 @@ import { useSettings, useUpdateSettings, GALLERY_VIEW_MODES } from '../store/set
 import { useGeneratorStore } from '../store/generatorStore';
 import { useBranding, useSaveBranding } from '../hooks/useBranding';
 import { QueryErrorState } from '../components/common/QueryState';
-import { useLLMProviderStatus, useLLMRouting, useLLMCatalog, useLLMRuntimeDefaults, useSetLLMDefault } from '../hooks/useLLMProviderStatus';
-import useProvidersPageData from '../hooks/useProvidersPageData';
+import { useLLMProviderStatus, useLLMRouting, useLLMCatalog } from '../hooks/useLLMProviderStatus';
 import React, { useCallback, useEffect, useRef } from 'react';
 
 
@@ -148,7 +147,7 @@ function SystemPromptsEditor() {
 
 export default function Settings() {
     const settings = useSettings();
-    const { updateSetting, updateCategory, resetCategory, resetSettings } = useUpdateSettings();
+    const { updateSetting, resetCategory, resetSettings } = useUpdateSettings();
     const { confirm } = useConfirmation();
     const queryClient = useQueryClient();
 
@@ -187,9 +186,7 @@ export default function Settings() {
         toast.success('Setting updated!');
     };
 
-    // Stable, so the AI tab's backend-seed effect keeps its mount-only deps and
-    // does not re-seed (and re-write the whole category) on every render.
-    const handleSyncAiSettings = useCallback((patch) => updateCategory('ai', patch), [updateCategory]);
+
 
     const handleResetCategory = (category) => {
         resetCategory(category);
@@ -287,14 +284,7 @@ export default function Settings() {
 
                     {/* Content Area */}
                     <div className="md:col-span-9 glass-panel rounded-3xl border border-white/5 shadow-2xl p-8 min-h-[60vh]">
-                        {activeTab === 'ai' && (
-                            <AISettings
-                                settings={settings.ai}
-                                onUpdate={(key, value) => handleUpdateSetting('ai', key, value)}
-                                onSync={handleSyncAiSettings}
-                                onReset={() => handleResetCategory('ai')}
-                            />
-                        )}
+                        {activeTab === 'ai' && (<AISettings />)}
 
                         {activeTab === 'branding' && (<BrandingSettings />)}
 
@@ -1520,98 +1510,10 @@ function SettingGroup({ title, description, children, action }) {
 }
 
 // AI Settings Component
-function AISettings({ settings, onUpdate, onSync, onReset }) {
-    const queryClient = useQueryClient();
-    const { providers = [] } = useProvidersPageData();
-    const setDefaultMutation = useSetLLMDefault();
+function AISettings() {
     const llmStatus = useLLMProviderStatus();
     const routing = useLLMRouting();
     const catalog = useLLMCatalog();
-    const { data: runtimeDefaults } = useLLMRuntimeDefaults();
-    const [aiSyncState, setAiSyncState] = useState('idle');
-
-    const llmProviders = providers.filter(p => p.worker_type === 'llm' || p.worker_type === 'hybrid' || (Array.isArray(p.capabilities) && p.capabilities.includes('llm')) || p.id?.startsWith?.('llm'));
-
-    const [providerId, setProviderId] = useState('');
-    const [modelId, setModelId] = useState('');
-    const [rpModelId, setRpModelId] = useState('');
-    const [utilModelId, setUtilModelId] = useState('');
-
-    useEffect(() => {
-        if (llmStatus.defaultProvider) {
-            setProviderId(llmStatus.defaultProvider.provider_id || '');
-            setModelId(llmStatus.defaultProvider.model_id || '');
-            setRpModelId(llmStatus.defaultProvider.default_rp_model || '');
-            setUtilModelId(llmStatus.defaultProvider.default_util_model || '');
-        }
-    }, [llmStatus.defaultProvider]);
-
-    const handleSaveProvider = async () => {
-        try {
-            await setDefaultMutation.mutateAsync({
-                provider_id: providerId,
-                model_id: modelId,
-                default_rp_model: rpModelId,
-                default_util_model: utilModelId,
-            });
-            toast.success('Default LLM provider updated');
-        } catch (err) {
-            toast.error(err?.message ? `Failed to update LLM provider: ${err.message}` : 'Failed to update LLM provider');
-        }
-    };
-
-    // Seed local sliders from backend config (config.json ai block) via the
-    // shared React Query cache so the UI reflects values used by chat/story generation.
-    const { data: configResponse } = useSettingsConfig();
-    const syncedAiConfigRef = useRef(false);
-    useEffect(() => {
-        if (syncedAiConfigRef.current) return;
-        const ai = configResponse?.settings?.ai;
-        if (!ai) return;
-        syncedAiConfigRef.current = true;
-        const patch = {};
-        if (ai.maxContextTokens) patch.maxContextTokens = Number(ai.maxContextTokens);
-        if (ai.temperature != null) patch.temperature = Number(ai.temperature);
-        if (ai.top_p != null) patch.topP = Number(ai.top_p);
-        if (ai.max_output_tokens != null) patch.maxOutputTokens = Number(ai.max_output_tokens);
-        if (ai.frequency_penalty != null) patch.frequencyPenalty = Number(ai.frequency_penalty);
-        if (ai.presence_penalty != null) patch.presencePenalty = Number(ai.presence_penalty);
-        if (ai.ragEnabled != null) patch.ragEnabled = !!ai.ragEnabled;
-        if (ai.memoryExtractionEnabled != null) patch.memoryExtractionEnabled = !!ai.memoryExtractionEnabled;
-        if (ai.idleSimEnabled != null) patch.idleSimEnabled = !!ai.idleSimEnabled;
-        if (ai.idleSimIntervalSeconds != null) patch.idleSimIntervalSeconds = Number(ai.idleSimIntervalSeconds);
-        if (Object.keys(patch).length > 0) onSync(patch);
-    }, [configResponse, onSync]);
-
-    const handleSaveAiBackend = async () => {
-        setAiSyncState('saving');
-        try {
-            await settingsApi.update({
-                ai: {
-                    maxContextTokens: Number(settings.maxContextTokens),
-                    temperature: Number(settings.temperature),
-                    top_p: settings.topP == null ? null : Number(settings.topP),
-                    max_output_tokens: settings.maxOutputTokens == null ? null : Number(settings.maxOutputTokens),
-                    frequency_penalty: settings.frequencyPenalty == null ? null : Number(settings.frequencyPenalty),
-                    presence_penalty: settings.presencePenalty == null ? null : Number(settings.presencePenalty),
-                    ttsEnabled: settings.ttsEnabled,
-                    ragEnabled: settings.ragEnabled !== false,
-                    memoryExtractionEnabled: settings.memoryExtractionEnabled !== false,
-                    idleSimEnabled: !!settings.idleSimEnabled,
-                    idleSimIntervalSeconds: Number(settings.idleSimIntervalSeconds) || 600,
-                }
-            });
-            // See the note in LLMStudio.handleSaveAiSettings: the other AI
-            // editor seeds its mirror from this query, so a stale cache there
-            // silently reverts what was just saved.
-            await queryClient.invalidateQueries({ queryKey: SETTINGS_CONFIG_QUERY_KEY });
-            toast.success('AI settings saved to backend');
-            setAiSyncState('saved');
-        } catch (err) {
-            toast.error(err?.message ? `Failed to save AI settings: ${err.message}` : 'Failed to save AI settings');
-            setAiSyncState('idle');
-        }
-    };
 
     const activeRp = catalog.data?.active?.rp || routing.data?.roles?.rp?.primary || 'Auto-detect';
     const activeUtil = catalog.data?.active?.util || routing.data?.roles?.util?.primary || 'Auto-detect';
@@ -1624,15 +1526,12 @@ function AISettings({ settings, onUpdate, onSync, onReset }) {
                     <h2 className="text-2xl font-bold tracking-wide text-white">AI / LLM Settings</h2>
                     <p className="text-sm text-gray-400 mt-1">Quick inference defaults and links to the comprehensive LLM Studio.</p>
                 </div>
-                <div className="flex items-center gap-3">
-                    <button onClick={handleSaveAiBackend} disabled={aiSyncState === 'saving'} className="px-4 py-2.5 bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/30 rounded-xl text-blue-300 hover:text-blue-200 font-bold tracking-wide flex items-center gap-2 transition-all duration-300 disabled:opacity-50">
-                        {aiSyncState === 'saving' ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-                        {aiSyncState === 'saved' ? 'Saved' : 'Save'}
-                    </button>
-                    <button onClick={onReset} className="px-5 py-2.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-gray-300 hover:text-white font-bold tracking-wide flex items-center gap-2 transition-all duration-300 shadow-inner">
-                        <RotateCcw size={16} /> Reset
-                    </button>
-                </div>
+                <Link
+                    to="/llm-studio?tab=runtime"
+                    className="px-4 py-2.5 bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/30 rounded-xl text-blue-300 hover:text-blue-200 font-bold tracking-wide flex items-center gap-2 transition-all duration-300"
+                >
+                    Edit in LLM Studio <ArrowRight size={16} />
+                </Link>
             </div>
 
             {/* Consolidated LLM Studio Banner */}
@@ -1856,202 +1755,50 @@ function AISettings({ settings, onUpdate, onSync, onReset }) {
                 <div className="p-6 border border-white/5 rounded-2xl bg-white/5 shadow-inner">
                     <div className="flex justify-between items-center mb-4">
                         <div>
-                            <h3 className="font-bold text-white tracking-wide">Default LLM Provider</h3>
-                            <p className="text-sm font-medium text-gray-400 mt-1">Configure the default backend provider for chat and generation.</p>
+                            <h3 className="font-bold text-white tracking-wide">LLM Routing</h3>
+                            <p className="text-sm font-medium text-gray-400 mt-1">Per-role provider + model targets are edited in LLM Studio — the one routing surface.</p>
                         </div>
-                        <button onClick={handleSaveProvider} disabled={setDefaultMutation.isPending} className="px-4 py-2 bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/30 rounded-xl text-blue-300 hover:text-blue-200 font-bold tracking-wide flex items-center gap-2 transition-all duration-300 disabled:opacity-50">
-                            {setDefaultMutation.isPending ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-                            Save
-                        </button>
+                        <Link
+                            to="/llm-studio?tab=cluster"
+                            className="px-4 py-2 bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/30 rounded-xl text-blue-300 hover:text-blue-200 font-bold tracking-wide flex items-center gap-2 transition-all duration-300"
+                        >
+                            Open LLM Studio routing <ArrowRight size={16} />
+                        </Link>
                     </div>
-                    <div className="grid gap-4 md:grid-cols-2">
+                    <div className="text-sm text-gray-400 space-y-1">
                         <div>
-                            <label htmlFor="llm-default-provider" className="block text-sm font-bold uppercase tracking-widest text-gray-400 mb-2">Provider</label>
-                            <select
-                                id="llm-default-provider"
-                                value={providerId}
-                                onChange={(e) => setProviderId(e.target.value)}
-                                className="w-full bg-gray-900 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-blue-500"
-                            >
-                                <option value="">Auto-detect</option>
-                                {llmProviders.map(p => (
-                                    <option key={p.id} value={p.id}>{p.id}</option>
-                                ))}
-                            </select>
+                            <span>Healthy providers: </span>
+                            <span className="font-semibold text-emerald-300">{llmStatus.enabledProviders.length}</span>
+                            <span className="text-gray-500"> enabled</span>
                         </div>
-                        <div>
-                            <label htmlFor="llm-default-model" className="block text-sm font-bold uppercase tracking-widest text-gray-400 mb-2">
-                                Model ID (Optional)
-                                {llmStatus.isModelsLoading && <Loader2 size={10} className="inline ml-1 animate-spin" />}
-                            </label>
-                            {llmStatus.error && (
-                                <div role="alert" className="text-xs text-red-400 mb-2 flex items-center gap-2">
-                                    <span>Could not load available models: {llmStatus.error.message}</span>
-                                    <button type="button" onClick={llmStatus.refetch} className="underline hover:text-red-300">Retry</button>
-                                </div>
-                            )}
-                            <select
-                                id="llm-default-model"
-                                value={modelId}
-                                onChange={(e) => setModelId(e.target.value)}
-                                className="w-full bg-gray-900 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-blue-500"
-                                disabled={llmStatus.isModelsLoading}
-                            >
-                                <option value="">Default Model</option>
-                                {llmStatus.availableModels && llmStatus.availableModels.map(m => (
-                                    <option key={m.id || m} value={m.id || m}>{m.name || m.id || m}</option>
-                                ))}
-                            </select>
-                        </div>
-                    </div>
-                    <div className="grid gap-4 md:grid-cols-2 mt-4">
-                        <div>
-                            <label htmlFor="llm-default-rp-model" className="block text-sm font-bold uppercase tracking-widest text-gray-400 mb-2">Roleplay model</label>
-                            <select
-                                id="llm-default-rp-model"
-                                value={rpModelId}
-                                onChange={(e) => setRpModelId(e.target.value)}
-                                className="w-full bg-gray-900 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-blue-500"
-                                disabled={llmStatus.isModelsLoading}
-                            >
-                                <option value="">Provider default</option>
-                                {rpModelId && !(llmStatus.availableModels || []).some(m => (m.id || m) === rpModelId) && (
-                                    <option value={rpModelId}>{rpModelId}</option>
-                                )}
-                                {(llmStatus.availableModels || []).map(m => (
-                                    <option key={m.id || m} value={m.id || m}>{m.name || m.id || m}</option>
-                                ))}
-                            </select>
-                            <p className="text-xs text-gray-500 mt-1">Chat replies and story generation.</p>
-                        </div>
-                        <div>
-                            <label htmlFor="llm-default-util-model" className="block text-sm font-bold uppercase tracking-widest text-gray-400 mb-2">Utility model</label>
-                            <select
-                                id="llm-default-util-model"
-                                value={utilModelId}
-                                onChange={(e) => setUtilModelId(e.target.value)}
-                                className="w-full bg-gray-900 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-blue-500"
-                                disabled={llmStatus.isModelsLoading}
-                            >
-                                <option value="">Provider default</option>
-                                {utilModelId && !(llmStatus.availableModels || []).some(m => (m.id || m) === utilModelId) && (
-                                    <option value={utilModelId}>{utilModelId}</option>
-                                )}
-                                {(llmStatus.availableModels || []).map(m => (
-                                    <option key={m.id || m} value={m.id || m}>{m.name || m.id || m}</option>
-                                ))}
-                            </select>
-                            <p className="text-xs text-gray-500 mt-1">Memory extraction, summaries, and idle simulation.</p>
-                        </div>
+                        {llmStatus.error && (
+                            <div role="alert" className="text-xs text-red-400 flex items-center gap-2">
+                                <span>Could not load LLM status: {llmStatus.error.message}</span>
+                                <button type="button" onClick={llmStatus.refetch} className="underline hover:text-red-300">Retry</button>
+                            </div>
+                        )}
+                        {Object.entries(routing?.data?.roles || {}).map(([role, info]) => (
+                            <div key={role} className="flex items-center gap-2">
+                                <span className="font-bold uppercase text-3xs text-gray-300">{role}</span>
+                                <span className="font-mono text-gray-300">{info.resolved?.model_id || info.configured?.model_id || info.active || info.primary || '—'}</span>
+                                <span className="text-gray-500">({info.resolved?.source || 'registry'})</span>
+                            </div>
+                        ))}
                     </div>
                 </div>
 
-                {/* Quick Controls: Context Tokens, Temperature, TTS, RAG */}
-                <SettingGroup title="Max Context Tokens" description="Maximum tokens to keep in chat history">
-                    <div className="flex items-center gap-5">
-                        <input
-                            type="range"
-                            aria-label="Maximum context tokens"
-                            min="1024"
-                            max="32768"
-                            step="1024"
-                            value={settings.maxContextTokens}
-                            onChange={(e) => onUpdate('maxContextTokens', parseInt(e.target.value))}
-                            className="w-full md:w-64 accent-blue-500"
-                        />
-                        <span className="text-white font-bold text-sm min-w-24 text-center bg-white/5 py-1.5 px-2 rounded-lg border border-white/5">
-                            {settings.maxContextTokens ? `${settings.maxContextTokens.toLocaleString()} tok` : `Default (${(runtimeDefaults?.context_tokens ?? 4096).toLocaleString()})`}
-                        </span>
-                    </div>
-                </SettingGroup>
-
-                <SettingGroup title="Temperature" description="Controls randomness (0.0 = deterministic, 2.0 = highly random)">
-                    <div className="flex items-center gap-5">
-                        <input
-                            type="range"
-                            aria-label="Temperature"
-                            min="0"
-                            max="2"
-                            step="0.1"
-                            value={settings.temperature}
-                            onChange={(e) => onUpdate('temperature', parseFloat(e.target.value))}
-                            className="w-full md:w-64 accent-purple-500"
-                        />
-                        <span className="text-white font-bold text-sm w-16 text-center bg-white/5 py-1.5 rounded-lg border border-white/5">{settings.temperature.toFixed(1)}</span>
-                    </div>
-                </SettingGroup>
-
-                <SettingGroup
-                    title="TTS (Text-to-Speech)"
-                    description="Enable text-to-speech narration for chat messages"
-                    action={
-                        <button
-                            onClick={() => onUpdate('ttsEnabled', !settings.ttsEnabled)}
-                            className={`px-3 py-1 rounded-lg text-xs font-bold uppercase tracking-wider transition-all ${
-                                settings.ttsEnabled
-                                    ? 'bg-green-500/20 border border-green-500/30 text-green-400'
-                                    : 'bg-gray-500/20 border border-gray-600/30 text-gray-500'
-                            }`}
-                        >
-                            {settings.ttsEnabled ? 'On' : 'Off'}
-                        </button>
-                    }
-                >
-                    <p className="text-xs text-gray-500">
-                        {settings.ttsEnabled
-                            ? 'TTS narration is enabled. Messages will show a Play button to generate speech.'
-                            : 'TTS narration is disabled. Enable to unlock voice generation for character messages.'}
+                <div className="p-6 border border-white/5 rounded-2xl bg-white/5 shadow-inner">
+                    <h3 className="font-bold text-white tracking-wide flex items-center gap-2">
+                        <Brain size={16} className="text-purple-400" />
+                        Inference &amp; Runtime
+                    </h3>
+                    <p className="text-sm text-gray-400 mt-1">
+                        Sampling, context window, RAG, memory extraction, TTS and idle simulation are edited in{' '}
+                        <Link to="/llm-studio?tab=runtime" className="text-blue-400 hover:underline">
+                            LLM Studio → Inference &amp; Runtime
+                        </Link>.
                     </p>
-                </SettingGroup>
-
-                <SettingGroup
-                    title="Autobiographical Memory (RAG)"
-                    description="Semantic retrieval of character memories and lorebook entries in chat context"
-                    action={
-                        <button
-                            onClick={() => onUpdate('ragEnabled', settings.ragEnabled === false)}
-                            className={`px-3 py-1 rounded-lg text-xs font-bold uppercase tracking-wider transition-all ${
-                                settings.ragEnabled !== false
-                                    ? 'bg-green-500/20 border border-green-500/30 text-green-400'
-                                    : 'bg-gray-500/20 border border-gray-600/30 text-gray-500'
-                            }`}
-                        >
-                            {settings.ragEnabled !== false ? 'On' : 'Off'}
-                        </button>
-                    }
-                >
-                    <p className="text-xs text-gray-500">
-                        {settings.ragEnabled !== false
-                            ? 'RAG is enabled. Distant memories and lore entries are retrieved semantically into context.'
-                            : 'RAG is disabled. No memories or lore entries are retrieved at all — there is no recency fallback, so the character relies only on the chat history already in context.'}
-                    </p>
-                    {settings.ragEnabled !== false && (
-                        <div className="mt-4 pt-3 border-t border-white/5 space-y-1.5">
-                            <div className="flex items-center justify-between">
-                                <span className="text-xs text-gray-400 uppercase tracking-wider font-semibold">Semantic Distance Cutoff</span>
-                                <span className="text-xs font-mono text-purple-300 font-bold">{settings.ragMaxDistance ?? 0.6}</span>
-                            </div>
-                            <input
-                                type="range"
-                                min="0"
-                                max="2"
-                                step="0.05"
-                                value={settings.ragMaxDistance ?? 0.6}
-                                onChange={(e) => onUpdate('ragMaxDistance', parseFloat(e.target.value))}
-                                className="w-full accent-blue-500"
-                            />
-                            <div className="flex justify-between text-2xs text-gray-500">
-                                <span>0.0 (Strict / Identical)</span>
-                                <span>0.6 (Recommended)</span>
-                                <span>1.0 (Orthogonal)</span>
-                                <span>2.0 (Unconditional Top-N)</span>
-                            </div>
-                            <p className="text-2xs text-gray-500 mt-1">
-                                Cosine distance threshold: entries farther than this value are discarded from context injection to avoid noise.
-                            </p>
-                        </div>
-                    )}
-                </SettingGroup>
+                </div>
 
                 {/* Collapsible System Prompts Section */}
                 <details className="p-6 border border-white/5 rounded-2xl bg-white/5 shadow-inner group">

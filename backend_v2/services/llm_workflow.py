@@ -115,19 +115,31 @@ def build_llm_workflow(
     _pinned = model not in (None, "", "default", "rp", "util", "same_as_rp", "same")
     try:
         if session is not None:
-            from services.llm_config import resolve_fallback_chain
+            from services.llm_config import resolve_fallback_chain, resolve_llm_target
 
             chain_ids = resolve_fallback_chain(type_, session=session, override=model if _pinned else None)
             if chain_ids:
                 workflow["_llm_fallback_models"] = chain_ids
                 if not _pinned:
                     workflow["model"] = chain_ids[0]
+            # Stamp the control-plane target so submission/dispatch consume
+            # the same (provider, model) pair the resolver decided.
+            _target_meta: dict[str, Any] = {}
             try:
-                from services.llm_router import get_router
-
-                workflow["role"] = get_router().role_for_kind(type_)
+                _target = resolve_llm_target(type_, session, override=model if _pinned else None)
+                workflow["role"] = _target.role
+                _target_meta["llm_model"] = _target.model_id
+                _target_meta["llm_role"] = _target.role
+                _target_meta["llm_target_source"] = _target.source
+                if _target.provider_id:
+                    _target_meta["preferred_provider_id"] = _target.provider_id
             except Exception:
-                pass
+                try:
+                    from services.llm_router import get_router
+
+                    workflow["role"] = get_router().role_for_kind(type_)
+                except Exception:
+                    pass
         else:
             from services.llm_router import get_router
 
@@ -180,6 +192,8 @@ def build_llm_workflow(
         metadata.update(extra_metadata)
     if background:
         metadata["background"] = True
+    if "_target_meta" in locals():
+        metadata.update(_target_meta)
 
     return workflow, metadata
 

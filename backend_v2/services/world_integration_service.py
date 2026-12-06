@@ -144,12 +144,14 @@ async def _handle_impersonation(job_data: dict[str, Any], session: Any = None):
                 # conversation and asked to continue a scene the user had long
                 # since left. Every other reply path in the codebase takes the
                 # newest (limit, then reverse) — `chats.py` does it four times.
-                _past = list(session.exec(
-                    select(Message)
-                    .where(Message.chat_id == imp_chat_id)
-                    .order_by(Message.created_at.desc())
-                    .limit(200)
-                ).all())
+                _past = list(
+                    session.exec(
+                        select(Message)
+                        .where(Message.chat_id == imp_chat_id)
+                        .order_by(Message.created_at.desc())
+                        .limit(200)
+                    ).all()
+                )
                 _past.reverse()
                 from services.context_builder import chat_context_kwargs
 
@@ -235,10 +237,7 @@ async def _handle_scene_prompt(job_data: dict[str, Any]):
     chat_id = metadata.get("chat_id")
     character_id = metadata.get("character_id")
     branch_id = metadata.get("branch_id")
-    preferred_checkpoint = (
-        metadata.get("scene_checkpoint")
-        or metadata.get("checkpoint")
-    )
+    preferred_checkpoint = metadata.get("scene_checkpoint") or metadata.get("checkpoint")
 
     if not prompt or not chat_id:
         return
@@ -296,10 +295,7 @@ async def _handle_scene_graph(job_data: dict[str, Any]):
     chat_id = metadata.get("chat_id")
     character_id = metadata.get("character_id")
     branch_id = metadata.get("branch_id")
-    preferred_checkpoint = (
-        metadata.get("scene_checkpoint")
-        or metadata.get("checkpoint")
-    )
+    preferred_checkpoint = metadata.get("scene_checkpoint") or metadata.get("checkpoint")
 
     if not raw or not chat_id:
         return
@@ -361,16 +357,10 @@ async def _handle_scene_graph(job_data: dict[str, Any]):
                 detailer_model = None
                 if spec.detailer.enabled and spec.detailer.model:
                     installed_unets = availability.get_available_models("unet")
-                    detailer_model = (
-                        spec.detailer.model if spec.detailer.model in installed_unets else None
-                    )
+                    detailer_model = spec.detailer.model if spec.detailer.model in installed_unets else None
                     if not detailer_model:
-                        issues.append(
-                            _dropped_issue("detailer.model", spec.detailer.model, "not installed")
-                        )
-                        spec = spec.model_copy(
-                            update={"detailer": spec.detailer.model_copy(update={"enabled": False})}
-                        )
+                        issues.append(_dropped_issue("detailer.model", spec.detailer.model, "not installed"))
+                        spec = spec.model_copy(update={"detailer": spec.detailer.model_copy(update={"enabled": False})})
 
                 logger.info(
                     "scene_graph_chaining",
@@ -408,6 +398,7 @@ async def _handle_scene_graph(job_data: dict[str, Any]):
 
     if should_fallback_prompt:
         await _handle_scene_prompt(job_data)
+
 
 def _dropped_issue(field: str, value: Any, problem: str):
     """A scene-graph issue for something that was dropped rather than clamped."""
@@ -495,9 +486,9 @@ def _impersonation_reply_model(chat, session) -> str:
     router — so the one reply the user never typed could resolve to a different
     model than the ones they did.
     """
-    from services.llm_config import resolve_chat_reply_model
+    from services.llm_config import resolve_llm_target
 
-    return resolve_chat_reply_model(chat, session)
+    return resolve_llm_target("chat_reply", session, chat_model=getattr(chat, "llm_model", None)).model_id
 
 
 async def _handle_chat_reply(job_data: dict[str, Any], session: Any = None):
@@ -625,12 +616,15 @@ def _reply_already_stamped(session, job_id: str) -> bool:
         return True
 
     pattern = like_contains(f'"{job_id}"')
-    return session.exec(
-        select(Message.id).where(
-            Message.message_metadata["continuation_job_ids"].is_not(None),
-            cast(Message.message_metadata, Text).like(pattern, escape=LIKE_ESCAPE_CHAR),
-        )
-    ).first() is not None
+    return (
+        session.exec(
+            select(Message.id).where(
+                Message.message_metadata["continuation_job_ids"].is_not(None),
+                cast(Message.message_metadata, Text).like(pattern, escape=LIKE_ESCAPE_CHAR),
+            )
+        ).first()
+        is not None
+    )
 
 
 def _beat_already_stamped(session, job_id: str) -> bool:
@@ -660,11 +654,12 @@ def _beat_already_stamped(session, job_id: str) -> bool:
     # spaces after the colons) and on SQLite's JSON1 (without). Same approach and
     # the same escaping helper `reference_cleanup._scrub_json_array` already uses.
     pattern = like_contains(f'"{job_id}"')
-    return session.exec(
-        select(StoryChapter).where(
-            cast(StoryChapter.beats, Text).like(pattern, escape=LIKE_ESCAPE_CHAR)
-        )
-    ).first() is not None
+    return (
+        session.exec(
+            select(StoryChapter).where(cast(StoryChapter.beats, Text).like(pattern, escape=LIKE_ESCAPE_CHAR))
+        ).first()
+        is not None
+    )
 
 
 def _join_continuation_text(existing: str, addition: str) -> str:
@@ -677,7 +672,7 @@ def _join_continuation_text(existing: str, addition: str) -> str:
         return existing
     if existing[-1].isspace() or addition[0].isspace():
         return existing + addition
-    if addition[0] in ".,;:!?)]}…’\"":
+    if addition[0] in '.,;:!?)]}…’"':
         return existing + addition
     return f"{existing} {addition}"
 
@@ -749,9 +744,7 @@ async def _append_chat_continuation(
         new_calls = _first_output_tool_calls(job_data)
         if new_calls:
             existing_calls = list(target_msg.tool_calls or [])
-            target_msg.tool_calls = existing_calls + (
-                list(new_calls) if isinstance(new_calls, list) else [new_calls]
-            )
+            target_msg.tool_calls = existing_calls + (list(new_calls) if isinstance(new_calls, list) else [new_calls])
 
         usage = msg_metadata.get("token_usage")
         if isinstance(usage, dict):
@@ -765,9 +758,7 @@ async def _append_chat_continuation(
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": completion_tokens,
                     "total_tokens": (
-                        (prompt_tokens or 0) + completion_tokens
-                        if prompt_tokens is not None
-                        else completion_tokens
+                        (prompt_tokens or 0) + completion_tokens if prompt_tokens is not None else completion_tokens
                     ),
                 }
 
@@ -821,6 +812,7 @@ async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> 
                 output_tokens = out["usage"].get("completion_tokens")
         if output_tokens is None and content:
             from services.context_builder import estimate_tokens
+
             output_tokens = estimate_tokens(content)
 
         prompt_tokens = trace.get("total_input_tokens") if isinstance(trace, dict) else None
@@ -975,7 +967,8 @@ async def _handle_story_continue(job_data: dict[str, Any], session: Any = None):
                 from api.routes.world_vault.stories import append_beat_alternate
 
                 append_beat_alternate(
-                    chapter, active_session,
+                    chapter,
+                    active_session,
                     role=StoryBeatRole.NARRATOR.value,
                     content=content,
                     retry_of=retry_of,
@@ -986,7 +979,8 @@ async def _handle_story_continue(job_data: dict[str, Any], session: Any = None):
                 from api.routes.world_vault.stories import append_beat
 
                 append_beat(
-                    chapter, active_session,
+                    chapter,
+                    active_session,
                     role=StoryBeatRole.NARRATOR.value,
                     content=content,
                     source_job_id=job_data.get("id"),
@@ -1134,6 +1128,7 @@ async def _handle_story_tts(job_data: dict[str, Any], session: Any = None):
             session.rollback()
             logger.warning("story_tts_chapter_failed", job_id=job_data.get("id"), error=str(e))
 
+
 async def _handle_chat_image(job_data: dict[str, Any], session: Any = None):
     """Append one IMAGE message per generated output.
 
@@ -1191,25 +1186,25 @@ async def _handle_chat_image(job_data: dict[str, Any], session: Any = None):
         # while the job still read COMPLETED, leaving the transcript shorter
         # than the gallery with nothing anywhere recording the gap.
         try:
-            active_session.add_all([
-                Message(
-                    role=MessageRole.SYSTEM,
-                    kind=MessageKind.IMAGE,
-                    content=content,
-                    image_path=path,
-                    chat_id=chat_id,
-                    branch_id=branch_id,
-                    character_id=metadata_character_id,
-                    # The stamp that makes a dropped JOB_COMPLETED recoverable.
-                    # One job, N messages, all carrying the same id — which is
-                    # fine for the "not in stamped" filter, because the filter
-                    # asks whether the job was written at all.
-                    message_metadata=(
-                        {SOURCE_JOB_ID_METADATA_KEY: job_data["id"]} if job_data.get("id") else {}
-                    ),
-                )
-                for path in image_paths
-            ])
+            active_session.add_all(
+                [
+                    Message(
+                        role=MessageRole.SYSTEM,
+                        kind=MessageKind.IMAGE,
+                        content=content,
+                        image_path=path,
+                        chat_id=chat_id,
+                        branch_id=branch_id,
+                        character_id=metadata_character_id,
+                        # The stamp that makes a dropped JOB_COMPLETED recoverable.
+                        # One job, N messages, all carrying the same id — which is
+                        # fine for the "not in stamped" filter, because the filter
+                        # asks whether the job was written at all.
+                        message_metadata=({SOURCE_JOB_ID_METADATA_KEY: job_data["id"]} if job_data.get("id") else {}),
+                    )
+                    for path in image_paths
+                ]
+            )
             active_session.commit()
         except Exception as e:
             active_session.rollback()
@@ -1239,10 +1234,12 @@ async def _handle_chat_image(job_data: dict[str, Any], session: Any = None):
                             )
                         ).first()
                         if not existing:
-                            active_session.add(CollectionImage(
-                                collection_id=collection.id,
-                                image_filename=path,
-                            ))
+                            active_session.add(
+                                CollectionImage(
+                                    collection_id=collection.id,
+                                    image_filename=path,
+                                )
+                            )
                     active_session.commit()
         except Exception as e:
             active_session.rollback()
@@ -1285,9 +1282,7 @@ async def _handle_story_image(job_data: dict[str, Any], session: Any = None):
             logger.warning("story_image_failed", job_id=job_data.get("id"), error=str(e))
 
 
-async def _handle_image_to_story(
-    job_data: dict[str, Any], session: Any = None
-):
+async def _handle_image_to_story(job_data: dict[str, Any], session: Any = None):
     """Write the generated opening into the chapter the route already created.
 
     `POST /stories/image-to-story` creates the Story and an empty first chapter
@@ -1332,9 +1327,7 @@ async def _handle_image_to_story(
             active_session.commit()
         except Exception as e:
             active_session.rollback()
-            logger.warning(
-                "image_to_story_failed", job_id=job_data.get("id"), error=str(e)
-            )
+            logger.warning("image_to_story_failed", job_id=job_data.get("id"), error=str(e))
 
     await _write_once(
         job_data,
@@ -1354,6 +1347,7 @@ async def _handle_story_parse(job_data: dict[str, Any]):
     parsed = None
     try:
         import json
+
         parsed = json.loads(text)
     except Exception as exc:
         logger.warning("story_parse_invalid_json", job_id=job_data.get("id"), error=str(exc))
@@ -1364,7 +1358,7 @@ async def _handle_story_parse(job_data: dict[str, Any]):
     from services.embedding_service import get_embedding_service
 
     entries_to_build: list[dict[str, Any]] = []
-    for lore_data in (parsed.get("lorebooks") or []):
+    for lore_data in parsed.get("lorebooks") or []:
         if not isinstance(lore_data, dict) or not lore_data.get("name"):
             continue
         desc = lore_data.get("description") or ""
@@ -1373,18 +1367,18 @@ async def _handle_story_parse(job_data: dict[str, Any]):
         emb = None
         if text_for_embed:
             try:
-                emb = await asyncio.to_thread(
-                    get_embedding_service().generate_embedding, text_for_embed
-                )
+                emb = await asyncio.to_thread(get_embedding_service().generate_embedding, text_for_embed)
             except Exception as exc:
                 logger.warning("story_parse_embedding_failed", name=name, error=str(exc))
-        entries_to_build.append({
-            "name": name,
-            "description": lore_data.get("description"),
-            "content": desc,
-            "keys": [name],
-            "embedding": emb,
-        })
+        entries_to_build.append(
+            {
+                "name": name,
+                "description": lore_data.get("description"),
+                "content": desc,
+                "keys": [name],
+                "embedding": emb,
+            }
+        )
 
     async with get_session_context() as session:
         try:
@@ -1395,7 +1389,7 @@ async def _handle_story_parse(job_data: dict[str, Any]):
             world_id = story.world_id
             new_character_ids: list[str] = []
 
-            for char_data in (parsed.get("characters") or []):
+            for char_data in parsed.get("characters") or []:
                 if not isinstance(char_data, dict) or not char_data.get("name"):
                     continue
                 character = Character(
@@ -1410,7 +1404,7 @@ async def _handle_story_parse(job_data: dict[str, Any]):
             new_lorebook_ids: list[str] = []
             new_location_ids: list[str] = []
 
-            for loc_data in (parsed.get("locations") or []):
+            for loc_data in parsed.get("locations") or []:
                 if not isinstance(loc_data, dict) or not loc_data.get("name"):
                     continue
                 location = Location(
@@ -1444,6 +1438,7 @@ async def _handle_story_parse(job_data: dict[str, Any]):
 
             if world_id:
                 from services.world_ownership import link_to_world
+
                 for c_id in new_character_ids:
                     c_row = session.get(Character, c_id)
                     if c_row:
@@ -1558,6 +1553,7 @@ async def _handle_voice_design(job_data: dict[str, Any]):
                     session.add(char)
                 if world_id:
                     from services.world_ownership import link_to_world
+
                     link_to_world(session, voice, world_id)
             session.commit()
         except Exception as e:
@@ -1604,6 +1600,7 @@ async def start_world_integration_service():
                 await handler(job_data)
         except Exception as exc:
             logger.error("world_integration_event_processing_failed", error=str(exc))
+
 
 def _install_avatar(video_path: str, avatar_dir: str) -> str:
     """Copy the rendered video into the character's avatar slot. BLOCKING.
@@ -1723,13 +1720,9 @@ async def _handle_character_expression(job_data: dict[str, Any], session: Any = 
         # asset migration between the check and the copy) would propagate into
         # `finalize_persisted_job_outputs` and mark a paid job FAILED with its
         # image already in the gallery.
-        destination = await asyncio.to_thread(
-            _install_expression, image_path, base_dir, emotion
-        )
+        destination = await asyncio.to_thread(_install_expression, image_path, base_dir, emotion)
     except Exception as e:
-        logger.warning(
-            "character_expression_failed", job_id=job_data.get("id"), error=str(e)
-        )
+        logger.warning("character_expression_failed", job_id=job_data.get("id"), error=str(e))
         return
 
     async with get_session_context() as session:
@@ -1747,9 +1740,7 @@ async def _handle_character_expression(job_data: dict[str, Any], session: Any = 
             session.commit()
         except Exception as e:
             session.rollback()
-            logger.warning(
-                "character_expression_failed", job_id=job_data.get("id"), error=str(e)
-            )
+            logger.warning("character_expression_failed", job_id=job_data.get("id"), error=str(e))
 
 
 # ---------------------------------------------------------------------------
@@ -1766,6 +1757,7 @@ async def _handle_character_expression(job_data: dict[str, Any], session: Any = 
 # Detection works because a reconcilable handler stamps
 # `message_metadata["source_job_id"]` on what it writes. A COMPLETED job of a
 # reconcilable kind with no message carrying that stamp is a lost artefact.
+
 
 # Event kinds -> handler. One table rather than the if/elif chain this
 # replaces, because the reconciler needs the same routing the consumer does,
@@ -2075,14 +2067,16 @@ def _stamped_source_job_ids(
         if metadata.get("type") == "story_image" or (job.workflow or {}).get("type") == "story_image"
     }
     story_chapter_ids.discard(None)
-    chapter_image_paths: dict[str, list] = {
-        row[0]: (row[1] or [])
-        for row in session.exec(
-            select(StoryChapter.id, StoryChapter.image_paths).where(
-                StoryChapter.id.in_(list(story_chapter_ids))
-            )
-        ).all()
-    } if story_chapter_ids else {}
+    chapter_image_paths: dict[str, list] = (
+        {
+            row[0]: (row[1] or [])
+            for row in session.exec(
+                select(StoryChapter.id, StoryChapter.image_paths).where(StoryChapter.id.in_(list(story_chapter_ids)))
+            ).all()
+        }
+        if story_chapter_ids
+        else {}
+    )
 
     tts_message_ids = {
         metadata.get("message_id")
@@ -2090,14 +2084,16 @@ def _stamped_source_job_ids(
         if metadata.get("type") == "chat_tts" or (job.workflow or {}).get("type") == "chat_tts"
     }
     tts_message_ids.discard(None)
-    message_metadata_by_id: dict[str, dict] = {
-        row[0]: (row[1] or {})
-        for row in session.exec(
-            select(Message.id, Message.message_metadata).where(
-                Message.id.in_(list(tts_message_ids))
-            )
-        ).all()
-    } if tts_message_ids else {}
+    message_metadata_by_id: dict[str, dict] = (
+        {
+            row[0]: (row[1] or {})
+            for row in session.exec(
+                select(Message.id, Message.message_metadata).where(Message.id.in_(list(tts_message_ids)))
+            ).all()
+        }
+        if tts_message_ids
+        else {}
+    )
 
     for job, metadata in candidates:
         if metadata.get("type") != "story_image" and (job.workflow or {}).get("type") != "story_image":
@@ -2106,11 +2102,7 @@ def _stamped_source_job_ids(
         if not chapter_id:
             continue
         written = set(chapter_image_paths.get(chapter_id) or [])
-        wanted_paths = {
-            o.get("relative_path") or o.get("filename")
-            for o in (job.outputs or [])
-            if isinstance(o, dict)
-        }
+        wanted_paths = {o.get("relative_path") or o.get("filename") for o in (job.outputs or []) if isinstance(o, dict)}
         wanted_paths.discard(None)
         if wanted_paths and wanted_paths <= written:
             stamped.add(job.id)
@@ -2128,15 +2120,12 @@ def _stamped_source_job_ids(
             stamped.add(job.id)
 
     chapter_ids = {
-        (metadata.get("chapter_id") or (job.workflow or {}).get("chapter_id"))
-        for job, metadata in candidates
+        (metadata.get("chapter_id") or (job.workflow or {}).get("chapter_id")) for job, metadata in candidates
     }
     chapter_ids.discard(None)
     if chapter_ids:
         for row in session.exec(
-            select(StoryChapter.id, StoryChapter.beats).where(
-                StoryChapter.id.in_(list(chapter_ids))
-            )
+            select(StoryChapter.id, StoryChapter.beats).where(StoryChapter.id.in_(list(chapter_ids)))
         ).all():
             beats = row[1] or []
             for beat in beats:
@@ -2160,10 +2149,7 @@ def _stamped_source_job_ids(
                         if value in wanted:
                             stamped.add(value)
 
-    chat_ids = {
-        (metadata.get("chat_id") or (job.workflow or {}).get("chat_id"))
-        for job, metadata in candidates
-    }
+    chat_ids = {(metadata.get("chat_id") or (job.workflow or {}).get("chat_id")) for job, metadata in candidates}
     chat_ids.discard(None)
     if not chat_ids:
         return stamped
@@ -2172,9 +2158,7 @@ def _stamped_source_job_ids(
     # same jsonb, and the kinds the detector accepts use exactly these two.
     for key in (SOURCE_JOB_ID_METADATA_KEY, TTS_SOURCE_JOB_ID_METADATA_KEY):
         flat = Message.message_metadata[key].as_string()
-        for value in session.exec(
-            select(flat).where(Message.chat_id.in_(chat_ids), flat.in_(list(wanted)))
-        ).all():
+        for value in session.exec(select(flat).where(Message.chat_id.in_(chat_ids), flat.in_(list(wanted)))).all():
             if value in wanted:
                 stamped.add(value)
 
@@ -2223,9 +2207,7 @@ def _alternate_source_job_ids(msg_metadata: dict) -> list[str]:
     return out
 
 
-async def reconcile_unpersisted_chat_replies(
-    session=None, *, limit: int = RECONCILE_LOOKBACK_LIMIT
-) -> dict[str, Any]:
+async def reconcile_unpersisted_chat_replies(session=None, *, limit: int = RECONCILE_LOOKBACK_LIMIT) -> dict[str, Any]:
     """Re-drive chat artefacts that were generated but never persisted.
 
     Detection and repair in one call: every lost artefact found is replayed
@@ -2284,19 +2266,14 @@ async def reconcile_unpersisted_chat_replies(
             async with get_session_context() as verify_session:
                 still_lost = {
                     job_data["id"]
-                    for _event_type, job_data in find_unpersisted_chat_replies(
-                        verify_session, limit=limit
-                    )
+                    for _event_type, job_data in find_unpersisted_chat_replies(verify_session, limit=limit)
                 }
         else:
             # The caller's session may hold the pre-write state in its identity
             # map; drop it so the detector's queries answer from the database.
             session.expire_all()
             still_lost = {
-                job_data["id"]
-                for _event_type, job_data in find_unpersisted_chat_replies(
-                    session, limit=limit
-                )
+                job_data["id"] for _event_type, job_data in find_unpersisted_chat_replies(session, limit=limit)
             }
         for job_id in driven:
             if job_id in still_lost:

@@ -59,7 +59,7 @@ from core.entities import (
 from core.exceptions import NotFoundError, ValidationError
 from infrastructure.logging import get_logger
 from services.chat_utils import insert_world_state_marker, substitute_tavern_vars
-from services.llm_config import model_for_kind, resolve_default_provider
+from services.llm_config import resolve_default_provider
 from services.updater_service import (
     _extract_skills_from_text,
     _infer_activity_from_text,
@@ -78,6 +78,7 @@ from services.updater_service import (
 from services.world_ownership import link_to_world
 
 logger = get_logger("world_onboarding_service")
+
 
 def _read_file_bytes(path: str | None) -> Optional[bytes]:
     """Read a file's bytes, or None when it is missing or unreadable.
@@ -106,7 +107,6 @@ def _read_file_bytes(path: str | None) -> Optional[bytes]:
         logger.warning("reverse_vision_image_too_large", path=path)
         return None
     return data
-
 
 
 def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
@@ -139,11 +139,25 @@ async def _run_llm_completion(
     temperature: float,
     timeout: float,
 ) -> tuple[Optional[str], str]:
-    """Execute one LLM request and return `(raw_text_or_None, engine_label)`."""
-    resolved = resolve_default_provider(session)
-    if not resolved:
+    """Execute one LLM request and return `(raw_text_or_None, engine_label)`.
+
+    Resolves the control-plane target for `kind` once: the (provider, model)
+    pair comes from `resolve_llm_target`, never legacy default provider +
+    separately resolved model.
+    """
+    from services.llm_config import resolve_llm_target
+
+    try:
+        target = resolve_llm_target(kind, session)
+    except Exception as exc:
+        logger.debug("world_onboarding_target_resolve_failed", kind=kind, error=str(exc))
         return None, "heuristic"
-    provider_id, _ = resolved
+    provider_id = target.provider_id
+    if not provider_id:
+        resolved = resolve_default_provider(session)
+        if not resolved:
+            return None, "heuristic"
+        provider_id = resolved[0]
     provider = session.get(Provider, provider_id)
     if not provider or not provider.enabled:
         return None, "heuristic"
@@ -155,7 +169,7 @@ async def _run_llm_completion(
         if engine is None:
             return None, "heuristic"
 
-        model_id = model_for_kind(kind, None, session)
+        model_id = target.model_id
         workflow = {
             "type": kind,
             "model": model_id,
@@ -280,7 +294,7 @@ async def _analyze_avatar_with_vision(
         "and return ONLY a valid JSON object with these keys:\n"
         "- visual_tags: array of 8-12 concise Danbooru-style appearance tags (hair color/style, eye color, features, lighting)\n"
         "- outfit_description: concise description of the outfit worn in the image (max 80 chars)\n"
-        "- wardrobe_presets: array of 2-3 objects `{\"name\": \"...\", \"outfit\": \"...\", \"visual_tags\": \"...\"}`\n"
+        '- wardrobe_presets: array of 2-3 objects `{"name": "...", "outfit": "...", "visual_tags": "..."}`\n'
         "- inferred_location: backdrop/setting visible in the image (max 60 chars)\n"
         "- inferred_time_of_day: lighting/time of day visible (e.g. 'Neon-lit Midnight', 'Golden Hour')\n"
         "- inferred_mood: facial expression/demeanor (max 40 chars)"
@@ -383,8 +397,33 @@ def _extract_locations_from_card(
     # Scan character_book entries for place/location keywords
     if isinstance(character_book, dict):
         raw_entries = character_book.get("entries")
-        entry_list = list(raw_entries.values()) if isinstance(raw_entries, dict) else (raw_entries if isinstance(raw_entries, list) else [])
-        place_Words = ("city", "kingdom", "realm", "district", "tower", "castle", "academy", "station", "sector", "tavern", "sanctuary", "temple", "forest", "ruins", "manor", "palace", "lab", "citadel", "alley", "vault")
+        entry_list = (
+            list(raw_entries.values())
+            if isinstance(raw_entries, dict)
+            else (raw_entries if isinstance(raw_entries, list) else [])
+        )
+        place_Words = (
+            "city",
+            "kingdom",
+            "realm",
+            "district",
+            "tower",
+            "castle",
+            "academy",
+            "station",
+            "sector",
+            "tavern",
+            "sanctuary",
+            "temple",
+            "forest",
+            "ruins",
+            "manor",
+            "palace",
+            "lab",
+            "citadel",
+            "alley",
+            "vault",
+        )
         for entry in entry_list[:30]:
             if not isinstance(entry, dict):
                 continue
@@ -606,11 +645,7 @@ def _detect_and_extract_multi_characters(
             per_match = re.search(r"Personality\(([^)]+)\)", c_body, flags=re.IGNORECASE)
             vis_tags = []
             if app_match:
-                vis_tags = [
-                    re.sub(r"[\'\"+]", "", s).strip()
-                    for s in app_match.group(1).split("+")
-                    if s.strip()
-                ]
+                vis_tags = [re.sub(r"[\'\"+]", "", s).strip() for s in app_match.group(1).split("+") if s.strip()]
             extracted.append(
                 {
                     "name": c_name,
@@ -625,7 +660,6 @@ def _detect_and_extract_multi_characters(
         return extracted
 
     return None
-
 
 
 async def analyze_card_for_onboarding(
@@ -679,9 +713,7 @@ async def analyze_existing_character_for_onboarding(
     if character.embedded_lorebook_id:
         book = session.get(Lorebook, character.embedded_lorebook_id)
         if book:
-            entries = session.exec(
-                select(LorebookEntry).where(LorebookEntry.lorebook_id == book.id)
-            ).all()
+            entries = session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id == book.id)).all()
             char_data["character_book"] = {
                 "name": book.name,
                 "description": book.description,
@@ -898,7 +930,11 @@ async def _synthesize_card_blueprint(
 
     world_name = (
         str(llm_bp.get("world_name") or "").strip()
-        or (str(character_book.get("name")).strip() if isinstance(character_book, dict) and character_book.get("name") else "")
+        or (
+            str(character_book.get("name")).strip()
+            if isinstance(character_book, dict) and character_book.get("name")
+            else ""
+        )
         or f"Chronicles of {char_name}"
     )
     world_description = (
@@ -965,9 +1001,7 @@ async def _synthesize_card_blueprint(
 
     avatar_b64 = base64.b64encode(avatar_bytes).decode("ascii") if avatar_bytes else None
 
-    multi_chars = _detect_and_extract_multi_characters(
-        char_name, description, personality, avatar_b64=avatar_b64
-    )
+    multi_chars = _detect_and_extract_multi_characters(char_name, description, personality, avatar_b64=avatar_b64)
 
     source_card = {
         "name": char_name,
@@ -1081,12 +1115,64 @@ def _heuristic_extract_cast_and_world_from_prose(text: str, title: str) -> Dict[
 
     # Find capitalized names that appear frequently or near dialogue verbs
     stop_words = {
-        "The", "And", "But", "For", "Nor", "Yet", "With", "From", "Into", "Upon", "Over",
-        "After", "Before", "While", "When", "Where", "What", "Which", "Who", "Whom", "Whose",
-        "This", "That", "These", "Those", "There", "Their", "They", "Them", "Then", "Than",
-        "His", "Her", "Hers", "Him", "She", "He", "You", "Your", "Yours", "Our", "Ours",
-        "Chapter", "Page", "Part", "Book", "Prologue", "Epilogue", "One", "Two", "Three",
-        "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+        "The",
+        "And",
+        "But",
+        "For",
+        "Nor",
+        "Yet",
+        "With",
+        "From",
+        "Into",
+        "Upon",
+        "Over",
+        "After",
+        "Before",
+        "While",
+        "When",
+        "Where",
+        "What",
+        "Which",
+        "Who",
+        "Whom",
+        "Whose",
+        "This",
+        "That",
+        "These",
+        "Those",
+        "There",
+        "Their",
+        "They",
+        "Them",
+        "Then",
+        "Than",
+        "His",
+        "Her",
+        "Hers",
+        "Him",
+        "She",
+        "He",
+        "You",
+        "Your",
+        "Yours",
+        "Our",
+        "Ours",
+        "Chapter",
+        "Page",
+        "Part",
+        "Book",
+        "Prologue",
+        "Epilogue",
+        "One",
+        "Two",
+        "Three",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
     }
     name_counts: Dict[str, int] = {}
     for match in re.finditer(r"\b([A-Z][a-z]{2,18})\b", text[:25000]):
@@ -1094,9 +1180,9 @@ def _heuristic_extract_cast_and_world_from_prose(text: str, title: str) -> Dict[
         if candidate not in stop_words:
             name_counts[candidate] = name_counts.get(candidate, 0) + 1
 
-    sorted_names = [
-        name for name, count in sorted(name_counts.items(), key=lambda kv: (-kv[1], kv[0])) if count >= 2
-    ][:4]
+    sorted_names = [name for name, count in sorted(name_counts.items(), key=lambda kv: (-kv[1], kv[0])) if count >= 2][
+        :4
+    ]
     if not sorted_names:
         sorted_names = ["Protagonist", "Deuteragonist"]
 
@@ -1107,9 +1193,7 @@ def _heuristic_extract_cast_and_world_from_prose(text: str, title: str) -> Dict[
     for idx, cname in enumerate(sorted_names[:3]):
         # Grab sentences mentioning this character
         char_sentences = [
-            s.strip()
-            for s in re.split(r"(?<=[.!?])\s+", text[:15000])
-            if re.search(rf"\b{re.escape(cname)}\b", s)
+            s.strip() for s in re.split(r"(?<=[.!?])\s+", text[:15000]) if re.search(rf"\b{re.escape(cname)}\b", s)
         ][:5]
         char_desc = " ".join(char_sentences)[:600] or f"Key character from '{title}'."
         skills = _extract_skills_from_text(char_desc) or ["Determination", "Observation", "Adaptability"]
@@ -1178,7 +1262,11 @@ async def analyze_document_for_world(
 
     inferred_title = (
         (title or "").strip()
-        or (os.path.splitext(os.path.basename(filename))[0].replace("_", " ").replace("-", " ").title() if filename else "")
+        or (
+            os.path.splitext(os.path.basename(filename))[0].replace("_", " ").replace("-", " ").title()
+            if filename
+            else ""
+        )
         or "Imported Story World"
     )
 
@@ -1225,14 +1313,22 @@ async def analyze_document_for_world(
     default_time = str(bp.get("default_time") or heuristic_bp["default_time"]).strip()
 
     characters: List[Dict[str, Any]] = []
-    raw_chars = bp.get("characters") if isinstance(bp.get("characters"), list) and bp.get("characters") else heuristic_bp["characters"]
+    raw_chars = (
+        bp.get("characters")
+        if isinstance(bp.get("characters"), list) and bp.get("characters")
+        else heuristic_bp["characters"]
+    )
     for c in raw_chars[:6]:
         if not isinstance(c, dict) or not c.get("name"):
             continue
         cname = str(c["name"]).strip()
         cdesc = str(c.get("description") or f"Character from {world_name}.").strip()
-        vtags = c.get("visual_tags") if isinstance(c.get("visual_tags"), list) else _extract_visual_tags_heuristic(cdesc)
-        cskills = c.get("character_skills") if isinstance(c.get("character_skills"), list) else ["Storycraft", "Resolve"]
+        vtags = (
+            c.get("visual_tags") if isinstance(c.get("visual_tags"), list) else _extract_visual_tags_heuristic(cdesc)
+        )
+        cskills = (
+            c.get("character_skills") if isinstance(c.get("character_skills"), list) else ["Storycraft", "Resolve"]
+        )
         coutfit = str(c.get("outfit") or _infer_outfit_from_text(cdesc) or f"{cname}'s signature attire").strip()
         characters.append(
             {
@@ -1241,7 +1337,9 @@ async def analyze_document_for_world(
                 "personality": str(c.get("personality") or "Expressive and grounded in the story world.").strip(),
                 "scenario": f"Adapted from {world_name} at {default_loc}.",
                 "first_mes": str(c.get("first_mes") or extracted_text[:800]).strip(),
-                "alternate_greetings": c.get("alternate_greetings") if isinstance(c.get("alternate_greetings"), list) else [],
+                "alternate_greetings": c.get("alternate_greetings")
+                if isinstance(c.get("alternate_greetings"), list)
+                else [],
                 "visual_tags": vtags,
                 "default_location": default_loc,
                 "default_time": default_time,
@@ -1255,7 +1353,11 @@ async def analyze_document_for_world(
         characters = heuristic_bp["characters"]
 
     primary_char = characters[0]
-    locations = bp.get("locations") if isinstance(bp.get("locations"), list) and bp.get("locations") else heuristic_bp["locations"]
+    locations = (
+        bp.get("locations")
+        if isinstance(bp.get("locations"), list) and bp.get("locations")
+        else heuristic_bp["locations"]
+    )
     for loc in locations:
         if isinstance(loc, dict):
             loc.setdefault("selected", True)
@@ -1264,7 +1366,9 @@ async def analyze_document_for_world(
 
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", extracted_text) if len(p.strip()) > 40]
     opening_chunk = "\n\n".join(paragraphs[:3])[:1000] if paragraphs else extracted_text[:800]
-    midpoint_chunk = "\n\n".join(paragraphs[len(paragraphs) // 2 : len(paragraphs) // 2 + 2])[:1000] if len(paragraphs) > 4 else ""
+    midpoint_chunk = (
+        "\n\n".join(paragraphs[len(paragraphs) // 2 : len(paragraphs) // 2 + 2])[:1000] if len(paragraphs) > 4 else ""
+    )
 
     scenarios = [
         {
@@ -1294,19 +1398,27 @@ async def analyze_document_for_world(
     persona_bp = {
         "create": False,
         "name": str(persona_raw.get("name") or "Story Traveler").strip(),
-        "description": str(persona_raw.get("description") or f"Active participant in the events of {world_name}.").strip(),
-        "skills": persona_raw.get("skills") if isinstance(persona_raw.get("skills"), list) else ["Foresight", "Persuasion", "Tactical Adaptability"],
+        "description": str(
+            persona_raw.get("description") or f"Active participant in the events of {world_name}."
+        ).strip(),
+        "skills": persona_raw.get("skills")
+        if isinstance(persona_raw.get("skills"), list)
+        else ["Foresight", "Persuasion", "Tactical Adaptability"],
     }
 
-    relationships = bp.get("relationships") if isinstance(bp.get("relationships"), list) and bp.get("relationships") else [
-        {
-            "target_name": "{{user}}",
-            "target_type": "user",
-            "status": "Story Counterpart",
-            "affinity": "friendly",
-            "notes": f"Central bond in {world_name}",
-        }
-    ]
+    relationships = (
+        bp.get("relationships")
+        if isinstance(bp.get("relationships"), list) and bp.get("relationships")
+        else [
+            {
+                "target_name": "{{user}}",
+                "target_type": "user",
+                "status": "Story Counterpart",
+                "affinity": "friendly",
+                "notes": f"Central bond in {world_name}",
+            }
+        ]
+    )
     for other_char in characters[1:]:
         relationships.append(
             {
@@ -1322,7 +1434,9 @@ async def analyze_document_for_world(
     initial_state_snapshot = {
         "character_mood": "Focused",
         "current_activity": f"Unfolding the opening chapter at {default_loc}",
-        "character_outfit": primary_char["wardrobe"][0]["outfit"] if primary_char.get("wardrobe") else f"{primary_char['name']}'s attire",
+        "character_outfit": primary_char["wardrobe"][0]["outfit"]
+        if primary_char.get("wardrobe")
+        else f"{primary_char['name']}'s attire",
         "wardrobe": primary_char.get("wardrobe") or [],
         "relationship_status": relationships[0]["status"],
         "relationships": relationships,
@@ -1413,8 +1527,7 @@ async def extract_scenarios_from_card_data(
             '{"scenarios": [{"id": "scenario_0", "title": "...", "location_name": "...", "story_time": "...", "description": "..."}]}'
         )
         sample_greetings = [
-            {"id": s["id"], "preview": s["first_mes"][:300], "default_loc": s["location_name"]}
-            for s in scenarios[:15]
+            {"id": s["id"], "preview": s["first_mes"][:300], "default_loc": s["location_name"]} for s in scenarios[:15]
         ]
         parsed, eng = await _run_llm_json(
             session,
@@ -1525,7 +1638,9 @@ async def extract_statekeeper_turn0_section(
     locked_set = set(locked_fields or [])
     curr = current_state or {}
 
-    loc = default_location or _infer_location_from_text(first_mes, scenario_text, description) or f"{char_name}'s Sanctum"
+    loc = (
+        default_location or _infer_location_from_text(first_mes, scenario_text, description) or f"{char_name}'s Sanctum"
+    )
     tim = default_time or _infer_time_from_text(first_mes, scenario_text, description) or "Evening"
 
     llm_system = (
@@ -1560,15 +1675,27 @@ async def extract_statekeeper_turn0_section(
     )
     bp = parsed or {}
 
-    mood = str(bp.get("character_mood") or _infer_mood_from_text(first_mes, personality, description) or "Composed").strip()
-    activity = str(bp.get("current_activity") or _infer_activity_from_text(first_mes, scenario_text) or f"Meeting with {{{{user}}}} at {loc}").strip()
-    outfit = str(bp.get("character_outfit") or _infer_outfit_from_text(description, first_mes) or f"{char_name}'s attire").strip()
+    mood = str(
+        bp.get("character_mood") or _infer_mood_from_text(first_mes, personality, description) or "Composed"
+    ).strip()
+    activity = str(
+        bp.get("current_activity")
+        or _infer_activity_from_text(first_mes, scenario_text)
+        or f"Meeting with {{{{user}}}} at {loc}"
+    ).strip()
+    outfit = str(
+        bp.get("character_outfit") or _infer_outfit_from_text(description, first_mes) or f"{char_name}'s attire"
+    ).strip()
     try:
         tension = float(bp.get("scene_tension", 2.0))
     except (ValueError, TypeError):
         tension = 2.0
     tone = str(bp.get("emotional_tone") or "neutral").strip()
-    rel_status = str(bp.get("relationship_status") or _infer_relationship_from_text(scenario_text, description, first_mes) or "Acquaintance").strip()
+    rel_status = str(
+        bp.get("relationship_status")
+        or _infer_relationship_from_text(scenario_text, description, first_mes)
+        or "Acquaintance"
+    ).strip()
     c_skills = (
         coerce_string_list(bp.get("character_skills"))
         or _extract_skills_from_text(f"{description}\n{personality}")
@@ -1576,9 +1703,7 @@ async def extract_statekeeper_turn0_section(
     )
     persona = _infer_persona_from_card(char_name, description, scenario_text, first_mes)
     u_skills = (
-        coerce_string_list(bp.get("user_skills"))
-        or persona.get("skills")
-        or ["Situational Awareness", "Resolve"]
+        coerce_string_list(bp.get("user_skills")) or persona.get("skills") or ["Situational Awareness", "Resolve"]
     )
     inv = coerce_string_list(bp.get("inventory"))
 
@@ -1618,7 +1743,8 @@ async def extract_statekeeper_turn0_section(
         "character_outfit": outfit,
         "wardrobe": curr.get("wardrobe") or _build_wardrobe_presets(char_name, outfit, []),
         "relationship_status": rel_status,
-        "relationships": curr.get("relationships") or [
+        "relationships": curr.get("relationships")
+        or [
             {
                 "target_name": "{{user}}",
                 "target_type": "user",
@@ -1636,7 +1762,8 @@ async def extract_statekeeper_turn0_section(
         "fate_check_enabled": curr.get("fate_check_enabled", False),
         "fate_difficulty": curr.get("fate_difficulty", "auto"),
         "fate_outcome_override": curr.get("fate_outcome_override", "auto"),
-        "world_clock": curr.get("world_clock") or {
+        "world_clock": curr.get("world_clock")
+        or {
             "day": 1,
             "time_of_day": tim,
             "location": loc,
@@ -1674,9 +1801,10 @@ async def extract_world_lore_section(
     locked_set = set(locked_fields or [])
 
     world_name = (
-        (str(character_book.get("name")).strip() if isinstance(character_book, dict) and character_book.get("name") else "")
-        or f"Chronicles of {char_name}"
-    )
+        str(character_book.get("name")).strip()
+        if isinstance(character_book, dict) and character_book.get("name")
+        else ""
+    ) or f"Chronicles of {char_name}"
     world_desc = scenario_text or description[:400] or f"The world and setting of {char_name}."
 
     locations = _extract_locations_from_card(
@@ -1910,7 +2038,7 @@ async def ingest_long_document_chained(
     for loc in first_bp.get("locations") or []:
         if loc.get("name"):
             location_map[loc["name"].lower()] = loc
-    for le in (first_bp.get("lorebook", {}).get("entries") or []):
+    for le in first_bp.get("lorebook", {}).get("entries") or []:
         lore_entries.append(le)
 
     chapters.append(
@@ -1927,7 +2055,9 @@ async def ingest_long_document_chained(
         lines = [l.strip() for l in chunk_text.splitlines() if l.strip()]
         first_few = " ".join(lines[:3])[:250] if lines else f"Chapter {idx} progression"
 
-        names_found = re.findall(r"\b([A-Z][a-z]{2,15})\s+(?:said|replied|shouted|whispered|looked|stepped|drew)\b", chunk_text)
+        names_found = re.findall(
+            r"\b([A-Z][a-z]{2,15})\s+(?:said|replied|shouted|whispered|looked|stepped|drew)\b", chunk_text
+        )
         for name in set(names_found):
             if name.lower() not in character_map and len(character_map) < 12:
                 character_map[name.lower()] = {
@@ -1942,7 +2072,9 @@ async def ingest_long_document_chained(
                     "selected": True,
                 }
 
-        locs_found = re.findall(r"\b(?:at|in|near|toward)\s+the\s+([A-Z][a-z]{3,20}(?:\s+[A-Z][a-z]{3,20})?)\b", chunk_text)
+        locs_found = re.findall(
+            r"\b(?:at|in|near|toward)\s+the\s+([A-Z][a-z]{3,20}(?:\s+[A-Z][a-z]{3,20})?)\b", chunk_text
+        )
         for loc in set(locs_found):
             if loc.lower() not in location_map and len(location_map) < 10:
                 location_map[loc.lower()] = {
@@ -1991,7 +2123,8 @@ async def ingest_long_document_chained(
         "characters": characters,
         "locations": locations,
         "scenarios": scenarios,
-        "persona": first_bp.get("persona") or {
+        "persona": first_bp.get("persona")
+        or {
             "name": "Chronicle Protagonist",
             "description": f"The central figure traversing {world_name}.",
             "skills": ["Survival", "Perception", "Leadership"],
@@ -2066,18 +2199,22 @@ async def generate_world_crossover(
     primary_traveler = travelers[0]
     origin_world = session.get(World, primary_traveler.world_id) if primary_traveler.world_id else None
     origin_world_name = origin_world.name if origin_world else f"{primary_traveler.name}'s Origin World"
-    origin_world_desc = origin_world.description if origin_world and origin_world.description else (primary_traveler.scenario or primary_traveler.description or "")[:300]
+    origin_world_desc = (
+        origin_world.description
+        if origin_world and origin_world.description
+        else (primary_traveler.scenario or primary_traveler.description or "")[:300]
+    )
 
     target_location: Optional[Location] = None
     if target_location_id:
         target_location = session.get(Location, target_location_id)
     if not target_location:
-        target_location = session.exec(
-            select(Location).where(Location.world_id == target_world.id)
-        ).first()
+        target_location = session.exec(select(Location).where(Location.world_id == target_world.id)).first()
 
     loc_name = target_location.name if target_location else f"{target_world.name} — Arrival Point"
-    loc_time = (target_location.atmosphere if target_location and target_location.atmosphere else None) or "Dusk (Rift Anomaly)"
+    loc_time = (
+        target_location.atmosphere if target_location and target_location.atmosphere else None
+    ) or "Dusk (Rift Anomaly)"
 
     residents: List[Character] = []
     if resident_character_ids:
@@ -2128,8 +2265,7 @@ async def generate_world_crossover(
     bp = parsed or {}
 
     scenario_title = str(
-        bp.get("scenario_title")
-        or f"Crossover: {primary_traveler.name} in {target_world.name} ({arch_info['label']})"
+        bp.get("scenario_title") or f"Crossover: {primary_traveler.name} in {target_world.name} ({arch_info['label']})"
     ).strip()
     scenario_desc = str(
         bp.get("scenario_description")
@@ -2149,7 +2285,7 @@ async def generate_world_crossover(
             f"*The air at {loc_name} distorts with an otherworldly resonance as the boundary between {origin_world_name} "
             f"and {target_world.name} fractures. Stepping through the threshold, {primary_traveler.name} takes in the unfamiliar "
             f"skyline and strange atmosphere of {loc_name} for the first time.*\n\n"
-            f"\"This definitely isn't {origin_world_name}...\" *{primary_traveler.name} murmurs, steadying their stance as they "
+            f'"This definitely isn\'t {origin_world_name}..." *{primary_traveler.name} murmurs, steadying their stance as they '
             f"notice {{{{user}}}} nearby.*"
         )
     ).strip()
@@ -2190,7 +2326,10 @@ async def generate_world_crossover(
             }
         )
 
-    outfit = _infer_outfit_from_text(primary_traveler.description, primary_traveler.first_mes) or f"{primary_traveler.name}'s origin-world attire"
+    outfit = (
+        _infer_outfit_from_text(primary_traveler.description, primary_traveler.first_mes)
+        or f"{primary_traveler.name}'s origin-world attire"
+    )
     wardrobe = _build_wardrobe_presets(primary_traveler.name, outfit, primary_traveler.visual_tags or [])
     wardrobe.append(
         {
@@ -2202,7 +2341,9 @@ async def generate_world_crossover(
 
     initial_state_snapshot = {
         "character_mood": str(bp.get("character_mood") or "Alert and awestruck by the unfamiliar world"),
-        "current_activity": str(bp.get("current_activity") or f"Surveying {loc_name} after arriving from {origin_world_name}"),
+        "current_activity": str(
+            bp.get("current_activity") or f"Surveying {loc_name} after arriving from {origin_world_name}"
+        ),
         "character_outfit": outfit,
         "wardrobe": wardrobe,
         "relationship_status": "Anchor / First Contact in New World",
@@ -2537,15 +2678,23 @@ def commit_world_blueprint(
     if payload.get("launch_chat", True) and primary_character:
         raw_snapshot = dict(payload.get("initial_state_snapshot") or {})
         start_loc = (
-            raw_snapshot.get("world_clock", {}).get("location")
-            if isinstance(raw_snapshot.get("world_clock"), dict)
-            else None
-        ) or primary_character.default_location or (locations_by_name[next(iter(locations_by_name))].name if locations_by_name else None)
+            (
+                raw_snapshot.get("world_clock", {}).get("location")
+                if isinstance(raw_snapshot.get("world_clock"), dict)
+                else None
+            )
+            or primary_character.default_location
+            or (locations_by_name[next(iter(locations_by_name))].name if locations_by_name else None)
+        )
         start_time = (
-            raw_snapshot.get("world_clock", {}).get("time_of_day")
-            if isinstance(raw_snapshot.get("world_clock"), dict)
-            else None
-        ) or primary_character.default_time or "Evening"
+            (
+                raw_snapshot.get("world_clock", {}).get("time_of_day")
+                if isinstance(raw_snapshot.get("world_clock"), dict)
+                else None
+            )
+            or primary_character.default_time
+            or "Evening"
+        )
         matched_loc = locations_by_name.get(str(start_loc or "").lower())
 
         selected_scen_bp = next(
@@ -2576,11 +2725,15 @@ def commit_world_blueprint(
             scenario_id=primary_scenario.id if primary_scenario else None,
             persona_id=created_persona_id,
             persona_name=str(persona_cfg.get("name") or "").strip() or None if persona_cfg.get("create") else None,
-            persona_description=str(persona_cfg.get("description") or "").strip() or None if persona_cfg.get("create") else None,
+            persona_description=str(persona_cfg.get("description") or "").strip() or None
+            if persona_cfg.get("create")
+            else None,
             story_location=start_loc,
             story_time=start_time,
             location_id=matched_loc.id if matched_loc else (created_location_ids[0] if created_location_ids else None),
-            active_lorebook_ids=[created_lorebook_id] if created_lorebook_id else list(primary_character.lorebook_ids or []),
+            active_lorebook_ids=[created_lorebook_id]
+            if created_lorebook_id
+            else list(primary_character.lorebook_ids or []),
             director_enabled=True,
             state_snapshot=seeded_snapshot,
             created_at=now,
@@ -2830,9 +2983,7 @@ def commit_chat_to_world_canon(
             tname = str(rel.get("target_name") or "").strip()
             if not tname:
                 continue
-            target_char = session.exec(
-                select(Character).where(func.lower(Character.name) == tname.lower())
-            ).first()
+            target_char = session.exec(select(Character).where(func.lower(Character.name) == tname.lower())).first()
             if target_char and target_char.id != character.id:
                 _safe_create_world_edge(
                     session,
@@ -2873,9 +3024,7 @@ def _compile_prepare(session: Session, chat_id: str):
     if not chat:
         raise NotFoundError("Chat", chat_id)
 
-    messages = session.exec(
-        select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at)
-    ).all()
+    messages = session.exec(select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at)).all()
     character = session.get(Character, chat.character_id) if chat.character_id else None
     char_name = character.name if character else "Character"
     user_name = chat.persona_name or "User"
@@ -2914,12 +3063,16 @@ def _compile_prepare(session: Session, chat_id: str):
         compile_prompt = blocks.get("story_compile") or (
             "You are a literary fantasy & sci-fi novelist. Rewrite the provided roleplay transcript "
             "into cohesive, atmospheric third-person novel prose while preserving key dialogue and "
-            "emotional beats. Return ONLY valid JSON: `{\"chapter_title\": \"...\", \"prose\": \"...\"}`"
+            'emotional beats. Return ONLY valid JSON: `{"chapter_title": "...", "prose": "..."}`'
         )
     return {
-        "chat": chat, "messages": messages, "char_name": char_name,
-        "user_name": user_name, "beats": beats,
-        "raw_transcript": raw_transcript, "compile_prompt": compile_prompt,
+        "chat": chat,
+        "messages": messages,
+        "char_name": char_name,
+        "user_name": user_name,
+        "beats": beats,
+        "raw_transcript": raw_transcript,
+        "compile_prompt": compile_prompt,
         "story_location": chat.story_location,
     }
 
@@ -2934,7 +3087,9 @@ def _compile_persist(session: Session, prims: dict, llm_parsed, title: Optional[
     if prims["raw_transcript"]:
         if llm_parsed and llm_parsed.get("prose"):
             novelized_prose = str(llm_parsed["prose"]).strip()
-            chapter_title = str(llm_parsed.get("chapter_title") or f"Chapter 1: {prims['story_location'] or 'The Encounter'}").strip()
+            chapter_title = str(
+                llm_parsed.get("chapter_title") or f"Chapter 1: {prims['story_location'] or 'The Encounter'}"
+            ).strip()
         else:
             chapter_title = f"Chapter 1: {prims['story_location'] or 'The Encounter'}"
             prose_parts: List[str] = []
@@ -3041,8 +3196,11 @@ def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str
         '`{"events": [{"actor": "...", "location": "...", "event": "...", "rumor": "..."}], "new_time_of_day": "..."}`'
     )
     return {
-        "world": world, "characters": characters, "char_names": char_names,
-        "loc_names": loc_names, "tick_prompt": tick_prompt,
+        "world": world,
+        "characters": characters,
+        "char_names": char_names,
+        "loc_names": loc_names,
+        "tick_prompt": tick_prompt,
         "user_content": (
             f"World: {world.name} — {(world.description or '')[:400]}\n"
             f"Time Advance: {time_advance_label}\n"
@@ -3153,8 +3311,13 @@ async def run_world_tick(
         max_output_tokens=500,
     )
     return await run_db(
-        _world_tick_persist, session, prims, llm_parsed, engine_used,
-        time_advance_label, active_chat_id,
+        _world_tick_persist,
+        session,
+        prims,
+        llm_parsed,
+        engine_used,
+        time_advance_label,
+        active_chat_id,
     )
 
 
@@ -3199,7 +3362,9 @@ def _vision_prepare(session: Session, chat_id: str, image_path, image_base64):
 
     return (
         {
-            "chat": chat, "character": character, "char_name": char_name,
+            "chat": chat,
+            "character": character,
+            "char_name": char_name,
             "raw_bytes": raw_bytes if image_base64 else None,
             "fallback_caption": fallback_caption,
             "char_description": fallback_caption or (character.description if character else ""),
