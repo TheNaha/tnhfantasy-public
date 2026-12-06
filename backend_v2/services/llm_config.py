@@ -54,9 +54,7 @@ def _read_config() -> dict[str, Any] | None:
         # `job_submission_service` silently drops `preferred_provider_id`, so
         # every LLM job falls back to load-balancer choice. Worth warning about —
         # it used to log nothing at all, at any level.
-        logger.warning(
-            "llm_config_read_failed", path=_CONFIG_PATH, error=str(exc)
-        )
+        logger.warning("llm_config_read_failed", path=_CONFIG_PATH, error=str(exc))
         return None
 
     _read_cache["mtime"] = mtime
@@ -81,6 +79,7 @@ def get_default_llm_model() -> str:
             return model_id
     try:
         from config import settings
+
         configured = getattr(settings, "default_llm_model", None)
         if configured:
             return configured
@@ -99,7 +98,11 @@ def _stored_provider_override(session: Session) -> tuple[str, str] | None:
     if not provider_id or not model_id:
         return None
     provider = session.get(Provider, provider_id)
-    if provider and provider.enabled and (provider.worker_type in ("llm", "hybrid") or (hasattr(provider, "serves") and provider.serves("llm"))):
+    if (
+        provider
+        and provider.enabled
+        and (provider.worker_type in ("llm", "hybrid") or (hasattr(provider, "serves") and provider.serves("llm")))
+    ):
         return provider_id, model_id
     return None
 
@@ -130,7 +133,11 @@ def resolve_default_provider(session: Session) -> tuple[str, str] | None:
 
     selected = (
         next(
-            (p for p in providers if p.type in ("direct_url", "openai_compat", "remote_hybrid", "remote_llm") or "local" in p.id.lower()),
+            (
+                p
+                for p in providers
+                if p.type in ("direct_url", "openai_compat", "remote_hybrid", "remote_llm") or "local" in p.id.lower()
+            ),
             None,
         )
         or providers[0]
@@ -205,27 +212,92 @@ def _served_models(session: Session) -> set[str]:
     return served
 
 
+def _provider_role_model(session: Session, role: str) -> str | None:
+    """The resolved default provider's configured model for `role`, if any.
+
+    Two key tiers, by provider kind:
+
+    * Per-role keys (`default_rp_model` / `default_util_model`) are explicit
+      operator pins — honoured for every provider type.
+    * `model` / `default_model` are honoured only for direct providers
+      (`openai_compat`, `ollama`, `anthropic`, `google`), where the config
+      IS the operator's choice of upstream model id (arbitrary ids must
+      pass through verbatim). For worker providers those keys merely
+      *declare* what the worker serves, so they stay subject to the
+      `_served_models` check on the router branch instead of short-
+      circuiting it — otherwise a misdeclared model would dispatch to a
+      model nothing can reach.
+    """
+    try:
+        prov_info = resolve_default_provider(session)
+    except Exception as exc:
+        logger.debug("provider_role_model_failed", error=str(exc))
+        return None
+    if not prov_info:
+        return None
+    prov = session.get(Provider, prov_info[0])
+    if not prov:
+        return None
+    cfg = getattr(prov, "config", None) or {}
+    if role in ("util", "decisions"):
+        keys = (
+            ("default_util_model", "model", "default_model")
+            if prov.type
+            in (
+                "openai_compat",
+                "ollama",
+                "anthropic",
+                "google",
+            )
+            else ("default_util_model",)
+        )
+    else:
+        keys = (
+            ("default_rp_model", "model", "default_model")
+            if prov.type
+            in (
+                "openai_compat",
+                "ollama",
+                "anthropic",
+                "google",
+            )
+            else ("default_rp_model",)
+        )
+    for key in keys:
+        if cfg.get(key):
+            return str(cfg[key])
+    return None
+
+
 def resolve_model_for_kind(
     kind: str | None,
     *,
     session: Session,
     override: str | None = None,
 ) -> str:
-    """The model id a job of this kind should run on.
+    """The model id a job of this kind should run on. The single authority.
 
     Precedence, highest first:
-      1. `override` — a per-chat or per-story pin. The user chose it, so it wins
-         over every automatic decision, and it is honoured even if the registry
-         disagrees.
-      2. The rp/util router's primary model for the kind — but only when a real
-         provider serves it. That condition is what keeps a one-provider
-         deployment on its existing model instead of routing it to a model
-         nothing can reach.
-      3. `get_default_llm_model()` — the previous behaviour, unchanged.
+      1. `override` — a per-chat or per-story pin. The user chose it, so it
+         wins over every automatic decision, and it is honoured even if the
+         registry disagrees.
+      2. The resolved default provider's per-role config
+         (`default_rp_model` / `default_util_model`) — an explicit
+         operator pin, honoured for every provider type. Direct providers
+         additionally honour `model` / `default_model` here, which is what
+         makes an arbitrary OpenAI-compatible model id (one no registry
+         lists) reachable: set it on the provider and it is honoured
+         verbatim. Worker providers' `default_model` is a declaration, not
+         a pin, so it stays subject to the served-check at step 3.
+      3. The rp/util/decisions router's primary model for the kind — but
+         only when a real provider serves it (`_served_models`). That
+         condition is what keeps a one-provider deployment on its existing
+         model instead of routing it to a model nothing can reach.
+      4. `get_default_llm_model()` — the previous behaviour, unchanged.
 
-    An unknown `kind` routes to the router's default role rather than raising,
-    for the same reason the router does: a new workflow kind should still
-    produce a reply.
+    An unknown `kind` routes to the router's default role rather than
+    raising, for the same reason the router does: a new workflow kind
+    should still produce a reply.
     """
     if override:
         return override
@@ -233,37 +305,24 @@ def resolve_model_for_kind(
     role = "rp"
     try:
         from services.llm_router import get_router
-        router = get_router()
-        role = router.role_for_kind(kind)
+
+        role = get_router().role_for_kind(kind)
     except Exception:
         pass
 
-    try:
-        prov_info = resolve_default_provider(session)
-        if prov_info:
-            prov_id = prov_info[0]
-            prov = session.get(Provider, prov_id)
-            if prov and prov.type in ("openai_compat", "ollama", "anthropic", "google"):
-                cfg = getattr(prov, "config", None) or {}
-                if role in ("util", "decisions"):
-                    direct_model = cfg.get("default_util_model") or cfg.get("model") or cfg.get("default_model")
-                else:
-                    direct_model = cfg.get("default_rp_model") or cfg.get("model") or cfg.get("default_model")
-                if direct_model:
-                    return str(direct_model)
-    except Exception as exc:
-        logger.debug("direct_provider_model_resolve_failed", error=str(exc))
+    configured = _provider_role_model(session, role)
+    if configured:
+        return configured
 
     try:
         from services.llm_router import get_router
 
-        router = get_router()
-        model = router.primary_for_kind(kind)
+        model = get_router().primary_for_kind(kind)
         if model.id in _served_models(session):
             return model.id
     except Exception as exc:
-        # The registry being absent or malformed must degrade to the old answer,
-        # not break every chat message.
+        # The registry being absent or malformed must degrade to the old
+        # answer, not break every chat message.
         logger.warning(
             "llm_router_resolution_failed",
             kind=kind,
@@ -271,6 +330,51 @@ def resolve_model_for_kind(
         )
 
     return get_default_llm_model()
+
+
+def resolve_fallback_chain(
+    kind: str | None,
+    *,
+    session: Session,
+    override: str | None = None,
+) -> list[str]:
+    """The ordered model ids a job of this kind may advance through.
+
+    The companion to `resolve_model_for_kind`: head is the primary (same
+    precedence), tail is the router's fallback order for the kind. A pin
+    outside the chain collapses it to just the pin (the user chose one
+    model; silent fallback to another would bill a different model than
+    the metadata claims). A pin inside the chain rotates it to the front
+    so fallback still works when the pin is unreachable. Returns `[]` only
+    when the registry is unavailable and nothing is configured — callers
+    then stamp just the resolved primary.
+    """
+    if override:
+        head = resolve_model_for_kind(kind, session=session, override=override)
+        try:
+            from services.llm_router import get_router
+
+            ids = [m.id for m in get_router().models_for_kind(kind)[:8]]
+        except Exception:
+            ids = []
+        if head in ids:
+            idx = ids.index(head)
+            return ids[idx:] + ids[:idx]
+        return [head]
+
+    head = resolve_model_for_kind(kind, session=session, override=None)
+    try:
+        from services.llm_router import get_router
+
+        ids = [m.id for m in get_router().models_for_kind(kind)[:8]]
+    except Exception:
+        ids = []
+    if head in ids:
+        idx = ids.index(head)
+        return ids[idx:] + ids[:idx]
+    # Resolved from provider config / global default: that model leads,
+    # router fallbacks follow only if the head is a registry model.
+    return [head] + [m for m in ids if m != head] if ids else [head]
 
 
 def model_for_kind(kind: str | None, override: str | None, session) -> str:
@@ -299,9 +403,7 @@ def resolve_chat_reply_model(chat, session) -> str:
     return model_for_kind("chat_reply", chat.llm_model, session)
 
 
-def model_scopes_for_kind(
-    kind: str | None, override: str | None, session
-) -> set[str]:
+def model_scopes_for_kind(kind: str | None, override: str | None, session) -> set[str]:
     """The model scopes that apply to a job of this kind.
 
     A variant can be scoped to a model id ("artemis_31b") or to a role

@@ -50,22 +50,35 @@ class TestRoleByKind:
         from services.llm_config import resolve_model_for_kind  # noqa: F401
 
         for kind in (
-            "chat_reply", "narrator", "story_continue", "story_action",
-            "suggest_reply", "story_parse", "story_illustrate_prompt",
+            "chat_reply",
+            "narrator",
+            "story_continue",
+            "story_action",
+            "suggest_reply",
+            "story_parse",
+            "story_illustrate_prompt",
             "memory_extraction",
         ):
             assert kind in ROLE_BY_KIND, f"{kind!r} is emitted but not routed"
 
     def test_prose_kinds_route_to_rp(self):
-        for kind in ("chat_reply", "narrator", "story_continue",
-                     "story_action", "suggest_reply"):
+        for kind in ("chat_reply", "narrator", "story_continue", "story_action", "suggest_reply"):
             assert ROLE_BY_KIND[kind] == "rp", kind
 
     def test_structured_kinds_route_to_util(self):
         """These are the kinds a finetune is worst at, and where vision lives."""
-        for kind in ("story_parse", "story_illustrate_prompt", "illustrator",
-                     "memory_extraction", "state_updater", "tool_call", "agentic",
-                     "vision", "caption", "summarize"):
+        for kind in (
+            "story_parse",
+            "story_illustrate_prompt",
+            "illustrator",
+            "memory_extraction",
+            "state_updater",
+            "tool_call",
+            "agentic",
+            "vision",
+            "caption",
+            "summarize",
+        ):
             assert ROLE_BY_KIND[kind] == "util", kind
 
     def test_decision_kinds_route_to_decisions(self):
@@ -80,12 +93,21 @@ class TestRoleByKind:
 
     def test_a_role_with_no_enabled_model_raises_rather_than_dispatching(self):
         """A caller that resolves to None dispatches a job with no model."""
-        empty = LLMRouter(type("R", (), {"fallback": {"rp": []},
-                                         "models": {},
-                                         "enabled_for": lambda self, role: [],
-                                         "enabled_ids": lambda self: []})())
+        empty = LLMRouter(
+            type(
+                "R",
+                (),
+                {
+                    "fallback": {"rp": []},
+                    "models": {},
+                    "enabled_for": lambda self, role: [],
+                    "enabled_ids": lambda self: [],
+                },
+            )()
+        )
         with pytest.raises(LookupError):
             empty.primary_for_kind("chat_reply")
+
 
 class TestRegistryIsTheSourceOfTruth:
     def test_reordering_models_json_is_the_whole_interface(self, router):
@@ -117,8 +139,7 @@ class TestRegistryIsTheSourceOfTruth:
         assert rp.repo == util.repo and rp.gguf == util.gguf
 
     def test_a_per_chat_pin_wins_over_the_router(self, router):
-        assert router.primary_for_kind("chat_reply", override="weirdcompound_24b").id == \
-            "weirdcompound_24b"
+        assert router.primary_for_kind("chat_reply", override="weirdcompound_24b").id == "weirdcompound_24b"
 
     def test_an_unknown_pin_raises_rather_than_silently_ignoring_it(self, router):
         """Falling back would make the user's choice appear to be ignored."""
@@ -227,8 +248,10 @@ class TestTheRegistryIsFindableFromBothSides:
 
         from registry import _resolve_registry_path
 
-        override = {"roles": {"rp": {"fallback": ["x"]}, "util": {"fallback": ["x"]}},
-                    "models": {"x": {"role": "rp", "repo": "r", "gguf": "g.gguf"}}}
+        override = {
+            "roles": {"rp": {"fallback": ["x"]}, "util": {"fallback": ["x"]}},
+            "models": {"x": {"role": "rp", "repo": "r", "gguf": "g.gguf"}},
+        }
         # A tmp_path, not a hardcoded `/tmp/kilo`: that directory does not exist
         # in a fresh container or CI runner, so this test failed with
         # FileNotFoundError instead of checking the override.
@@ -266,11 +289,16 @@ class TestKindResolutionKeepsOneModelWorking:
         db.engine = engine
         try:
             with Session(engine) as s:
-                s.add(Provider(
-                    id="llm-test", type="remote_llm", worker_type="llm", enabled=True,
-                    credentials={"agent_token": "t"},
-                    config={"agent_url": "http://x:8001", "default_model": model_id},
-                ))
+                s.add(
+                    Provider(
+                        id="llm-test",
+                        type="remote_llm",
+                        worker_type="llm",
+                        enabled=True,
+                        credentials={"agent_token": "t"},
+                        config={"agent_url": "http://x:8001", "default_model": model_id},
+                    )
+                )
                 s.commit()
                 return resolve_model_for_kind(kind, session=s, **kwargs)
         finally:
@@ -293,9 +321,7 @@ class TestKindResolutionKeepsOneModelWorking:
         from services.llm_config import get_default_llm_model
 
         # No provider serves this at all.
-        assert self._resolve_with_provider(
-            "not_a_real_model", "memory_extraction"
-        ) == get_default_llm_model()
+        assert self._resolve_with_provider("not_a_real_model", "memory_extraction") == get_default_llm_model()
 
     def test_a_served_model_takes_over_from_the_default(self):
         """The other half: when a provider DOES declare it, the router wins."""
@@ -331,12 +357,26 @@ class TestKindResolutionKeepsOneModelWorking:
         db.engine = engine
         try:
             with Session(engine) as s:
-                s.add(Provider(id="rp", type="remote_llm", worker_type="llm", enabled=True,
-                               credentials={"agent_token": "t"},
-                               config={"default_model": rp_model}))
-                s.add(Provider(id="util", type="remote_llm", worker_type="llm", enabled=True,
-                               credentials={"agent_token": "t"},
-                               config={"default_model": util_model}))
+                s.add(
+                    Provider(
+                        id="rp",
+                        type="remote_llm",
+                        worker_type="llm",
+                        enabled=True,
+                        credentials={"agent_token": "t"},
+                        config={"default_model": rp_model},
+                    )
+                )
+                s.add(
+                    Provider(
+                        id="util",
+                        type="remote_llm",
+                        worker_type="llm",
+                        enabled=True,
+                        credentials={"agent_token": "t"},
+                        config={"default_model": util_model},
+                    )
+                )
                 s.commit()
                 assert resolve_model_for_kind("chat_reply", session=s) == rp_model
                 assert resolve_model_for_kind("memory_extraction", session=s) == util_model
@@ -344,9 +384,87 @@ class TestKindResolutionKeepsOneModelWorking:
             db.engine = original_engine
 
     def test_a_pin_wins_over_every_automatic_decision(self):
-        assert self._resolve_with_provider(
-            "artemis_31b", "memory_extraction", override="magnum_diamond_24b"
-        ) == "magnum_diamond_24b"
+        assert (
+            self._resolve_with_provider("artemis_31b", "memory_extraction", override="magnum_diamond_24b")
+            == "magnum_diamond_24b"
+        )
+
+    def _resolve_with_config(self, config, kind, **kwargs):
+        """Resolve with one enabled provider carrying `config` verbatim."""
+        import infrastructure.database as db
+        from core.entities import Provider
+        from sqlmodel import Session, SQLModel, create_engine
+
+        from services.llm_config import resolve_fallback_chain, resolve_model_for_kind
+
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+        original_engine = db.engine
+        db.engine = engine
+        try:
+            with Session(engine) as s:
+                s.add(
+                    Provider(
+                        id="llm-test",
+                        type="openai_compat",
+                        worker_type="llm",
+                        enabled=True,
+                        credentials={"api_key": "t"},
+                        config=config,
+                    )
+                )
+                s.commit()
+                model = resolve_model_for_kind(kind, session=s, **kwargs)
+                chain = resolve_fallback_chain(kind, session=s, **kwargs)
+                return model, chain
+        finally:
+            db.engine = original_engine
+
+    def test_provider_per_role_config_beats_router_primary(self):
+        """Step 2 of the chain: the chosen provider's own config wins."""
+        model, _chain = self._resolve_with_config(
+            {"default_rp_model": "my-custom-rp", "default_util_model": "my-custom-util"},
+            "chat_reply",
+        )
+        assert model == "my-custom-rp"
+        model, _chain = self._resolve_with_config(
+            {"default_rp_model": "my-custom-rp", "default_util_model": "my-custom-util"},
+            "memory_extraction",
+        )
+        assert model == "my-custom-util"
+
+    def test_arbitrary_direct_model_id_survives_resolution(self):
+        """The reported awkward case: an OpenAI-compatible model id that no
+        registry lists, set on the provider, must be honoured verbatim
+        instead of falling through to the global default."""
+        model, _chain = self._resolve_with_config(
+            {"default_model": "my-local-finetune-v3"},
+            "chat_reply",
+        )
+        assert model == "my-local-finetune-v3"
+
+    def test_pin_beats_provider_config(self):
+        model, _chain = self._resolve_with_config(
+            {"default_rp_model": "configured-rp"},
+            "chat_reply",
+            override="pinned-model",
+        )
+        assert model == "pinned-model"
+
+    def test_fallback_chain_heads_with_the_resolved_model(self):
+        model, chain = self._resolve_with_config(
+            {"default_rp_model": "my-custom-rp"},
+            "chat_reply",
+        )
+        assert chain and chain[0] == model == "my-custom-rp"
+
+    def test_fallback_chain_collapses_for_an_out_of_chain_pin(self):
+        _model, chain = self._resolve_with_config(
+            {"default_model": "artemis_31b_q4"},
+            "chat_reply",
+            override="totally-custom-model",
+        )
+        assert chain == ["totally-custom-model"]
 
     def test_a_missing_registry_degrades_to_the_old_answer(self, monkeypatch):
         """Registry malformed must not break every chat message."""
@@ -433,9 +551,7 @@ class TestSharedModelRoles:
         """
         from services.llm_workflow import build_llm_workflow
 
-        workflow, _ = build_llm_workflow(
-            messages=[{"role": "user", "content": "hi"}], type_="chat_reply"
-        )
+        workflow, _ = build_llm_workflow(messages=[{"role": "user", "content": "hi"}], type_="chat_reply")
         assert workflow["max_tokens"] == 2048
 
     def test_the_modal_container_launches_one_server_for_shared_roles(self):
@@ -514,9 +630,7 @@ class TestMultimodalTurnsSurviveTranslation:
 
         bad = {
             "role": "user",
-            "content": [
-                {"type": "image_url", "image_url": {"url": "data:image/png,rawbytes"}}
-            ],
+            "content": [{"type": "image_url", "image_url": {"url": "data:image/png,rawbytes"}}],
         }
         messages, _ = translate_messages_anthropic([bad])
         # The block is dropped, and the resulting empty turn is dropped with it —
