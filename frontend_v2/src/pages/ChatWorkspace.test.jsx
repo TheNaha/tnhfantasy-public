@@ -226,7 +226,27 @@ describe('ChatWorkspace page', () => {
         renderWithProviders(<ChatWorkspace />);
         expect(screen.getByRole('button', { name: 'Aria' })).toBeInTheDocument();
     });
+    it('New chat button in the empty state opens the new-chat modal', async () => {
+        mockActiveChatId.mockReturnValue(null);
+        renderWithProviders(<ChatWorkspace />);
+        // The sidebar's icon-only button also matches /New chat/i; the
+        // EmptyState primary button is the one carrying visible label text.
+        const newChatButtons = screen.getAllByRole('button', { name: /New chat/i });
+        const emptyStateButton = newChatButtons.find((b) => b.textContent.includes('New chat'));
+        expect(emptyStateButton).toBeTruthy();
+        fireEvent.click(emptyStateButton);
+        expect(await screen.findByRole('dialog')).toBeInTheDocument();
+        expect(screen.getByText('Create New Chat')).toBeInTheDocument();
+    });
 
+    it('character chip in the empty state opens the new-chat modal', async () => {
+        mockActiveChatId.mockReturnValue(null);
+        mockCharacters.mockReturnValue({ data: [{ id: 'c1', name: 'Aria' }], isLoading: false });
+        renderWithProviders(<ChatWorkspace />);
+        fireEvent.click(screen.getByRole('button', { name: 'Aria' }));
+        expect(await screen.findByRole('dialog')).toBeInTheDocument();
+        expect(screen.getByText('Create New Chat')).toBeInTheDocument();
+    });
     it('renders the Chats sidebar header', () => {
         renderWithProviders(<ChatWorkspace />);
         expect(screen.getAllByText('Chats').length).toBeGreaterThan(0);
