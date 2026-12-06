@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { AnimatePresence, motion } from 'framer-motion';
 import clsx from 'clsx';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { MessageSquare, Activity, Settings, ImageIcon, X, GitBranch, Volume2 } from 'lucide-react';
 import { settingsApi, TTS_ENABLE_PAYLOAD } from '../api/settingsApi';
 import useSettingsStore, { useUpdateSettings } from '../store/settingsStore';
@@ -22,6 +22,7 @@ import ChatContextPanel from '../components/chat/ChatContextPanel';
 import ChatTimeline from '../components/chat/ChatTimeline';
 import MessageTimeline from '../components/chat/MessageTimeline';
 import CharacterAffinityHUD from '../components/chat/CharacterAffinityHUD';
+import EmptyState from '../components/EmptyState';
 import StageModeView from '../components/chat/StageModeView';
 import { ChatWorkspaceProvider, useChatWorkspace } from '../contexts/ChatWorkspaceContext';
 import { useLocations } from '../hooks/useLocations';
@@ -38,6 +39,7 @@ export default function ChatWorkspace() {
 function ChatWorkspaceLayout() {
     const context = useChatWorkspace();
     const [searchParams, setSearchParams] = useSearchParams();
+    const navigate = useNavigate();
     // Only for the new-chat wizard's Location picker, like the world list it
     // already takes as a prop. Deliberately not in the ~210-dependency context
     // memo: nothing in the open chat reads it.
@@ -171,14 +173,31 @@ function ChatWorkspaceLayout() {
 
                     <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 custom-scrollbar" ref={listContainerRef}>
                         {!activeChatId && messages.length === 0 ? (
-                            <div className="h-full flex flex-col items-center justify-center text-center px-4">
-                                <div className="w-16 h-16 sm:w-20 sm:h-20 bg-gray-800/50 rounded-2xl flex items-center justify-center mb-4 sm:mb-6 shadow-xl border border-white/5">
-                                    <MessageSquare size={32} className="text-gray-500" />
-                                </div>
-                                <h3 className="text-xl sm:text-2xl font-bold text-gray-200 mb-2 sm:mb-3">Welcome to Roleplay</h3>
-                                <p className="text-sm sm:text-base text-gray-400 max-w-sm mx-auto mb-6 sm:mb-8 leading-relaxed">
-                                    Select a chat or create a new one to begin your roleplay.
-                                </p>
+                            <div className="h-full flex flex-col items-center justify-center px-4">
+                                <EmptyState
+                                    type="roleplay"
+                                    icon={MessageSquare}
+                                    title="Welcome to Roleplay"
+                                    description="Select a chat or create a new one to begin your roleplay."
+                                    primaryLabel="New chat"
+                                    primaryAction={() => setShowNewChatModal(true)}
+                                    secondaryLabel="Browse scenarios"
+                                    secondaryAction={() => navigate('/scenarios')}
+                                />
+                                {characters.length > 0 && (
+                                    <div className="mt-2 flex flex-wrap justify-center gap-2">
+                                        {characters.slice(0, 3).map((c) => (
+                                            <button
+                                                key={c.id}
+                                                type="button"
+                                                onClick={() => setShowNewChatModal(true)}
+                                                className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-gray-300 hover:bg-white/10 hover:text-white transition-colors"
+                                            >
+                                                {c.name}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
                         ) : (
                             <MessageTimeline />
