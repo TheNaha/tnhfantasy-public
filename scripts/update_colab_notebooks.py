@@ -1,6 +1,8 @@
 """Update TNHFantasy_Colab_Worker.ipynb and remote_agent/TNHFantasy_Colab_Worker.ipynb
 
-Synchronizes both notebooks with multi-environment support (Google Colab and Modal Sandboxes/Notebooks),
+Synchronizes the two notebooks under remote_agent/ (the copies the Colab
+badge in remote_agent/README.md links to) with multi-environment support
+(Google Colab and Modal Sandboxes/Notebooks),
 Modal volume comfy-storage integration, low-RAM volume streaming toggle, multi-GPU device allocation,
 and dynamic Laya System 1 Decision Maker model synchronization.
 """
@@ -12,9 +14,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 NOTEBOOK_PATHS = [
-    REPO_ROOT / "TNHFantasy_Colab_Worker.ipynb",
     REPO_ROOT / "remote_agent" / "TNHFantasy_Colab_Worker.ipynb",
-    REPO_ROOT / "TNHComfy_Colab_Worker.ipynb",
     REPO_ROOT / "remote_agent" / "TNHComfy_Colab_Worker.ipynb",
 ]
 
@@ -4076,7 +4076,15 @@ def update_notebook(path: Path) -> None:
         nb = json.load(f)
 
     while len(nb["cells"]) < 8:
-        nb["cells"].append({"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": []})
+        nb["cells"].append(
+            {
+                "cell_type": "code",
+                "execution_count": None,
+                "metadata": {},
+                "outputs": [],
+                "source": [],
+            }
+        )
 
     # Cell 1: Environment, Storage & Hardware Check
     nb["cells"][1]["source"] = build_cell_1_source()
@@ -4105,19 +4113,17 @@ def update_notebook(path: Path) -> None:
 
 
 def main():
-    root_fantasy = REPO_ROOT / "TNHFantasy_Colab_Worker.ipynb"
     agent_fantasy = REPO_ROOT / "remote_agent" / "TNHFantasy_Colab_Worker.ipynb"
-    root_comfy = REPO_ROOT / "TNHComfy_Colab_Worker.ipynb"
     agent_comfy = REPO_ROOT / "remote_agent" / "TNHComfy_Colab_Worker.ipynb"
 
     seed_source = None
-    for cand in [agent_fantasy, root_fantasy, agent_comfy, root_comfy]:
+    for cand in [agent_fantasy, agent_comfy]:
         if cand.exists():
             seed_source = cand
             break
 
     if seed_source:
-        for target in [root_fantasy, agent_fantasy, root_comfy, agent_comfy]:
+        for target in [agent_fantasy, agent_comfy]:
             if not target.exists():
                 shutil.copy2(seed_source, target)
                 print(f"Created {target.name} from {seed_source.name}")

@@ -243,7 +243,7 @@ would drift, a second copy of the parser is not.
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/TheNaha/tnhfantasy-public/blob/master/remote_agent/TNHFantasy_Colab_Worker.ipynb)
 
-A ready-to-use Jupyter Notebook is provided at [`remote_agent/TNHFantasy_Colab_Worker.ipynb`](TNHFantasy_Colab_Worker.ipynb) (and copied to repo root [`TNHFantasy_Colab_Worker.ipynb`](../TNHFantasy_Colab_Worker.ipynb)). It provides a graphical Colab Form with step-by-step cells for:
+A ready-to-use Jupyter Notebook is provided at [`remote_agent/TNHFantasy_Colab_Worker.ipynb`](TNHFantasy_Colab_Worker.ipynb). It provides a graphical Colab Form with step-by-step cells for:
 1. **Google Drive Persistence & GPU Detection**: Mounts `/content/drive/MyDrive` to persist NetBird configuration, bearer tokens, and model directories.
 2. **Private Repository Access**: Clones the private TNHFantasy repository using your GitHub Personal Access Token (`GITHUB_TOKEN` from form or Colab Secrets).
 3. **NetBird by Default with Static IP**: Saves `/var/lib/netbird` to Google Drive upon initial setup so the setup key is only required **once**. On subsequent runs, it reconnects automatically with the **same static WireGuard IP** without burning peer licenses.

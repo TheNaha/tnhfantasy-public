@@ -200,11 +200,11 @@ migration, not a vault migration. Not part of normal operation.
 
 Regenerates both Colab notebooks from the code in the script itself:
 
-- `TNHFantasy_Colab_Worker.ipynb` and `TNHComfy_Colab_Worker.ipynb`, each written
-  twice — at the repo root and under `remote_agent/` (four files).
+- `remote_agent/TNHFantasy_Colab_Worker.ipynb` and
+  `remote_agent/TNHComfy_Colab_Worker.ipynb` (the copies the Colab badge in
+  `remote_agent/README.md` links to).
 
 `main()` seeds any missing copy from whichever exists, then rewrites the seven
-content cells (notebook indices 1–7; the title cell 0 is untouched) wholesale
 (environment/storage/GPU detection, config, clone, dependencies, launch/sync,
 RAM dashboard, audio keep-alive). **Never edit the `.ipynb` files by hand** —
 regeneration overwrites those cells. `backend_v2/tests/test_notebook_paths.py`
