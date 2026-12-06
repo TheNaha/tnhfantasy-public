@@ -20,7 +20,7 @@ import {
     summarizeProviderStatus,
 } from '../utils/providerStatus';
 
-const NavItem = ({ to, icon: Icon, label, onNavigate, isCollapsed }) => {
+const NavItem = ({ to, icon: Icon, label, onNavigate, isCollapsed, accent }) => {
     const location = useLocation();
     const isActive = to === '/' ? location.pathname === '/' : location.pathname.startsWith(to);
 
@@ -41,7 +41,7 @@ const NavItem = ({ to, icon: Icon, label, onNavigate, isCollapsed }) => {
         >
             <Icon size={20} className={clsx(
                 "transition-all duration-300 shrink-0",
-                isActive ? "text-blue-400 drop-shadow-[0_0_8px_rgba(59,130,246,0.5)]" : "text-gray-500 group-hover:text-gray-300"
+                isActive ? "text-blue-400 drop-shadow-[0_0_8px_rgba(59,130,246,0.5)]" : accent ? `${accent} group-hover:text-gray-300` : "text-gray-500 group-hover:text-gray-300"
             )} aria-hidden="true" />
             <span className={clsx("font-medium tracking-wide text-sm truncate", isCollapsed && "lg:hidden")}>{label}</span>
         </Link>
@@ -474,10 +474,10 @@ export default function Layout({ children }) {
                     }}
                 >
                     <div className={clsx("text-2xs font-semibold text-gray-500 uppercase tracking-wider mb-2 px-4", isSidebarCollapsed && "lg:hidden")}>Roleplay</div>
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/roleplay" icon={Home} label="Home" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/chat" icon={MessageSquare} label="Play" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/story" icon={BookOpen} label="Stories" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/worlds" icon={Globe} label="World" isCollapsed={isSidebarCollapsed} />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/roleplay" icon={Home} label="Home" isCollapsed={isSidebarCollapsed} accent="text-sky-300" />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/chat" icon={MessageSquare} label="Play" isCollapsed={isSidebarCollapsed} accent="text-violet-300" />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/story" icon={BookOpen} label="Stories" isCollapsed={isSidebarCollapsed} accent="text-amber-300" />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/worlds" icon={Globe} label="World" isCollapsed={isSidebarCollapsed} accent="text-emerald-300" />
                     {!isSidebarCollapsed ? (
                         <>
                             <button
@@ -492,8 +492,8 @@ export default function Layout({ children }) {
                             </button>
                             {showRoleplayTools && (
                                 <div className="mt-1 space-y-1 border-l border-white/10 pl-3 ml-4">
-                                    {EXPERT_TOOLS.map(({ to, icon: Icon, label }) => (
-                                        <NavItem key={to} onNavigate={() => setIsMobileMenuOpen(false)} to={to} icon={Icon} label={label} isCollapsed={isSidebarCollapsed} />
+                                    {EXPERT_TOOLS.map(({ to, icon: Icon, label, color }) => (
+                                        <NavItem key={to} onNavigate={() => setIsMobileMenuOpen(false)} to={to} icon={Icon} label={label} isCollapsed={isSidebarCollapsed} accent={color} />
                                     ))}
                                 </div>
                             )}
@@ -503,13 +503,13 @@ export default function Layout({ children }) {
                     )}
 
                     <div className={clsx("mt-4 mb-1.5 px-4 text-2xs font-semibold text-gray-500 uppercase tracking-wider", isSidebarCollapsed && "lg:hidden")}>Image generation</div>
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/gallery" icon={Images} label="Gallery" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/generate" icon={Wand2} label="Simple Generate" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/batch-generate" icon={Sparkles} label="Batch Generate" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/prompts" icon={FileText} label="Prompt Library" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/img2img" icon={ImagePlus} label="Img2Img" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/inpaint" icon={Paintbrush} label="Inpaint" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/advanced" icon={Settings} label="Advanced" isCollapsed={isSidebarCollapsed} />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/gallery" icon={Images} label="Gallery" isCollapsed={isSidebarCollapsed} accent="text-cyan-300" />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/generate" icon={Wand2} label="Simple Generate" isCollapsed={isSidebarCollapsed} accent="text-blue-300" />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/batch-generate" icon={Sparkles} label="Batch Generate" isCollapsed={isSidebarCollapsed} accent="text-purple-300" />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/prompts" icon={FileText} label="Prompt Library" isCollapsed={isSidebarCollapsed} accent="text-rose-300" />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/img2img" icon={ImagePlus} label="Img2Img" isCollapsed={isSidebarCollapsed} accent="text-pink-300" />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/inpaint" icon={Paintbrush} label="Inpaint" isCollapsed={isSidebarCollapsed} accent="text-fuchsia-300" />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/advanced" icon={Settings} label="Advanced" isCollapsed={isSidebarCollapsed} accent="text-indigo-300" />
 
                     <div className={clsx("mt-4 mb-1.5 px-4 text-2xs font-semibold text-gray-500 uppercase tracking-wider", isSidebarCollapsed && "lg:hidden")}>Resources</div>
                     <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/models/installed" icon={HardDrive} label="Installed Models" isCollapsed={isSidebarCollapsed} />
