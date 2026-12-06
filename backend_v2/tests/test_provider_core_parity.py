@@ -61,11 +61,11 @@ class TestGetFileSizeCapAgrees:
     @pytest.mark.parametrize(
         "raw,expected",
         [
-            (None, 512 * 1024 * 1024),     # unset -> the default ceiling
-            ("", 512 * 1024 * 1024),        # blank -> the default ceiling
+            (None, 512 * 1024 * 1024),  # unset -> the default ceiling
+            ("", 512 * 1024 * 1024),  # blank -> the default ceiling
             ("garbage", 512 * 1024 * 1024),  # unparseable -> the default, not a crash
             ("1024", 1024),
-            ("0", 0),   # documented as "disable the cap"
+            ("0", 0),  # documented as "disable the cap"
             ("-1", 0),  # likewise, for the negative spelling
         ],
     )
@@ -128,11 +128,11 @@ class TestGetUploadSizeCapAgrees:
     @pytest.mark.parametrize(
         "raw,expected",
         [
-            (None, 512 * 1024 * 1024),     # unset -> the default ceiling
-            ("", 512 * 1024 * 1024),        # blank -> the default ceiling
+            (None, 512 * 1024 * 1024),  # unset -> the default ceiling
+            ("", 512 * 1024 * 1024),  # blank -> the default ceiling
             ("garbage", 512 * 1024 * 1024),  # unparseable -> the default, not a crash
             ("1024", 1024),
-            ("0", 0),   # documented as "disable the cap"
+            ("0", 0),  # documented as "disable the cap"
             ("-1", 0),  # likewise, for the negative spelling
         ],
     )
@@ -170,8 +170,7 @@ class TestGetUploadSizeCapAgrees:
     def test_every_enforcement_site_reads_the_shared_knob(self, rel, needle):
         source = (ROOT / rel).read_text()
         assert needle in source, (
-            f"{rel} no longer reads {needle}; its upload path is outside the "
-            "PROVIDER_UPLOAD_MAX_BYTES contract again"
+            f"{rel} no longer reads {needle}; its upload path is outside the PROVIDER_UPLOAD_MAX_BYTES contract again"
         )
 
 
@@ -205,19 +204,13 @@ class TestResponseHelpersAgree:
             spec.loader.exec_module(module)
             return module
 
-        return _load(deployable_path, "deployable_responses"), _load(
-            live_path, "live_responses"
-        )
+        return _load(deployable_path, "deployable_responses"), _load(live_path, "live_responses")
 
     @pytest.mark.parametrize("name", ["ok", "failed", "from_upstream"])
     def test_both_forks_export_the_function(self, responses, name):
         deployable, live = responses
-        assert hasattr(deployable, name), (
-            f"provider_worker_core.responses no longer exports {name}"
-        )
-        assert hasattr(live, name), (
-            f"remote_agent.provider_core.responses no longer exports {name}"
-        )
+        assert hasattr(deployable, name), f"provider_worker_core.responses no longer exports {name}"
+        assert hasattr(live, name), f"remote_agent.provider_core.responses no longer exports {name}"
 
     def test_ok_agrees_both_forks(self, responses):
         deployable, live = responses
@@ -290,6 +283,22 @@ class TestResponseHelpersAgree:
             assert payload["code"] == 404
             assert payload["retryable"] is False
 
+    def test_extra_keys_cannot_clobber_the_envelope(self, responses):
+        """Envelope keys win over caller extras in both copies.
+
+        `success` / `files` passed as caller extras must not overwrite the
+        envelope the builder just constructed: the merge is
+        envelope-last, so an upstream body or caller extra cannot
+        downgrade a success. (`status` itself is a validated literal in
+        `build_status_response`, so it cannot be smuggled either way.)
+        """
+        deployable, live = responses
+        for fn in (deployable.ok, live.ok):
+            out = fn("done", success=False)
+            assert out["success"] is True
+            assert out["status"] == "success"
+            assert out["files"] == []
+
 
 class TestForkShape:
     """The fork is deliberate; these keep it honest without forbidding it."""
@@ -338,11 +347,7 @@ class TestForkShape:
 
         def _functions(source: str) -> set:
             tree = ast.parse(source)
-            return {
-                node.name
-                for node in tree.body
-                if isinstance(node, ast.FunctionDef)
-            }
+            return {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
 
         assert _functions(deployable) != _functions(live), (
             "the two responses.py copies now expose the same functions; either "
