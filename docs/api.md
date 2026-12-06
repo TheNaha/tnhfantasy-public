@@ -3,9 +3,9 @@
 TNHFantasy exposes REST and WebSocket APIs for job lifecycle, model management, providers, and runtime state.
 
 > **The full route index below is generated from the live OpenAPI schema; it**
-> **is the source of truth.** The generated block states the live count (as of
-> 2026-11-19: 302 paths / 390 operations) and is rewritten on every
-> regeneration — read it there rather than in this paragraph. Regenerate with
+> **is the source of truth.** The generated block states the live count and is
+> rewritten on every regeneration — read it there rather than in this
+> paragraph. Regenerate with
 > `scripts/generate_api_docs.py` after changing any router;
 > `tests/test_api_docs_contract.py` fails on drift. Read `/openapi.json` (or
 > `/docs`) for the whole surface.
@@ -148,12 +148,15 @@ query validation, so they are recorded once here.
   (`field: "directory"`), not `200 {"files": [], "total": 0}` — that shape cannot
   be told apart from "there is nothing here", and a `?directory=outpt` typo used
   to render an empty gallery with no error.
-- **Explicit null on update** — character, scenario, voice and persona updates
-  answer **422** for an explicit `null` on a NOT NULL column
-  (`api/routes/world_vault/update_guards.reject_explicit_null`); `PATCH
-  /api/v2/chats/{chat_id}` drops such a null and reads it as "leave alone".
-  `null` still clears a nullable column, and an omitted field is always "leave
-  alone".
+- **Explicit null on update** — character, scenario, voice, persona, story,
+  world, memory and location updates, lorebook `name`, lorebook-entry
+  `keys`/`content`, prompt `name`/`text`/`category`/`favorite`, and
+  collection `name`/`color` answer **422** for an explicit `null` on a
+  NOT NULL column (`api/routes/world_vault/update_guards.reject_explicit_null`;
+  prompt `tags: null` is the exception — nullable JSON, stored as-is).
+  `PATCH /api/v2/chats/{chat_id}` drops such a null and reads it as "leave
+  alone". `null` still clears a nullable column, and an omitted field is
+  always "leave alone".
 
 ## List pagination
 
@@ -216,12 +219,23 @@ alternates) can straddle a page boundary and appear in more than one page;
 - `POST /api/jobs`: Create and enqueue one job from a workflow payload.
 - `GET /api/jobs/{job_id}`: Fetch one job.
 - `DELETE /api/jobs/{job_id}`: Delete one job record.
-- `DELETE /api/jobs`: Delete all jobs.
+- `DELETE /api/jobs`: Delete all terminal jobs. Answers **400** while any
+  PENDING or active job exists — cancel those first; the delete is
+  status-predicated (terminal rows only) in the same statement, so a job
+  claimed between the check and the delete is never wiped underneath the
+  queue.
 - `POST /api/jobs/{job_id}/retry`: Retry a failed job.
 - `POST /api/jobs/validate`: Pre-flight validation for provider/model availability.
 - `GET /api/jobs/active`: List active (non-terminal) jobs.
 - `GET /api/jobs/queue`: Queue status and ETA hints.
 - `GET /api/jobs/stats/summary`: Aggregate job statistics.
+- `GET /api/jobs/stats/costs`: Per-provider job/cost totals over the whole
+  jobs table (`{providers, totals}`, each entry carrying `jobs`, `completed`,
+  `failed`, `cost_cents`, `timed`, `duration_seconds`). This is what the cost
+  dashboard reads — server-side aggregation, not a client-side reduction of
+  the newest page (which silently summed at most 200 jobs while labelled
+  global totals). There is no `?by=provider` parameter on `/stats/summary`;
+  the grouping lives on this sibling endpoint.
 
 ### Generation (`/api`)
 
@@ -290,6 +304,7 @@ DB-backed gallery index (replaces the old in-memory `GalleryIndexer`). The asset
 - `GET /api/v2/assets` — List assets. Query: `limit` (24), `cursor` (keyset pagination), `workspace` (`main|roleplay|story`), `character_id`, `story_id`, `search` (matches `filename` or JSON `metadata_`). Each item carries `id`, `filename`, `relative_path`, `workspace`, `character_id`, `story_id`, `thumbnail` (a ready-to-use image URL served by `GET /api/thumbnail/{size}/{filename}`, e.g. a `medium` thumbnail of `cat.png`), `file_url` (`/api/v2/assets/{id}/file`), `thumb_url` (`/api/v2/assets/{id}/thumb` when a thumbnail exists), `metadata`, dimensions, `blurhash`, `created_at`.
 - `GET /api/v2/assets/{asset_id}/file` — Serve the full asset file.
 - `GET /api/v2/assets/{asset_id}/thumb` — Serve the asset's (pre-generated) thumbnail; falls back to `/file` when no thumbnail exists.
+- `POST /api/v2/assets/{asset_id}/move` — Move (or, with `copy_file: true`, copy) the asset to a new path. Refuses with **400** when the destination already exists and is not the source itself — previously a copy truncated the destination and a move overwrote it, destroying that file's bytes and its asset row's metadata.
 
 ### Chats (`/api/v2/chats`) — Roleplay pillar
 
@@ -368,7 +383,7 @@ pgvector-backed semantic knowledge entries (`LorebookEntry.embedding` is `Vector
 - `PUT /api/v2/lorebooks/{lorebook_id}` — Update a lorebook.
 - `DELETE /api/v2/lorebooks/{lorebook_id}` — Delete (cascades entries).
 - `GET /api/v2/lorebooks/{lorebook_id}/search` — **Semantic search** (pgvector cosine similarity over `embedding`); query `q` + optional `top_k`.
-- `GET /api/v2/lorebooks/{lorebook_id}/entries` — List entries.
+- `GET /api/v2/lorebooks/{lorebook_id}/entries` — List entries. Query: `limit` (default 1000, 1–2000; above the ceiling is a **422**, not a clamp) and `offset` (default 0) — entries past 2000 are reachable only by paging with `offset`.
 - `POST /api/v2/lorebooks/{lorebook_id}/entries` — Create an entry (embedding computed server-side).
 - `PUT /api/v2/lorebooks/{lorebook_id}/entries/{entry_id}` — Update an entry.
 - `DELETE /api/v2/lorebooks/{lorebook_id}/entries/{entry_id}` — Delete an entry.
@@ -469,7 +484,7 @@ Laya, so it can only be used by naming it. The LLM Studio marks those.
 
 ### Voices (`/api/v2/voices`)
 
-TTS voices. Synthesis and voice design are `task_type="tts"` jobs routed to the `tts-*` provider; the CRUD here is the catalogue they are chosen from. A TTS job whose generation succeeded but whose audio could not be retrieved ends `FAILED` (its `error` names the provider and the expected file count; the job's diagnostics report `error_type: "unexpected"`), not `COMPLETED` with an empty `outputs` list — poll the job status and read `error`, not only the output count. The failure is not retried, because the generation itself succeeded and a retry would re-bill. See `backend.md`.
+TTS voices. Synthesis and voice design are `task_type="tts"` jobs routed to the `tts-*` provider; the CRUD here is the catalogue they are chosen from. Create/update accept `voice_preset` (the Qwen3 preset timbre, e.g. `friendly`, read by the speak paths before the voice's own prompt fields) — previously a create carrying it 422'd (`extra="forbid"` without the field) and an update silently dropped it. A TTS job whose generation succeeded but whose audio could not be retrieved ends `FAILED` (its `error` names the provider and the expected file count; the job's diagnostics report `error_type: "unexpected"`), not `COMPLETED` with an empty `outputs` list — poll the job status and read `error`, not only the output count. The failure is not retried, because the generation itself succeeded and a retry would re-bill. See `backend.md`.
 
 - `GET /api/v2/voices` — List voices.
 - `POST /api/v2/voices` — Create a voice record.
@@ -574,7 +589,7 @@ credential, diagnostics and deploy groups added below).
 - `GET /api/v2/providers/{provider_id}/models`: Provider models grouped by directory.
 - `GET /api/v2/providers/{provider_id}/models/discovered`: Files found on the provider but not yet in the model table. A failed discovery returns `{models: [], count: 0, error: "…"}` — read `error`, not `count`. With `directory=all` the route reads each scan directory separately: one that cannot be read is logged (`provider_discovered_models_dir_failed`) and contributes nothing while the response keeps its normal shape, so an unexpectedly short list can mean a partial scan rather than an empty directory.
 - `POST /api/v2/providers/{provider_id}/models/sync` and `…/models/download`: Start a manifest sync or a single-file download. A provider with no reachable in-process engine (direct/remote) answers **502 `PROVIDER_ERROR`** from `…/models/download`, not an uncoded 500.
-- `DELETE /api/v2/providers/{provider_id}/models`: Delete a model file from a provider. `status` is `"success"` when the request was handled, not when the engine confirmed the unlink: a failed delete re-marks the row `pending` and it will be downloaded again, so a caller that needs certainty polls `sync-status`.
+- `DELETE /api/v2/providers/{provider_id}/models`: Delete a model file from a provider. **Strict**: the database row flips only after the engine confirms the unlink; a non-in-process provider, a missing engine, an engine exception, or a falsy confirmation answers **502** with the row's status unchanged (sidecar failures remain log-only), so `status: "success"` now means the file is actually gone. A caller that needs certainty can still poll `sync-status`.
 - `POST /api/v2/providers/models/custom`: Create a custom model entry and trigger downloads.
   `directory` is allowlisted against the engine's model-tree list (plus
   `models/llm`, where GGUF weights live), in either spelling (`loras` or
@@ -619,8 +634,19 @@ The Characters, Chats, Lorebooks, Scenarios, Stories and LLM Config sections abo
 
 ### Settings (`/api/settings`)
 
+`PUT /api/settings` accepts exactly the six sections declared on
+`SettingsUpdate` (`jobs`, `api`, `generator`, `ai`, `image_processing`,
+`roleplay`); a PUT naming any other section — including the five removed on
+2026-12-06 (`worker`, `model_sync`, `downloads`, `modal`, `jobs_cleanup`) —
+is a **422**. See `docs/config.md`.
+
 - `GET /api/settings`: Read runtime settings.
 - `PUT /api/settings`: Persist runtime settings.
+- `PUT /api/settings/system-prompts`: Update system-prompt blocks. An
+  unknown block key is a **400** listing the dropped keys and the accepted
+  ones (nothing is persisted); an explicit empty value clears that block's
+  override back to its default. The success response reports which keys it
+  `cleared`.
 - `GET /api/settings/schema`: Get settings JSON schema.
 - `POST /api/settings/reset`: Reset settings to defaults.
 - `GET /api/settings/branding`: Get branding configuration.
@@ -642,9 +668,11 @@ The Characters, Chats, Lorebooks, Scenarios, Stories and LLM Config sections abo
 
 - `GET /api/files`: List files in a directory. `directory` accepts `output`,
   `output/<subpath>` or `models/<type>` (anything else is 400). For output
-  listings the effective page size is clamped to 200 rows even though the
-  `limit` parameter advertises up to 1,000: every item carries its whole
-  `metadata_` jsonb blob, so a page is a payload budget.
+  listings, `limit` above 200 is rejected with **400** (`field: "limit"`),
+  not clamped: every item carries its whole `metadata_` jsonb blob, so a
+  page is a payload budget, and a silent clamp made a client paging against
+  `total` believe it had the whole set. The `models/<type>` branch still
+  pages up to 500 rows per request.
   Parameters: `limit` (default 20, `1..MAX_BATCH_ITEMS`), `offset`, `sort`
   (default `date_desc`), `search` and `tags` (both substring/ILIKE terms over the
   metadata blob, each length-bounded), `model_type`, `base_model`, `show_nsfw`,

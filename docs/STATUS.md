@@ -7,7 +7,7 @@ commit hashes here often do not resolve — treat them as labels).
 
 For the **current** state, in order:
 
-1. the newest maintenance audit — `docs/maintenance/audit-2026-12-04.md`;
+1. the newest maintenance audit — `docs/maintenance/audit-2026-12-06.md`;
 2. the "Verified state" section below (2026-11-01 numbers, kept for provenance);
 3. `docs/api.md`'s generated block for the live route surface.
 
@@ -58,15 +58,20 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 ## Verified state
 
 This table records the 2026-11-01 measurement, kept for provenance. The current
-measurement is in `docs/.audit/docs-audit-2026-12-05.md` (which supersedes the
-`docs/maintenance/audit-2026-12-04.md` numbers for the working tree): on the host
-(the same suite, Python 3.14), backend **4,610 passed, 7 skipped** with one
-env-contract failure caused by the uncommitted `api/lifecycle.py` work reading
-`PYTEST_CURRENT_TEST`, which the guard's `THIRD_PARTY` allowlist does not list
-(`pytest -n 2 -q`) — the suite is host-independent; the container's env-gated
-skip count can differ by one, and five `tests/test_path_traversal.py` cases need a
+measurement is in `docs/.audit/docs-audit-2026-12-06.md` (which supersedes the
+`docs/maintenance/audit-2026-12-06.md` numbers for the working tree): on the host
+(the same suite, Python 3.14), at HEAD `0a657b82`, backend **4,588 passed, 7
+skipped** (4,595 collected, `pytest -q -n 2` in a clean worktree) — the
+`PYTEST_CURRENT_TEST` env-contract failure cited by the 12-05 measurement is
+fixed (allowlisted in `tests/test_env_contracts.py`; the guard passes 13/13).
+Note the maintenance audit §5 records 4,651 passed at the same HEAD; that
+figure disagrees with HEAD's collection size and is flagged unreconciled in
+`docs/.audit/docs-audit-2026-12-06.md` §4.8. The container's env-gated skip
+count can differ by one, and five `tests/test_path_traversal.py` cases need a
 writable checkout because they create a directory next to the test file.
-Frontend **2,179 passed across 253 files**; both linters and the build clean.
+Frontend **2,174 passed across 254 files** on the same clean tree (the main
+checkout, carrying another session's uncommitted WIP, measures 2,177/255);
+both linters and the build clean.
 
 | Suite | Count (2026-11-01) | Command |
 |---|---|---|
@@ -1428,11 +1433,11 @@ The frontend serves on **:5174** (not 5173) and proxies `/api` and
 
 | I want to… | Look in |
 |---|---|
-| Know what's left to do | the newest audit's deferred/open sections (`docs/maintenance/audit-2026-12-04.md`), then this file |
+| Know what's left to do | the newest audit's deferred/open sections (`docs/maintenance/audit-2026-12-06.md`), then this file |
 | Understand the code | `AGENTS.md`, then `docs/architecture.md`, then the module itself |
 | Understand the product intent | `VISION.md` (each frontier marked with what has shipped) |
 | Understand a past decision | `docs/features/` and the dated audits (`docs/audit-2026-11-*.md`, `docs/maintenance/audit-2026-11-*.md`) |
-| See what the last audit found | `docs/maintenance/audit-2026-12-04.md` |
+| See what the last audit found | `docs/maintenance/audit-2026-12-06.md` |
 | Rebuild the frontend | `cd frontend_v2 && bun run build` |
 | Re-measure mobile after a layout change | `cd frontend_v2 && bun run test:e2e` |
 | See earlier audits | they are in git history only; this checkout starts at `docs/audit-2026-11-01.md`. Commit hashes cited in the older sections here may not resolve (history was rewritten) |

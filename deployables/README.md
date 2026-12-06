@@ -271,7 +271,7 @@ table is a summary, and the code is the source of truth.
 | `modal/tts/modal_app.py` | `MODAL_TTS_APP_NAME` (`comfy-modal-tts`), `MODAL_VOLUME_NAME`, `MODAL_TTS_GPU_TYPE` (falls back to `MODAL_GPU_TYPE`, then `L4`), `MODAL_TTS_CPU` (falls back to `MODAL_GPU_CPU`, then 2), `MODAL_TTS_SCALEDOWN` (300), `MODAL_TTS_MAX_CONTAINERS` (1), `MODAL_TTS_MAX_RUNS_BEFORE_RESTART` (10), `MODAL_TTS_TIMEOUT` (1800), `MODAL_TTS_HEALTHCHECK_TIMEOUT` (180), `MODAL_TTS_PORT` (8199), `MODAL_TTS_MODEL_DIR` (`/mnt/data/models/TTS`) |
 | `modal/llm/app.py` | `LLAMA_API_KEY` (from the `tnh-llm-key` Modal secret, required), `MODAL_LLM_APP_NAME`/`MODAL_LLM_CLASS` on the backend side (`tnh-llm`); tune the roles in the file itself |
 | `beam/beam_app.py` | `BEAM_VOLUME_NAME` (`comfy-storage`), `BEAM_GPU_TYPE` (`RTX4090`), `BEAM_GPU_CPU` (2), `BEAM_GPU_MEMORY` (`16Gi`), `BEAM_GPU_TIMEOUT` (600), `BEAM_GPU_KEEP_WARM` (40), `BEAM_GPU_CONCURRENT` (1), `BEAM_STORAGE_CPU` (3), `BEAM_STORAGE_MEMORY` (`4Gi`), `BEAM_STORAGE_TIMEOUT` (600), `BEAM_STORAGE_KEEP_WARM` (10), `BEAM_STORAGE_CONCURRENT` (10), `BEAM_STORAGE_MAX_CONTAINERS` (1), `BEAM_DOWNLOAD_CPU` (2), `BEAM_DOWNLOAD_MEMORY` (`4Gi`), `BEAM_DOWNLOAD_TIMEOUT` (1800), `BEAM_DOWNLOAD_HTTP_TIMEOUT` (follows `BEAM_DOWNLOAD_TIMEOUT`), `BEAM_DOWNLOAD_KEEP_WARM` (5), `BEAM_DOWNLOAD_CONCURRENT` (5), `BEAM_DOWNLOAD_MAX_CONTAINERS` (3) |
-| `beam/llm_tts_app.py` | `BEAM_VOLUME_NAME`, `BEAM_LLM_DIR` (`llm`), `BEAM_TTS_DIR` (`tts`), `BEAM_GPU_TYPE` (`RTX4090`), `BEAM_GPU_CPU` (2), `BEAM_GPU_MEMORY` (`16Gi`), `BEAM_LLM_TIMEOUT` (1800), `BEAM_LLM_KEEP_WARM` (40), `BEAM_LLM_CONCURRENT` (1), `BEAM_TTS_TIMEOUT` (600), `BEAM_TTS_KEEP_WARM` (20), `BEAM_TTS_CONCURRENT` (4) |
+| `beam/llm_tts_app.py` | `BEAM_VOLUME_NAME`, `BEAM_LLM_DIR` (`llm`), `BEAM_TTS_DIR` (`tts`), `BEAM_GPU_TYPE` (`RTX4090`), `BEAM_GPU_CPU` (2), `BEAM_GPU_MEMORY` (`16Gi`), `BEAM_LLM_TIMEOUT` (1800), `BEAM_LLM_KEEP_WARM` (40), `BEAM_LLM_CONCURRENT` (1), `BEAM_TTS_TIMEOUT` (600), `BEAM_TTS_KEEP_WARM` (20), `BEAM_TTS_CONCURRENT` (4), `BEAM_TTS_MAX_INLINE_BYTES` (12 MiB) |
 
 The Beam TTS deployment has no built-in synthesiser: it runs the operator's own
 `TTS_COMMAND` (read at request time, with `TTS_TEXT`, `TTS_VOICE`,
@@ -279,6 +279,14 @@ The Beam TTS deployment has no built-in synthesiser: it runs the operator's own
 `TTS_DEFAULT_LANGUAGE` and `TTS_COMMAND_TIMEOUT` (defaults to
 `BEAM_TTS_TIMEOUT`). With `TTS_COMMAND` unset it rejects every request with a
 permanent error rather than retrying.
+
+**Beam TTS audio returns inline.** The synthesised clip is read back under a
+bounded cap (`BEAM_TTS_MAX_INLINE_BYTES`, 12 MiB default) and sent to the
+backend as base64 `data` in the `completed` event's outputs; the backend
+engine passes it through and the job finaliser writes the bytes to disk
+directly. There is no output path to fetch — the Beam engine's file-stream
+getter stays `NotImplementedError` by design, and a clip over the cap (or a
+missing file) fails the job rather than truncating.
 
 `BEAM_API_KEY` is also read *inside* the deployed Beam apps as the credential
 that authenticates their `@realtime`/`@asgi` handlers, so it must be present in

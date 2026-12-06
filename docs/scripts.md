@@ -108,10 +108,11 @@ the working directory rather than trusting the caller's.
 `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` (Modal) or `BEAM_API_KEY` (Beam), then a
 `.env.<provider_id>` file when `PROVIDER_ID` is set, then `.env.modal-*` /
 `.env.beam-*`, then `.env` — each candidate is sourced and the first file that
-fills the pair wins. The Modal check fails when the pair is missing; the Beam
-check only fails on a missing `beam` CLI and prints a note about
-`beam configure` when no key resolves, so `check beam` can exit 0 without
-credentials. `list` prints `beam -> 6 deployments` (four from `beam_app.py`,
+fills the pair wins. The Modal check fails when the pair is missing; the
+Beam check fails when the `beam` CLI is missing **or** no key resolves —
+neither `BEAM_API_KEY` nor a token in the CLI config
+(`${BEAM_CONFIG_PATH:-~/.beam/config.ini}`) — so `check beam` exits non-zero
+without credentials. `list` prints `beam -> 6 deployments` (four from `beam_app.py`,
 two from `llm_tts_app.py`), matching what the `beam` target ships.
 
 `POST /api/v2/providers/deploy` takes `{target, dry_run, provider_id, timeout,
