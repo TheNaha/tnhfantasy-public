@@ -477,11 +477,17 @@ def resolve_direct_llm_target_model(
     default_util_model: Optional[str] = None,
     role: Optional[str] = None,
 ) -> str:
-    """Normalize and remap model IDs for direct external LLM providers.
+    """Last-resort remap of model placeholders for direct LLM providers.
 
-    If raw_model is a placeholder ('default', 'rp', 'util', 'decisions'),
-    an internal GGUF ID, or a filename ending in .gguf, remap it to the direct
-    provider's configured API model for the relevant role (RP vs Utility).
+    This is NOT a resolution step: the authoritative model decision is made
+    once at submission (`llm_config.resolve_model_for_kind`, stamped into
+    the workflow by `llm_workflow`). Concrete ids pass through verbatim.
+    Only placeholder values (`'default'`, `'rp'`, `'util'`, `'decisions'`) and
+    internal GGUF ids / `.gguf` filenames — which reach here only from
+    legacy or session-less jobs that never got a stamped model — are remapped
+    to this provider's configured API model for the relevant role (RP vs
+    Utility). If you are adding a new resolution rule, it belongs in
+    `llm_config`, not here.
     """
     model_str = (raw_model or "").strip()
     is_placeholder = not model_str or model_str in ("default", "rp", "util", "decisions")
