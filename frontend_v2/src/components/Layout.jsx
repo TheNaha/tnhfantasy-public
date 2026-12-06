@@ -348,7 +348,7 @@ export default function Layout({ children }) {
                     before the controls do. */}
                 <div className="ml-4 flex items-center gap-2 min-w-0 flex-1">
                     <img src={safeBranding.logoUrl} alt="Logo" className="w-6 h-6 shrink-0" />
-                    <h1 className="text-lg font-bold text-gradient-primary truncate">
+                    <h1 className="text-lg font-bold text-gradient-primary truncate font-display">
                         {safeBranding.appName}
                     </h1>
                 </div>
@@ -411,7 +411,7 @@ export default function Layout({ children }) {
                 )}>
                     <div className="flex items-center gap-3 min-w-0">
                         <img src={safeBranding.logoUrl} alt="Logo" className="w-8 h-8 shrink-0 drop-shadow-[0_0_10px_rgba(59,130,246,0.3)]" />
-                        <h1 className={clsx("text-xl font-bold text-gradient-primary tracking-tight truncate", isSidebarCollapsed && "lg:hidden")}>
+                    <h1 className={clsx("text-xl font-bold text-gradient-primary tracking-tight truncate font-display", isSidebarCollapsed && "lg:hidden")}>
                             {safeBranding.appName}
                         </h1>
                     </div>
