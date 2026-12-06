@@ -5,6 +5,7 @@ import pytest
 from sqlmodel import Session, select
 
 from core.entities import Character, Chat, Lorebook, LorebookEntry
+from core.exceptions import ServiceUnavailableError
 from services.context_builder import build_system_prompt_sections
 from services.decision_schema import (
     UPDATER_GATE_KEYS,
@@ -168,21 +169,15 @@ class TestDecisionSchema:
         incomplete = "The gates creaked open and"
         complete = "The gates creaked open."
 
-        confident_incomplete = parse_director_result(
-            {"is_complete": {"probability": 0.2}}, context_text=complete
-        )
+        confident_incomplete = parse_director_result({"is_complete": {"probability": 0.2}}, context_text=complete)
         assert confident_incomplete.is_complete is False
         assert confident_incomplete.completion_source == "laya"
 
-        confident_complete = parse_director_result(
-            {"is_complete": {"probability": 0.9}}, context_text=incomplete
-        )
+        confident_complete = parse_director_result({"is_complete": {"probability": 0.9}}, context_text=incomplete)
         assert confident_complete.is_complete is True
         assert confident_complete.completion_source == "laya"
 
-        uncertain = parse_director_result(
-            {"is_complete": {"probability": 0.5}}, context_text=incomplete
-        )
+        uncertain = parse_director_result({"is_complete": {"probability": 0.5}}, context_text=incomplete)
         assert uncertain.is_complete is False
         assert uncertain.completion_source == "syntax"
         assert uncertain.is_complete_laya_prob == 0.5
@@ -198,7 +193,7 @@ class TestDecisionSchema:
 
 class TestDirectorCascadeAndUpdater:
     @pytest.mark.asyncio
-    async def test_evaluate_scene_falls_back_cleanly(self, session: Session, monkeypatch):
+    async def test_evaluate_scene_fails_closed_when_all_tiers_fail(self, session: Session, monkeypatch):
         svc = DecisionService(session)
 
         # Force disabled mode test first
@@ -212,23 +207,28 @@ class TestDirectorCascadeAndUpdater:
         assert res_disabled.engine_used == "disabled"
         assert res_disabled.next_speaker == "character"
 
-        # Force cascade to heuristic when remote & local Laya are absent
+        # All LLM tiers absent -> fail closed (Tier 4 raises instead of
+        # silently substituting heuristic routing). The explicit
+        # "disabled" setting above keeps its heuristic by design.
         async def _no_tier(*args, **kwargs):
             return None
 
-        monkeypatch.setattr(svc, "_try_remote_agent", _no_tier)
-        monkeypatch.setattr(svc, "_try_local_laya", _no_tier)
+        for tier in (
+            "_try_remote_agent",
+            "_try_modal_laya",
+            "_try_beam_laya",
+            "_try_local_laya",
+            "_try_generative_util_fallback",
+        ):
+            monkeypatch.setattr(svc, tier, _no_tier)
 
-        res_heur = await svc.evaluate_scene(
-            character_name="Aria",
-            recent_messages=[
-                {"role": "user", "content": "We arrive at the tavern at sunset and take the ring."}
-            ],
-            last_speaker="user",
-            model_override="laya_multilingual",
-        )
-        assert res_heur.engine_used == "heuristic"
-        assert res_heur.should_run_updater is True
+        with pytest.raises(ServiceUnavailableError, match="Director unavailable"):
+            await svc.evaluate_scene(
+                character_name="Aria",
+                recent_messages=[{"role": "user", "content": "We arrive at the tavern at sunset and take the ring."}],
+                last_speaker="user",
+                model_override="laya_multilingual",
+            )
 
     def test_apply_updater_result_updates_chat_lore_and_memory(self, session: Session, monkeypatch):
         import services.updater_service as upd_mod
@@ -280,9 +280,7 @@ class TestDirectorCascadeAndUpdater:
                 "inventory_remove": [],
                 "affinity_delta": 2,
                 "scene_summary": "Lyra and Vex breached the sub-vault and secured the master shard.",
-                "new_memories": [
-                    "Vex covered Lyra while she breached the Arasaka sub-vault ICE."
-                ],
+                "new_memories": ["Vex covered Lyra while she breached the Arasaka sub-vault ICE."],
                 "new_lore": [
                     {
                         "keys": ["Arasaka Sub-Vault", "Sub-Vault"],
@@ -314,11 +312,7 @@ class TestDirectorCascadeAndUpdater:
         assert chat.state_snapshot["character_affinity"] == 52
         assert "character_affinity" in summary["last_updater_result"]["applied_fields"]
 
-        entries = list(
-            session.exec(
-                select(LorebookEntry).where(LorebookEntry.lorebook_id == lb.id)
-            ).all()
-        )
+        entries = list(session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id == lb.id)).all())
         assert len(entries) == 1
         assert "Arasaka Sub-Vault" in entries[0].keys
 
@@ -595,9 +589,7 @@ class TestDirectorCascadeAndUpdater:
 
         # Gate did not fire: the field is dropped.
         gated = _chat()
-        res = apply_updater_result(
-            session, chat_id=gated.id, character_id=char.id, raw_text=raw, triggered_gates=[]
-        )
+        res = apply_updater_result(session, chat_id=gated.id, character_id=char.id, raw_text=raw, triggered_gates=[])
         assert "character_expression" not in res["state_snapshot"]
         assert "character_expression" in res["last_updater_result"]["dropped_keys"]
 
@@ -844,6 +836,3 @@ def test_parse_director_result_resolves_custom_agent_variant():
     )
     assert result.selected_variant == "painterly"
     assert result.selected_agent == "alchemist"
-
-
-

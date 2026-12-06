@@ -8,8 +8,10 @@ Cascade order:
      `openai_compat`, `ollama`, `anthropic`, `google`).
   3. Structured Generative JSON Fallback on the active `util` LLM provider (when
      `active_decisions == "same_as_util"` or when Laya is not installed locally).
-  4. Deterministic Heuristic Fallback (`heuristic_director_decision`) so the
-     Director never fails or blocks a roleplay turn.
+  4. Fail closed (`ServiceUnavailableError`): when every LLM tier above has
+     failed, the turn errors instead of silently substituting heuristic
+     routing. The heuristic survives only as the explicit "disabled"
+     decisions-model setting, where rules ARE the chosen behavior.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional
 import httpx
 from sqlmodel import Session, select
 
+from core.exceptions import ServiceUnavailableError
 from core.entities import Provider
 from core.pipeline_limits import DIRECTOR_TIMEOUT_SECONDS
 from infrastructure.logging import get_logger
@@ -136,6 +139,7 @@ class DecisionService:
                     error=str(exc),
                 )
         return None
+
     async def _try_modal_laya(
         self,
         *,
@@ -394,6 +398,7 @@ class DecisionService:
             return []
         try:
             from core.entities import AgentProfile
+
             stmt = select(AgentProfile).where(AgentProfile.enabled == True)  # noqa: E712
             rows = self.session.exec(stmt).all()
             return [
@@ -480,11 +485,13 @@ class DecisionService:
                     except (TypeError, ValueError):
                         threshold = 0.60
                     if prob >= threshold:
-                        res.custom_directives.append({
-                            "key": k,
-                            "directive": q["directive"],
-                            "probability": prob,
-                        })
+                        res.custom_directives.append(
+                            {
+                                "key": k,
+                                "directive": q["directive"],
+                                "probability": prob,
+                            }
+                        )
 
         # Record DirectorTrace if chat_id provided
         if chat_id and self.session:
@@ -501,9 +508,7 @@ class DecisionService:
                 if res.selected_variant:
                     try:
                         v = self.session.exec(
-                            select(AgentPromptVariant).where(
-                                AgentPromptVariant.slug == res.selected_variant
-                            )
+                            select(AgentPromptVariant).where(AgentPromptVariant.slug == res.selected_variant)
                         ).first()
                         if v is not None:
                             variant_scope = {
@@ -676,25 +681,19 @@ class DecisionService:
                 turn=turn,
             )
 
-        # Tier 4: Deterministic Heuristic Fallback
-        heur = heuristic_director_decision(
-            context_text,
-            last_speaker=last_speaker,
-            has_secondary_character=has_secondary_character,
-            allow_image_generation=allow_image_generation,
-            allow_narration=allow_narration,
-            latency_ms=(time.perf_counter() - started) * 1000,
-            state_snapshot=state_snapshot,
-        )
-        return self._finalize_result(
-            heur,
-            stage=stage,
-            questions=questions,
-            state_snapshot=state_snapshot,
-            context_text=context_text,
-            chat_id=chat_id,
-            message_id=message_id,
-            turn=turn,
+        # Tier 4: fail closed. Every LLM tier above failed or timed out;
+        # substituting heuristic routing here would silently generate with
+        # guessed decisions (wrong speaker/variant, no gates fired, state
+        # never updated) while looking like a normal turn. The explicit
+        # "disabled" model above keeps its heuristic — that is a user
+        # setting, not a failure. Everything else errors loudly so the
+        # operator can fix the Laya provider instead of debugging phantom
+        # behavior.
+        raise ServiceUnavailableError(
+            f"Director unavailable at stage {stage!r}: all Laya tiers "
+            f"(remote, modal, beam, local, util fallback) failed for model "
+            f"{active_model!r}. Check the decisions provider configuration.",
+            service="director",
         )
 
     async def evaluate_pre_generation_triage(
@@ -913,4 +912,3 @@ class DecisionService:
             message_id=message_id,
             turn=turn,
         )
-
