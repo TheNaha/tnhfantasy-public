@@ -55,25 +55,19 @@ CHAPTER = "The wind rose over the plain and the fires went out one by one. " * 5
 class TestOversizedSystemPrompt:
     def test_a_system_block_over_budget_still_returns_the_conversation(self):
         """The regression: this returned `[system_msgs]` and nothing else."""
-        pruned = prune_context(
-            [_msg("user", "hello")], "", [], max_tokens=4096
-        )
+        pruned = prune_context([_msg("user", "hello")], "", [], max_tokens=4096)
         assert pruned == [{"role": "user", "content": "hello"}]
 
     def test_the_system_prompt_is_itself_capped(self):
         system = [_msg("system", "You are a vast archive. " * 20000)]
         pruned = prune_context(system + [_msg("user", "hello")], "", [], max_tokens=4096)
-        system_tokens = sum(
-            _estimate_cached(m["content"]) for m in pruned if m["role"] == "system"
-        )
+        system_tokens = sum(_estimate_cached(m["content"]) for m in pruned if m["role"] == "system")
         assert system_tokens <= SYSTEM_TOKEN_FLOOR
         assert any(m["role"] != "system" for m in pruned)
 
     def test_a_system_prompt_under_the_floor_is_left_untouched(self):
         body = "You are Aria, a cartographer. " * 5
-        pruned = prune_context(
-            [_msg("system", body), _msg("user", "hi")], "", [], max_tokens=4096
-        )
+        pruned = prune_context([_msg("system", body), _msg("user", "hi")], "", [], max_tokens=4096)
         assert pruned[0]["content"] == body
 
     def test_truncation_is_marked_so_the_model_can_see_it(self):
@@ -94,7 +88,9 @@ class TestMinimumMessageFloor:
         nothing for the second, which is how this stayed at ~80,000 tokens."""
         pruned = prune_context(
             [_msg("user", "a " * 40000), _msg("assistant", "b " * 40000)],
-            "", [], max_tokens=BUDGET,
+            "",
+            [],
+            max_tokens=BUDGET,
         )
         assert _budget(pruned) <= BUDGET
         assert len(pruned) == MIN_UNPINNED_MESSAGES
@@ -119,9 +115,7 @@ class TestMinimumMessageFloor:
         # The survivors are the most recent, not the oldest.
         assert "turn 199." in pruned[-1]["content"]
         # And nothing individually unsendable survived.
-        assert all(
-            _estimate_cached(m["content"]) < TRUNCATION_MIN_TOKENS for m in pruned
-        )
+        assert all(_estimate_cached(m["content"]) < TRUNCATION_MIN_TOKENS for m in pruned)
 
 
 class TestWhatMustNotChange:
@@ -130,9 +124,7 @@ class TestWhatMustNotChange:
         prunes to the floor and then stops. Truncation must not override it for
         messages that are small enough to actually send."""
         msgs = [_msg("system", "SYS")] + [_msg("user", c) for c in ("a", "b", "c", "d")]
-        pruned = prune_context(
-            msgs, "SYS", [], max_tokens=estimate_tokens("SYS") + 2
-        )
+        pruned = prune_context(msgs, "SYS", [], max_tokens=estimate_tokens("SYS") + 2)
         assert [m["content"] for m in pruned] == ["SYS", "c", "d"]
         assert "a" not in [m["content"] for m in pruned]
 
@@ -146,16 +138,12 @@ class TestWhatMustNotChange:
         assert [m["content"] for m in pruned] == [m["content"] for m in msgs]
 
     def test_pinned_messages_are_never_dropped(self):
-        msgs = [_msg("user", "PINNED " * 20000, _pinned=True)] + [
-            _msg("user", "chatter " * 20000) for _ in range(5)
-        ]
+        msgs = [_msg("user", "PINNED " * 20000, _pinned=True)] + [_msg("user", "chatter " * 20000) for _ in range(5)]
         pruned = prune_context(msgs, "", [], max_tokens=BUDGET)
         assert any(m.get("_pinned") for m in pruned)
 
     def test_system_messages_survive_pruning(self):
-        msgs = [_msg("system", "SYS " * 20000)] + [
-            _msg("user", "chatter " * 20000) for _ in range(5)
-        ]
+        msgs = [_msg("system", "SYS " * 20000)] + [_msg("user", "chatter " * 20000) for _ in range(5)]
         assert any(m["role"] == "system" for m in prune_context(msgs, "", [], max_tokens=BUDGET))
 
     def test_empties_and_tiny_messages_do_not_crash(self):
@@ -222,9 +210,7 @@ class TestTotalOverflowHasNoSizeFloorGap:
             pruned = prune_context(msgs, "", [], max_tokens=MIN_RETAINED_TOKENS)
         contents = [m["content"] for m in pruned]
         assert len(contents) == MIN_UNPINNED_MESSAGES, "the count floor still owns count"
-        assert all(len(c) > 50 for c in contents), (
-            "a budget too small to trim must not shred the turns it has to keep"
-        )
+        assert all(len(c) > 50 for c in contents), "a budget too small to trim must not shred the turns it has to keep"
         assert any("budget_too_small" in r.message for r in caplog.records)
 
     def test_pinned_tokens_that_exceed_the_budget_alone_are_reported(self, caplog):
@@ -238,3 +224,62 @@ class TestTotalOverflowHasNoSizeFloorGap:
         assert any("untrimmable" in r.message for r in caplog.records), (
             "pinned tokens alone over budget must be reported"
         )
+
+
+class TestBudgetFollowsTheResolver:
+    """`default_context_budget(session=...)` sizes to the model the resolver
+    picks for the kind, not the router primary. A per-role provider config
+    pointing at a smaller-window registry model must shrink the budget; an
+    arbitrary direct-provider id (not in the registry) falls back to the
+    safe default rather than inheriting another model's window."""
+
+    def test_budget_uses_per_role_config_model_window(self, session):
+        from core.entities import Provider
+        from sqlmodel import select
+
+        for stale in session.exec(select(Provider)).all():
+            session.delete(stale)
+        session.commit()
+        from services.context_builder import (
+            CONTEXT_OUTPUT_HEADROOM,
+            default_context_budget,
+        )
+        from services.llm_router import get_router
+
+        session.add(
+            Provider(
+                id="budget-test",
+                type="openai_compat",
+                worker_type="llm",
+                enabled=True,
+                credentials={"api_key": "t"},
+                config={"default_util_model": "gemma4_31b_heretic_util"},
+            )
+        )
+        session.commit()
+        entry = get_router().registry.get("gemma4_31b_heretic_util")
+        assert entry is not None
+        budget = default_context_budget("memory_extraction", session=session)
+        assert budget == max(entry.ctx - CONTEXT_OUTPUT_HEADROOM, 1024)
+
+    def test_budget_defaults_for_unregistered_direct_model(self, session):
+        from core.entities import Provider
+        from sqlmodel import select
+
+        for stale in session.exec(select(Provider)).all():
+            session.delete(stale)
+        session.commit()
+        from services.context_builder import DEFAULT_MAX_TOKENS, default_context_budget
+
+        session.add(
+            Provider(
+                id="budget-test-2",
+                type="openai_compat",
+                worker_type="llm",
+                enabled=True,
+                credentials={"api_key": "t"},
+                config={"default_rp_model": "my-local-finetune-v3"},
+            )
+        )
+        session.commit()
+        assert default_context_budget("chat_reply", session=session) == DEFAULT_MAX_TOKENS

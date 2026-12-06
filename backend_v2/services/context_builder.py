@@ -35,33 +35,42 @@ DEFAULT_MAX_TOKENS = 4096
 CONTEXT_OUTPUT_HEADROOM = 2048
 
 
-def default_context_budget(kind: str = "chat_reply") -> int:
-    """The prompt-token budget for `kind`, read from the model that serves it.
+def default_context_budget(kind: str = "chat_reply", session=None) -> int:
+    """The token budget for a context of this kind.
 
-    `DEFAULT_MAX_TOKENS` used to be one global 4096 while the registry
-    advertised 32k windows, so a 32k model was handed a 4k history and a story
-    chapter was pruned as if it were a chat turn. The registry is the single
-    source of truth for `ctx`; this reads it through the router so the number
-    the UI shows is the number the builder uses.
-
-    Falls back to `DEFAULT_MAX_TOKENS` when the registry is unreachable (tests,
-    first boot before the registry file exists), never raises.
+    With a `session`, the budget follows the model the resolver actually
+    picks for the kind (`llm_config.resolve_model_for_kind`) — a per-role
+    provider config model with a smaller window must shrink the budget,
+    not inherit the router primary's. A resolved model absent from the
+    registry (arbitrary direct-provider id) has no known window here, so
+    the safe default applies. Without a session, today's router read is
+    preserved for session-less callers.
     """
+    if session is not None:
+        try:
+            from services.llm_config import resolve_model_for_kind
+            from services.llm_router import get_router
+
+            model_id = resolve_model_for_kind(kind, session=session)
+            try:
+                entry = get_router().registry.get(model_id)
+            except KeyError:
+                # Arbitrary direct-provider id: no registry window known.
+                return DEFAULT_MAX_TOKENS
+            return max(entry.ctx - CONTEXT_OUTPUT_HEADROOM, 1024)
+        except Exception as exc:
+            logger.debug("resolver_context_budget_failed", kind=kind, error=str(exc))
     try:
         from services.llm_router import get_router
 
         router = get_router()
-        model = router.registry.get(router.primary_for_kind(kind))
-        ctx = int(getattr(model, "ctx", 0) or 0)
-        if ctx > 0:
-            return max(2048, ctx - CONTEXT_OUTPUT_HEADROOM)
+        primary = router.primary_for_kind(kind)
+        return max(primary.ctx - CONTEXT_OUTPUT_HEADROOM, 1024)
     except Exception as exc:
-        logger.debug("context_budget_registry_read_failed", kind=kind, error=str(exc))
-    return DEFAULT_MAX_TOKENS
+        logger.debug("default_context_budget_failed", kind=kind, error=str(exc))
+        return DEFAULT_MAX_TOKENS
 
 
-# Bounds on the context trace stamped onto a message. A trace is per-row data,
-# so it cannot be unbounded; these are chosen to cover a real conversation while
 # keeping the stamp to a few KB.
 TRACE_TURN_LIMIT = 60
 TRACE_SECTION_LIMIT = 24
@@ -1599,7 +1608,7 @@ def build_chat_context_with_sections(
     # pinned one. This is what makes a 32k model actually receive 30k of
     # history instead of the old global 4096.
     if max_context_tokens is None:
-        max_context_tokens = default_context_budget("chat_reply")
+        max_context_tokens = max_context_tokens or default_context_budget("chat_reply", session=session)
     # Build a lorebook query string from recent conversation for semantic matching
     _lorebook_query = ""
     if persona_name:
