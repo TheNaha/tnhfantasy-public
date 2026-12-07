@@ -266,7 +266,7 @@ export default function CharacterCard({
                 //     media query misses; `group-hover`/`focus-visible` restore
                 //     both paint and pointer events together, so hovering the
                 //     card is still what reveals it.
-                className={`flex items-center gap-2 mt-4 transition-opacity ${
+                className={`flex flex-wrap items-center gap-2 mt-4 transition-opacity ${
                     isManagementCard
                         ? 'opacity-100 sm:[@media(hover:hover)]:opacity-0 sm:[@media(hover:hover)]:group-hover:opacity-100 sm:[@media(hover:hover)]:pointer-events-none sm:[@media(hover:hover)]:group-hover:pointer-events-auto sm:[@media(hover:hover)]:focus-within:opacity-100 sm:[@media(hover:hover)]:focus-within:pointer-events-auto'
                         : 'opacity-100'

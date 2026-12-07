@@ -16,7 +16,7 @@ import {
 } from '@dnd-kit/sortable';
 import { Users, Plus, Upload, Search, X, Loader2, User, Images, Sparkles, Brain, LayoutGrid, Rows3, BookOpen } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useCharacters, useCreateCharacter, useUpdateCharacter, useDeleteCharacter, useUploadAvatar, useCharacterCollections, useImportCharacterCard, useAnalyzeCharacterCard, useCommitCharacterCard, useExportCharacterCard, getAvatarUrl, useAnimateCharacterAvatar, useReorderCharacters, useCloneCharacter, useLorebooks, useWorlds } from '../hooks/useWorldVault';
 import { CARD_ACCEPT, cardExportFormatLabel } from '../api/characterCards';
 import { useVoices } from '../hooks/useVoices';
@@ -63,7 +63,7 @@ const DEFAULT_FORM = {
 // thing they came to do.
 const LOREBOOK_SEARCH_THRESHOLD = 6;
 
-export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: activeTabProp, onTabChange }) {
+export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: activeTabProp, onTabChange, initialWorldId = '' }) {
     // `activeTab`/`onTabChange` are optional: call sites that only need the
     // details form (e.g. StorySandbox's context panel) must not crash on a
     // missing onTabChange.
@@ -94,7 +94,7 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
                 world_id: character.world_id || '',
             };
         }
-        return { ...DEFAULT_FORM };
+        return { ...DEFAULT_FORM, world_id: initialWorldId || '' };
     });
     const [visualTagInput, setVisualTagInput] = useState('');
     const [loraTagInput, setLoraTagInput] = useState('');
@@ -946,6 +946,19 @@ export default function Characters() {
         window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
     }, [characters, editingCharacter?.id]);
 
+    // World Dashboard "New Character" lands here with router state asking for
+    // a fresh character preselected to that world. Consume it once.
+    const location = useLocation();
+    const [initialWorldId, setInitialWorldId] = useState('');
+    useEffect(() => {
+        const st = location.state;
+        if (!st?.createCharacter) return;
+        setEditingCharacter(null);
+        setInitialWorldId(st.worldId || '');
+        setModalOpen(true);
+        window.history.replaceState(null, '', window.location.pathname);
+    }, [location.state]);
+
     const filteredCharacters = useMemo(() => {
         if (!searchQuery.trim()) return characters;
         const q = searchQuery.toLowerCase();
@@ -1221,13 +1234,14 @@ export default function Characters() {
 
             {/* Character Modal */}
             <CharacterModal
-                key={editingCharacter?.id || 'new'}
+                key={`${editingCharacter?.id || 'new'}-${initialWorldId || ''}`}
                 isOpen={modalOpen}
-                onClose={() => { setModalOpen(false); setEditingCharacter(null); }}
+                onClose={() => { setModalOpen(false); setEditingCharacter(null); setInitialWorldId(''); }}
                 character={editingCharacter}
                 onSave={handleSave}
                 activeTab={activeTab}
                 onTabChange={setActiveTab}
+                initialWorldId={initialWorldId}
             />
 
             {/* Post-import compatibility report */}

@@ -220,7 +220,7 @@ export default function Worlds() {
                     <WorldDashboardModal
                         worldId={selectedWorld.id}
                         onClose={() => setSelectedWorld(null)}
-                        onNavigate={(path) => { setSelectedWorld(null); navigate(path); }}
+                        onNavigate={(path, state) => { setSelectedWorld(null); navigate(path, state ? { state } : undefined); }}
                     />
                 )}
             </AnimatePresence>
@@ -413,6 +413,32 @@ function WorldDashboardModal({ worldId, onClose, onNavigate }) {
                         {data?.world?.description && (
                             <p className="text-sm text-gray-400">{data.world.description}</p>
                         )}
+                        <div className="flex flex-wrap gap-2">
+                            <button
+                                onClick={() => onNavigate('/characters', { worldId, createCharacter: true })}
+                                className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-purple-500/15 text-purple-300 rounded-lg hover:bg-purple-500/25 transition-colors"
+                            >
+                                <Plus size={13} /> New Character
+                            </button>
+                            <button
+                                onClick={() => onNavigate('/locations', { worldId, createLocation: true })}
+                                className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-white/5 text-gray-300 rounded-lg hover:bg-white/10 transition-colors"
+                            >
+                                <Plus size={13} /> New Location
+                            </button>
+                            <button
+                                onClick={() => onNavigate('/chat', { worldId, newChat: true })}
+                                className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-white/5 text-gray-300 rounded-lg hover:bg-white/10 transition-colors"
+                            >
+                                <MessageSquare size={13} /> New Chat
+                            </button>
+                            <button
+                                onClick={() => onNavigate('/story', { worldId, newStory: true })}
+                                className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-white/5 text-gray-300 rounded-lg hover:bg-white/10 transition-colors"
+                            >
+                                <BookOpen size={13} /> New Story
+                            </button>
+                        </div>
                         <div className="grid grid-cols-2 gap-4">
                             <DashboardSection title="Characters" items={data?.characters || []} onNavigate={(cid) => onNavigate(`/characters#char-${cid}`)} icon={Users} />
                             <DashboardSection title="Stories" items={data?.stories || []} onNavigate={(sid) => onNavigate(`/story/${sid}`)} icon={BookOpen} />

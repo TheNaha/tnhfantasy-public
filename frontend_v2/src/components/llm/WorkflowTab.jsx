@@ -124,7 +124,9 @@ export default function WorkflowTab() {
                                     Model: <span className="text-white font-semibold">{activeModel}</span>
                                 </span>
                                 {stage.limits?.max_output_tokens && (
-                                    <span>Max: {stage.limits.max_output_tokens} tok</span>
+                                    <span title="Per-stage generation budget for this hop — a guard against runaway output, not the model's own output limit">
+                                        Output cap: {stage.limits.max_output_tokens} tok
+                                    </span>
                                 )}
                                 {stage.limits?.timeout_ms && (
                                     <span>Timeout: {stage.limits.timeout_ms / 1000}s</span>

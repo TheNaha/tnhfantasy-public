@@ -33,7 +33,9 @@ def _seed_story(session: Session) -> str:
     session.commit()
     session.refresh(story)
     ch1 = StoryChapter(title="Ch 1", story_id=story.id, content="a", image_paths=["2026/08/07/a.png"])
-    ch2 = StoryChapter(title="Ch 2", story_id=story.id, content="b", image_paths=["2026/08/07/b.png", "2026/08/07/c.png"])
+    ch2 = StoryChapter(
+        title="Ch 2", story_id=story.id, content="b", image_paths=["2026/08/07/b.png", "2026/08/07/c.png"]
+    )
     ch3 = StoryChapter(title="Ch 3", story_id=story.id, content="c", image_paths=[])
     session.add_all([ch1, ch2, ch3])
     session.commit()
@@ -180,7 +182,9 @@ def test_continue_story_no_tools_when_depth_zero(client, session, monkeypatch):
 
 def test_add_beat_assigns_ids_and_parent(client, session):
     story_id = _seed_story(session)
-    chapter = session.exec(select(StoryChapter).where(StoryChapter.story_id == story_id).order_by(StoryChapter.chapter_number)).first()
+    chapter = session.exec(
+        select(StoryChapter).where(StoryChapter.story_id == story_id).order_by(StoryChapter.chapter_number)
+    ).first()
 
     resp = client.post(
         f"/api/v2/stories/{story_id}/chapters/{chapter.id}/beats",
@@ -203,7 +207,9 @@ def test_add_beat_assigns_ids_and_parent(client, session):
 
 def test_branch_chapter_forks_history(client, session):
     story_id = _seed_story(session)
-    chapter = session.exec(select(StoryChapter).where(StoryChapter.story_id == story_id).order_by(StoryChapter.chapter_number)).first()
+    chapter = session.exec(
+        select(StoryChapter).where(StoryChapter.story_id == story_id).order_by(StoryChapter.chapter_number)
+    ).first()
     chapter.beats = [
         {"id": "b1", "parent_beat_id": None, "role": "narrator", "content": "The hero wakes up."},
         {"id": "b2", "parent_beat_id": "b1", "role": "user", "content": "He rides east."},
@@ -240,7 +246,9 @@ def test_branch_chapter_forks_history(client, session):
 
 def test_branch_chapter_backfills_legacy_beat_ids(client, session):
     story_id = _seed_story(session)
-    chapter = session.exec(select(StoryChapter).where(StoryChapter.story_id == story_id).order_by(StoryChapter.chapter_number)).first()
+    chapter = session.exec(
+        select(StoryChapter).where(StoryChapter.story_id == story_id).order_by(StoryChapter.chapter_number)
+    ).first()
     chapter.beats = [
         {"role": "narrator", "content": "The hero wakes up."},
         {"role": "user", "content": "He rides east."},
@@ -330,13 +338,13 @@ def test_illustrate_chat_queues_image_job(client, session, monkeypatch):
     assert any(n.get("inputs", {}).get("text") == "A dragon" for n in text_nodes)
 
 
-def test_illustrate_chat_falls_back_to_latest_reply(client, session, monkeypatch):
-    from unittest.mock import AsyncMock
-
-    from core.entities import Job
-    from services.model_availability_service import AvailabilityResult
-
-    chat = Chat(name="Fallback Test")
+def test_illustrate_chat_without_prompt_synthesises_via_scene_job(client, session, monkeypatch):
+    """No explicit prompt: the backend enqueues the scene-prompt LLM job,
+    which synthesises a structured prompt from the recent exchange. The old
+    behaviour fed the latest reply's raw prose to the image model, which
+    rendered a comic page instead of a scene.
+    """
+    chat = Chat(name="Synth Test")
     session.add(chat)
     session.commit()
     session.refresh(chat)
@@ -348,27 +356,31 @@ def test_illustrate_chat_falls_back_to_latest_reply(client, session, monkeypatch
     )
     session.commit()
 
-    enqueue = AsyncMock(return_value=True)
-    monkeypatch.setattr(
-        "services.model_availability_service.ModelAvailabilityService.check_availability",
-        lambda self, required: AvailabilityResult(
-            valid=True,
-            eligible_providers=["test-provider"],
-            required_models=required,
-        ),
-    )
-    monkeypatch.setattr("services.job_queue.queue_manager.enqueue", enqueue)
+    captured = {}
+
+    async def _fake_submit(_session, workflow, metadata):
+        captured["workflow"] = workflow
+        captured["metadata"] = metadata
+        return type("Stub", (), {"id": "job-1"})()
+
+    monkeypatch.setattr("services.job_submission_service.submit_llm_job", _fake_submit)
+    # The endpoint imports submit_llm_job lazily from job_submission_service at
+    # call time; also patch the routes-module binding if present.
+    import api.routes.world_vault.chats as chats_routes
+
+    monkeypatch.setattr(chats_routes, "submit_llm_job", _fake_submit, raising=False)
 
     resp = client.post(f"/api/v2/chats/{chat.id}/illustrate", json={"image_prompt": ""})
     assert resp.status_code == 200, resp.text
-    job_id = resp.json()["job_id"]
-    job = session.get(Job, job_id)
-    assert job.metadata_["prompt"] == "The heroine stares at the horizon."
-    text_nodes = [v for v in job.workflow.values() if v.get("class_type") == "CLIPTextEncode"]
-    assert any(n.get("inputs", {}).get("text") == "The heroine stares at the horizon." for n in text_nodes)
+    assert resp.json()["job_id"] == "job-1"
+    # The synthesised path must NOT be an image job carrying the prose.
+    assert captured["metadata"].get("source") != "chat_image"
+    prompt_text = captured["workflow"].get("messages", [])
+    blob = " ".join(str(m.get("content", "")) for m in prompt_text if isinstance(m, dict))
+    assert "horizon" in blob  # context reached the synthesiser
 
 
-def test_illustrate_chat_without_prompt_or_reply_400(client, session):
+def test_illustrate_chat_without_any_messages_400(client, session):
     chat = Chat(name="Empty Test")
     session.add(chat)
     session.commit()
@@ -389,3 +401,49 @@ def test_illustrate_chat_disabled_400(client, session):
 def test_illustrate_chat_404(client, session):
     resp = client.post("/api/v2/chats/missing-chat/illustrate", json={"image_prompt": "A dragon"})
     assert resp.status_code == 404
+
+
+def test_illustrate_chat_refuses_duplicate_while_active(client, session, monkeypatch):
+    """A second illustration for the same chat+thread while one is in flight
+    is refused instead of queueing a second paid image job."""
+    from core.entities import Job, JobStatus
+
+    chat = Chat(name="Dedupe Test")
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    session.add(
+        Job(
+            task_type="llm",
+            status=JobStatus.PENDING,
+            source="scene_prompt",
+            workflow={},
+            metadata_={"chat_id": chat.id, "source": "scene_prompt"},
+        )
+    )
+    session.commit()
+    session.add(Message(role=MessageRole.CHAR, content="hi", chat_id=chat.id))
+    session.commit()
+
+    resp = client.post(f"/api/v2/chats/{chat.id}/illustrate", json={"image_prompt": ""})
+    assert resp.status_code == 400, resp.text
+    assert "already in progress" in resp.text
+
+
+def test_create_chat_inherits_character_world(client, session):
+    """A chat created for a character with no explicit world inherits the
+    character's world instead of opening world-less."""
+    from core.entities import Character, World
+
+    world = World(name="Inherit World")
+    session.add(world)
+    session.commit()
+    session.refresh(world)
+    char = Character(name="Inheritor", world_id=world.id)
+    session.add(char)
+    session.commit()
+    session.refresh(char)
+
+    resp = client.post("/api/v2/chats", json={"name": "Inherited", "character_id": char.id})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["world_id"] == world.id

@@ -1,7 +1,7 @@
 import { memo, useState, useRef, useEffect } from 'react';
 import clsx from 'clsx';
 import {
-    Activity, Check, ChevronLeft, ChevronRight, ChevronDown, Clock, MapPin,
+    Activity, Check, ChevronLeft, ChevronRight, ChevronDown, Clock, Loader2, MapPin,
     MessageSquare, Pencil, Pin, PinOff, RotateCcw, Undo2, Sparkles, Volume2, Trash2, ImageIcon
 } from 'lucide-react';
 import { thumbUrl, assetUrl } from '../../utils/assetUrl';
@@ -10,7 +10,7 @@ import TavernMessage from './TavernMessage';
 import ContextTracePanel from './ContextTracePanel';
 import { useConfirmation } from '../../store/confirmationStore';
 
-const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat, canRegenerate, onEdit, onDelete, onRegenerate, onRollback, onPin, onSwipe, onGenerateSwipe, onAvatarClick, onGenerateTTS, onIllustrate, ttsEnabled = false, voices = [], chatTtsVoiceId, characterVoiceId }) {
+const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat, canRegenerate, onEdit, onDelete, onRegenerate, onRollback, onPin, onSwipe, onGenerateSwipe, onAvatarClick, onGenerateTTS, onIllustrate, illustratePending = false, ttsEnabled = false, voices = [], chatTtsVoiceId, characterVoiceId }) {
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(msg.content);
     const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
@@ -270,7 +270,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                                 )}
                             </div>
                         )}
-                        <div className="flex items-center gap-1 opacity-0 group-hover/message:opacity-100 focus-within:opacity-100 transition-opacity mt-0.5">
+                        <div className="relative z-10 flex items-center gap-1 opacity-0 group-hover/message:opacity-100 focus-within:opacity-100 transition-opacity mt-0.5 rounded-lg bg-gray-900/80 backdrop-blur-sm w-fit max-w-full px-0.5 py-0.5">
                             {(msg.role === 'user' || msg.role === 'char') && (
                                 <>
                                     <button
@@ -387,10 +387,11 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                             )}
                             <button
                                 onClick={() => onIllustrate?.(msg.id)}
-                                className="p-1 min-w-6 min-h-6 rounded-md text-gray-500 hover:text-purple-400 hover:bg-white/5 transition-colors"
-                                title="Illustrate Message"
+                                disabled={illustratePending}
+                                className="p-1 min-w-6 min-h-6 rounded-md text-gray-500 hover:text-purple-400 hover:bg-white/5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                                title={illustratePending ? "Illustration in progress" : "Illustrate Message"}
                             >
-                                <ImageIcon size={11} />
+                                {illustratePending ? <Loader2 size={11} className="animate-spin" /> : <ImageIcon size={11} />}
                             </button>
                             <button
                                 onClick={() => onRollback?.(msg.id)}

@@ -1048,9 +1048,12 @@ export function ChatWorkspaceProvider({ children }) {
     const handleMessageIllustrate = useCallback(async (msgId) => {
         try {
             const msg = messages.find(m => m.id === msgId);
+            // No imagePrompt: the backend synthesises one from the recent
+            // exchange (scene-prompt/Illustrator path). Sending the reply
+            // prose here fed stage directions straight to the image model,
+            // which rendered a comic page instead of a scene.
             const res = await illustrateMutation.mutateAsync({
                 chatId: activeChatId,
-                imagePrompt: msg?.content || '',
                 // The thread the message lives on, NOT the thread currently being
                 // read. Illustrating a message from another fork files the image on
                 // that message's thread, where the user is looking.
@@ -1060,7 +1063,11 @@ export function ChatWorkspaceProvider({ children }) {
                 setStreamingJob(queryClient, res.job_id, { text: '', status: JOB_STATUS.SENT_TO_PROVIDER, chatId: activeChatId, type: 'image' });
                 toast.success('Illustration started', { icon: '✨' });
             }
-        } catch { toast.error('Failed to start illustration'); }
+        } catch (err) {
+            // Surface the server's reason once (e.g. duplicate illustration
+            // refusal) instead of stacking it under a generic toast.
+            toast.error(err?.message || 'Failed to start illustration');
+        }
     }, [activeChatId, activeBranch, messages, illustrateMutation, queryClient]);
 
     const handleDeleteMessage = useCallback(async (msgId) => {

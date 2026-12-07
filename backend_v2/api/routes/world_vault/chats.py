@@ -899,7 +899,15 @@ def create_chat(
     )
     chat.created_at = datetime.now(timezone.utc)
     chat.updated_at = chat.created_at
-    link_to_world(session, chat, req.world_id)
+    # Inherit the primary character's world when the caller did not pick one:
+    # a chat spawned from a character card otherwise opens world-less (and
+    # silently keeps whatever lorebook/location context it was handed),
+    # even though the character belongs to a world. An explicit request —
+    # including an explicit detach via update — still wins.
+    effective_world_id = req.world_id or (getattr(character, "world_id", None) if character else None)
+    if effective_world_id:
+        require_world(session, effective_world_id)
+    link_to_world(session, chat, effective_world_id)
     session.add(chat)
     session.commit()
     session.refresh(chat)
@@ -3083,6 +3091,35 @@ class ChatIllustrateRequest(BaseModel):
     branch_id: str | None = None
 
 
+def _reject_duplicate_illustration(session: Session, chat_id: str, branch_id: str | None) -> None:
+    """Refuse overlapping illustrations for the same chat thread.
+
+    The per-message Illustrate button had no in-flight state, so a click
+    during generation queued a second paid image job for the same moment.
+    An illustration counts as in flight from enqueue (the scene-prompt LLM
+    job, source `scene_prompt`) until its image completes or fails; the
+    chained image job carries sources `scene_illustrate`/`chat_image` with
+    the chat id in metadata. Scoped to chat + branch, so illustrating
+    another thread stays allowed. The active set is small, so the metadata
+    match runs in Python rather than a JSON query that differs per dialect.
+    """
+    rows = session.exec(
+        select(Job)
+        .where(
+            Job.status.in_([JobStatus.PENDING, *ACTIVE_JOB_STATUSES]),
+            Job.source.in_(["scene_prompt", "scene_illustrate", "chat_image"]),
+        )
+        .limit(50)
+    ).all()
+    for row in rows:
+        meta = row.metadata_ or {}
+        if meta.get("chat_id") != chat_id:
+            continue
+        if (meta.get("branch_id") or None) != (branch_id or None):
+            continue
+        raise ValidationError("An illustration is already in progress for this chat")
+
+
 @router.post("/{chat_id}/illustrate")
 async def illustrate_chat(
     chat_id: str,
@@ -3090,36 +3127,61 @@ async def illustrate_chat(
     session: Session = Depends(get_session),
     chat_repo: ChatRepository = Depends(get_chat_repo),
     character_repo: CharacterRepository = Depends(get_character_repo),
+    message_repo: MessageRepository = Depends(get_message_repo),
 ):
-    """Generate an image for the current chat moment without an LLM in the loop.
+    """Illustrate the current chat moment.
 
-    Uses the provided prompt, or falls back to the latest character reply when
-    no prompt is given. Mirrors the agentic generate_image tool's metadata so
-    the     image lands in the chat as a kind=IMAGE message via the chat_image
-    event (world_integration_service) and in the roleplay workspace.
+    Two paths, by what the caller supplied:
+
+    * An explicit `image_prompt` goes straight to the image model — the
+      caller already wrote a prompt.
+    * No prompt (the per-message Illustrate button): enqueue the scene-prompt
+      LLM job, which synthesises a structured ComfyUI prompt from the recent
+      exchange (the `chat_scene_illustrate` block / Illustrator agent) and
+      chains it into an image job. Feeding the raw reply prose to the image
+      model instead produced comic-page grids with gibberish captions: the
+      model rendered the paragraph, stage directions and all.
+
+    Either way the image lands in the chat as a kind=IMAGE message via the
+    chat_image event (world_integration_service) and in the roleplay
+    workspace.
     """
-    from services.image_submission import submit_image_job
+    if (request.image_prompt or "").strip():
+        from services.image_submission import submit_image_job
 
-    # Fallback prompt, character and checkpoint are resolved by a worker thread
-    # (the route awaits the image submission below).
-    character_id, image_prompt, checkpoint, lora_name, branch_id = await asyncio.to_thread(
-        _illustrate_prep_sync, session, chat_repo, character_repo, chat_id, request
-    )
+        character_id, image_prompt, checkpoint, lora_name, branch_id = await asyncio.to_thread(
+            _illustrate_prep_sync, session, chat_repo, character_repo, chat_id, request
+        )
+        _reject_duplicate_illustration(session, chat_id, branch_id)
+        job = await submit_image_job(
+            session,
+            prompt=image_prompt,
+            checkpoint=checkpoint,
+            lora=lora_name,
+            filename_prefix="ChatIllustrate",
+            source="chat_image",
+            workspace="chat",
+            chat_id=chat_id,
+            character_id=character_id,
+            branch_id=branch_id,
+            extra_metadata={"image_context": image_prompt},
+        )
+        return {"job_id": job.id, "status": "queued", "message": "Illustration started"}
 
-    job = await submit_image_job(
-        session,
-        prompt=image_prompt,
-        checkpoint=checkpoint,
-        lora=lora_name,
-        filename_prefix="ChatIllustrate",
-        source="chat_image",
-        workspace="chat",
-        chat_id=chat_id,
-        character_id=character_id,
-        branch_id=branch_id,
-        extra_metadata={"image_context": image_prompt},
+    # Synthesised path: the same scene-prompt job the autonomous director
+    # spawns. `_scene_job_prep_sync` validates the chat, resolves the
+    # checkpoint, and builds the Illustrator-agent workflow; its completion
+    # chains into the image job (scene_prompt finalize branch).
+    from services.job_submission_service import submit_llm_job
+
+    _chat, workflow, metadata = await asyncio.to_thread(
+        _scene_job_prep_sync, session, chat_repo, character_repo, message_repo, chat_id
     )
-    return {"job_id": job.id, "status": "queued", "message": "Illustration started"}
+    if request.branch_id:
+        metadata["branch_id"] = request.branch_id
+    _reject_duplicate_illustration(session, chat_id, request.branch_id)
+    prompt_job = await submit_llm_job(session, workflow, metadata)
+    return {"job_id": prompt_job.id, "status": "queued", "message": "Illustration started"}
 
 
 def _illustrate_prep_sync(

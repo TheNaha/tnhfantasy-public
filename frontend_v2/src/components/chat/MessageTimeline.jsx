@@ -15,7 +15,7 @@ export default function MessageTimeline() {
         characters = [], targetCharacterId, voices,
         handleEditMessage, handleDeleteMessage, handleRegenerate, handleRollback,
         handlePinMessage, handleSwipe, handleGenerateSwipe, handleAvatarClick,
-        handleGenerateTTS, handleMessageIllustrate, hasMoreMessages, loadOlderMessages,
+        handleGenerateTTS, handleMessageIllustrate, illustrateMutation, hasMoreMessages, loadOlderMessages,
         messagesEndRef
     } = context;
 
@@ -59,6 +59,7 @@ export default function MessageTimeline() {
                     onAvatarClick={handleAvatarClick}
                      onGenerateTTS={handleGenerateTTS}
                     onIllustrate={handleMessageIllustrate}
+                    illustratePending={illustrateMutation?.isPending}
                     ttsEnabled={ttsEnabled}
                     voices={voices}
                     chatTtsVoiceId={activeChat?.tts_voice_id}

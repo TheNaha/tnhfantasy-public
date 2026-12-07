@@ -1686,6 +1686,7 @@ export default function LLMStudio() {
                                         </span>
                                     </div>
                                     <input
+                                        aria-label="Global fallback context tokens"
                                         type="range"
                                         min="1024"
                                         max="2000000"
@@ -1710,6 +1711,7 @@ export default function LLMStudio() {
                                         </span>
                                     </div>
                                     <input
+                                        aria-label="Global fallback temperature"
                                         type="range"
                                         min="0.0"
                                         max="2.0"
@@ -1837,6 +1839,7 @@ export default function LLMStudio() {
                                                 <span className="font-mono text-purple-300 font-bold">{aiSettings.ragMaxDistance}</span>
                                             </div>
                                             <input
+                                                aria-label="Semantic Distance Cutoff"
                                                 type="range"
                                                 min="0.0"
                                                 max="2.0"
@@ -2297,6 +2300,7 @@ export default function LLMStudio() {
                                                 Gate Threshold ({Math.round(simThreshold * 100)}%)
                                             </label>
                                             <input
+                                                aria-label="Gate Threshold"
                                                 type="range"
                                                 min="0.10"
                                                 max="0.95"
@@ -2311,6 +2315,7 @@ export default function LLMStudio() {
                                                 Illustration Threshold ({Math.round(simImageThreshold * 100)}%)
                                             </label>
                                             <input
+                                                aria-label="Illustration Threshold"
                                                 type="range"
                                                 min="0.10"
                                                 max="0.95"
