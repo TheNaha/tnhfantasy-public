@@ -241,6 +241,20 @@ alternates) can straddle a page boundary and appear in more than one page;
 
 - `POST /api/generate`: Submit a single generation workflow.
 - `POST /api/generate/batch`: Submit multiple workflows in one request.
+
+Every LLM submission goes through `JobSubmissionService`
+(`services/job_submission_service.py`), which resolves the role target for
+the workflow's `type` once — the control plane outranks a caller-supplied
+`preferred_provider_id` — and stamps `llm_model` / `llm_role` /
+`llm_target_source` / `preferred_provider_id` into the job metadata. If the
+resolved provider is unregistered, disabled, or cannot serve the stamped
+`workflow["model"]` (`llm_config.can_provider_serve_model`: direct types
+serve any concrete id, registry workers serve declared/enabled models,
+placeholders pass everywhere), submission answers **400 `VALIDATION_ERROR`
+before any job row exists** — a misconfigured role target fails at submit,
+not at dispatch. Resolution itself failing is logged
+(`llm_role_target_resolve_failed`) and the job proceeds unstamped; the
+load balancer's same-model filter is the backstop.
 - `POST /api/generate/interrogate`: Read the prompt/tags an image carries.
   Form-encoded, one of `file` (upload), `image_path` or base64 `image_data`;
   returns `{prompt, negative_prompt, tags, source, metadata}` where `source` is
@@ -419,8 +433,52 @@ pgvector-backed semantic knowledge entries (`LorebookEntry.embedding` is `Vector
 
 The prefix is `/llm`, not `/llm-config`; this file used to document both, and the wrong one.
 
-- `GET /api/v2/llm/default-provider` — Currently configured default LLM provider for roleplay/story.
-- `PUT /api/v2/llm/default-provider` — Set the default LLM provider.
+Routing is one control plane (`services/llm_config.py`): every LLM job kind
+resolves to a role — `rp`, `util` or `decisions` — and
+`resolve_llm_target(kind, session)` picks the (provider, model) pair with
+this precedence, highest first: explicit caller override > chat/story
+`llm_model` pin > the role's configured target (`role_targets` in
+`DATA_DIR/llm_config.json`, `{rp,util,decisions} → {provider_id?, model_id}`)
+> the registry primary for the role > fail loudly naming the role
+(503 `SERVICE_UNAVAILABLE`, `service: "llm:<role>"`). Explicit pins and
+targets honour arbitrary model ids verbatim — there is no registry/served
+gate on them. `disabled` is a legal model id only for `decisions` (the
+rules-only Director); `same_as_util` there means the util-JSON fallback
+tier. Engines only execute what submission stamped; a placeholder id
+(`default`, a role name) reaching an engine from a legacy or session-less
+job is remapped there as a last resort, not resolved.
+
+- `GET /api/v2/llm/routing` — The editable-routing read surface (LLM Studio):
+  per role, the resolved `{model_id, provider_id, source}`, the configured
+  target, the per-role `context_budget`, plus the registry fallback chains
+  and the kind→role table behind them. A role with nothing configured and
+  no registry primary reports `source: "unconfigured"` with the resolver's
+  error, instead of failing the whole payload.
+- `PUT /api/v2/llm/role-targets` — Upsert one role's target
+  (`{role, model_id, provider_id?}`); an empty/null `model_id` clears it.
+  Free-text model ids are accepted verbatim. A named provider must exist,
+  be enabled and serve `llm`, otherwise **400** before anything is written;
+  the first write also migrates `llm_config.json` (legacy `provider_id` /
+  `model_id` / `active_*` keys are seeded into `role_targets` from the
+  effective legacy resolution, then dropped). Returns
+  `{status: "success", role_targets}`. This is the only routing write.
+- `GET /api/v2/llm/default-provider` — Read-only shim for the chat/story
+  pickers: the configured `rp` target as `{provider_id, model_id,
+  default_rp_model, default_util_model}` (the two pins are read off that
+  provider row's config), or `200 null` when no `rp` target is configured —
+  never a 404, and never a registry primary dressed up as a configured
+  default. There is no PUT here any more; routing is edited only via
+  `PUT /llm/role-targets` above.
+- `GET /api/v2/llm/catalog` — The model catalogues, per-role
+  primary/chain, and the effective `active` selections (configured targets
+  where present, else registry primaries; legacy `active_*` keys are read
+  only through `llm_config.get_role_targets`).
+- `GET /api/v2/llm/providers/{provider_id}/models` — The models one LLM
+  provider currently advertises (`[{id, name}]`), for the shared model
+  picker. Unlike `/available-models` it never invents a placeholder row:
+  no engine, no worker URL or a failed listing answers `[]` (logged
+  `llm_provider_models_failed`), and the picker still accepts free text.
+  An unknown or non-LLM provider is a 404.
 - `GET /api/v2/llm/available-models` — Models exposed by the configured LLM provider. When the provider's model list cannot be fetched, the route returns a single `{"id": "default", "name": "<provider> (default)", "is_placeholder": true}` entry instead of pretending it is a real model; the pickers disable it while flagged.
 - `GET /api/v2/llm/providers` — Available LLM providers for chat/story narration.
 - `GET /api/v2/llm/providers/health` — Aggregate health of every LLM/hybrid provider, probed in parallel. Returns `{providers, healthy_count, total_count}`.
@@ -429,6 +487,12 @@ The prefix is `/llm`, not `/llm-config`; this file used to document both, and th
 - `GET /api/v2/llm/pipeline` — The roleplay chat pipeline manifest: the stages, their order, their executors and their limits. The numbers come from `core/pipeline_limits`, which the code also imports, so this cannot quote a limit the pipeline does not enforce.
 - `GET /api/v2/llm/director/gates` — The canonical Statekeeper gate registry: the categories, the gates, the fields each gate unlocks, and the activation threshold. The chat panel renders this rather than a hand-copied list.
 - `POST /api/v2/llm/decisions/evaluate` — Evaluate a Director decision against a supplied context.
+- `GET /api/v2/llm/runtime-defaults` — The effective global sampling/token
+  defaults the panels display (context budget, max output, temperature,
+  penalties, RAG cutoff, memory extraction, job timeouts/retries/stagger).
+  `max_context_tokens` here is the `ai.maxContextTokens` global (4096 when
+  unset), **not** the per-role resolved budgets on `GET /llm/routing` —
+  per-chat `max_context_tokens` and the role budgets still win over it.
 
 ### Agents (`/api/v2/agents`)
 
@@ -553,8 +617,8 @@ documented in `docs/architecture.md`.
 ### Providers (`/api/v2/providers`)
 
 The list below is a summary of the main operations; the generated index at the
-end of this file is the complete surface (31 paths, including the lifecycle,
-credential, diagnostics and deploy groups added below).
+end of this file is the complete surface, including the lifecycle,
+credential, diagnostics and deploy groups added below.
 
 - `GET /api/v2/providers`: List all configured providers.
 - `POST /api/v2/providers`: Register a new provider.

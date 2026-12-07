@@ -8,8 +8,11 @@ commit hashes here often do not resolve — treat them as labels).
 For the **current** state, in order:
 
 1. the newest maintenance audit — `docs/maintenance/audit-2026-12-06.md`;
-2. the "Verified state" section below (2026-11-01 numbers, kept for provenance);
-3. `docs/api.md`'s generated block for the live route surface.
+2. the newest documentation audit — `docs/.audit/docs-audit-2026-12-07.md`
+   (backend 4,621 passed / 7 failed / 7 skipped at HEAD `7e773d28` — the
+   failures are stale test doubles, §4.1 there; frontend 2,187 / 257 files);
+3. the "Verified state" section below (2026-11-01 numbers, kept for provenance);
+4. `docs/api.md`'s generated block for the live route surface.
 
 Earlier: `docs/audit-2026-11-02.md` is the prior consolidated reference and
 `docs/audit-2026-11-01.md` the one before it. Each audit supersedes its
@@ -58,20 +61,20 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 ## Verified state
 
 This table records the 2026-11-01 measurement, kept for provenance. The current
-measurement is in `docs/.audit/docs-audit-2026-12-06.md` (which supersedes the
-`docs/maintenance/audit-2026-12-06.md` numbers for the working tree): on the host
-(the same suite, Python 3.14), at HEAD `0a657b82`, backend **4,588 passed, 7
-skipped** (4,595 collected, `pytest -q -n 2` in a clean worktree) — the
-`PYTEST_CURRENT_TEST` env-contract failure cited by the 12-05 measurement is
-fixed (allowlisted in `tests/test_env_contracts.py`; the guard passes 13/13).
-Note the maintenance audit §5 records 4,651 passed at the same HEAD; that
-figure disagrees with HEAD's collection size and is flagged unreconciled in
-`docs/.audit/docs-audit-2026-12-06.md` §4.8. The container's env-gated skip
+measurement is in `docs/.audit/docs-audit-2026-12-07.md` (which supersedes the
+`docs/.audit/docs-audit-2026-12-06.md` numbers for the working tree): on the host
+(the same suite, Python 3.14), at HEAD `7e773d28`, backend **4,621 passed, 7
+failed, 7 skipped** (4,635 collected, `pytest -q -n 2` in a clean worktree) —
+the 7 failures are stale test doubles from the 2026-12-06 control-plane
+series (orchestrator fake signature, removed `model_for_kind` patch target,
+un-bumped 303 route count), not production defects; see the 12-07 audit
+§4.1. That supersedes the 12-06 measurement of 4,588 passed / 7 skipped at
+`0a657b82` (the maintenance audit §5 figure of 4,651 passed at that HEAD
+disagreed with HEAD's collection size and was flagged unreconciled in
+`docs/.audit/docs-audit-2026-12-06.md` §4.8). The container's env-gated skip
 count can differ by one, and five `tests/test_path_traversal.py` cases need a
 writable checkout because they create a directory next to the test file.
-Frontend **2,174 passed across 254 files** on the same clean tree (the main
-checkout, carrying another session's uncommitted WIP, measures 2,177/255);
-both linters and the build clean.
+Frontend **2,187 passed across 257 files** on the same clean tree.
 
 | Suite | Count (2026-11-01) | Command |
 |---|---|---|
@@ -213,7 +216,7 @@ two Dockerfiles (plus `backend_v2/requirements.txt` and
 there because GitHub has no job-level `paths:` — `on.<event>.paths` filters the
 whole workflow — and it is a few minutes on a Dockerfile change.
 
-`docs/api.md` is generated from `app.openapi()` and drift-checked in both directions; the count lives in its generated block (302 paths / 390 operations as of 2026-11-14), rewritten by `scripts/generate_api_docs.py` after any router change. It had 26 endpoints that did not exist until 2026-09-29, including two
+`docs/api.md` is generated from `app.openapi()` and drift-checked in both directions; the count lives in its generated block, rewritten by `scripts/generate_api_docs.py` after any router change. It had 26 endpoints that did not exist until 2026-09-29, including two
 whole sections under the wrong URL prefix. It is checked against
 `app.openapi()["paths"]`, not against itself — but the check's assertion is
 `pair & {real_paths, real_ops}`, so one of the two matching is enough for it to

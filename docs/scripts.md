@@ -198,11 +198,13 @@ migration, not a vault migration. Not part of normal operation.
 
 ## `scripts/update_colab_notebooks.py` — notebook sync
 
-Regenerates both Colab notebooks from the code in the script itself:
+Regenerates the two canonical Colab notebooks under `remote_agent/` from the
+code in the script itself:
 
 - `remote_agent/TNHFantasy_Colab_Worker.ipynb` and
   `remote_agent/TNHComfy_Colab_Worker.ipynb` (the copies the Colab badge in
-  `remote_agent/README.md` links to).
+  `remote_agent/README.md` links to). The duplicate root copies were deleted
+  on 2026-12-06 (`a18d6c4a`); the generator writes only this pair now.
 
 `main()` seeds any missing copy from whichever exists, then rewrites the seven
 (environment/storage/GPU detection, config, clone, dependencies, launch/sync,

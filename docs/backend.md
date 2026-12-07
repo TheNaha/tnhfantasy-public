@@ -37,7 +37,7 @@ workflow they serve. It is not exhaustive and not a substitute for the code.
 | Job lifecycle | `job_submission_service` (resolve models → build workflow → validate → create → enqueue, one entry point), `job_service` (job rows and status), `job_queue` (polling worker pool and claim loop), `job_runner` (`execute_job`: provider selection, retry/failover, cancellation), `job_processing` (per-task completion, including persisting a chat reply and running post-turn stages), `job_metadata` (slims client-supplied model records), `job_boot_metrics` (`boot_seconds` on the first provider event) |
 | Providers | `provider_service` (CRUD, credential encryption, worker-token minting), `provider_lifecycle_service` (setup/shutdown, reconcile triggers), `provider_status_service` (per-provider sync counters), `provider_reconciliation_service`, `provider_telemetry_service` (polling + per-provider status engine), `provider_runtime` (`in_process` vs `external_worker` target), `provider_client` (calls an engine, maps failures to `ProviderCallError`), `provider_deploy` (runs `scripts/deploy.sh` with DB credentials), `provider_probe`, `provider_utils` |
 | Models | `model_service`, `model_downloader` (component downloads through engines), `model_reconciliation` (provider listing vs model table), `model_civitai_sync` (CivitAI metadata), `model_preview_service` (preview cache/prefetch), `model_availability_service` (pre-flight model check + LB filter), `in_process_reconciliation` (scheduled sweep), `checkpoint_recommendations` (checkpoint metadata/recommendations for `GET /api/models` and `llm-config`), `external_model_service` (CivitAI/HF lookups and tag rules) |
-| Chat & story pipeline | `chat_pipeline` (the stage manifest), `pipeline_runner` (walks it), `pipeline_stages` (stage executors), `context_builder` (lorebook injection, prompts, pruning), `llm_router` (rp/util role → model), `llm_config`, `decision_service` (the Director's 4-tier cascade), `decision_schema`, `laya_runner` + `laya_questions` (in-process Laya model), `agent_variants` (`variant:<slug>` overrides), `updater_service` (gated state deltas), `illustrator_service` (scene spec → image job), `image_submission`, `orchestrator_service`, `comic_exporter` |
+| Chat & story pipeline | `chat_pipeline` (the stage manifest), `pipeline_runner` (walks it), `pipeline_stages` (stage executors), `context_builder` (lorebook injection, prompts, pruning), `llm_router` (rp/util role → model), `llm_config` (the role-target control plane: `resolve_llm_target` / `resolve_fallback_chain` / `can_provider_serve_model`), `decision_service` (the Director's cascade; Tier 4 fails closed), `decision_schema`, `laya_runner` + `laya_questions` (in-process Laya model), `agent_variants` (`variant:<slug>` overrides), `updater_service` (gated state deltas), `illustrator_service` (scene spec → image job), `image_submission`, `orchestrator_service`, `comic_exporter` |
 | World Vault & memory | `world_ownership` (membership in both directions), `world_integration_service`, `world_onboarding_service`, `world_discovery`, `memory_extraction`, `rag_pipeline`, `embedding_service` (lazy sentence-transformers), `reference_cleanup` (scrub on delete), `character_portability` (card import/export boundaries), `agent_simulation` (opt-in idle simulation: autonomous character activity while the user is away) |
 | Assets, metadata, gallery | `asset_reconciler` (filesystem → `assets` rows, thumbnails, blurhash), `asset_metadata_index`, `image_processing`, `statistics_service`, `tag_service`, `session_detector` (groups near-simultaneous generations), `wildcard_service` (prompt wildcards) |
 | Cross-cutting | `credential_crypto` (provider credential encryption at rest; `COMFY_CREDENTIAL_SECRET`) |
@@ -248,21 +248,51 @@ generation was never billed and a retry would fail identically.
 A *retryable* `ProviderCallError` (weights not loaded, model id unknown to the
 endpoint) advances to the next model in `workflow["_llm_fallback_models"]` on
 the **same** provider instead of burning the provider-retry budget on a model
-that will fail the same way every time. `llm_workflow` builds that chain from
-`llm_router.models_for_kind(type_)[:8]`, rotated to start at a pinned model when
-the caller named one; a genuine per-chat pin collapses it to that single model.
-The advance logs `llm_model_fallback_advanced`.
+that will fail the same way every time. The advance logs
+`llm_model_fallback_advanced`.
+
+The model is resolved **once, at submission** — dispatch never re-resolves.
+`llm_workflow.build_llm_workflow(..., session=…)` takes the chain from
+`llm_config.resolve_fallback_chain`: registry-resolved jobs keep the
+registry chain (≤8, primary first, rotated to the resolved target), while
+every explicit pin or role target collapses it to exactly `[model]` — the
+control plane never silently substitutes a different model. With a session
+the builder stamps the concrete head as `workflow["model"]` (only when the
+caller passed no concrete model), plus `workflow["role"]` and metadata
+`llm_model` / `llm_role` / `llm_target_source` / `preferred_provider_id`.
+Session-less builds (tests, scripts) keep the router-only chain from
+`llm_router.models_for_kind(type_)[:8]`. `provider_client` then reads
+`workflow.get("model")` verbatim and hands it to the engine; placeholder
+values (`"default"`, role names, GGUF ids) from legacy or session-less jobs
+are remapped by the engine layer as a last resort only — the engine remap
+is not a resolution step. `JobSubmissionService` re-resolves the target at
+submit (`resolve_llm_target(workflow["type"])` outranks a caller's
+`preferred_provider_id`) and rejects an unregistered, disabled or
+unserving provider with 400 before a job row exists; at dispatch,
+`JobRunner` passes the stamped model as a hard same-model filter
+(`required_model_id`/`required_role`) into `LoadBalancer.get_next_provider`,
+so provider failover only ever moves between providers that can run that
+exact model, and exhaustion errors name the role and model.
 
 ### Per-model context budgeting
 
-`context_builder.default_context_budget(kind)` reads the registry model's `ctx`
-and subtracts `CONTEXT_OUTPUT_HEADROOM` (2048), so the window covers prompt +
-output and the provider does not reject a request that spent the whole window on
-history. It falls back to `DEFAULT_MAX_TOKENS` (4096) when the registry is
-unreachable. Note that the two main paths still pass an explicit budget —
-chat replies through `chat_utils.resolve_context_tokens` (per-chat column →
-`ai.maxContextTokens` → 4096) and story continuations through the same helper —
-so the registry-derived number applies only when no caller supplies one.
+`context_builder.default_context_budget(kind, session=…)` sizes the window
+to the model the resolver actually picks: with a `session` it resolves via
+`llm_config.resolve_llm_target` and subtracts `CONTEXT_OUTPUT_HEADROOM`
+(2048) from that model's registry `ctx` (`max(ctx − 2048, 1024)`), so a
+per-role provider config naming a smaller-window model shrinks the budget
+instead of inheriting the router primary's. A resolved model absent from
+the registry (an arbitrary direct-provider id) has no known window here, so
+the safe default applies — `DEFAULT_MAX_TOKENS` (4096) — as it does when
+session resolution fails (`resolver_context_budget_failed` at debug) rather
+than sizing to a different model. Without a session, the router-primary
+read is preserved for session-less callers. `build_chat_context_with_sections`
+passes its session, so an unpinned chat context gets the resolved model's
+budget — unless the caller supplied one explicitly, which the two main
+paths still do: chat replies through `chat_utils.resolve_context_tokens`
+(per-chat `max_context_tokens` column → `ai.maxContextTokens` →
+`ai.max_context_tokens` → 4096) and story continuations through that
+helper's story delegate (no per-story column, so the global value).
 
 TTS completion has no tolerant path, and no "empty is success" path either. If
 the generation succeeded but none of its audio artefacts could be retrieved,
@@ -314,6 +344,26 @@ Statekeeper is the single writer now: extraction runs only when the updater did
 **not** run — the audit stage did not answer, the gate declined, or the enqueue
 returned nothing. A chat with the Director disabled therefore produces no
 episodic memory extraction at all.
+
+**The Director cascade fails closed.** `decision_service._evaluate` tries, in
+order: Tier 1 remote/Modal/Beam Laya (skipped entirely when the decisions
+target is `same_as_util`), Tier 2 the in-process `LayaRunner`, Tier 3 the
+util-JSON generative fallback on the resolved `tool_call` target — and then
+**raises `ServiceUnavailableError`** ("Director unavailable at stage …: all
+Laya tiers … failed for model …") instead of substituting heuristic routing.
+The keyword heuristic survives only as the explicit user choice: a
+`decisions` role target of `disabled` runs `heuristic_director_decision`
+with `engine_used="disabled"`, by design. Callers absorb the failure
+differently, and neither turns it into an HTTP error: the chats send handler
+catches it around `pipeline_runner.run_from("triage", …)`, logs
+`send_message_director_eval_skipped` at warning, and the turn proceeds
+Director-less (a degraded reply with no visible cause — check the log, not
+the response); post-turn, `_run_pipeline_stages_isolated` in
+`job_processing` logs `post_turn_pipeline_stage_failed` per stage and the
+remaining stages still run. A failed *resolution* of the decisions target
+falls back to `"laya_multilingual"` with a warning
+(`director_decisions_target_resolve_failed`), which then fails closed like
+any other unavailable model.
 
 Kinds in `_PRECOMPLETION_PERSISTED_TYPES` (`chat_reply`, `narrator`,
 `chat_image`, `chat_tts`, `story_continue`, `story_tts`, `image_to_story`,

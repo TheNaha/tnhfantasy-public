@@ -10,19 +10,20 @@
 6. [Real-time Events](events.md) — `EventType`, rooms, cross-process NOTIFY, and the Socket.IO protocol
 7. [API Reference](api.md) (generated from `app.openapi()`)
 8. [Provider Architecture](provider-architecture.md) — which tree runs where, and why it is split
-9. [Roleplay Coherence](roleplay-coherence.md) — World Vault ownership and prompt reachability
-10. [SillyTavern Card Compatibility](sillytavern-compatibility.md)
-11. [LLM Provider Handoff](llm-provider-handoff.md) — llama.cpp design brief
-12. [Status and open work](STATUS.md) — a running log; current numbers live in the newest audit
-13. [Host scripts](scripts.md) — preflight.sh, deploy.sh, generate_api_docs.py, and the backend maintenance scripts
-14. [Audits](.audit/) — documentation audits; [maintenance/](maintenance/) — codebase maintenance audits
-15. [Agent project map](.agent/project-map.md) — an internal, commit-pinned map for coding agents (re-verified 2026-11-19; still a map, not a maintained description)
-16. [Feature drafts](features/) — earlier planning documents, kept for provenance
-17. [Remote Agent](../remote_agent/README.md) — standalone worker runtime for Colab, remote ComfyUI, or a hosted agent
-18. [Deployables](../deployables/README.md) — cloud worker source for Modal and Beam providers
-19. [Frontend e2e](../frontend_v2/e2e/README.md) — the Playwright suite, its tags and its report
-20. [CHANGELOG](../CHANGELOG.md) — maintenance-pass history
-21. [OpenSpec](../openspec/) — the published behaviour specs (world vault, chat pipeline, provider system, …)
+9. [Provider-core fork audit (2026-12-06)](provider-core-fork-audit-2026-12-06.md) — the three `provider_core` trees: capability matrix, keep-both verdicts, envelope invariants (decision record, not a guide)
+10. [Roleplay Coherence](roleplay-coherence.md) — World Vault ownership and prompt reachability
+11. [SillyTavern Card Compatibility](sillytavern-compatibility.md)
+12. [LLM Provider Handoff](llm-provider-handoff.md) — llama.cpp design brief
+13. [Status and open work](STATUS.md) — a running log; current numbers live in the newest audit
+14. [Host scripts](scripts.md) — preflight.sh, deploy.sh, generate_api_docs.py, and the backend maintenance scripts
+15. [Audits](.audit/) — documentation audits; [maintenance/](maintenance/) — codebase maintenance audits
+16. [Agent project map](.agent/project-map.md) — an internal, commit-pinned map for coding agents (re-verified 2026-11-19; still a map, not a maintained description)
+17. [Feature drafts](features/) — earlier planning documents, kept for provenance
+18. [Remote Agent](../remote_agent/README.md) — standalone worker runtime for Colab, remote ComfyUI, or a hosted agent
+19. [Deployables](../deployables/README.md) — cloud worker source for Modal and Beam providers
+20. [Frontend e2e](../frontend_v2/e2e/README.md) — the Playwright suite, its tags and its report
+21. [CHANGELOG](../CHANGELOG.md) — maintenance-pass history
+22. [OpenSpec](../openspec/) — the published behaviour specs (world vault, chat pipeline, provider system, …)
 
 Not in the list above because it is a one-off security note rather than a
 guide: [`rclone-tf-removed.md`](rclone-tf-removed.md) records that
@@ -91,6 +92,9 @@ code. Know which is which:
 | A `null` prompt in job metadata renders as `""` instead of 500ing the queue route | `tests/test_jobs_extended.py` |
 | A keyless local LLM endpoint is probed, and a keyless public one is unhealthy | `tests/test_in_process_engines.py`, `tests/test_llm_engine_direct_parity.py` |
 | An LLM result normalizes `finish_reason` and `usage` instead of counting SSE chunks | `tests/test_llm_engine_direct_parity.py` |
+| LLM role resolution honours the precedence (override > pin > role target > registry primary > fail), chains collapse for pins/targets, and dispatch trusts the stamped model | `tests/test_llm_config_resolution.py`, `tests/test_llm_workflow.py`, `tests/test_llm_router.py` |
+| Role targets round-trip through `PUT /llm/role-targets` (incl. the legacy-key migration seed and the `disabled` sentinel), the per-provider models route never invents a placeholder, and routing exposes per-role context budgets | `tests/test_llm_default_provider_pins.py`, `tests/test_llm_provider_models.py`, `tests/test_llm_effective_config.py` |
+| Job elapsed times ignore client clock skew (server `Date`-header anchor, resync threshold, local-clock fallback) | `frontend_v2/src/api/clientClock.test.js` |
 
 Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**
 enforced. So:

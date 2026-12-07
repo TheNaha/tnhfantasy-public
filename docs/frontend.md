@@ -30,6 +30,18 @@ tool, not part of `bun run verify`.
 - **Zustand:** client state only — UI state and form drafts (realtime job updates belong to React Query; see below).
 - **React Query:** server data fetching and caching (jobs, models, configuration).
 - **Lucide React:** icon library.
+- **framer-motion:** the single animation dependency (`^14.6.0` in
+  `package.json`); the old `motion` package is gone — `motion@14`'s react
+  entry merely re-exported framer-motion, so upgrading the direct dep was
+  the dedup.
+- **Self-hosted fonts:** `@fontsource-variable/{inter,fraunces,jetbrains-mono}`
+  are imported in `main.jsx` before `index.css`, so the LAN deployment never
+  blocks on a third-party font request. The `--font-sans/-serif/-mono/-display`
+  tokens in `index.css` (`@theme`) derive Tailwind's `font-sans` / `font-serif`
+  / `font-mono` / `font-display` utilities; `font-display` (Fraunces) is on the
+  sidebar and mobile wordmark. Sidebar `NavItem`s take an optional `accent`
+  tint for their inactive icon (the Roleplay and Image-generation groups;
+  Resources/System stay grey so expert areas read as distinct).
 
 ## State management architecture
 
@@ -120,6 +132,16 @@ read "No registered models found in database manifest.", the same words as a
 genuinely empty manifest. `tests/test/queryErrorInvariants.test.jsx` fails when a
 panel drops the error branch, and every exemption in it is justified in the file.
 
+The chat workspace's no-chat branch is `EmptyState type="roleplay"`
+(`components/EmptyState.jsx`): "Welcome to Roleplay" with a New chat action
+(opens the new-chat modal) and Browse scenarios (`/scenarios`), plus up to
+three character chips that open the same modal. The condition is unchanged —
+no active chat *and* no loaded messages — so an opened empty chat still
+shows the timeline. The `roleplay` type deliberately has no default action:
+it used to fall through to the gallery config and render "Generate Your
+First Image" over the vault pages, so the caller supplies both the label
+and the handler or neither renders.
+
 ## Reaching the backend
 
 In production, nginx proxies `/api/` to the backend. In development, Vite's proxy
@@ -158,6 +180,18 @@ prefix and the legacy prefix each live in one place.
   on a create; generation and batch routes honour it server-side.
 - **Base URL** resolution is in `src/api/config.js`: empty (relative URLs) →
   `VITE_API_URL` → `localStorage["comfy_backend_url"]`.
+- **Job elapsed times are server-anchored.** `JobCard` and `JobDetailsModal`
+  pass `serverNow()` (exported from `src/api/client.js`) to `formatElapsed`
+  instead of the browser clock: `noteServerClock` reads the offset from the
+  first JSON response's `Date` header (1 s resolution — finer than the 1 s
+  ticker it feeds) and only re-syncs when the offset moves by more than
+  2000 ms, so a browser clock minutes fast no longer opens a brand-new job at
+  "4m 0s", and a genuine NTP correction while the tab is open still lands.
+  Until a response supplies a header it falls back to the local clock, i.e.
+  never worse than before. The server-side `client_upload_seconds` telemetry
+  is *not* repaired by this: it is still `api_received_at −
+  client_submitted_at` on the server, skipped when negative, so a skewed
+  client makes that one timing silently absent rather than wrong.
 
 ## Upload limits
 
@@ -184,6 +218,42 @@ it now validates through `filesApi.uploadInput` and renders the limit from
 ## Styling
 
 Tailwind CSS v4 with the `@tailwindcss/postcss` plugin, configured in `postcss.config.js`. Base styles are in `src/index.css` (`@import "tailwindcss"`).
+
+## LLM routing surface
+
+All LLM model selection goes through one control (`components/llm/ModelPicker.jsx`):
+a free-text combobox — native `<input list>` whose datalist is a suggestion
+layer, never a gate — because the backend resolver accepts arbitrary ids for
+direct providers. `onChange` commits on blur or Enter, not per keystroke (a
+per-chat field calls a PATCH mutation; firing it per character would be a
+request storm that writes transient ids). It is used by the LLM Studio role
+cards (with a provider `<select>` and, for `decisions`, `same_as_util` /
+`disabled` extra options), the agent model override, `ChatContextPanel`
+(per-chat pin) and `StoryContextPanel` (per-story pin) — the chat/story
+captions say it plainly: the picker is a *model pin only*; the provider
+follows the role target. Suggestions come from
+`GET /llm/providers/{id}/models` (`useLLMProviderModels`, key
+`LLM_PROVIDER_MODELS_KEY(id)`) for the chosen provider, falling back to the
+default provider's `/available-models`.
+
+`useSetRoleTarget` (`hooks/useLLMProviderStatus.js`) is the only editable
+routing write — `PUT /llm/role-targets`, empty `model_id` clears, and on
+success it invalidates `LLM_ROUTING_KEY`, `LLM_DEFAULT_KEY` and
+`LLM_CATALOG_KEY`. The Model Cluster tab's read-only
+`EffectiveRuntimePanel` renders what `GET /llm/routing` resolved (per-role
+model/source/provider/context budget/fallback count, the Director-mode
+label, and the runtime-default stats) so "what is actually running" has one
+answer; every value it shows is edited elsewhere (role targets in the cards
+above, sampling in the Runtime tab, `jobs.llm` timeouts in Settings →
+Backend).
+
+`ai.*` has exactly one editor: LLM Studio → Inference & Runtime
+(`handleSaveAiSettings` writes all twelve `ai` leaves, mirrors them into
+`settingsStore` via `updateCategory('ai', …)`, and invalidates
+`['settings_config']` + `LLM_RUNTIME_DEFAULTS_KEY` — without the latter the
+settle window keeps presenting pre-save values as "the backend's resolved
+defaults"). Settings → AI/LLM keeps the Studio links, the live cluster
+summary and System Prompt Blocks, and points at the Studio for the rest.
 
 ## Voices
 

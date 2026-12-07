@@ -28,6 +28,16 @@ than at first dispatch. When `provider_core` moved out from next to the
 app files, every one of those import-time assumptions broke at once and the whole
 tree became un-deployable; that is the failure the bootstrap prevents.
 
+The three `provider_core` trees (`backend_v2/infrastructure/`,
+`deployables/provider_worker_core/`, `remote_agent/provider_core/`) are a
+deliberate, parity-pinned fork — separate containers, separate dep sets,
+shared semantics pinned by tests rather than shared files. The capability
+matrix, the "keep both" verdicts per module, and the envelope invariants
+(`test_extra_keys_cannot_clobber_the_envelope`: caller extras cannot
+overwrite `success`/`status`/`files` in either `responses` copy) are
+recorded in [`provider-core-fork-audit-2026-12-06.md`](provider-core-fork-audit-2026-12-06.md);
+do not unify the trees without re-reading it.
+
 ## The split that is not clean
 
 The LLM registry is shared by three consumers — the backend's `llm_router`, the
@@ -78,10 +88,17 @@ balancer's health accounting, which is worth knowing when a Director
 decision is the thing that misbehaved.
 
 Its Tier 3 — the generative fallback, used when the cheaper Laya tiers cannot
-answer — selects its provider through the load balancer
-(`get_next_provider(task_type="llm")`) so that a dead default provider does
-not silently degrade the Director to its keyword heuristic. It used to read
-the configured default directly, which ignored provider health entirely.
+answer — resolves its (provider, model) pair through the control plane
+(`resolve_llm_target("tool_call", session)`) and then asks the load balancer
+(`get_next_provider(task_type="llm", track=False, preferred_provider_id=…,
+required_model_id=…)`) to break ties only among providers that can serve
+that exact model; the fallback row is the resolved target's provider, never
+the legacy default provider, and is gated by `can_provider_serve_model`.
+When every tier fails the cascade now **fails closed**
+(`ServiceUnavailableError`, Tier 4) rather than degrading to the keyword
+heuristic — that heuristic runs only when the `decisions` role target is
+explicitly `disabled`. See `docs/backend.md` → "The Director cascade fails
+closed".
 
 The TTS and image paths each have their own load-balancer runtime state
 (`state_id=3` and `state_id=1`; LLM is `2`). They used to share one, which

@@ -300,6 +300,21 @@ not add `exact: true` to a key that is meant to reach the preview —
 - **Methods**: `updateSetting(category, key, value)`, `updateSettings(updates)`,
   `updateCategory(category, patch)`, `resetSettings()`, `resetCategory(category)`,
   and the read helper `getSetting(category, key)`
+- **The `ai` group is a mirror, not the editor.** LLM Studio → Inference &
+  Runtime is the single writer of the server `ai.*` block; after saving it
+  calls `updateCategory('ai', …)` here *and* invalidates the
+  `['settings_config']` query — the server copy lives in that query, this
+  store only mirrors it for the pages that read synchronously. Without the
+  invalidation the Settings page re-seeds its mirror from the pre-save
+  cache within its 30 s stale window and its next save writes the old
+  defaults back.
+- **LLM routing keys** (`hooks/useLLMProviderStatus.js`): `LLM_ROUTING_KEY`
+  (`['llm','routing']`), `LLM_DEFAULT_KEY`, `LLM_CATALOG_KEY`,
+  `LLM_RUNTIME_DEFAULTS_KEY`, and `LLM_PROVIDER_MODELS_KEY(id)`. The only
+  routing write, `useSetRoleTarget`, invalidates routing + default +
+  catalog on success; an `ai.*` save invalidates `LLM_RUNTIME_DEFAULTS_KEY`
+  (derived from the block just written) so the context panels stop
+  presenting pre-save values as the backend's resolved defaults.
 
 ### useStore.js
 

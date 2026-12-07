@@ -4,6 +4,60 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-07
+
+Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-07.md`.
+No source, config or test files were changed — documentation only (plus the
+gitignored audit record, force-added). Baseline is HEAD `7e773d28`, which
+includes the 2026-12-06 LLM control-plane series (role-target resolution,
+submission-time model stamping, Director fail-closed, per-role context
+budgets, unified pickers/settings ownership) and the server-anchored client
+clock; this pass documents committed HEAD only from a clean worktree and
+does not touch the main checkout's uncommitted WIP.
+
+### Fixed
+- **`docs/api.md` documented a `PUT /api/v2/llm/default-provider` that does
+  not exist.** Only the GET shim remains (the configured `rp` target, or
+  `200 null`); routing is edited solely through `PUT /llm/role-targets`.
+  The LLM Config section now carries the control-plane precedence,
+  `/routing`, `/catalog`, the per-provider `/providers/{id}/models`
+  endpoint (no placeholder invention, unlike `/available-models`), and the
+  submit-time 400 validation — and the Providers intro's stale "31 paths"
+  parenthetical is gone (live surface: 304 paths / 391 operations).
+- **`docs/backend.md` chain/context prose caught up with the control
+  plane.** The fallback chain is built by `resolve_fallback_chain` at
+  submission (pins/targets collapse to `[model]`; dispatch trusts the
+  stamp and never re-resolves; the engine remap is last-resort only), and
+  `default_context_budget(kind, session=…)` sizes to the *resolved*
+  model's window. The Director section now states Tier 4 fails closed
+  (heuristic only under an explicit `disabled` decisions target) and how
+  the send handler / post-turn isolation absorb it.
+- **`docs/provider-architecture.md` Tier-3 rationale was inverted.**
+  Tier 3 resolves `resolve_llm_target("tool_call", …)` and the balancer
+  only tie-breaks among providers serving that exact model; all tiers
+  failing raises instead of degrading. The same page now links the
+  provider-core fork audit and its envelope-clobber pin.
+- **Frontend LLM surface documented** (`docs/frontend.md`,
+  `STATE_MANAGEMENT.md`): one free-text `ModelPicker` for role/chat/story/
+  agent pins, the read-only `EffectiveRuntimePanel`, LLM Studio as the
+  single `ai.*` editor (Settings keeps links/summary/system prompts),
+  `useSetRoleTarget` invalidations, the server-anchored job clock
+  (`serverNow`, `Date`-header offset with a 2000 ms resync threshold),
+  the chat `EmptyState type="roleplay"` + character chips, self-hosted
+  Fontsource variable fonts, sidebar accent tints, and framer-motion as
+  the single animation dependency.
+- **Audit pointers and suite numbers** in `AGENTS.md` / `docs/STATUS.md`
+  now name `docs-audit-2026-12-07.md` with counts measured at HEAD here
+  (backend 4,621 passed / 7 failed / 7 skipped — the failures are stale
+  test doubles flagged in the audit §4.1; frontend 2,187 passed / 257
+  files). `docs/scripts.md`'s Colab section now says the generator writes
+  only the canonical `remote_agent/` pair (root duplicates deleted).
+
+### Added
+- Guard-table rows in `docs/README.md` for the LLM resolution suites, the
+  per-provider models route, and the server-anchored client clock; a TOC
+  entry for `docs/provider-core-fork-audit-2026-12-06.md`.
+
 ## [Unreleased] — 2026-12-06
 
 Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-06.md`.
