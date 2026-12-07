@@ -1989,6 +1989,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Add chats.director_mode so the header Narrative-mode select persists instead of being dropped by the request model",
             apply_fn=_migration_119_chat_director_mode,
         ),
+        MigrationStep(
+            version="120_character_tags",
+            description="Add characters.tags so SillyTavern data.tags are searchable in the vault instead of living only in the card residual blob. Backfills from card_metadata.data.tags where present.",
+            apply_fn=_migration_120_character_tags,
+        ),
     ]
 
 
@@ -5985,3 +5990,45 @@ def _migration_118_llm_model_capabilities_and_entity_targets(conn) -> bool:
             logger.info("migration_column_added", table=table, column="llm_fallback_targets")
             applied = True
     return applied
+
+
+def _migration_120_character_tags(conn) -> bool:
+    """Add characters.tags and backfill from card_metadata.data.tags.
+
+    Imported cards carry their genre/metadata tags in the residual blob
+    (`card_metadata.data.tags`); promoting them to a column makes them
+    searchable and editable. Backfill is best-effort per row: a malformed
+    blob leaves tags empty rather than failing the migration. Guarded on
+    column presence so re-runs and fresh installs (create_all) are no-ops.
+    """
+    if "characters" not in inspect(conn).get_table_names():
+        return True
+    cols = _get_table_columns(conn, "characters")
+    if "tags" in cols:
+        return False
+    is_postgres = conn.dialect.name == "postgresql"
+    json_type = "JSONB" if is_postgres else "JSON"
+    conn.execute(text(f"ALTER TABLE characters ADD COLUMN tags {json_type} NOT NULL DEFAULT '[]'"))
+    logger.info("migration_column_added", table="characters", column="tags")
+
+    rows = conn.execute(text("SELECT id, card_metadata FROM characters WHERE card_metadata IS NOT NULL")).fetchall()
+    updated = 0
+    for row_id, raw_meta in rows:
+        try:
+            meta = json.loads(raw_meta) if isinstance(raw_meta, str) else raw_meta
+            tags = ((meta or {}).get("data") or {}).get("tags")
+        except Exception:
+            continue
+        if not isinstance(tags, list) or not tags:
+            continue
+        clean = [str(t).strip() for t in tags if str(t).strip()]
+        if not clean:
+            continue
+        conn.execute(
+            text("UPDATE characters SET tags = :tags WHERE id = :id"),
+            {"tags": json.dumps(clean), "id": row_id},
+        )
+        updated += 1
+    if updated:
+        logger.info("migration_tags_backfilled", count=updated)
+    return True

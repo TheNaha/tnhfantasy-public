@@ -116,6 +116,7 @@ class CharacterCreateRequest(BaseModel):
     append_system_prompt: str | None = None
     suggested_persona: str | None = None
     visual_tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
     lora_triggers: list[str] | None = None
     voice_profile: str | None = None
     voice_model_id: str | None = None
@@ -139,6 +140,7 @@ class CharacterCreateRequest(BaseModel):
 
 class CharacterUpdateRequest(BaseModel):
     """Strict optional-field update model for PUT and PATCH endpoints."""
+
     name: str | None = None
     description: str | None = None
     personality: str | None = None
@@ -155,6 +157,7 @@ class CharacterUpdateRequest(BaseModel):
     append_system_prompt: str | None = None
     suggested_persona: str | None = None
     visual_tags: list[str] | None = None
+    tags: list[str] | None = None
     lora_triggers: list[str] | None = None
     voice_profile: str | None = None
     voice_model_id: str | None = None
@@ -196,6 +199,40 @@ def _character_to_dict(character: Character) -> dict:
     return d
 
 
+def _looks_like_world_card(char_data: dict) -> bool:
+    """Heuristic: a "character" card whose description is a world bible.
+
+    Some SillyTavern cards are scenario/world documents packed into the
+    character slot — thousands of words about places, factions and rules,
+    with `{{char}}` cast as the world itself. Imported as a character they
+    work badly: every chat turn re-reads the whole bible as one persona.
+    World Architect can mine the same text into a World instead, so the
+    import report flags the shape and the UI offers that path.
+
+    Deliberately conservative (long AND world-shaped) so a merely verbose
+    character card is not mislabelled.
+    """
+    description = str(char_data.get("description") or "")
+    if len(description) < 1500:
+        return False
+    lowered = description.lower()
+    markers = (
+        "is the world",
+        "{{char}} is",
+        "the world of",
+        "this world",
+        "world bible",
+        "setting:",
+    )
+    if any(marker in lowered for marker in markers):
+        return True
+    # A long description with many place-like headings and no first-person
+    # voice also reads as a bible. Headings: lines ending in ":" at line start.
+    heading_lines = sum(1 for line in description.splitlines() if line.strip().endswith(":"))
+    first_person = lowered.count(" i ") + lowered.count(" i'm") + lowered.count(" my ")
+    return heading_lines >= 4 and first_person == 0
+
+
 def _compatibility_report(
     char_data: dict,
     *,
@@ -227,29 +264,52 @@ def _compatibility_report(
 
     for label, value in (
         ("root fields", metadata.get("root") or {}),
-        ("data fields", {k: v for k, v in residual_data.items() if k not in ("extensions", "assets", "character_book")}),
+        (
+            "data fields",
+            {k: v for k, v in residual_data.items() if k not in ("extensions", "assets", "character_book")},
+        ),
         ("data.extensions", residual_data.get("extensions") or {}),
         ("data.assets", residual_data.get("assets") or {}),
         ("data.character_book", residual_data.get("character_book") or {}),
     ):
         if value:
-            preserved.append({"name": label, "field": label, "detail": f"{len(value)} entr{'y' if len(value) == 1 else 'ies'}"})
+            preserved.append(
+                {"name": label, "field": label, "detail": f"{len(value)} entr{'y' if len(value) == 1 else 'ies'}"}
+            )
 
     warnings: list[dict] = []
+    looks_like_world = _looks_like_world_card(char_data)
+    if looks_like_world:
+        warnings.append(
+            {
+                "name": "looks_like_a_world",
+                "field": "description",
+                "detail": (
+                    "This card reads like a world bible, not a character: the description is long and written "
+                    "about the world rather than one person. It imported as a character, so chat will treat it "
+                    "as one. In World Architect it can instead become a World with locations, lorebook and "
+                    "starting cast."
+                ),
+            }
+        )
     if lorebook_preserved_only:
-        warnings.append({
-            "name": "character_book",
-            "field": "data.character_book",
-            "detail": "No usable entries; kept in card metadata only",
-        })
+        warnings.append(
+            {
+                "name": "character_book",
+                "field": "data.character_book",
+                "detail": "No usable entries; kept in card metadata only",
+            }
+        )
 
     inert = preserved_but_inert(char_data)
     if inert:
-        warnings.append({
-            "name": "preserved but not executed",
-            "field": "preserved_but_inert",
-            "detail": f"{len(inert)} feature(s) are preserved and re-exported, but do not change how this app behaves",
-        })
+        warnings.append(
+            {
+                "name": "preserved but not executed",
+                "field": "preserved_but_inert",
+                "detail": f"{len(inert)} feature(s) are preserved and re-exported, but do not change how this app behaves",
+            }
+        )
 
     return {
         "format": source_format,
@@ -261,6 +321,7 @@ def _compatibility_report(
         "preserved_but_inert": inert,
         "lorebook_converted": lorebook_created,
         "unknown_extensions_preserved": bool(residual_data.get("extensions")),
+        "looks_like_world": looks_like_world,
     }
 
 
@@ -281,7 +342,6 @@ def _safe_card_basename(character: Character) -> str:
     if not safe_name:
         safe_name = "character"
     return safe_name.replace(" ", "_")
-
 
 
 @router.get("")
@@ -309,6 +369,7 @@ def list_characters(
     )
     return [_character_to_dict(c) for c in characters]
 
+
 @router.post("")
 def create_character(payload: CharacterCreateRequest, session: Session = Depends(get_session)):
     require_world(session, payload.world_id)
@@ -316,18 +377,21 @@ def create_character(payload: CharacterCreateRequest, session: Session = Depends
 
     def _create_gallery(s, char):
         # Auto-create a collection for this character's scene images
-        s.add(Collection(
-            name=f"{char.name}'s Gallery",
-            color="#8B5CF6",
-            description=f"Scene images generated for {char.name}",
-            character_id=char.id,
-        ))
+        s.add(
+            Collection(
+                name=f"{char.name}'s Gallery",
+                color="#8B5CF6",
+                description=f"Scene images generated for {char.name}",
+                character_id=char.id,
+            )
+        )
         s.commit()
         # The second commit expires `char`; refresh so serialization works
         s.refresh(char)
 
     persist_new(session, character, post_commit=_create_gallery)
     return _character_to_dict(character)
+
 
 def _clone_lorebook(session: Session, lorebook_id: str, character_name: str) -> str | None:
     """Copy a lorebook and its entries, returning the new lorebook id."""
@@ -372,9 +436,7 @@ def _create_embedded_lorebook(session: Session, character_book: dict | None) -> 
     return lorebook.id
 
 
-def _write_expression_images(
-    session: Session, character: Character, assets: list[dict[str, str]]
-) -> dict[str, str]:
+def _write_expression_images(session: Session, character: Character, assets: list[dict[str, str]]) -> dict[str, str]:
     """Materialise a card's expression images as real expression files.
 
     A SillyTavern V3 card carries its expression images in `data.assets` as
@@ -507,9 +569,7 @@ def validate_imported_chat_id(chat_id: object) -> str:
     """Normalize a bundle-supplied chat id and reject the reserved names."""
     cleaned = str(chat_id or "").strip()
     if cleaned in RESERVED_CHAT_IDS:
-        raise ValidationError(
-            f"chat id {cleaned!r} is reserved by the client's cache layout"
-        )
+        raise ValidationError(f"chat id {cleaned!r} is reserved by the client's cache layout")
     return cleaned
 
 
@@ -667,9 +727,7 @@ def analyze_character_card_import(
     """
     filename = file.filename or ""
     if not filename.lower().endswith(CARD_FILE_SUFFIXES):
-        raise ValidationError(
-            "Only PNG, JSON, CHARX and TNHFantasy bundle files are supported"
-        )
+        raise ValidationError("Only PNG, JSON, CHARX and TNHFantasy bundle files are supported")
     payload = read_upload_file_bounded(file, MAX_CARD_BYTES)
     if not payload:
         raise ValidationError("Character card file is empty")
@@ -684,9 +742,7 @@ def analyze_character_card_import(
     existing = session.get(Character, identity_id) if identity_id else None
     if existing is None:
         # A card from elsewhere may still name a character that is here.
-        existing = session.exec(
-            select(Character).where(Character.name == str(char_data.get("name")))
-        ).first()
+        existing = session.exec(select(Character).where(Character.name == str(char_data.get("name")))).first()
 
     book = char_data.get("character_book") or {}
     expression_assets = take_expression_assets(dict(char_data))
@@ -750,9 +806,7 @@ async def commit_character_card_import(
     """
     filename = file.filename or ""
     if not filename.lower().endswith(CARD_FILE_SUFFIXES):
-        raise ValidationError(
-            "Only PNG, JSON, CHARX and TNHFantasy bundle files are supported"
-        )
+        raise ValidationError("Only PNG, JSON, CHARX and TNHFantasy bundle files are supported")
     payload = read_upload_file_bounded(file, MAX_CARD_BYTES)
     if not payload:
         raise ValidationError("Character card file is empty")
@@ -771,9 +825,7 @@ async def commit_character_card_import(
             filename=filename,
             use_vision=use_vision,
         )
-        result = await asyncio.to_thread(
-            commit_world_blueprint, session, blueprint
-        )
+        result = await asyncio.to_thread(commit_world_blueprint, session, blueprint)
         return {"scope": "world", "blueprint": blueprint, "result": result}
 
     if (match_action or "auto").strip().lower() == "create":
@@ -782,9 +834,7 @@ async def commit_character_card_import(
     return await asyncio.to_thread(_import_card_payload, session, payload, filename, force_new=False)
 
 
-def _import_card_payload(
-    session: Session, payload: bytes, filename: str, *, force_new: bool = False
-) -> dict:
+def _import_card_payload(session: Session, payload: bytes, filename: str, *, force_new: bool = False) -> dict:
     """The one-shot import, shared by the old route and the commit route."""
     parsed = _parse_card_upload(payload, filename)
     char_data = parsed["char_data"]
@@ -805,9 +855,7 @@ def import_character_card(
 ):
     filename = file.filename or ""
     if not filename.lower().endswith(CARD_FILE_SUFFIXES):
-        raise ValidationError(
-            "Only PNG, JSON, CHARX and TNHFantasy bundle files are supported"
-        )
+        raise ValidationError("Only PNG, JSON, CHARX and TNHFantasy bundle files are supported")
 
     # Bounded read: a card is a few hundred KB, so a huge body is refused after
     # the first over-limit chunk instead of being held in memory.
@@ -873,6 +921,36 @@ def _import_parsed_card(session: Session, parsed: dict) -> dict:
             dropped_voice_model = character.voice_model_id
             character.voice_model_id = None
 
+    # Deterministic enrichment for fields a vanilla ST card cannot carry.
+    # Fills only EMPTY fields, never overwrites card-supplied values: visual
+    # tags from the description text, default location/time from prose cues.
+    # The LLM/vision tiers stay in World Architect (opt-in); this keeps plain
+    # import free and fast while landing characters illustratable.
+    if not character.visual_tags:
+        from services.world_onboarding_service import _extract_visual_tags_heuristic
+
+        derived = _extract_visual_tags_heuristic(
+            f"{character.description or ''} {character.personality or ''}",
+            None,
+        )
+        # The heuristic's neutral fallback alone is not enrichment — only
+        # write tags when appearance terms were actually found.
+        if derived and derived != ["character portrait"]:
+            character.visual_tags = derived
+    if not character.default_location:
+        from services.updater_service import _infer_location_from_text
+        from services.world_onboarding_service import _plausible_location
+
+        character.default_location = (
+            _plausible_location(
+                _infer_location_from_text(character.first_mes, character.scenario, character.description)
+            )
+            or None
+        )
+    if not character.default_time:
+        from services.updater_service import _infer_time_from_text
+
+        character.default_time = _infer_time_from_text(character.first_mes, character.scenario, character.description)
     try:
         session.add(character)
         session.commit()
@@ -965,8 +1043,13 @@ def _import_parsed_card(session: Session, parsed: dict) -> dict:
     # with the compatibility report as an extra key.
     return {**_character_to_dict(character), "compatibility": report}
 
+
 @router.get("/{character_id}/expressions")
-def get_character_expressions(character_id: str, session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
+def get_character_expressions(
+    character_id: str,
+    session: Session = Depends(get_session),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+):
     character = character_repo.get(character_id)
     if not character:
         raise NotFoundError("Character", character_id)
@@ -974,6 +1057,7 @@ def get_character_expressions(character_id: str, session: Session = Depends(get_
         "expressions": character.expressions or {},
         "expressions_lora": character.expressions_lora or [],
     }
+
 
 # The POST/PUT/DELETE `/characters/{id}/expressions` sub-routes were removed.
 #
@@ -986,17 +1070,31 @@ def get_character_expressions(character_id: str, session: Session = Depends(get_
 # (`components/chat/ExpressionSelector.jsx`). PATCH is now the only writer.
 # Reading the expressions is still supported: `GET /{character_id}/expressions`.
 
+
 @router.get("/{character_id}")
-def get_character(character_id: str, session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
+def get_character(
+    character_id: str,
+    session: Session = Depends(get_session),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+):
     character = get_or_404(character_repo.get(character_id), "Character", character_id)
     return _character_to_dict(character)
 
+
 @router.put("/{character_id}")
-def update_character(character_id: str, character_update: CharacterUpdateRequest, session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
+def update_character(
+    character_id: str,
+    character_update: CharacterUpdateRequest,
+    session: Session = Depends(get_session),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+):
     """Full update — replaces all provided fields (omitted fields are left unchanged)."""
     character = get_or_404(character_repo.get(character_id), "Character", character_id)
     apply_update(
-        session, character, character_update, world=True,
+        session,
+        character,
+        character_update,
+        world=True,
         transforms={"lorebook_ids": lambda ids: _resolve_lorebook_ids(session, ids)},
     )
     return _character_to_dict(character)
@@ -1022,7 +1120,12 @@ def _resolve_lorebook_ids(session: Session, lorebook_ids: list[str]) -> list[str
 
 
 @router.patch("/{character_id}")
-def patch_character(character_id: str, character_update: CharacterUpdateRequest, session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
+def patch_character(
+    character_id: str,
+    character_update: CharacterUpdateRequest,
+    session: Session = Depends(get_session),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+):
     """Partial update — only updates fields explicitly provided (non-None values).
 
     `world_id` is the exception, and it is the exception on purpose: it is
@@ -1039,20 +1142,31 @@ def patch_character(character_id: str, character_update: CharacterUpdateRequest,
     # apply_update, world=True) so an explicit null still detaches.
     # For PATCH, also skip None values so we never overwrite with null.
     apply_update(
-        session, character, character_update, world=True, strip_none=True,
+        session,
+        character,
+        character_update,
+        world=True,
+        strip_none=True,
         transforms={"lorebook_ids": lambda ids: _resolve_lorebook_ids(session, ids)},
     )
     return _character_to_dict(character)
 
+
 @router.delete("/{character_id}")
-def delete_character(character_id: str, session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
+def delete_character(
+    character_id: str,
+    session: Session = Depends(get_session),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+):
     character = get_or_404(character_repo.get(character_id), "Character", character_id)
     return delete_entity(session, character, kind="character", label="Character")
+
 
 class CharacterReorderRequest(BaseModel):
     """Reorder characters by specifying their IDs in the desired order."""
 
     character_ids: list[str]
+
 
 @router.post("/reorder")
 def reorder_characters(
@@ -1077,6 +1191,7 @@ def reorder_characters(
 
     session.commit()
     return {"updated": len(ids)}
+
 
 @router.post("/{character_id}/avatar")
 async def upload_avatar(character_id: str, file: UploadFile = File(...)):
@@ -1126,20 +1241,23 @@ def _save_character_avatar(
         db_session.add(character)
         db_session.commit()
 
+
 from pydantic import BaseModel
 from typing import Optional
+
 
 class AnimateAvatarRequest(BaseModel):
     prompt: Optional[str] = None
     negative_prompt: Optional[str] = None
     checkpoint: Optional[str] = None
 
+
 @router.post("/{character_id}/avatar/animate")
 async def generate_animated_avatar(
     character_id: str,
     request: AnimateAvatarRequest,
     session: Session = Depends(get_session),
-    character_repo: CharacterRepository = Depends(get_character_repo)
+    character_repo: CharacterRepository = Depends(get_character_repo),
 ):
     """Enqueue a ComfyUI AnimateDiff video generation job for this character's avatar."""
     from services.job_submission_service import submit_job
@@ -1181,7 +1299,8 @@ def _animate_avatar_prep_sync(
 
     workflow, metadata = build_video_job_workflow(
         prompt=prompt,
-        negative=request.negative_prompt or "worst quality, low quality, bad anatomy, bad hands, missing fingers, extra limbs, text, watermark",
+        negative=request.negative_prompt
+        or "worst quality, low quality, bad anatomy, bad hands, missing fingers, extra limbs, text, watermark",
         checkpoint=request.checkpoint or DEFAULT_CHECKPOINT,
         width=512,
         height=512,
@@ -1195,9 +1314,7 @@ def _animate_avatar_prep_sync(
 class GenerateExpressionsRequest(BaseModel):
     checkpoint: str | None = None
     lora: str | None = None
-    emotions: list[str] = Field(
-        default_factory=lambda: ["neutral", "happy", "angry", "blushing", "sad", "serious"]
-    )
+    emotions: list[str] = Field(default_factory=lambda: ["neutral", "happy", "angry", "blushing", "sad", "serious"])
     base_prompt: str | None = None
     negative_prompt: str | None = None
     seed: int | None = None
@@ -1260,8 +1377,13 @@ async def generate_character_expressions(
         "seed": seed,
     }
 
+
 @router.get("/{character_id}/avatar")
-def get_avatar(character_id: str, session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
+def get_avatar(
+    character_id: str,
+    session: Session = Depends(get_session),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+):
     character = character_repo.get(character_id)
     if not character or not character.avatar_path or not os.path.exists(character.avatar_path):
         raise NotFoundError("Avatar", character_id)
@@ -1285,7 +1407,11 @@ def get_avatar(character_id: str, session: Session = Depends(get_session), chara
 
 
 @router.post("/{character_id}/clone", response_model=Character)
-def clone_character(character_id: str, session: Session = Depends(get_session), character_repo: CharacterRepository = Depends(get_character_repo)):
+def clone_character(
+    character_id: str,
+    session: Session = Depends(get_session),
+    character_repo: CharacterRepository = Depends(get_character_repo),
+):
     character = character_repo.get(character_id)
     if not character:
         raise NotFoundError("Character", character_id)
@@ -1294,9 +1420,7 @@ def clone_character(character_id: str, session: Session = Depends(get_session), 
     # character's book stay independent.
     embedded_lorebook_id = character.embedded_lorebook_id
 
-    char_dict = character.model_dump(
-        exclude={"id", "created_at", "updated_at", "avatar_path", "embedded_lorebook_id"}
-    )
+    char_dict = character.model_dump(exclude={"id", "created_at", "updated_at", "avatar_path", "embedded_lorebook_id"})
     char_dict["name"] = f"{character.name} (Copy)"
 
     new_char = Character(**char_dict)
@@ -1307,7 +1431,7 @@ def clone_character(character_id: str, session: Session = Depends(get_session), 
     session.add(new_char)
     session.commit()
     session.refresh(new_char)
-    
+
     if character.avatar_path and os.path.exists(character.avatar_path):
         os.makedirs(f"{app_config.settings.character_avatar_dir}/{new_char.id}", exist_ok=True)
         new_avatar_path = f"{app_config.settings.character_avatar_dir}/{new_char.id}/avatar.png"
@@ -1316,7 +1440,7 @@ def clone_character(character_id: str, session: Session = Depends(get_session), 
         session.add(new_char)
         session.commit()
         session.refresh(new_char)
-        
+
     # Auto-create collection
     collection = Collection(
         name=f"{new_char.name}'s Gallery",
@@ -1340,9 +1464,7 @@ def _bundle_world_payload(session: Session, character: Character) -> dict | None
     world = session.get(World, character.world_id)
     if world is None:
         return None
-    locations = session.exec(
-        select(Location).where(Location.world_id == character.world_id)
-    ).all()
+    locations = session.exec(select(Location).where(Location.world_id == character.world_id)).all()
     return {
         "world": world.model_dump(),
         "locations": [location.model_dump() for location in locations],
@@ -1356,9 +1478,7 @@ def _bundle_lorebook_payloads(session: Session, character: Character) -> list[di
         lorebook = session.get(Lorebook, lorebook_id)
         if lorebook is None:
             continue
-        entries = session.exec(
-            select(LorebookEntry).where(LorebookEntry.lorebook_id == lorebook_id)
-        ).all()
+        entries = session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id == lorebook_id)).all()
         payloads.append(
             {
                 "lorebook": lorebook.model_dump(),
@@ -1373,9 +1493,7 @@ def _bundle_chat_payloads(session: Session, character: Character) -> list[dict]:
     chats = session.exec(select(Chat).where(Chat.character_id == character.id)).all()
     payloads: list[dict] = []
     for chat in chats:
-        messages = session.exec(
-            select(Message).where(Message.chat_id == chat.id).order_by(Message.created_at)
-        ).all()
+        messages = session.exec(select(Message).where(Message.chat_id == chat.id).order_by(Message.created_at)).all()
         for message in messages:
             payloads.append(
                 {
@@ -1423,7 +1541,7 @@ def export_character(
     export_format: str = Query(
         default="default",
         alias="format",
-        description="default/v2: PNG with chara + ccv3 chunks. v3: canonical V3 spec in ccv3. json: plain JSON card. charx: ZIP card with avatar assets. bundle: the TNHFantasy bundle, which carries what a card cannot.",
+        description="v3/default: PNG with chara + canonical V3 ccv3 chunks. v2: PNG with chara + ccv3 chunks. json: plain JSON card. charx: ZIP card with avatar assets. bundle: the TNHFantasy bundle, which carries what a card cannot.",
     ),
     include: str = Query(
         default="",
@@ -1451,7 +1569,9 @@ def export_character(
 
     fmt = (export_format or "default").strip().lower()
     if fmt not in CARD_EXPORT_FORMATS:
-        raise ValidationError(f"Unsupported card format '{export_format}'. Use one of: {', '.join(CARD_EXPORT_FORMATS)}")
+        raise ValidationError(
+            f"Unsupported card format '{export_format}'. Use one of: {', '.join(CARD_EXPORT_FORMATS)}"
+        )
 
     basename = _safe_card_basename(character)
 
@@ -1488,15 +1608,17 @@ def export_character(
             headers={"Content-Disposition": f'attachment; filename="{basename}.charx"'},
         )
 
-    # `v3` pins the ccv3 payload to the canonical V3 spec even for characters
-    # that were created or imported as V1/V2.
+    # `v3` (and the default, which now means v3) pins the ccv3 payload to the
+    # canonical V3 spec even for characters that were created or imported as
+    # V1/V2. The `chara` chunk still carries the V2 payload, so older clients
+    # read the same file.
     png_bytes = encode_png_card(
         _avatar_bytes(character),
         character,
         include_v3=True,
-        v3_spec=CARD_SPEC_V3 if fmt == "v3" else None,
+        v3_spec=CARD_SPEC_V3 if fmt in ("v3", "default") else None,
     )
-    suffix = "_v3.png" if fmt == "v3" else "_v2.png"
+    suffix = "_v2.png" if fmt == "v2" else "_v3.png"
     return StreamingResponse(
         BytesIO(png_bytes),
         media_type="image/png",

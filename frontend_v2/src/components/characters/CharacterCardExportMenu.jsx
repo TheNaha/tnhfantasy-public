@@ -23,10 +23,10 @@ const BUNDLE_SECTIONS = [
 /**
  * Export format picker for a character card.
  *
- * The default entry reproduces the previous one-click export
- * (`/export` with no `format` query, `<name>_v2.png`); the other entries
- * request an explicit spec so the backend can target V2, V3, JSON, CHARX or
- * the native bundle.
+ * The first entry (V3 PNG) is the one-click default: it requests the
+ * canonical V3 spec, which current SillyTavern reads natively; the file
+ * still carries the legacy `chara` chunk for older clients. The other
+ * entries request explicit variants (V2, JSON, CHARX, bundle).
  *
  * The bundle entry is FIRST for a TNHComyu character and the SillyTavern
  * formats follow, because a card can only express a fraction of what a

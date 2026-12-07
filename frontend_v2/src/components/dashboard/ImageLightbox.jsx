@@ -405,6 +405,58 @@ export default memo(function ImageLightbox({
                             </div>
                         </div>
 
+                        {/* Tags sit with the actions, not buried below telemetry
+                            and stats: on mobile this sidebar is a 42%-height
+                            scroll pane, and the tag editor used to sit ~1000px
+                            down it. Actions first, reference data after. */}
+                        <AssetTagEditor key={displayImage?.id || 'no-asset'} assetId={displayImage?.id} />
+                        {metadata && (<>
+                                {/* Prompts — beside the actions for the same reason as tags above. */}
+                                {/* Prompts */}
+                                <div>
+                                    <div className="flex items-center justify-between mb-2">
+                                        <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Prompt</h4>
+                                        {metadata.prompt && (
+                                            <button
+                                                type="button"
+                                                onClick={async () => {
+                                                    const ok = await copyToClipboard(metadata.prompt);
+                                                    if (ok) toast.success('Prompt copied');
+                                                    else toast.error('Failed to copy prompt');
+                                                }}
+                                                aria-label="Copy prompt text"
+                                                className="text-2xs text-gray-400 hover:text-white flex items-center gap-1 transition-colors"
+                                            >
+                                                <Copy size={11} aria-hidden="true" />
+                                                <span>Copy</span>
+                                            </button>
+                                        )}
+                                    </div>
+                                    <p className="text-sm text-gray-300 bg-gray-800 p-3 rounded-lg border border-gray-700 max-h-40 overflow-y-auto">{metadata.prompt}</p>
+                                </div>
+                                {metadata.negativePrompt && (
+                                    <div>
+                                        <div className="flex items-center justify-between mb-2">
+                                            <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Negative Prompt</h4>
+                                            <button
+                                                type="button"
+                                                onClick={async () => {
+                                                    const ok = await copyToClipboard(metadata.negativePrompt);
+                                                    if (ok) toast.success('Negative prompt copied');
+                                                    else toast.error('Failed to copy negative prompt');
+                                                }}
+                                                aria-label="Copy negative prompt text"
+                                                className="text-2xs text-gray-400 hover:text-white flex items-center gap-1 transition-colors"
+                                            >
+                                                <Copy size={11} aria-hidden="true" />
+                                                <span>Copy</span>
+                                            </button>
+                                        </div>
+                                        <p className="text-sm text-gray-400 bg-gray-800 p-3 rounded-lg border border-gray-700 max-h-40 overflow-y-auto">{metadata.negativePrompt}</p>
+                                    </div>
+                                )}
+                        </>)}
+
                         {/* Generation Telemetry Breakdown (Elevated to top of details) */}
                         {timings && (
                             <GenerationTelemetry
@@ -457,7 +509,6 @@ export default memo(function ImageLightbox({
                             </div>
                         ) : null}
 
-                        <AssetTagEditor key={displayImage?.id || 'no-asset'} assetId={displayImage?.id} />
                         {loadingMeta ? (
                             <div className="flex justify-center py-4">
                                 <Loader2 className="animate-spin text-gray-500" />
@@ -573,49 +624,6 @@ export default memo(function ImageLightbox({
                                     </div>
                                 )}
 
-                                {/* Prompts */}
-                                <div>
-                                    <div className="flex items-center justify-between mb-2">
-                                        <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Prompt</h4>
-                                        {metadata.prompt && (
-                                            <button
-                                                type="button"
-                                                onClick={async () => {
-                                                    const ok = await copyToClipboard(metadata.prompt);
-                                                    if (ok) toast.success('Prompt copied');
-                                                    else toast.error('Failed to copy prompt');
-                                                }}
-                                                aria-label="Copy prompt text"
-                                                className="text-2xs text-gray-400 hover:text-white flex items-center gap-1 transition-colors"
-                                            >
-                                                <Copy size={11} aria-hidden="true" />
-                                                <span>Copy</span>
-                                            </button>
-                                        )}
-                                    </div>
-                                    <p className="text-sm text-gray-300 bg-gray-800 p-3 rounded-lg border border-gray-700 max-h-40 overflow-y-auto">{metadata.prompt}</p>
-                                </div>
-                                {metadata.negativePrompt && (
-                                    <div>
-                                        <div className="flex items-center justify-between mb-2">
-                                            <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Negative Prompt</h4>
-                                            <button
-                                                type="button"
-                                                onClick={async () => {
-                                                    const ok = await copyToClipboard(metadata.negativePrompt);
-                                                    if (ok) toast.success('Negative prompt copied');
-                                                    else toast.error('Failed to copy negative prompt');
-                                                }}
-                                                aria-label="Copy negative prompt text"
-                                                className="text-2xs text-gray-400 hover:text-white flex items-center gap-1 transition-colors"
-                                            >
-                                                <Copy size={11} aria-hidden="true" />
-                                                <span>Copy</span>
-                                            </button>
-                                        </div>
-                                        <p className="text-sm text-gray-400 bg-gray-800 p-3 rounded-lg border border-gray-700 max-h-40 overflow-y-auto">{metadata.negativePrompt}</p>
-                                    </div>
-                                )}
 
                             </div>
                         ) : (

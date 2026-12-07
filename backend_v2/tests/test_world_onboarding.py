@@ -374,3 +374,24 @@ class TestOnboardingCanonicalTaskEvents:
         text, text_label = await _run_llm_text(session, kind="world_tick", system_prompt="sys", user_content="usr")
         assert text == '{"world_name": "Eldoria"}'
         assert text_label == "llm:llm-onboard-test:m1"
+
+
+class TestLocationAndTagFallbacks:
+    def test_plausible_location_rejects_name_fragments(self):
+        from services.world_onboarding_service import _plausible_location
+
+        assert _plausible_location("(Free-friendly)") == ""
+        assert _plausible_location("(Premium-friendly) Isekai") == ""
+        assert _plausible_location("") == ""
+        assert _plausible_location(None) == ""
+        assert _plausible_location("The Temple of Dawn") == "The Temple of Dawn"
+
+    def test_heuristic_tags_fall_back_honestly(self):
+        from services.world_onboarding_service import _extract_visual_tags_heuristic
+
+        # No appearance terms in the text: one neutral tag, not invented specifics.
+        assert _extract_visual_tags_heuristic("A wandering merchant of the ash roads.") == ["character portrait"]
+        # Appearance terms are still extracted.
+        tags = _extract_visual_tags_heuristic("She has silver hair and heterochromia.")
+        assert "silver hair" in tags
+        assert "heterochromia" in tags

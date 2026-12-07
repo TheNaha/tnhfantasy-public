@@ -48,6 +48,7 @@ export default function CharacterCardImportReport({
     onClose,
     onEdit,
     onChat,
+    onEnrich,
 }) {
     if (!character && !compatibility?.hasReport) return null;
 
@@ -142,6 +143,19 @@ export default function CharacterCardImportReport({
                         </div>
                     )}
 
+                    {compatibility?.looksLikeWorld && (
+                        <div
+                            className="rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-3 text-xs text-cyan-200"
+                            data-testid="card-import-world-hint"
+                        >
+                            <p className="font-semibold">This looks like a world, not a character</p>
+                            <p className="mt-1 leading-4 text-cyan-300/90">
+                                The description is a world bible. As a character it will be re-read every turn as one
+                                persona. World Architect can turn the same text into a World with locations, a
+                                lorebook and a starting cast instead.
+                            </p>
+                        </div>
+                    )}
                     <DetailList
                         title="Warnings"
                         icon={FileWarning}
@@ -184,6 +198,7 @@ export default function CharacterCardImportReport({
                 </div>
 
                 <div className="flex flex-wrap gap-2 px-5 py-4 border-t border-white/5">
+
                     {onEdit && (
                         <button
                             type="button"
@@ -200,6 +215,16 @@ export default function CharacterCardImportReport({
                             className="btn-secondary flex items-center gap-2"
                         >
                             Start chat
+                        </button>
+                    )}
+                    {onEnrich && (
+                        <button
+                            type="button"
+                            onClick={() => onEnrich(character)}
+                            className={compatibility?.looksLikeWorld ? 'btn-primary flex items-center gap-2' : 'btn-secondary flex items-center gap-2'}
+                            data-testid="card-import-enrich"
+                        >
+                            {compatibility?.looksLikeWorld ? 'Open in World Architect' : 'Enrich in World Architect'}
                         </button>
                     )}
                     <button

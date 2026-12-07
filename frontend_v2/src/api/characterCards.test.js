@@ -134,6 +134,7 @@ describe('normalizeCardCompatibility', () => {
             inert: [],
             lorebookConverted: null,
             unknownExtensionsPreserved: null,
+            looksLikeWorld: false,
             hasReport: false,
             lossless: true,
         });
@@ -156,7 +157,7 @@ describe('normalizeCardCompatibility', () => {
 });
 
 describe('export helpers', () => {
-    it('omits the format param for the default export', () => {
+    it('omits the format param for the default (v3) export', () => {
         expect(buildCharacterCardExportUrl('ch1')).toBe('/api/v2/characters/ch1/export');
         expect(buildCharacterCardExportUrl('ch1', DEFAULT_CARD_EXPORT_FORMAT)).toBe(
             '/api/v2/characters/ch1/export'
@@ -164,25 +165,26 @@ describe('export helpers', () => {
         expect(buildCharacterCardExportUrl(null)).toBeNull();
     });
 
-    it('requests explicit formats for v3 and json', () => {
-        expect(buildCharacterCardExportUrl('ch1', 'v3')).toBe('/api/v2/characters/ch1/export?format=v3');
+    it('requests explicit formats for v2 and json', () => {
+        expect(buildCharacterCardExportUrl('ch1', 'v2')).toBe('/api/v2/characters/ch1/export?format=v2');
         expect(buildCharacterCardExportUrl('ch1', 'json')).toBe('/api/v2/characters/ch1/export?format=json');
     });
 
-    it('keeps the legacy filename for the default export', () => {
-        expect(buildCharacterCardExportFilename({ name: 'Lyra Vane' })).toBe('Lyra_Vane_v2.png');
+    it('uses the v3 filename for the default export', () => {
+        expect(buildCharacterCardExportFilename({ name: 'Lyra Vane' })).toBe('Lyra_Vane_v3.png');
         expect(buildCharacterCardExportFilename({ name: 'Lyra Vane' }, 'v2')).toBe('Lyra_Vane_v2.png');
         expect(buildCharacterCardExportFilename({ name: 'Lyra Vane' }, 'v3')).toBe('Lyra_Vane_v3.png');
         expect(buildCharacterCardExportFilename({ name: 'Lyra Vane' }, 'json')).toBe('Lyra_Vane.json');
         expect(buildCharacterCardExportFilename({}, 'v3')).toBe('character_v3.png');
     });
 
-    it('labels export formats for user-facing messages', () => {        expect(cardExportFormatLabel('default')).toBe('Default PNG');
+    it('labels export formats for user-facing messages', () => {
+        expect(cardExportFormatLabel('default')).toBe('V3 PNG');
         expect(cardExportFormatLabel('v2')).toBe('V2 PNG');
         expect(cardExportFormatLabel('v3')).toBe('V3 PNG');
         expect(cardExportFormatLabel('json')).toBe('JSON');
-        expect(cardExportFormatLabel(undefined)).toBe('Default PNG');
-        expect(cardExportFormatLabel('nonsense')).toBe('Default PNG');
+        expect(cardExportFormatLabel(undefined)).toBe('V3 PNG');
+        expect(cardExportFormatLabel('nonsense')).toBe('V3 PNG');
     });
 });
 

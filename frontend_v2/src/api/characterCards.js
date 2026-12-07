@@ -24,27 +24,21 @@ export const CARD_FILE_EXTENSIONS = ['png', 'json', 'charx'];
 /** Value for the `accept` attribute of the card file input. */
 export const CARD_ACCEPT = '.png,.json,.charx,image/png,application/json,application/zip';
 
-/** Export format id that defers to the backend default (V2 PNG). */
-export const DEFAULT_CARD_EXPORT_FORMAT = 'default';
+/** Export format id for the primary one-click PNG export (canonical V3). */
+export const DEFAULT_CARD_EXPORT_FORMAT = 'v3';
 
 export const CARD_EXPORT_FORMATS = [
     {
-        id: DEFAULT_CARD_EXPORT_FORMAT,
-        label: 'Default PNG',
+        id: 'v3',
+        label: 'V3 PNG',
         extension: 'png',
-        description: 'PNG carrying both the legacy chara and V3 ccv3 chunks. Widest compatibility.',
+        description: 'Canonical V3 spec in the ccv3 chunk (plus legacy chara). Recommended — the current SillyTavern format.',
     },
     {
         id: 'v2',
         label: 'V2 PNG',
         extension: 'png',
-        description: 'Explicit Character Card V2 PNG export.',
-    },
-    {
-        id: 'v3',
-        label: 'V3 PNG',
-        extension: 'png',
-        description: 'Canonical V3 spec in the ccv3 chunk.',
+        description: 'Explicit legacy Character Card V2 PNG export.',
     },
     {
         id: 'json',
@@ -73,7 +67,7 @@ const EXPORT_SUFFIXES = {
     json: '.json',
     charx: '.charx',
     bundle: '.tnhzip',
-    default: '_v2.png',
+    default: '_v3.png',
 };
 
 function extensionOf(name) {
@@ -195,6 +189,7 @@ export function normalizeCardCompatibility(raw) {
         inert: [],
         lorebookConverted: null,
         unknownExtensionsPreserved: null,
+        looksLikeWorld: false,
         hasReport: false,
         lossless: true,
     };
@@ -217,6 +212,7 @@ export function normalizeCardCompatibility(raw) {
         unknownExtensionsPreserved: truthyFlag(
             pick(raw, ['unknown_extensions_preserved', 'unknownExtensionsPreserved', 'extensions_preserved'])
         ),
+        looksLikeWorld: Boolean(truthyFlag(pick(raw, ['looks_like_world', 'looksLikeWorld']))),
         hasReport: true,
         // A card that preserved features it cannot execute is NOT lossless —
         // the data is safe, but the behaviour is not the same. The report says
@@ -282,7 +278,7 @@ export function buildCharacterExportPreviewUrl(characterId) {
     return `/api/v2/characters/${characterId}/export/preview`;
 }
 
-/** Download filename for an export, preserving the legacy `<name>_v2.png` default. */
+/** Download filename for an export; the one-click default is `<name>_v3.png`. */
 export function buildCharacterCardExportFilename(character, format = DEFAULT_CARD_EXPORT_FORMAT) {
     const safe = String(character?.name || '')
         .replace(/[^a-z0-9]+/gi, '_')
@@ -293,8 +289,8 @@ export function buildCharacterCardExportFilename(character, format = DEFAULT_CAR
 
 /** Human-readable label for an export format id. */
 export function cardExportFormatLabel(format) {
-    if (!format || format === DEFAULT_CARD_EXPORT_FORMAT) return 'Default PNG';
-    return CARD_EXPORT_FORMATS.find((f) => f.id === format)?.label || 'Default PNG';
+    if (!format || format === 'default') return 'V3 PNG';
+    return CARD_EXPORT_FORMATS.find((f) => f.id === format)?.label || 'V3 PNG';
 }
 
 /** `chara_card_v3` -> `V3`, used for compact card provenance badges. */

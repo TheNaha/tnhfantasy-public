@@ -161,6 +161,21 @@ export default function WorldArchitect() {
         }
     };
 
+    // Deep link from the card import report ("Enrich in World Architect"):
+    // preselecting the dropdown is not enough — the user clicked to enrich
+    // THIS character, so run its analysis once the roster has loaded.
+    const autoAnalyzedRef = useRef(false);
+    useEffect(() => {
+        if (!preselectedCharId || autoAnalyzedRef.current || blueprint || characters.length === 0) return;
+        if (!characters.some((c) => c.id === preselectedCharId)) return;
+        autoAnalyzedRef.current = true;
+        analyzeExistingChar.mutateAsync({ characterId: preselectedCharId, useVision: true })
+            .then((res) => { setBlueprint(res); setLaunchChat(true); setLaunchStory(false); })
+            .catch((err) => setErrorMsg(err?.message || 'Failed to analyze character.'));
+        // analyzeExistingChar is stable enough from the hook; blueprint/characters gate re-entry.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [preselectedCharId, characters, blueprint]);
+
     const handleAnalyzeDocument = async (e) => {
         e.preventDefault();
         setErrorMsg('');
@@ -260,6 +275,7 @@ export default function WorldArchitect() {
                     nextChars[0] = {
                         ...nextChars[0],
                         visual_tags: visRes?.visual_tags || nextChars[0].visual_tags,
+                        visual_tags_engine: visRes?.engine_used || nextChars[0].visual_tags_engine,
                         wardrobe: visRes?.wardrobe_presets || nextChars[0].wardrobe,
                     };
                 }
@@ -298,6 +314,7 @@ export default function WorldArchitect() {
     const handleRefineScenarios = async () => {
         if (!blueprint) return;
         setIsRefiningScenarios(true);
+        setErrorMsg('');
         try {
             const char = blueprint.characters?.[0] || {};
             const res = await extractScenariosMut.mutateAsync({
@@ -325,6 +342,7 @@ export default function WorldArchitect() {
     const handleGenerateVisualTags = async () => {
         if (!blueprint) return;
         setIsGeneratingVisuals(true);
+        setErrorMsg('');
         try {
             const char = blueprint.characters?.[0] || {};
             const res = await extractVisualTagsMut.mutateAsync({
@@ -335,12 +353,13 @@ export default function WorldArchitect() {
                 existing_tags: char.visual_tags || [],
                 use_vision: useVision,
             });
-            if (res.visual_tags) {
+            if (res.visual_tags || res.engine_used) {
                 setBlueprint((prev) => {
                     const nextChars = [...prev.characters];
                     nextChars[0] = {
                         ...nextChars[0],
-                        visual_tags: res.visual_tags,
+                        visual_tags: res.visual_tags || nextChars[0].visual_tags,
+                        visual_tags_engine: res.engine_used || 'heuristic',
                         wardrobe: res.wardrobe_presets || nextChars[0].wardrobe,
                     };
                     return { ...prev, characters: nextChars };
@@ -356,6 +375,7 @@ export default function WorldArchitect() {
     const handleSynthesizeTurn0 = async () => {
         if (!blueprint) return;
         setIsSynthesizingTurn0(true);
+        setErrorMsg('');
         try {
             const char = blueprint.characters?.[0] || {};
             const res = await extractStatekeeperMut.mutateAsync({
@@ -385,6 +405,7 @@ export default function WorldArchitect() {
     const handleGenerateWorldLore = async () => {
         if (!blueprint) return;
         setIsGeneratingWorldLore(true);
+        setErrorMsg('');
         try {
             const char = blueprint.characters?.[0] || {};
             const res = await extractWorldLoreMut.mutateAsync({
@@ -416,6 +437,7 @@ export default function WorldArchitect() {
     const handleEnrichField = async (fieldKey, currentValue, instruction) => {
         if (!currentValue) return;
         setEnrichingFieldKey(fieldKey);
+        setErrorMsg('');
         try {
             const char = blueprint.characters?.[0] || {};
             const res = await enrichFieldMut.mutateAsync({
@@ -977,6 +999,11 @@ export default function WorldArchitect() {
                                         <div className="space-y-1.5 p-3 rounded-xl bg-purple-950/20 border border-purple-500/20">
                                             <label className="text-3xs font-bold uppercase tracking-wider text-purple-300 flex items-center gap-1">
                                                 <Tag size={11} /> ComfyUI Visual Tags (comma-separated prompt tokens)
+                                                <span className="normal-case tracking-normal font-medium text-purple-400/80">
+                                                    · {(char.visual_tags_engine || (blueprint.analysis_meta?.vision_used ? 'vision' : 'heuristic')) === 'vision'
+                                                        ? 'from portrait vision analysis'
+                                                        : 'from text heuristic — portrait not analysed'}
+                                                </span>
                                             </label>
                                             <input
                                                 type="text"

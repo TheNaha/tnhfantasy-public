@@ -339,7 +339,10 @@ def _extract_visual_tags_heuristic(text: str, existing_tags: Optional[List[str]]
             if len(tags) >= 12:
                 break
     if not tags:
-        tags = ["detailed portrait", "expressive eyes", "cinematic lighting"]
+        # Honest emptiness over invented specificity: filler tags like
+        # "expressive eyes" read as analysis results and pollute image
+        # prompts. One neutral tag says exactly what is known.
+        tags = ["character portrait"]
     return tags[:12]
 
 
@@ -739,6 +742,20 @@ async def analyze_existing_character_for_onboarding(
     )
 
 
+def _plausible_location(value: object) -> str:
+    """A default-location candidate that looks like a place, or "".
+
+    The LLM blueprint pass echoes card-name fragments (“(Free-friendly)” from
+    “(Free-friendly) Isekai - …”) when asked for a location and the card does
+    not state one plainly. Those must fall through to text inference instead
+    of becoming the character's home.
+    """
+    text = str(value or "").strip()
+    if len(text) < 3 or text.startswith("(") or "friendly)" in text.lower():
+        return ""
+    return text
+
+
 async def _synthesize_card_blueprint(
     session: Session,
     *,
@@ -811,10 +828,10 @@ async def _synthesize_card_blueprint(
         else _extract_visual_tags_heuristic(description, char_data.get("visual_tags"))
     )
     default_location = (
-        str(llm_bp.get("default_location") or "").strip()
-        or str(vision_data.get("inferred_location") or "").strip()
-        or str(char_data.get("default_location") or "").strip()
-        or _infer_location_from_text(first_mes, scenario_text, description)
+        _plausible_location(llm_bp.get("default_location"))
+        or _plausible_location(vision_data.get("inferred_location"))
+        or _plausible_location(char_data.get("default_location"))
+        or _plausible_location(_infer_location_from_text(first_mes, scenario_text, description))
         or f"{char_name}'s Sanctum"
     )
     default_time = (

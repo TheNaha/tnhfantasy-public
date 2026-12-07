@@ -49,15 +49,14 @@ describe('CharacterCardExportMenu', () => {
         expect(screen.getByTestId('card-export-menu')).toBeInTheDocument();
     });
 
-    it('offers every export option, the bundle first among the new ones', () => {
+    it('offers every export option, V3 PNG first as the default', () => {
         const { trigger } = renderMenu();
         fireEvent.click(trigger);
 
         const items = screen.getAllByRole('menuitem');
         expect(items.map((el) => el.textContent)).toEqual([
-            expect.stringContaining('Default PNG'),
-            expect.stringContaining('V2 PNG'),
             expect.stringContaining('V3 PNG'),
+            expect.stringContaining('V2 PNG'),
             expect.stringContaining('JSON'),
             expect.stringContaining('CHARX'),
             expect.stringContaining('TNHFantasy bundle'),
@@ -85,10 +84,7 @@ describe('CharacterCardExportMenu', () => {
         fireEvent.click(screen.getByRole('menuitem', { name: /CHARX/ }));
         expect(onExport).toHaveBeenLastCalledWith(character, 'charx');
 
-        fireEvent.click(trigger);
-        fireEvent.click(screen.getByRole('menuitem', { name: /Default PNG/ }));
-        expect(onExport).toHaveBeenLastCalledWith(character, 'default');
-        expect(onExport).toHaveBeenCalledTimes(5);
+        expect(onExport).toHaveBeenCalledTimes(4);
     });
 
     it('passes the chosen sections with a bundle export', () => {

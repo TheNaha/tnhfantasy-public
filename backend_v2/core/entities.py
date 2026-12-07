@@ -1192,6 +1192,10 @@ class Character(SQLModel, table=True):
     suggested_persona: str | None = Field(default=None, sa_column=Column(Text))
 
     visual_tags: list[str] = Field(default=[], sa_column=Column(JSONColumn))
+    # SillyTavern's `data.tags`: character metadata for browsing/searching.
+    # Deliberately separate from `visual_tags` above (the image-prompt tag
+    # list) — conflating them once put genre tags into image prompts.
+    tags: list[str] = Field(default=[], sa_column=Column(JSONColumn))
     lora_triggers: list[str] | None = Field(default=None, sa_column=Column(JSONColumn))
     voice_profile: str | None = Field(default=None)  # Optional voice model profile
     voice_model_id: str | None = Field(foreign_key="voice_models.id", default=None, index=True)

@@ -230,13 +230,13 @@ class TestTagListsStaySeparate:
         """`data.tags` is character metadata. `visual_tags` is for images.
 
         They shared one column, so a card tagged "fantasy, elf" put "elf" into
-        the character's own image prompts.
+        the character's own image prompts. The card's tags now have their OWN
+        column (`tags`), searchable in the vault — still never the image list.
         """
         body = _import(client, _card(tags=["fantasy", "elf"]))
         char = session.get(Character, body["id"])
         assert char.visual_tags == []
-        # And the card's own tags survive.
-        assert char.card_metadata["data"]["tags"] == ["fantasy", "elf"]
+        assert char.tags == ["fantasy", "elf"]
 
     def test_the_cards_tags_are_written_back_on_export(self, client, session):
         body = _import(client, _card(tags=["fantasy", "elf"]))
@@ -396,8 +396,7 @@ class TestExpressions:
         char = session.get(Character, body["id"])
         assets = char.card_metadata.get("data", {}).get("assets")
         assert not assets, (
-            "the expression base64 is still in the residual after being "
-            "written as a real expression file"
+            "the expression base64 is still in the residual after being written as a real expression file"
         )
 
     def test_an_export_carries_the_expressions_back(self, client, session):
@@ -423,11 +422,7 @@ class TestExpressions:
             names = archive.namelist()
             assert "assets/expressions/happy.png" in names
             card = json.loads(archive.read("card.json"))
-        expression = next(
-            a
-            for a in card["data"]["assets"]
-            if a.get("type") == "expression"
-        )
+        expression = next(a for a in card["data"]["assets"] if a.get("type") == "expression")
         # A CHARX references its assets by path rather than carrying base64.
         assert expression["data"] == "assets/expressions/happy.png"
 
@@ -460,9 +455,7 @@ class TestTwoPhaseImport:
             files={"file": ("card.json", self._card(), "application/json")},
         )
         assert resp.status_code == 200, resp.text
-        assert len(session.exec(select(Character)).all()) == before, (
-            "the analyze endpoint wrote a character"
-        )
+        assert len(session.exec(select(Character)).all()) == before, "the analyze endpoint wrote a character"
 
     def test_analyze_says_what_the_card_holds(self, client):
         resp = client.post(
@@ -533,6 +526,57 @@ class TestTwoPhaseImport:
             files={"file": ("card.json", card, "application/json")},
         )
         assert resp.status_code == 200, resp.text
-        assert len(session.exec(select(Character)).all()) == 2, (
-            "an explicit 'create' did not create a second character"
+        assert len(session.exec(select(Character)).all()) == 2, "an explicit 'create' did not create a second character"
+
+
+class TestPlainImportEnrichment:
+    """G2/G4: fields a card carries in non-column spellings are read, and the
+    deterministic enrichment fills ONLY fields the card left empty."""
+
+    def test_group_only_greetings_reach_the_column(self, client, session):
+        body = _import(client, _card(group_only_greetings=["Night falls.", "Dawn breaks."]))
+        char = session.get(Character, body["id"])
+        assert char.group_greetings == ["Night falls.", "Dawn breaks."]
+
+    def test_enrichment_fills_empty_visual_tags_and_location(self, client, session):
+        body = _import(
+            client,
+            _card(
+                description="A young woman with long silver hair and green eyes.",
+                personality="Quiet, carrying a lantern.",
+                first_mes="She waits for you at the Misty Town Square as dusk settles.",
+            ),
         )
+        char = session.get(Character, body["id"])
+        assert char.visual_tags, "empty visual_tags were not enriched"
+        assert char.default_location == "Misty Town Square", "empty default_location was not enriched"
+
+    def test_enrichment_never_overwrites_card_supplied_values(self, client, session):
+        body = _import(
+            client,
+            _card(
+                extensions={"visual_tags": ["1girl", "red_hair"], "default_location": "The Burnt Bridge"},
+            ),
+        )
+        char = session.get(Character, body["id"])
+        assert char.visual_tags == ["1girl", "red_hair"]
+        assert char.default_location == "The Burnt Bridge"
+
+
+class TestWorldCardDetection:
+    """G7: a world-bible card is flagged in the compatibility report."""
+
+    def test_world_bible_card_is_flagged(self, client):
+        bible = (
+            "The world of Auralis is a shattered archipelago. "
+            + "Trade routes, tides and temple law bind every port. " * 40
+        )
+        body = _import(client, _card(description=bible))
+        report = body["compatibility"]
+        assert report["looks_like_world"] is True
+        assert any(w["name"] == "looks_like_a_world" for w in report["warnings"])
+
+    def test_ordinary_long_description_is_not_flagged(self, client):
+        long_bio = "She collects lighthouse keys and tells the same story about the storm of '89. " * 25
+        body = _import(client, _card(description=long_bio))
+        assert body["compatibility"]["looks_like_world"] is False

@@ -5,6 +5,7 @@ mapping, residual metadata) and the HTTP surface (`/import`, `/export`),
 including a full import -> export -> import round trip that must keep every
 field the vault has no column for.
 """
+
 import base64
 import io
 import json
@@ -65,8 +66,12 @@ def _v3_card() -> dict:
                 # A REAL 1x1 PNG, not a placeholder: an expression asset is
                 # materialised into an image file on import, and bytes that are
                 # not an image are rejected (correctly).
-                {"type": "expression", "name": "happy", "ext": "png",
-                 "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="},
+                {
+                    "type": "expression",
+                    "name": "happy",
+                    "ext": "png",
+                    "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+                },
                 {"type": "background", "name": "main", "data": "d29ybGQ="},
             ],
             "extensions": {
@@ -351,11 +356,11 @@ class TestFieldMapping:
         assert mapped["first_mes"] == "You found the door I sealed."
         assert mapped["mes_example"].startswith("<START>")
         # The card's `data.tags` is CHARACTER metadata ("librarian",
-        # "fantasy"). It is NOT this app's image-generation tag list, so it does
-        # not reach the `visual_tags` column — it is preserved verbatim and
+        # "fantasy"). It is NOT this app's image-generation tag list, so it
+        # does not reach `visual_tags` — it lands in the `tags` column and is
         # written back on export.
         assert mapped["visual_tags"] == ["librarian", "glasses"]
-        assert mapped["card_metadata"]["data"]["tags"] == ["librarian", "fantasy"]
+        assert mapped["tags"] == ["librarian", "fantasy"]
         assert mapped["alternate_greetings"] == ["Second greeting", "Third greeting"]
 
     def test_post_history_instructions_maps_to_append_system_prompt(self, mapped):
@@ -399,13 +404,14 @@ class TestFieldMapping:
     def test_tags_of_wrong_type_do_not_reach_the_image_tag_column(self):
         """A malformed `tags` never becomes an image-generation tag.
 
-        It is preserved verbatim in the residual blob, so it still round-trips
-        — but the column this app uses for image prompts is untouched.
+        A bare string is coerced to a one-item list in the `tags` column (the
+        standard `_as_str_list` rule) — but the column this app uses for image
+        prompts is untouched.
         """
         card = {"spec": "chara_card_v2", "data": {"name": "T", "tags": "not-a-list"}}
         mapped = parse_json_card(json.dumps(card))
         assert mapped["visual_tags"] == []
-        assert mapped["card_metadata"]["data"]["tags"] == "not-a-list"
+        assert mapped["tags"] == ["not-a-list"]
 
 
 class TestPreservation:
@@ -449,12 +455,8 @@ class TestPreservation:
 
     def test_mapped_keys_are_not_duplicated_in_residual(self, mapped):
         data = mapped["card_metadata"]["data"]
-        for key in ("name", "description", "creator", "character_version", "alternate_greetings"):
+        for key in ("name", "description", "creator", "character_version", "alternate_greetings", "tags"):
             assert key not in data
-        # `tags` IS in the residual on purpose: the card's own tag list is
-        # character metadata and is not this app's `visual_tags` column, so
-        # it has to be kept somewhere to round-trip.
-        assert data["tags"] == ["librarian", "fantasy"]
 
 
 # ---------------------------------------------------------------------------
@@ -464,9 +466,7 @@ class TestPreservation:
 
 def _round_trip(card: dict) -> dict:
     """Import -> export -> decode the card payload the exporter produced."""
-    mapped = parse_card_file(
-        _png_with_chunks({"ccv3": _b64(cbor2.dumps(card))}), "card.png"
-    )[0]
+    mapped = parse_card_file(_png_with_chunks({"ccv3": _b64(cbor2.dumps(card))}), "card.png")[0]
     mapped.pop("character_book", None)
     exported = encode_png_card(None, _stub_character(**mapped))
     chunks = parse_png_chunks(exported)
@@ -478,10 +478,28 @@ class TestRoundTrip:
     def test_v3_unknown_data_survives_round_trip(self):
         original = _v3_card()
         exported = _round_trip(original)
-        for key in ("name", "description", "personality", "scenario", "first_mes", "mes_example",
-                    "creator_notes", "system_prompt", "post_history_instructions", "alternate_greetings",
-                    "group_greetings", "tags", "creator", "character_version", "version", "fav",
-                    "creator_notes_multilingual", "some_future_data_field", "assets", "character_book"):
+        for key in (
+            "name",
+            "description",
+            "personality",
+            "scenario",
+            "first_mes",
+            "mes_example",
+            "creator_notes",
+            "system_prompt",
+            "post_history_instructions",
+            "alternate_greetings",
+            "group_greetings",
+            "tags",
+            "creator",
+            "character_version",
+            "version",
+            "fav",
+            "creator_notes_multilingual",
+            "some_future_data_field",
+            "assets",
+            "character_book",
+        ):
             assert exported["data"][key] == original["data"][key], key
 
     def test_v3_root_and_spec_survive_round_trip(self):
@@ -500,7 +518,9 @@ class TestRoundTrip:
     def test_v2_legacy_spec_string_is_reproduced(self):
         card = {"spec": "chara2.0", "spec_version": "2.0", "data": {"name": "Legacy", "legacy_key": [1]}}
         mapped = parse_card_file(_png_with_chunks({"chara": _b64(card)}), "card.png")[0]
-        exported = json.loads(base64.b64decode(parse_png_chunks(encode_png_card(None, _stub_character(**mapped)))["ccv3"][0]))
+        exported = json.loads(
+            base64.b64decode(parse_png_chunks(encode_png_card(None, _stub_character(**mapped)))["ccv3"][0])
+        )
         assert exported["spec"] == "chara2.0"
         assert exported["data"]["legacy_key"] == [1]
 
@@ -511,9 +531,7 @@ class TestRoundTrip:
         assert second == first
 
     def test_live_column_edits_win_over_stale_residual(self):
-        mapped = parse_card_file(
-            _png_with_chunks({"chara": _b64(_v3_card())}), "card.png"
-        )[0]
+        mapped = parse_card_file(_png_with_chunks({"chara": _b64(_v3_card())}), "card.png")[0]
         mapped["name"] = "Renamed"
         mapped["visual_tags"] = ["edited"]
         mapped["lora_triggers"] = ["edited-lora"]
@@ -535,16 +553,14 @@ class TestRoundTrip:
         is this app's IMAGE-GENERATION tag list. They used to share one
         column, which put "elf" into the character's own image prompts.
 
-        So the card's tags are preserved verbatim and written back as
-        `data.tags`, and the column is written back as the extension it came
-        from. Neither overwrites the other.
+        So the card's tags land in the `tags` column and are written back as
+        `data.tags`, and the visual-tags column is written back as the
+        extension it came from. Neither overwrites the other.
         """
         divergent = _v3_card()
-        mapped = parse_card_file(
-            _png_with_chunks({"chara": _b64(divergent)}), "card.png"
-        )[0]
+        mapped = parse_card_file(_png_with_chunks({"chara": _b64(divergent)}), "card.png")[0]
         assert mapped["visual_tags"] == divergent["data"]["extensions"]["visual_tags"]
-        assert mapped["card_metadata"]["data"]["tags"] == divergent["data"]["tags"]
+        assert mapped["tags"] == divergent["data"]["tags"]
 
         payload = build_card_payload(_stub_character(**mapped))
         assert payload["data"]["tags"] == divergent["data"]["tags"]
@@ -552,16 +568,15 @@ class TestRoundTrip:
 
         matching = _v3_card()
         matching["data"]["extensions"]["visual_tags"] = list(matching["data"]["tags"])
-        mapped_matching = parse_card_file(
-            _png_with_chunks({"chara": _b64(matching)}), "card.png"
-        )[0]
+        mapped_matching = parse_card_file(_png_with_chunks({"chara": _b64(matching)}), "card.png")[0]
         assert "visual_tags" not in mapped_matching["card_metadata"]["data"]["extensions"]
-        assert build_card_payload(_stub_character(**mapped_matching))["data"]["extensions"]["visual_tags"] == matching["data"]["tags"]
+        assert (
+            build_card_payload(_stub_character(**mapped_matching))["data"]["extensions"]["visual_tags"]
+            == matching["data"]["tags"]
+        )
 
     def test_v1_export_is_flat(self):
-        payload = build_card_payload(
-            _stub_character(name="Flat", card_spec=CARD_SPEC_V1), version=CARD_SPEC_V1
-        )
+        payload = build_card_payload(_stub_character(name="Flat", card_spec=CARD_SPEC_V1), version=CARD_SPEC_V1)
         assert "data" not in payload
         assert payload["name"] == "Flat"
 
@@ -573,9 +588,7 @@ class TestRoundTrip:
 
 
 def parse_card_payload_from_export(payload: dict) -> dict:
-    mapped = parse_card_file(
-        _png_with_chunks({"chara": _b64(payload)}), "card.png"
-    )[0]
+    mapped = parse_card_file(_png_with_chunks({"chara": _b64(payload)}), "card.png")[0]
     mapped.pop("character_book", None)
     return mapped
 
@@ -632,9 +645,7 @@ class TestPngExport:
         assert Image.open(io.BytesIO(png)).size == (1, 1)
 
     def test_exported_card_reimports_with_unknown_fields(self):
-        mapped = parse_card_file(
-            _png_with_chunks({"ccv3": _b64(cbor2.dumps(_v3_card()))}), "card.png"
-        )[0]
+        mapped = parse_card_file(_png_with_chunks({"ccv3": _b64(cbor2.dumps(_v3_card()))}), "card.png")[0]
         reimported = parse_png_card(encode_png_card(None, _stub_character(**mapped)))
         assert reimported["card_metadata"]["data"]["assets"] == _v3_card()["data"]["assets"]
         assert reimported["card_metadata"]["root"] == {"root_unknown_field": ["a", "b"]}
@@ -773,10 +784,16 @@ class TestImportRoute:
 
     def test_import_without_book_leaves_lorebook_null(self, client):
         card = {"spec": "chara_card_v2", "data": {"name": "No Book"}}
-        assert _post_card(client, _png_with_chunks({"chara": _b64(card)}), "card.png").json()["embedded_lorebook_id"] is None
+        assert (
+            _post_card(client, _png_with_chunks({"chara": _b64(card)}), "card.png").json()["embedded_lorebook_id"]
+            is None
+        )
 
     def test_import_book_without_usable_entries_warns(self, client):
-        card = {"spec": "chara_card_v2", "data": {"name": "Empty Book", "character_book": {"name": "B", "entries": [{"keys": ["x"]}]}}}
+        card = {
+            "spec": "chara_card_v2",
+            "data": {"name": "Empty Book", "character_book": {"name": "B", "entries": [{"keys": ["x"]}]}},
+        }
         body = _post_card(client, _png_with_chunks({"chara": _b64(card)}), "card.png").json()
         assert body["embedded_lorebook_id"] is None
         assert body["compatibility"]["warnings"]
@@ -819,7 +836,7 @@ class TestExportRoute:
         resp = client.get(f"/api/v2/characters/{char['id']}/export")
         assert resp.status_code == 200
         assert resp.headers["content-type"] == "image/png"
-        assert "Export_Dual_v2.png" in resp.headers["content-disposition"]
+        assert "Export_Dual_v3.png" in resp.headers["content-disposition"]
         chunks = parse_png_chunks(resp.content)
         assert "chara" in chunks and "ccv3" in chunks
 
@@ -884,10 +901,27 @@ class TestHttpRoundTrip:
         exported = client.get(f"/api/v2/characters/{char_id}/export?format=v3")
         payload = json.loads(base64.b64decode(parse_png_chunks(exported.content)["ccv3"][0]))
 
-        for key in ("name", "description", "personality", "scenario", "first_mes", "mes_example",
-                    "creator_notes", "system_prompt", "post_history_instructions", "alternate_greetings",
-                    "group_greetings", "tags", "creator", "character_version", "version", "fav",
-                    "creator_notes_multilingual", "some_future_data_field", "character_book"):
+        for key in (
+            "name",
+            "description",
+            "personality",
+            "scenario",
+            "first_mes",
+            "mes_example",
+            "creator_notes",
+            "system_prompt",
+            "post_history_instructions",
+            "alternate_greetings",
+            "group_greetings",
+            "tags",
+            "creator",
+            "character_version",
+            "version",
+            "fav",
+            "creator_notes_multilingual",
+            "some_future_data_field",
+            "character_book",
+        ):
             assert payload["data"][key] == original["data"][key], key
         assert payload["root_unknown_field"] == original["root_unknown_field"]
         assert payload["spec"] == "chara_card_v3"
@@ -904,15 +938,19 @@ class TestHttpRoundTrip:
             _asset_key(a) for a in original["data"]["assets"]
         )
         # And the expression image really is in the exported card.
-        expression = next(
-            a for a in payload["data"]["assets"] if a.get("type") == "expression"
-        )
+        expression = next(a for a in payload["data"]["assets"] if a.get("type") == "expression")
         assert base64.b64decode(expression["data"])[:4] == b"\x89PNG"
 
         # And the exported card re-imports to the same preserved payload.
         again = _post_card(client, exported.content, "again.png")
         assert again.status_code == 200, again.text
-        third = json.loads(base64.b64decode(parse_png_chunks(client.get(f"/api/v2/characters/{again.json()['id']}/export?format=v3").content)["ccv3"][0]))
+        third = json.loads(
+            base64.b64decode(
+                parse_png_chunks(client.get(f"/api/v2/characters/{again.json()['id']}/export?format=v3").content)[
+                    "ccv3"
+                ][0]
+            )
+        )
         # The IDENTITY differs, and it must: the re-import is a new character,
         # so it carries its own id in the app's extension namespace. That is
         # what lets a card be recognised as the same character on a LATER
@@ -933,9 +971,9 @@ class TestHttpRoundTrip:
         assert reimported["data"]["character_book"] == original["data"]["character_book"]
         # The assets are the same set; the expression is rebuilt from the
         # expression file, so it is appended rather than carried in place.
-        assert sorted(
-            (a.get("type"), a.get("name")) for a in reimported["data"]["assets"]
-        ) == sorted((a.get("type"), a.get("name")) for a in original["data"]["assets"])
+        assert sorted((a.get("type"), a.get("name")) for a in reimported["data"]["assets"]) == sorted(
+            (a.get("type"), a.get("name")) for a in original["data"]["assets"]
+        )
         assert reimported["root_unknown_field"] == original["root_unknown_field"]
 
     def test_v2_png_round_trip_keeps_legacy_spec(self, client):
@@ -1015,8 +1053,10 @@ class TestCardMigration:
         engine = self._legacy_engine(tmp_path)
         with engine.begin() as conn:
             conn.execute(
-                sa_text("INSERT INTO characters (id, name, sort_order, created_at, updated_at) "
-                        "VALUES ('c1', 'Legacy Hero', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)")
+                sa_text(
+                    "INSERT INTO characters (id, name, sort_order, created_at, updated_at) "
+                    "VALUES ('c1', 'Legacy Hero', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                )
             )
 
         from infrastructure.migrations import run_migrations
@@ -1067,10 +1107,7 @@ class TestCardMigration:
                 conn.execute(sa_text(f"SET search_path TO {schema}"))
                 conn.execute(sa_text("CREATE TABLE lorebooks (id TEXT PRIMARY KEY, name TEXT)"))
                 conn.execute(
-                    sa_text(
-                        "CREATE TABLE characters (id TEXT PRIMARY KEY, name TEXT, "
-                        "sort_order INTEGER DEFAULT 0)"
-                    )
+                    sa_text("CREATE TABLE characters (id TEXT PRIMARY KEY, name TEXT, sort_order INTEGER DEFAULT 0)")
                 )
                 conn.commit()
 

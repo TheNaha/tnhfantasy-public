@@ -201,9 +201,10 @@ describe('useCharacters', () => {
                     format: 'v3',
                 });
             });
-            expect(outcome.url).toBe('/api/v2/characters/ch1/export?format=v3');
+            // v3 is the default format now, so the explicit request omits the param.
+            expect(outcome.url).toBe('/api/v2/characters/ch1/export');
             expect(clicks).toEqual([
-                { href: '/api/v2/characters/ch1/export?format=v3', download: 'Lyra_Vane_v3.png' },
+                { href: '/api/v2/characters/ch1/export', download: 'Lyra_Vane_v3.png' },
             ]);
 
             await act(async () => {
@@ -211,7 +212,7 @@ describe('useCharacters', () => {
             });
             expect(clicks[1]).toEqual({
                 href: '/api/v2/characters/ch1/export',
-                download: 'Lyra_Vane_v2.png',
+                download: 'Lyra_Vane_v3.png',
             });
 
             await act(async () => {

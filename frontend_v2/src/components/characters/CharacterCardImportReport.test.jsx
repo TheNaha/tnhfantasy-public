@@ -95,6 +95,24 @@ describe('CharacterCardImportReport', () => {
         expect(props.onClose).toHaveBeenCalledTimes(2);
     });
 
+    it('wires the enrich action when provided', () => {
+        const props = renderReport({ onEnrich: vi.fn() });
+        fireEvent.click(screen.getByTestId('card-import-enrich'));
+        expect(props.onEnrich).toHaveBeenCalledWith(character);
+    });
+
+    it('shows the world hint and promotes the Architect action for a world card', () => {
+        const props = renderReport({
+            compatibility: normalizeCardCompatibility({ looks_like_world: true }),
+            onEnrich: vi.fn(),
+        });
+
+        expect(screen.getByTestId('card-import-world-hint')).toHaveTextContent(/looks like a world/i);
+        expect(screen.getByTestId('card-import-enrich')).toHaveTextContent(/Open in World Architect/i);
+        fireEvent.click(screen.getByTestId('card-import-enrich'));
+        expect(props.onEnrich).toHaveBeenCalledWith(character);
+    });
+
     it('renders nothing without a character or report', () => {
         const { container } = render(
             <CharacterCardImportReport character={null} compatibility={normalizeCardCompatibility(null)} onClose={vi.fn()} />

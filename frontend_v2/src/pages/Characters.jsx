@@ -54,7 +54,7 @@ const DEFAULT_FORM = {
     name: '', description: '', personality: '', scenario: '',
     first_mes: '', mes_example: '', system_prompt: '', creator_notes: '',
     default_time: '', default_location: '',
-    visual_tags: [], lora_triggers: [], voice_profile: '', lorebook_ids: [],
+    visual_tags: [], tags: [], lora_triggers: [], voice_profile: '', lorebook_ids: [],
     world_id: '',
 };
 
@@ -87,6 +87,7 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
                 default_time: character.default_time || '',
                 default_location: character.default_location || '',
                 visual_tags: character.visual_tags || [],
+                tags: character.tags || [],
                 lora_triggers: character.lora_triggers || [],
                 voice_profile: character.voice_profile || '',
                 voice_model_id: character.voice_model_id || null,
@@ -98,6 +99,7 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
     });
     const [visualTagInput, setVisualTagInput] = useState('');
     const [loraTagInput, setLoraTagInput] = useState('');
+    const [metaTagInput, setMetaTagInput] = useState('');
     const [lorebookSearch, setLorebookSearch] = useState('');
     const [saving, setSaving] = useState(false);
 
@@ -648,6 +650,30 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
                                 <button onClick={() => addTag('visual_tags', visualTagInput, setVisualTagInput)} className="px-3 py-1.5 text-sm bg-purple-500/20 text-purple-300 rounded-lg hover:bg-purple-500/30 transition-colors">Add</button>
                             </div>
                         </div>
+                        {/* Tags (SillyTavern character metadata — browsing/search only, never fed to image prompts) */}
+                        <div>
+                            <div className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Tags</div>
+                            <p className="text-2xs text-gray-500 mb-2">Library tags from the card (genre, setting, traits) — for browsing and search</p>
+                            <div className="flex flex-wrap gap-2 mb-2">
+                                {(form.tags || []).map((tag, idx) => (
+                                    <span key={idx} className="px-2 py-1 text-xs bg-gray-500/20 text-gray-300 rounded-full border border-gray-500/30 flex items-center gap-1">
+                                        {tag}
+                                        <button onClick={() => removeTag('tags', idx)} aria-label={`Remove tag ${tag}`} className="text-gray-400 hover:text-white ml-1"><X size={12} /></button>
+                                    </span>
+                                ))}
+                            </div>
+                            <div className="flex gap-2">
+                                <input
+                                    type="text"
+                                    value={metaTagInput}
+                                    onChange={e => setMetaTagInput(e.target.value)}
+                                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addTag('tags', metaTagInput, setMetaTagInput); } }}
+                                    className="flex-1 bg-gray-800/50 border border-gray-700/50 rounded-lg px-3 py-1.5 text-sm text-gray-200 placeholder-gray-500 focus:outline-none focus:border-blue-500/50"
+                                    placeholder="Add tag..."
+                                />
+                                <button onClick={() => addTag('tags', metaTagInput, setMetaTagInput)} className="px-3 py-1.5 text-sm bg-gray-500/20 text-gray-300 rounded-lg hover:bg-gray-500/30 transition-colors">Add</button>
+                            </div>
+                        </div>
 
                         {/* LoRA Triggers */}
                         <div>
@@ -966,7 +992,8 @@ export default function Characters() {
             c.name?.toLowerCase().includes(q) ||
             c.description?.toLowerCase().includes(q) ||
             c.personality?.toLowerCase().includes(q) ||
-            c.visual_tags?.some(t => t.toLowerCase().includes(q))
+            c.visual_tags?.some(t => t.toLowerCase().includes(q)) ||
+            c.tags?.some(t => t.toLowerCase().includes(q))
         );
     }, [characters, searchQuery]);
 
@@ -1273,6 +1300,10 @@ export default function Characters() {
                     onChat={(character) => {
                         setImportReport(null);
                         if (character) handleStartChat(character);
+                    }}
+                    onEnrich={(character) => {
+                        setImportReport(null);
+                        if (character) navigate(`/world-architect?characterId=${character.id}`);
                     }}
                 />
             )}

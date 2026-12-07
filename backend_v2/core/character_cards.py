@@ -17,6 +17,7 @@ merges the residual blob back under the live column values, so a card that
 round-trips through the vault comes back byte-equivalent in content: any field
 we do not understand survives the trip.
 """
+
 from __future__ import annotations
 
 import base64
@@ -81,13 +82,14 @@ _MAPPED_DATA_KEYS = frozenset(
         "post_history_instructions",
         "alternate_greetings",
         "group_greeting",
+        "group_only_greetings",
         "group_greetings",
         "creator",
         "character_version",
-        # NOT "tags": SillyTavern's `data.tags` is character metadata, and
-        # this app's `visual_tags` is the image-generation tag list. They are
-        # different things, so the card's own tags are preserved verbatim in
-        # the residual blob instead of being mapped onto the column.
+        # `data.tags` (SillyTavern character metadata) maps to the `tags`
+        # column — NOT `visual_tags`, the image-generation tag list. The two
+        # were once conflated, which put genre tags into image prompts.
+        "tags",
         "extensions",
     }
 )
@@ -320,9 +322,15 @@ def _as_str_list(value: Any) -> list[str]:
 
 
 def _group_greetings(data: dict) -> list[str]:
-    """Collect group greetings, tolerating singular and plural spellings."""
+    """Collect group greetings, tolerating singular/plural/group-only spellings.
+
+    ST writes group greetings under `group_greetings` (older) and
+    `group_only_greetings` (newer, and what its own exporter emits). Reading
+    only the former left populated group greetings stranded in the residual
+    blob, invisible to group chats.
+    """
     out: list[str] = []
-    for key in ("group_greetings", "group_greeting"):
+    for key in ("group_greetings", "group_greeting", "group_only_greetings"):
         for greeting in _as_str_list(data.get(key)):
             if greeting not in out:
                 out.append(greeting)
@@ -353,11 +361,7 @@ def _residual_card_metadata(root: dict, data: dict, data_wrapper: bool) -> dict:
             # SillyTavern still knows which character it came from. The
             # export rewrites the same key with the same value, so it is
             # never carried twice.
-            extra_ext = {
-                k: v
-                for k, v in value.items()
-                if k not in _MAPPED_EXTENSION_KEYS
-            }
+            extra_ext = {k: v for k, v in value.items() if k not in _MAPPED_EXTENSION_KEYS}
             if extra_ext:
                 residual_data[key] = extra_ext
             continue
@@ -439,11 +443,9 @@ def parse_card_payload(payload: dict, *, spec_hint: str | None = None) -> dict:
         "creator_notes": creator_notes,
         "system_prompt": _as_text(data.get("system_prompt")),
         "append_system_prompt": _as_text(data.get("post_history_instructions")),
-        "suggested_persona": (
-            _as_text(data.get("suggested_persona"))
-            or _as_text(extensions.get("suggested_persona"))
-        ),
+        "suggested_persona": (_as_text(data.get("suggested_persona")) or _as_text(extensions.get("suggested_persona"))),
         "visual_tags": visual_tags,
+        "tags": _as_str_list(data.get("tags")),
         "alternate_greetings": alternate_greetings,
         "group_greetings": _group_greetings(data),
         "card_spec": card_spec,
@@ -457,7 +459,9 @@ def parse_card_payload(payload: dict, *, spec_hint: str | None = None) -> dict:
         "checkpoint": _as_text(data.get("checkpoint")) or _as_text(extensions.get("checkpoint")) or None,
         "lora": _as_text(data.get("lora")) or _as_text(extensions.get("lora")) or None,
         "default_time": _as_text(data.get("default_time")) or _as_text(extensions.get("default_time")) or None,
-        "default_location": _as_text(data.get("default_location")) or _as_text(extensions.get("default_location")) or None,
+        "default_location": _as_text(data.get("default_location"))
+        or _as_text(extensions.get("default_location"))
+        or None,
         "card_metadata": _residual_card_metadata(root, data, data_wrapper),
     }
 
@@ -530,7 +534,8 @@ def parse_charx_card(data: bytes) -> tuple[dict, bytes | None, dict[str, bytes]]
             metadata["charx_assets"] = assets
             avatar_name = next(
                 (
-                    name for name in assets
+                    name
+                    for name in assets
                     if name.lower() in {"assets/main.png", "assets/portrait.png", "assets/avatar.png", "main.png"}
                 ),
                 None,
@@ -542,9 +547,7 @@ def parse_charx_card(data: bytes) -> tuple[dict, bytes | None, dict[str, bytes]]
         raise CardParseError("CHARX archive is not a valid ZIP file") from exc
 
 
-def parse_card_file(
-    data: bytes, filename: str | None = None
-) -> tuple[dict, bytes | None, dict[str, bytes]]:
+def parse_card_file(data: bytes, filename: str | None = None) -> tuple[dict, bytes | None, dict[str, bytes]]:
     """Parse an uploaded card.
 
     Returns `(mapped fields, avatar bytes or None, archive members)`. PNG
@@ -573,12 +576,12 @@ def parse_card_file(
 # to say so. The report used to claim "fully compatible" while every one of
 # these was silently inert.
 _INERT_LOREBOOK_ENTRY_FIELDS: dict[str, str] = {
-    "position": "no equivalent: this vault has no per-entry prompt position",
-    "insertion_order": "no equivalent: this vault's `depth` is a scan depth, not a prompt position",
-    "priority": "no equivalent: this vault has no per-entry priority",
-    "use_regex": "no equivalent: this vault matches keys literally",
-    "group": "no equivalent: this vault has no entry groups",
-    "id": "no equivalent: this vault assigns its own entry ids",
+    "position": "preserved, but ignored here: this vault has no per-entry prompt position (entries go into the lorebook scan, not a fixed prompt slot)",
+    "insertion_order": "preserved, but behaves differently here: SillyTavern uses it to order entries within the prompt; this vault's `depth` is a scan depth (how far back matching is checked), so ordering by prompt position does not carry over",
+    "priority": "preserved, but ignored here: this vault has no per-entry priority ranking",
+    "use_regex": "preserved, but ignored here: this vault matches keys literally, so regex key patterns match as plain text",
+    "group": "preserved, but ignored here: this vault has no entry groups",
+    "id": "preserved on export, but ignored here: this vault assigns its own entry ids",
 }
 
 # `data.extensions` keys this app DOES act on, so they are not "inert".
@@ -756,7 +759,9 @@ def build_card_payload(
     data_version = metadata.get("data_version")
 
     extensions: dict[str, Any] = dict(residual_data.get("extensions") or {})
-    extensions["lora_triggers"] = list(character.lora_triggers or [])    # A card that carried its own `extensions.visual_tags` keeps them: that value
+    extensions["lora_triggers"] = list(
+        character.lora_triggers or []
+    )  # A card that carried its own `extensions.visual_tags` keeps them: that value
     # is the only record of the card's original tag list, which may differ from
     # the live column (which mirrors `data.tags`).
     extensions["visual_tags"] = list(character.visual_tags or [])
@@ -801,7 +806,8 @@ def build_card_payload(
         "system_prompt": character.system_prompt or "",
         "post_history_instructions": character.append_system_prompt or "",
         "alternate_greetings": list(character.alternate_greetings or []),
-        "tags": list(character.visual_tags or []),        "creator": character.creator or "",
+        "tags": list(getattr(character, "tags", None) or []),
+        "creator": character.creator or "",
         "character_version": character.character_version or "",
         "extensions": extensions,
     }
@@ -814,17 +820,14 @@ def build_card_payload(
     for key, value in residual_data.items():
         if key in _REBUILT_DATA_KEYS:
             continue
+        # `tags` is rebuilt from the column above; a residual copy only
+        # matters for rows imported before the column existed (pre-migration
+        # backfill covers those, so this is belt-and-braces for test fixtures).
         if key == "tags":
-            # The card's own tag list, normalised. It wins over this app's
-            # `visual_tags`, which are a DIFFERENT thing (the image-generation
-            # tag list) and must not be written over the card's metadata tags.
-            data["tags"] = _as_str_list(value)
+            if not data["tags"]:
+                data["tags"] = _as_str_list(value)
             continue
         data[key] = value
-    if "tags" not in residual_data:
-        # No card provenance for the tags: a character created here exports its
-        # image-generation tags as the card's, which is the useful default.
-        data["tags"] = list(character.visual_tags or [])
 
     # Expression images, as SillyTavern V3 `data.assets` entries.
     #
@@ -850,9 +853,7 @@ def build_card_payload(
                 }
             )
         else:
-            expression_assets.append(
-                {"type": "expression", "name": emotion, "ext": ext, "data": encoded}
-            )
+            expression_assets.append({"type": "expression", "name": emotion, "ext": ext, "data": encoded})
     if expression_assets:
         covered = {asset["name"] for asset in expression_assets}
         merged = [

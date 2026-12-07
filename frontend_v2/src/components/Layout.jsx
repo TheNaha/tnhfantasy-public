@@ -322,7 +322,7 @@ export default function Layout({ children }) {
                 (`mainScrollRef`), so the focus lands where the content is. */}
             <a
                 href="#main-scroll-container"
-                className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:inline-flex focus:items-center focus:rounded-lg focus:bg-blue-600 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"
+                className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-20 lg:focus:top-4 focus:z-[60] focus:inline-flex focus:items-center focus:rounded-lg focus:bg-blue-600 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"
             >
                 Skip to main content
             </a>

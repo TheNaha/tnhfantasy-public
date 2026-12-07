@@ -338,6 +338,7 @@ def parse_mes_example(mes_example: str, char_name: str = "Character", user_name:
         if not block:
             continue
 
+        block_start = len(messages)
         for line in block.splitlines():
             line = line.strip()
             if not line:
@@ -358,6 +359,13 @@ def parse_mes_example(mes_example: str, char_name: str = "Character", user_name:
             elif named_char_match:
                 messages.append({"role": "assistant", "content": named_char_match.group(1).strip()})
             # Lines that don't match any speaker pattern are skipped (e.g. stage directions)
+
+        if len(messages) == block_start:
+            # Narration-only block (no speaker labels anywhere): SillyTavern
+            # injects the whole block as the character's voice sample, so
+            # dropping it silences cards whose examples are pure prose
+            # (measured: ava.png has 3 such blocks, 0 labelled turns).
+            messages.append({"role": "assistant", "content": block})
 
     return messages
 
