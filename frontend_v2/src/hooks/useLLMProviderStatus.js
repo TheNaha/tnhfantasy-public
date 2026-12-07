@@ -190,14 +190,32 @@ export function useProvidersHealth(options = {}) {
 export function useSetRoleTarget() {
     const queryClient = useQueryClient();
     return useMutation({
-        mutationFn: ({ role, model_id, provider_id }) =>
-            api.put(`${API_V2_BASE}/llm/role-targets`, { role, model_id: model_id ?? null, provider_id: provider_id ?? null }),
+        mutationFn: ({ role, model_id, provider_id, fallbacks }) =>
+            api.put(`${API_V2_BASE}/llm/role-targets`, {
+                role,
+                model_id: model_id ?? null,
+                provider_id: provider_id ?? null,
+                ...(fallbacks !== undefined ? { fallbacks } : {}),
+            }),
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: LLM_ROUTING_KEY });
             queryClient.invalidateQueries({ queryKey: LLM_DEFAULT_KEY });
             queryClient.invalidateQueries({ queryKey: LLM_CATALOG_KEY });
         },
         onError: (error) => reportError('set role target', error),
+    });
+}
+
+
+/** Replace the Director cascade order and exhaustion policy. */
+export function useSetDecisionPipeline() {
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: (pipeline) => api.put(`${API_V2_BASE}/llm/decision-pipeline`, pipeline),
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: LLM_ROUTING_KEY });
+        },
+        onError: (error) => reportError('set decision pipeline', error),
     });
 }
 
@@ -247,6 +265,19 @@ export function useEvaluateDirectorDecisions() {
 
 export const LLM_RUNTIME_DEFAULTS_KEY = ['llm', 'runtime-defaults'];
 
+const LLM_RUNTIME_DEFAULTS_FALLBACK = Object.freeze({
+    context_tokens: 4096,
+    max_output_tokens: 2048,
+    temperature: 1.0,
+    top_p: 1.0,
+    frequency_penalty: 0.0,
+    presence_penalty: 0.0,
+    director_mode: 'steered',
+    gate_threshold: 0.6,
+    image_threshold: 0.65,
+    degraded: true,
+});
+
 export const LLM_DIRECTOR_GATES_KEY = ['llm', 'director', 'gates'];
 
 /**
@@ -264,46 +295,22 @@ export function useLLMDirectorGates(options = {}) {
         ...options,
     });
 }
-
-/**
- * The numbers used when `/llm/runtime-defaults` cannot be read.
- *
- * Deliberately conservative and deliberately flagged: the pages that consume
- * this hook present the result as the backend's RESOLVED defaults, and a user
- * can save these values back. `degraded: true` is what lets a caller say so
- * instead of presenting a guess as policy.
- */
-const LLM_RUNTIME_DEFAULTS_FALLBACK = Object.freeze({
-    context_tokens: 4096,
-    max_output_tokens: 2048,
-    temperature: 1.0,
-    top_p: 1.0,
-    frequency_penalty: 0.0,
-    presence_penalty: 0.0,
-    director_mode: 'steered',
-    gate_threshold: 0.6,
-    image_threshold: 0.65,
-    degraded: true,
-});
-
-/** Fetch resolved runtime defaults (context budget, max output tokens, temp, top_p, director_mode, gate/image thresholds). */
 export function useLLMRuntimeDefaults(options = {}) {
-    return useQuery({
+    const query = useQuery({
         queryKey: LLM_RUNTIME_DEFAULTS_KEY,
         queryFn: async ({ signal } = {}) => {
             try {
                 return await api.get(`${API_V2_BASE}/llm/runtime-defaults`, { signal });
             } catch (err) {
-                // A query cancelled by React Query is not a failure, and
-                // resolving it with fabricated data made the query look
-                // successful. Re-throw it so cancellation stays cancellation.
                 if (err?.name === 'AbortError') throw err;
-                // A copy, so a caller that mutates what it got cannot poison the
-                // cache entry every other consumer shares.
-                return { ...LLM_RUNTIME_DEFAULTS_FALLBACK };
+                throw err;
             }
         },
         staleTime: 60_000,
         ...options,
     });
+    if (query.isError && !query.isFetching) {
+        return { ...query, data: { ...LLM_RUNTIME_DEFAULTS_FALLBACK }, degraded: true };
+    }
+    return { ...query, degraded: query.data?.degraded === true };
 }

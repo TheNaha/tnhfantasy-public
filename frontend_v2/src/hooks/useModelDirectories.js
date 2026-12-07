@@ -63,7 +63,7 @@ export function useModelDirectories(requests) {
      * that changed nothing costs eight reference comparisons, and the deep
      * comparison only runs for the one directory whose data actually moved.
      */
-    const { modelsByKey, failed, loading } = useQueries({
+    const { modelsByKey, failed, loading, errorsByKey } = useQueries({
         queries: stableRequests.map(({ directory }) => ({
             queryKey: ['model-directory', directory],
             queryFn: ({ signal }) => fetchModelDirectory(directory, signal),
@@ -77,6 +77,11 @@ export function useModelDirectories(requests) {
             ),
             failed: results.map((result) => result.isError),
             loading: results.some((result) => result.isLoading),
+            errorsByKey: Object.fromEntries(
+                stableRequests
+                    .map((request, index) => [request.key, results[index]?.error ?? null])
+                    .filter(([, err]) => err)
+            ),
         }),
     });
 
@@ -100,5 +105,5 @@ export function useModelDirectories(requests) {
         toast.error(error, { id: 'model-directories-load-failed' });
     }, [error]);
 
-    return { modelsByKey, loading, error };
+    return { modelsByKey, loading, error, errorsByKey };
 }

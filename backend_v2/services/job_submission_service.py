@@ -91,13 +91,13 @@ class JobSubmissionService:
             """
             resolved_metadata = dict(metadata or {})
             resolved_provider_id = preferred_provider_id
-            if task_type == "llm":
-                # The control plane outranks any caller preference: resolve
-                # the role target for this workflow's kind once, here, and
-                # stamp it. A job that arrives without a concrete model
-                # (session-less builders, legacy callers) gets the resolved
-                # (provider, model) pair together — never the legacy default
-                # provider paired with a role-resolved model.
+            # An entity pin/role-fallback target stamped by the workflow builder
+            # is the control plane's decision for this job; only resolve the
+            # role when the workflow carries no provider of its own.
+            pinned_provider = resolved_metadata.get("preferred_provider_id")
+            if pinned_provider:
+                resolved_provider_id = pinned_provider
+            if task_type == "llm" and not pinned_provider:
                 from services.llm_config import resolve_llm_target
 
                 try:
@@ -131,6 +131,8 @@ class JobSubmissionService:
                         f"LLM provider {resolved_provider_id!r} does not serve model "
                         f"{model!r}; update the role target or choose a served model."
                     )
+                self._validate_capabilities(workflow, resolved_provider_id, model)
+            self._sanitize_fallback_targets(workflow, resolved_metadata)
             if resolved_provider_id:
                 resolved_metadata = {
                     **resolved_metadata,
@@ -170,6 +172,112 @@ class JobSubmissionService:
 
         logger.info("job_enqueued", job_id=job.id)
         return job
+
+    @staticmethod
+    def _workflow_needs(workflow: dict[str, Any]) -> dict[str, bool]:
+        needs_tools = bool(workflow.get("tools"))
+        needs_json = workflow.get("response_format") is not None
+        needs_vision = False
+        for message in workflow.get("messages") or []:
+            content = message.get("content") if isinstance(message, dict) else None
+            if isinstance(content, list) and any(
+                isinstance(part, dict) and part.get("type") == "image_url" for part in content
+            ):
+                needs_vision = True
+                break
+        return {"tools": needs_tools, "json_schema": needs_json, "vision": needs_vision}
+
+    def _validate_capabilities(self, workflow: dict[str, Any], provider_id: str | None, model_id: str | None) -> None:
+        """Block a known-unsupported requirement; warn when it is unknown."""
+        from services.model_capabilities import get_model_capability
+
+        needs = self._workflow_needs(workflow)
+        if not any(needs.values()):
+            return
+        capability = get_model_capability(self.session, provider_id, model_id)
+        field_by_need = {
+            "tools": "supports_tools",
+            "json_schema": "supports_json_schema",
+            "vision": "supports_vision",
+        }
+        for need, needed in needs.items():
+            if not needed:
+                continue
+            value = (capability or {}).get(field_by_need[need])
+            if value is False:
+                raise ValidationError(
+                    f"model {model_id!r} on provider {provider_id!r} does not support {need}; "
+                    "choose a model that does or clear that requirement."
+                )
+            if value is None:
+                logger.debug(
+                    "llm_capability_unknown",
+                    provider_id=provider_id,
+                    model_id=model_id,
+                    requirement=need,
+                )
+
+    def _sanitize_fallback_targets(self, workflow: dict[str, Any], metadata: dict[str, Any]) -> None:
+        """Drop fallback targets whose provider/model cannot serve the job."""
+        targets = workflow.get("_llm_fallback_targets")
+        if not isinstance(targets, list) or len(targets) <= 1:
+            return
+        primary = targets[0] if isinstance(targets[0], dict) else None
+        kept = [primary] if primary else []
+        for target in targets[1:]:
+            if not isinstance(target, dict) or not target.get("model_id"):
+                continue
+            provider_id = target.get("provider_id")
+            model_id = target.get("model_id")
+            if provider_id:
+                provider = self.session.get(Provider, provider_id)
+                if provider is None or getattr(provider, "enabled", True) is False:
+                    logger.warning(
+                        "llm_fallback_provider_invalid",
+                        provider_id=provider_id,
+                        model_id=model_id,
+                    )
+                    continue
+                if not can_provider_serve_model(provider, model_id):
+                    logger.warning(
+                        "llm_fallback_model_unserved",
+                        provider_id=provider_id,
+                        model_id=model_id,
+                    )
+                    continue
+            needs = self._workflow_needs(workflow)
+            if any(needs.values()):
+                from services.model_capabilities import get_model_capability
+
+                capability = get_model_capability(self.session, provider_id, model_id)
+                unsupported = next(
+                    (
+                        need
+                        for need, needed in needs.items()
+                        if needed
+                        and (capability or {}).get(
+                            {
+                                "tools": "supports_tools",
+                                "json_schema": "supports_json_schema",
+                                "vision": "supports_vision",
+                            }[need]
+                        )
+                        is False
+                    ),
+                    None,
+                )
+                if unsupported is not None:
+                    logger.warning(
+                        "llm_fallback_capability_unsupported",
+                        provider_id=provider_id,
+                        model_id=model_id,
+                        requirement=unsupported,
+                    )
+                    continue
+            kept.append(target)
+        if len(kept) != len(targets):
+            workflow["_llm_fallback_targets"] = kept
+            metadata["llm_fallback_targets"] = kept
 
 
 async def submit_job(

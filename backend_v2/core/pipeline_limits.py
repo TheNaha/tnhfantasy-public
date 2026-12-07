@@ -73,8 +73,29 @@ AUTONOMY_CHAIN_THRESHOLDS: dict[str, float] = {
     "cinematic": 0.50,
 }
 
+# Narrative modes the Director accepts. "steered" is the default routing;
+# "wild" lets the Director chain autonomously; "manual" waits for the user.
+# The header select and the pipeline both read this vocabulary.
+DIRECTOR_MODES = ("steered", "wild", "manual")
+
 # Wall-clock budget for one Director decision (triage, audit, or chaining).
 DIRECTOR_TIMEOUT_SECONDS = 15.0
+
+# Wall-clock budget for the synchronous Director triage that runs inside the
+# send request, before the reply job exists. The local-Laya tier runs on a
+# worker thread that cannot be cancelled, so this bounds how long the request
+# waits for it, not how long the thread keeps evaluating after the wait ends.
+TRIAGE_TIMEOUT_SECONDS = 20.0
+
+# How long an active job may go without ANY write (progress frame, status
+# change) before the reaper declares it stalled. `updated_at` is bumped by
+# every repository write, so a provider that goes silent on an open socket
+# freezes it while `started_at` age is still far under the task timeout.
+JOB_INACTIVITY_TIMEOUT_SECONDS = 600
+
+# Wall-clock budget for one provider status card. A single hung runtime
+# probe must degrade to the fallback card, not freeze the providers list.
+PROVIDER_STATUS_TIMEOUT_SECONDS = 10.0
 
 # How much scene authoring one chat may spend, in the cost units of
 # `core.scene_graph.scene_spec_cost` — one unit is a 1024x1024 image at 20

@@ -247,3 +247,55 @@ async def test_llm_submit_accepts_disabled_decisions_sentinel(session, monkeypat
 
     assert job.task_type == "llm"
     enqueue.assert_awaited_once_with(job.id, task_type="llm")
+
+
+def test_capability_gate_blocks_known_unsupported_tools(session):
+    from core.entities import LLMModelCapability
+
+    session.add(LLMModelCapability(provider_key="p", model_id="no-tools", supports_tools=False, source="user"))
+    session.commit()
+    svc = JobSubmissionService(session)
+
+    with pytest.raises(ValidationError):
+        svc._validate_capabilities({"messages": [], "tools": [{"type": "function"}]}, "p", "no-tools")
+    # Unknown capability warns but never blocks.
+    svc._validate_capabilities({"messages": [], "tools": [{"type": "function"}]}, "p", "unknown-model")
+
+
+def test_next_fallback_action_only_crosses_providers():
+    from services.job_runner import next_fallback_action
+
+    targets = [
+        {"provider_id": "a", "model_id": "m1"},
+        {"provider_id": "a", "model_id": "m2"},
+        {"provider_id": "b", "model_id": "m3"},
+    ]
+    # Same provider is advanced inside provider_client, not here.
+    assert (
+        next_fallback_action(
+            error_retryable=True,
+            targets=targets,
+            target_index=0,
+            current_provider_id="a",
+            fallback_enabled=True,
+        )
+        is None
+    )
+    action = next_fallback_action(
+        error_retryable=True,
+        targets=targets,
+        target_index=1,
+        current_provider_id="a",
+        fallback_enabled=True,
+    )
+    assert action == {"target_index": 2, "provider_id": "b", "model_id": "m3"}
+    assert (
+        next_fallback_action(
+            error_retryable=False,
+            targets=targets,
+            target_index=1,
+            current_provider_id="a",
+            fallback_enabled=True,
+        )
+        is None
+    )

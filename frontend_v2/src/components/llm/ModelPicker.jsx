@@ -13,6 +13,22 @@ import clsx from 'clsx';
  * field calls a PATCH mutation; firing that for every typed character would
  * be a request storm and would write transient ids.
  */
+function capabilitySuffix(raw) {
+    if (typeof raw !== 'object' || !raw) return '';
+    const bits = [];
+    if (raw.context_window) {
+        bits.push(
+            raw.context_window >= 1000
+                ? `${Math.round(raw.context_window / 1000)}k ctx`
+                : `${raw.context_window} ctx`,
+        );
+    }
+    if (raw.supports_vision === true) bits.push('vision');
+    if (raw.supports_tools === true) bits.push('tools');
+    if (raw.supports_json_schema === true) bits.push('JSON');
+    return bits.length ? ` · ${bits.join(' · ')}` : '';
+}
+
 function normalizeOptions(options) {
     const seen = new Set();
     const out = [];
@@ -24,7 +40,7 @@ function normalizeOptions(options) {
         out.push(
             typeof raw === 'string'
                 ? { id, label: id }
-                : { ...raw, id, label: raw.label || raw.name || id }
+                : { ...raw, id, label: `${raw.label || raw.name || id}${capabilitySuffix(raw)}` },
         );
     }
     return out;

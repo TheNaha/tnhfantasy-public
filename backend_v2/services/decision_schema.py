@@ -327,10 +327,28 @@ class DirectorDecisionResult:
     engine_used: str = "heuristic"
     model_id: str = "heuristic"
     latency_ms: float = 0.0
+    pipeline_attempts: List[Dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def scene_tension_label(self) -> str:
+        labels = {1: "calm", 2: "warm", 3: "rising", 4: "high", 5: "climactic"}
+        return labels.get(max(1, min(5, round(self.scene_tension))), "normal")
+
+    @property
+    def pacing_speed_label(self) -> str:
+        labels = {1: "slow-motion", 2: "real-time", 3: "fast-forward"}
+        return labels.get(max(1, min(3, round(self.pacing_speed))), "real-time")
+
+    @property
+    def action_difficulty_label(self) -> str:
+        labels = {1: "trivial", 2: "easy", 3: "moderate", 4: "hard", 5: "extreme"}
+        return labels.get(max(1, min(5, round(self.action_difficulty))), "moderate")
 
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)
         data.pop("raw_answers", None)
+        if not data.get("pipeline_attempts"):
+            data.pop("pipeline_attempts", None)
         t_int = max(1, min(5, round(self.scene_tension)))
         tension_labels = {1: "calm", 2: "warm", 3: "rising", 4: "high", 5: "climactic"}
         s_int = max(1, min(3, round(self.pacing_speed)))
@@ -1317,18 +1335,50 @@ def build_generative_fallback_prompt(
     )
 
 
+def _extract_balanced_object(text: str) -> str | None:
+    """Return the first balanced {...} span, respecting string literals."""
+    start = text.find("{")
+    if start == -1:
+        return None
+    depth = 0
+    in_string = False
+    escaped = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return text[start:]
+
+
 def parse_generative_fallback_json(raw_text: str) -> Dict[str, Any]:
     """Extract a JSON object from an LLM completion for `parse_director_result`."""
     cleaned = (raw_text or "").strip()
     fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
     if fence_match:
         cleaned = fence_match.group(1)
-    else:
-        brace_start = cleaned.find("{")
-        brace_end = cleaned.rfind("}")
-        if brace_start != -1 and brace_end > brace_start:
-            cleaned = cleaned[brace_start : brace_end + 1]
-    data = json.loads(cleaned)
+    extracted = _extract_balanced_object(cleaned)
+    if extracted is not None:
+        cleaned = extracted
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        # Common LLM slips: trailing commas. One repair pass, then give up.
+        repaired = re.sub(r",\s*([}\]])", r"\1", cleaned)
+        data = json.loads(repaired)
     if not isinstance(data, dict):
         raise ValueError("Generative Director fallback did not return a JSON object")
     return data

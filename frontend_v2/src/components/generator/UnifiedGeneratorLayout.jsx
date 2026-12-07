@@ -68,7 +68,7 @@ export default function UnifiedGeneratorLayout({
         }
     } = useGeneratorCore();
 
-    const { modelsByKey, loading: modelsLoading } = useModelDirectories(GENERATOR_MODEL_REQUESTS);
+    const { modelsByKey, loading: modelsLoading, errorsByKey } = useModelDirectories(GENERATOR_MODEL_REQUESTS);
     const checkpoints = modelsByKey.checkpoints || [];
     const controlNetModels = modelsByKey.controlNetModels || [];
     const upscalerModels = modelsByKey.upscalerModels || [];
@@ -169,6 +169,7 @@ export default function UnifiedGeneratorLayout({
                                 setViewingMetadata={setViewingMetadata}
                                 providers={providers}
                                 providersLoading={providersLoading}
+                                modelsError={errorsByKey?.checkpoints || null}
                                 autoOpenLoraIndex={autoOpenLoraIndex}
                                 setAutoOpenLoraIndex={setAutoOpenLoraIndex}
                             />

@@ -321,8 +321,24 @@ def _warm_local_models() -> None:
 
         runner = get_laya_runner()
         if runner.is_available():
-            runner._ensure_loaded("laya_multilingual")
-            logger.info("laya_model_warmed")
+            # Warm the model the decisions role target actually resolves to.
+            # Warming a hardcoded sibling (laya_multilingual while the target
+            # is laya_english) left every first evaluate paying a fresh
+            # ~24s load inside the step's timeout budget.
+            warm_model_id = "laya_multilingual"
+            try:
+                from infrastructure.database import get_session_sync
+                from services.llm_config import resolve_llm_target
+
+                _warm_session = get_session_sync()
+                try:
+                    warm_model_id = resolve_llm_target("decisions", _warm_session).model_id or warm_model_id
+                finally:
+                    _warm_session.close()
+            except Exception as exc:
+                logger.debug("laya_warm_target_resolve_failed", error=str(exc))
+            runner._ensure_loaded(warm_model_id)
+            logger.info("laya_model_warmed", model_id=warm_model_id)
     except Exception as exc:
         logger.debug("laya_warm_failed", error=str(exc))
 
@@ -678,8 +694,8 @@ async def _run_job_recovery_phase() -> None:
     Order is load-bearing. `recover_pending_jobs` calls `QueueManager.recover`,
     whose Postgres path runs `_reset_claims_and_requeue_sync`: an UPDATE that sets
     every job in SENT_TO_PROVIDER / CONNECTED / PRE_GENERATION / GENERATING /
-    POST_PROCESSING / RETRYING back to PENDING and clears its claim markers. That
-    includes POST_PROCESSING, and PENDING-with-no-claim IS the claim predicate, so
+    RETRYING back to PENDING and clears its claim markers. POST_PROCESSING is
+    excluded by that SQL, and PENDING-with-no-claim IS the claim predicate, so
     once the sweep has run a live worker picks the job up and re-runs the entire
     PAID generation.
 

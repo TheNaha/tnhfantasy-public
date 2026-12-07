@@ -1979,6 +1979,16 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Drop chats.max_agentic_narrations and stories.max_agentic_narrations (added in 093). The narration tool was never in AGENTIC_TOOLS and 'Allow narration' is the real switch, so the columns guarded nothing and nothing reads them. Guarded on column presence so re-running is a no-op.",
             apply_fn=_migration_117_drop_agentic_narration_budget,
         ),
+        MigrationStep(
+            version="118_llm_model_capabilities_and_entity_targets",
+            description="Add llm_model_capabilities table and chats/stories llm_provider_id + llm_fallback_targets so model capabilities and ordered fallback targets persist",
+            apply_fn=_migration_118_llm_model_capabilities_and_entity_targets,
+        ),
+        MigrationStep(
+            version="119_chat_director_mode",
+            description="Add chats.director_mode so the header Narrative-mode select persists instead of being dropped by the request model",
+            apply_fn=_migration_119_chat_director_mode,
+        ),
     ]
 
 
@@ -5400,6 +5410,26 @@ def _migration_101_chat_director_autonomy(conn) -> bool:
     return True
 
 
+def _migration_119_chat_director_mode(conn) -> bool:
+    """Add `director_mode` to `chats`.
+
+    The header Narrative-mode select wrote `director_mode` for months, but
+    the field existed only inside `state_snapshot`, so the PATCH dropped it
+    silently and the select reverted on refetch. The column follows the
+    directory of the migration 101 precedent (director_autonomy_level).
+    """
+    inspector = inspect(conn)
+    if "chats" not in set(inspector.get_table_names()):
+        return False
+    cols = {c["name"] for c in inspector.get_columns("chats")}
+
+    if "director_mode" not in cols:
+        conn.execute(text("ALTER TABLE chats ADD COLUMN director_mode TEXT NOT NULL DEFAULT 'steered'"))
+        logger.info("migration_column_added", table="chats", column="director_mode")
+
+    return True
+
+
 def _migration_102_agent_profiles(conn) -> bool:
     """Create agent_profiles table and seed default built-in agents."""
     inspector = inspect(conn)
@@ -5892,3 +5922,66 @@ def _migration_117_drop_agentic_narration_budget(conn) -> bool:
             column="max_agentic_narrations",
         )
     return True
+
+
+def _migration_118_llm_model_capabilities_and_entity_targets(conn) -> bool:
+    """Persist model capabilities and per-entity LLM fallback targets.
+
+    Creates llm_model_capabilities when absent (fresh installs also get it
+    from create_all) and adds llm_provider_id / llm_fallback_targets to
+    chats and stories. Every DDL is guarded on presence so re-running,
+    hand-migrated volumes, and SQLite test databases are no-ops.
+    """
+    is_postgres = conn.dialect.name == "postgresql"
+    json_type = "JSONB" if is_postgres else "JSON"
+    ts_type = "TIMESTAMPTZ" if is_postgres else "TIMESTAMP"
+    now_expr = "NOW()" if is_postgres else "CURRENT_TIMESTAMP"
+    applied = False
+
+    if "llm_model_capabilities" not in inspect(conn).get_table_names():
+        conn.execute(
+            text(f"""
+            CREATE TABLE llm_model_capabilities (
+                id VARCHAR PRIMARY KEY,
+                provider_key VARCHAR NOT NULL DEFAULT '',
+                model_id VARCHAR NOT NULL,
+                context_window INTEGER,
+                max_output_tokens INTEGER,
+                supports_tools BOOLEAN,
+                supports_vision BOOLEAN,
+                supports_json_schema BOOLEAN,
+                supports_streaming BOOLEAN,
+                input_modalities {json_type} NOT NULL DEFAULT '[]',
+                output_modalities {json_type} NOT NULL DEFAULT '[]',
+                pricing {json_type},
+                raw {json_type},
+                source VARCHAR NOT NULL DEFAULT 'provider',
+                fetched_at {ts_type},
+                created_at {ts_type} NOT NULL DEFAULT {now_expr},
+                updated_at {ts_type} NOT NULL DEFAULT {now_expr}
+            )
+            """)
+        )
+        logger.info("migration_table_created", table="llm_model_capabilities")
+        applied = True
+    conn.execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_llm_model_capabilities_provider_model "
+            "ON llm_model_capabilities (provider_key, model_id)"
+        )
+    )
+
+    tables = inspect(conn).get_table_names()
+    for table in ("chats", "stories"):
+        if table not in tables:
+            continue
+        cols = _get_table_columns(conn, table)
+        if "llm_provider_id" not in cols:
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN llm_provider_id VARCHAR DEFAULT NULL"))
+            logger.info("migration_column_added", table=table, column="llm_provider_id")
+            applied = True
+        if "llm_fallback_targets" not in cols:
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN llm_fallback_targets {json_type} NOT NULL DEFAULT '[]'"))
+            logger.info("migration_column_added", table=table, column="llm_fallback_targets")
+            applied = True
+    return applied

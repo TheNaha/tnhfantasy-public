@@ -41,6 +41,7 @@ const ModelSection = memo(function ModelSection({
     setViewingMetadata,
     providers,
     providersLoading,
+    modelsError = null,
     autoOpenLoraIndex,
     setAutoOpenLoraIndex,
 }) {
@@ -100,6 +101,7 @@ const ModelSection = memo(function ModelSection({
                         showAvailabilityBadge={true}
                         providers={providers}
                         providersLoading={providersLoading}
+                        modelsError={modelsError}
                     />
                     {(() => {
                         const words = selectedCheckpoint?.trained_words || selectedCheckpoint?.trainedWords || [];

@@ -13,7 +13,7 @@ from sqlmodel import select
 
 from core.entities import ACTIVE_JOB_STATUSES, Character, Chat, Job, JobStatus, Message
 from infrastructure.logging import get_logger
-from services.chat_utils import resolve_context_tokens as _resolve_context_tokens
+from services.chat_utils import history_row_limit, resolve_context_tokens as _resolve_context_tokens
 
 logger = get_logger("idle_simulation")
 
@@ -29,7 +29,14 @@ def _idle_sim_model(chat, session) -> str:
     """
     from services.llm_config import resolve_llm_target
 
-    return resolve_llm_target("chat_reply", session, chat_model=getattr(chat, "llm_model", None)).model_id
+    pin = None
+    if getattr(chat, "llm_model", None):
+        pin = {
+            "model_id": chat.llm_model,
+            "provider_id": getattr(chat, "llm_provider_id", None),
+            "fallbacks": getattr(chat, "llm_fallback_targets", None) or [],
+        }
+    return resolve_llm_target("chat_reply", session, pin=pin).model_id
 
 
 IDLE_SIM_ACTIVITY_AGE_MINUTES = 30
@@ -161,12 +168,13 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
             if busy:
                 continue
 
+            context_budget = _resolve_context_tokens(chat, session)
             past_messages = list(
                 session.exec(
                     select(Message)
                     .where(Message.chat_id == chat.id)
                     .order_by(Message.created_at.desc())
-                    .limit(MAX_CONTEXT_MESSAGES)
+                    .limit(history_row_limit(context_budget))
                 ).all()
             )
             past_messages.reverse()
@@ -199,7 +207,7 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
             # seven `chats.py` reply paths resolved the same value through this
             # helper, which reads per-chat first and config second. The idle
             # simulation is a paid generation like any other reply.
-            ctx_kwargs["max_context_tokens"] = _resolve_context_tokens(chat)
+            ctx_kwargs["max_context_tokens"] = context_budget
 
             system_prompt, context = await build_chat_context_async(
                 past_messages,
@@ -217,6 +225,8 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
                 # The character card is the first system message in `messages`.
                 model=_idle_sim_model(chat, session),
                 session=session,
+                pin_provider_id=chat.llm_provider_id,
+                pin_fallbacks=chat.llm_fallback_targets,
                 type_="chat_reply",
                 source="idle_simulation",
                 # Honour the chat's own sampler settings. Every other

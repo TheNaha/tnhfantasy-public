@@ -451,7 +451,7 @@ export function ChatWorkspaceProvider({ children }) {
         }
     }, [urlChatId, chats, activeChatId, navigate, setActiveChatId]);
 
-    useChatStreaming({
+    const { armStallTimer } = useChatStreaming({
         activeChatId,
         suggestJobIdRef,
         setMessage,
@@ -512,7 +512,10 @@ export function ChatWorkspaceProvider({ children }) {
         let chatIdToUse = activeChatId;
         if (!chatIdToUse) {
             try {
-                const newChat = await createChatMutation.mutateAsync({ name: 'New Chat' });
+                const entryCharacterId = location.state?.characterId || null;
+                const newChat = await createChatMutation.mutateAsync(
+                    entryCharacterId ? { name: 'New Chat', character_id: entryCharacterId } : { name: 'New Chat' }
+                );
                 chatIdToUse = newChat.id;
                 selectChat(newChat.id);
             } catch {
@@ -624,35 +627,32 @@ export function ChatWorkspaceProvider({ children }) {
                     directorDecision: res.director_decision || null,
                     contextTrace: res.context_trace || null,
                 });
+                armStallTimer(res.job_id);
             }
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatIdToUse) });
         } catch {
             toast.error('Failed to send message');
         }
-    }, [message, pendingAttachment, activeChatId, selectedLorebooks, agenticMode, narrateMode, createChatMutation, sendMessageMutation, queryClient, generatorCheckpoint, updateChatMutation, suggestReplyMutation, activeCommand, targetCharacterId, selectChat, isGeneratingReply, turnDirective]);
+    }, [message, pendingAttachment, activeChatId, selectedLorebooks, agenticMode, narrateMode, createChatMutation, sendMessageMutation, queryClient, generatorCheckpoint, updateChatMutation, suggestReplyMutation, activeCommand, targetCharacterId, selectChat, isGeneratingReply, turnDirective, armStallTimer, location.state?.characterId]);
 
     const handleSuggestClick = useCallback(async () => {
         if (!activeChatId) return;
+        const draft = message.trim();
         try {
-            const draft = message.trim();
             setMessage('');
             const res = await suggestReplyMutation.mutateAsync({ chatId: activeChatId, draft: draft || undefined });
-            if (res.job_id) {
-                setSuggestJobId(res.job_id);
-            // Safety net: if the completion event is missed (reconnect gap),
-            // don't leave the Suggest button disabled forever.
-            // Clear any previous timer first. Two suggests inside the safety
-            // window left the first one orphaned, and the unmount cleanup only
-            // cleared the last — so a stale timer could still fire after the
-            // user had moved on, clearing the disabled state mid-suggest.
-            if (suggestSafetyTimerRef.current) {
-                clearTimeout(suggestSafetyTimerRef.current);
+            if (!res.job_id) {
+                setMessage(draft);
+                toast.error('Failed to generate suggestion');
+                return;
             }
+            setSuggestJobId(res.job_id);
+            clearTimeout(suggestSafetyTimerRef.current);
             suggestSafetyTimerRef.current = window.setTimeout(() => {
-                    setSuggestJobId((current) => (current === res.job_id ? null : current));
-                }, 120000);
-            }
+                setSuggestJobId((current) => (current === res.job_id ? null : current));
+            }, 120000);
         } catch {
+            setMessage(draft);
             toast.error("Failed to generate suggestion");
         }
     }, [activeChatId, message, suggestReplyMutation]);
@@ -991,9 +991,12 @@ export function ChatWorkspaceProvider({ children }) {
         try {
             const res = await regenerateMutation.mutateAsync({ chatId: activeChatId, messageId: msgId, directive: turnDirective || undefined });
             if (turnDirective) setTurnDirective('');
-            if (res?.job_id) setStreamingJob(queryClient, res.job_id, { text: '', status: JOB_STATUS.SENT_TO_PROVIDER, chatId: activeChatId, type: 'llm' });
+            if (res?.job_id) {
+                setStreamingJob(queryClient, res.job_id, { text: '', status: JOB_STATUS.SENT_TO_PROVIDER, chatId: activeChatId, type: 'llm' });
+                armStallTimer(res.job_id);
+            }
         } catch { toast.error('Failed to regenerate'); }
-    }, [activeChatId, confirm, regenerateMutation, queryClient, turnDirective]);
+    }, [activeChatId, confirm, regenerateMutation, queryClient, turnDirective, armStallTimer]);
 
     const handleImpersonate = useCallback(async (hint = '') => {
         if (!activeChatId) return;
@@ -1001,10 +1004,11 @@ export function ChatWorkspaceProvider({ children }) {
             const res = await impersonateMutation.mutateAsync({ chatId: activeChatId, hint });
             if (res?.job_id) {
                 setStreamingJob(queryClient, res.job_id, { text: '', status: JOB_STATUS.SENT_TO_PROVIDER, chatId: activeChatId, type: 'impersonation' });
+                armStallTimer(res.job_id);
                 toast('Impersonating...', { icon: '👤' });
             }
         } catch { toast.error('Impersonation failed'); }
-    }, [activeChatId, impersonateMutation, queryClient]);
+    }, [activeChatId, impersonateMutation, queryClient, armStallTimer]);
 
     const handlePinMessage = useCallback(async (msgId, currentlyPinned) => {
         try {
@@ -1025,10 +1029,11 @@ export function ChatWorkspaceProvider({ children }) {
             if (turnDirective) setTurnDirective('');
             if (res?.job_id) {
                 setStreamingJob(queryClient, res.job_id, { text: '', status: JOB_STATUS.SENT_TO_PROVIDER, chatId: activeChatId, type: 'llm' });
+                armStallTimer(res.job_id);
                 toast('Generating alternate reply...', { icon: '✨' });
             }
         } catch { toast.error('Failed to generate swipe'); }
-    }, [activeChatId, generateSwipeMutation, queryClient, turnDirective]);
+    }, [activeChatId, generateSwipeMutation, queryClient, turnDirective, armStallTimer]);
 
     const handleGenerateTTS = useCallback(async (msgId, voiceId) => {
         const voiceName = voiceId ? voices.find(v => v.id === voiceId)?.name : null;

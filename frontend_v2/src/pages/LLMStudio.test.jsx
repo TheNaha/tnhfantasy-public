@@ -66,6 +66,10 @@ vi.mock('../hooks/useLLMProviderStatus', () => ({
         mutate: vi.fn(),
         isPending: false,
     }),
+    useSetDecisionPipeline: () => ({
+        mutateAsync: vi.fn().mockResolvedValue({}),
+        isPending: false,
+    }),
     useLLMCatalog: () => ({
         data: {
             active: { rp: 'Artemis 31B', util: 'Gemma 3 12B', decisions: 'laya_english' },
@@ -403,8 +407,8 @@ describe('LLMStudio Page', () => {
         fireEvent.click(screen.getByRole('button', { name: /Inference & Runtime/i }));
 
         expect(screen.getByText(/Context Window & Sampling/i)).toBeInTheDocument();
-        expect(screen.getByText(/Max Context Tokens/i)).toBeInTheDocument();
-        expect(screen.getByText(/Temperature/i)).toBeInTheDocument();
+        expect(screen.getByText(/Global fallback context tokens/i)).toBeInTheDocument();
+        expect(screen.getByText(/Global fallback temperature/i)).toBeInTheDocument();
         expect(screen.getByText(/Autobiographical Memory \(RAG\)/i)).toBeInTheDocument();
         expect(await screen.findByText(/Roleplay Default Block/i)).toBeInTheDocument();
     });

@@ -32,6 +32,7 @@ import {
     useLLMProviderStatus,
     useLLMCatalog,
     useSetRoleTarget,
+    useSetDecisionPipeline,
     useEvaluateDirectorDecisions,
     LLM_RUNTIME_DEFAULTS_KEY,
     useLLMProviderModels,
@@ -46,7 +47,9 @@ import { copyToClipboard } from '../utils/clipboard';
 import { CHAR_GEN_PROMPTS } from '../constants/charGenPrompts';
 import WorkflowTab from '../components/llm/WorkflowTab';
 import LayaQuestionsTab from '../components/llm/LayaQuestionsTab';
+import DecisionPipelineEditor from '../components/llm/DecisionPipelineEditor';
 import DecisionTraceTab from '../components/llm/DecisionTraceTab';
+import FallbackTargetsEditor from '../components/llm/FallbackTargetsEditor';
 import ModelPicker from '../components/llm/ModelPicker';
 import EffectiveRuntimePanel from '../components/llm/EffectiveRuntimePanel';
 
@@ -387,9 +390,15 @@ function RoleModelFields({
     defaultModels,
     providerHealthy,
     isDecisions,
+    pipeline,
+    onPipelineChange,
+    onSavePipeline,
+    isSavingPipeline,
     onSave,
     isSaving,
     catalog,
+    pipelineLoaded = false,
+    providers,
 }) {
     const { data: providerModels = [] } = useLLMProviderModels(draft.providerId);
 
@@ -443,6 +452,23 @@ function RoleModelFields({
                 placeholder={`Registry primary (${info.primary || '—'})`}
                 caption={`Resolved: ${info.resolved?.model_id || '—'} via ${info.resolved?.source || 'registry'}${draft.providerId && !providerHealthy ? ' · ⚠️ provider not enabled' : ''}`}
             />
+            {isDecisions && (
+                <DecisionPipelineEditor
+                    value={pipeline}
+                    onChange={onPipelineChange}
+                    onSave={onSavePipeline}
+                    isSaving={isSavingPipeline}
+                    providers={providers}
+                    disabled={!pipelineLoaded}
+                />
+            )}
+            {!isDecisions && (
+                <FallbackTargetsEditor
+                    value={draft.fallbacks || []}
+                    onChange={(fallbacks) => onDraftChange(role, { fallbacks })}
+                    providers={providers}
+                />
+            )}
             <button
                 type="button"
                 onClick={() => onSave(role)}
@@ -516,10 +542,14 @@ export default function LLMStudio() {
 
     const { data: availableModels = [] } = useLLMAvailableModels();
     const { data: routing = {} } = useLLMRouting();
-    const { data: runtimeDefaults } = useLLMRuntimeDefaults();
+    const runtimeDefaultsQuery = useLLMRuntimeDefaults();
+    const runtimeDefaults = runtimeDefaultsQuery.data;
+    const runtimeDefaultsDegraded = runtimeDefaultsQuery.degraded || runtimeDefaultsQuery.isError;
     const { data: gateRegistry } = useLLMDirectorGates();
     const catalog = useLLMCatalog();
     const setRoleTargetMutation = useSetRoleTarget();
+    const setDecisionPipelineMutation = useSetDecisionPipeline();
+    const [pipelineDraft, setPipelineDraft] = useState(null);
 
     const { providers = [] } = useProvidersPageData?.() || {};
     const llmStatus = useLLMProviderStatus?.() || { enabledProviders: [], isLoading: false };
@@ -539,6 +569,7 @@ export default function LLMStudio() {
         roleDrafts[role] ?? {
             providerId: configured?.provider_id || '',
             modelId: configured?.model_id || '',
+            fallbacks: configured?.fallbacks || [],
         };
     const setRoleDraft = (role, patch) =>
         setRoleDrafts(prev => ({ ...prev, [role]: { ...(prev[role] || roleDraft(role, routing?.role_targets?.[role])), ...patch } }));
@@ -550,6 +581,7 @@ export default function LLMStudio() {
                 role,
                 model_id: draft.modelId || null,
                 provider_id: draft.providerId || null,
+                fallbacks: (draft.fallbacks || []).filter((f) => f.model_id),
             });
             toast.success(`${role} target updated`);
         } catch {
@@ -557,11 +589,24 @@ export default function LLMStudio() {
         }
     };
 
+    const pipelineValue =
+        pipelineDraft ||
+        routing?.decision_pipeline || { steps: [], on_exhausted: 'fail', deadline_seconds: null };
+    const handleSavePipeline = async () => {
+        try {
+            await setDecisionPipelineMutation.mutateAsync(pipelineValue);
+            toast.success('Director cascade updated');
+        } catch {
+            toast.error('Failed to update Director cascade');
+        }
+    };
+
     // Global AI & Sampling state
     const globalSettings = useSettings();
     const { updateCategory } = useUpdateSettings();
+    const [aiSettingsLoaded, setAiSettingsLoaded] = useState(false);
     const [aiSettings, setAiSettings] = useState({
-        maxContextTokens: 4096,
+        maxContextTokens: runtimeDefaults?.max_context_tokens ?? null,
         temperature: 0.8,
         topP: null,
         maxOutputTokens: null,
@@ -583,6 +628,7 @@ export default function LLMStudio() {
                 const res = await settingsApi.get();
                 const ai = res?.settings?.ai;
                 if (ai && !cancelled) {
+                    setAiSettingsLoaded(true);
                     setAiSettings((prev) => ({
                         ...prev,
                         maxContextTokens: ai.maxContextTokens != null ? Number(ai.maxContextTokens) : prev.maxContextTokens,
@@ -600,6 +646,7 @@ export default function LLMStudio() {
                     }));
                 }
             } catch {
+                setAiSettingsLoaded(false);
                 if (globalSettings?.ai) {
                     setAiSettings((prev) => ({ ...prev, ...globalSettings.ai }));
                 }
@@ -1471,6 +1518,12 @@ export default function LLMStudio() {
                                                     onSave={handleSaveRoleTarget}
                                                     isSaving={setRoleTargetMutation.isPending}
                                                     catalog={catalog.data || null}
+                                                    pipeline={pipelineValue}
+                                                    onPipelineChange={setPipelineDraft}
+                                                    onSavePipeline={handleSavePipeline}
+                                                    isSavingPipeline={setDecisionPipelineMutation.isPending}
+                                                    providers={llmProviders}
+                                                    pipelineLoaded={!!routing?.decision_pipeline}
                                                 />
 
                                                 {/* Role Explanations */}
@@ -1580,7 +1633,7 @@ export default function LLMStudio() {
                                 <button
                                     type="button"
                                     onClick={handleSaveAiSettings}
-                                    disabled={aiSaving}
+                                    disabled={aiSaving || !aiSettingsLoaded || runtimeDefaultsDegraded}
                                     className="px-4 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold shadow-md shadow-cyan-500/20 flex items-center gap-1.5 transition-all disabled:opacity-50"
                                 >
                                     {aiSaving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
@@ -1597,32 +1650,61 @@ export default function LLMStudio() {
                                     Context Window &amp; Sampling
                                 </h4>
 
+                                <div className="rounded-xl border border-cyan-500/25 bg-cyan-500/5 px-3 py-2 text-3xs text-cyan-100">
+                                    <div className="font-semibold uppercase tracking-wider text-cyan-300">
+                                        Effective for the selected roleplay model
+                                    </div>
+                                    {runtimeDefaultsDegraded ? (
+                                        <div className="mt-1 text-amber-200">
+                                            Runtime defaults unavailable — showing fallback
+                                        </div>
+                                    ) : (
+                                        <div className="font-mono mt-1">
+                                            {routing?.roles?.rp?.resolved?.model_id || '—'}
+                                            {' · '}
+                                            {(routing?.roles?.rp?.effective?.context_budget
+                                                ?? runtimeDefaults?.effective_max_context_tokens
+                                                ?? '—')} context
+                                            {' · '}
+                                            {(routing?.roles?.rp?.effective?.max_output_tokens
+                                                ?? runtimeDefaults?.effective_max_output_tokens
+                                                ?? '—')} output
+                                        </div>
+                                    )}
+                                    <div className="mt-1 text-cyan-200/70">
+                                        The global defaults below apply only when a model has no published capability,
+                                        or where you explicitly override them.
+                                    </div>
+                                </div>
+
                                 {/* Max Context Tokens */}
                                 <div className="space-y-1.5">
                                     <div className="flex items-center justify-between text-xs">
-                                        <span className="font-semibold text-gray-300">Max Context Tokens</span>
+                                        <span className="font-semibold text-gray-300">Global fallback context tokens</span>
                                         <span className="font-mono text-cyan-300 font-bold">
-                                            {aiSettings.maxContextTokens.toLocaleString()} tokens
+                                            {aiSettings.maxContextTokens != null ? `${Number(aiSettings.maxContextTokens).toLocaleString()} tokens` : '—'}
                                         </span>
                                     </div>
                                     <input
                                         type="range"
                                         min="1024"
-                                        max="32768"
+                                        max="2000000"
                                         step="1024"
-                                        value={aiSettings.maxContextTokens}
+                                        value={aiSettings.maxContextTokens ?? 4096}
+                                        disabled={aiSettings.maxContextTokens == null}
                                         onChange={(e) => setAiSettings({ ...aiSettings, maxContextTokens: parseInt(e.target.value, 10) })}
                                         className="w-full accent-cyan-500"
                                     />
                                     <p className="text-3xs text-gray-500">
-                                        Maximum tokens retained in history before pruning older context turns.
+                                        Used only when the selected model has no known context window. A model capability
+                                        or per-chat override wins over this value.
                                     </p>
                                 </div>
 
                                 {/* Temperature */}
                                 <div className="space-y-1.5 pt-2 border-t border-white/5">
                                     <div className="flex items-center justify-between text-xs">
-                                        <span className="font-semibold text-gray-300">Temperature</span>
+                                        <span className="font-semibold text-gray-300">Global fallback temperature</span>
                                         <span className="font-mono text-purple-300 font-bold">
                                             {Number(aiSettings.temperature).toFixed(1)}
                                         </span>
@@ -1650,7 +1732,7 @@ export default function LLMStudio() {
                                     </div>
                                     <div className="grid grid-cols-2 gap-3">
                                         <div>
-                                            <label className="text-3xs text-gray-400 block mb-1">Top P</label>
+                                            <label className="text-3xs text-gray-400 block mb-1">Global top P fallback</label>
                                             <input
                                                 type="number"
                                                 min="0.0"
@@ -1663,13 +1745,13 @@ export default function LLMStudio() {
                                             />
                                         </div>
                                         <div>
-                                            <label className="text-3xs text-gray-400 block mb-1">Max Output Tokens</label>
+                                            <label className="text-3xs text-gray-400 block mb-1">Global max output fallback</label>
                                             <input
                                                 type="number"
                                                 min="16"
-                                                max="32768"
+                                                max="131072"
                                                 step="16"
-                                                placeholder="2048 (Default)"
+                                                placeholder="Model capability"
                                                 value={aiSettings.maxOutputTokens ?? ''}
                                                 onChange={(e) => setAiSettings({ ...aiSettings, maxOutputTokens: e.target.value === '' ? null : parseInt(e.target.value, 10) })}
                                                 className="w-full bg-gray-900/80 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white focus:outline-none focus:border-cyan-500 font-mono"

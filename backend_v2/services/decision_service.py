@@ -24,7 +24,7 @@ from sqlmodel import Session, select
 
 from core.exceptions import ServiceUnavailableError
 from core.entities import Provider
-from core.pipeline_limits import DIRECTOR_TIMEOUT_SECONDS
+from core.pipeline_limits import DIRECTOR_TIMEOUT_SECONDS, TRIAGE_TIMEOUT_SECONDS
 from infrastructure.logging import get_logger
 from services.decision_schema import (
     DirectorDecisionResult,
@@ -37,7 +37,7 @@ from services.decision_schema import (
 )
 from services.laya_questions import resolve_stage_questions
 from services.laya_runner import get_laya_runner
-from services.llm_config import resolve_llm_target
+from services.llm_config import ResolvedLLMTarget, resolve_llm_target
 
 logger = get_logger("decision_service")
 
@@ -56,7 +56,7 @@ class DecisionService:
             logger.warning("director_decisions_target_resolve_failed", error=str(exc))
             return "laya_multilingual"
 
-    def _find_remote_agent_targets(self) -> List[tuple[str, str, str]]:
+    def _find_remote_agent_targets(self, provider_id: str | None = None) -> List[tuple[str, str, str]]:
         """Return `[(provider_id, agent_url, agent_token), ...]` for enabled remote workers."""
         targets: List[tuple[str, str, str]] = []
         try:
@@ -71,6 +71,8 @@ class DecisionService:
                 .order_by(Provider.priority, Provider.id)
             ).all()
             for provider in providers:
+                if provider_id and provider.id != provider_id:
+                    continue
                 if provider.type not in ("remote_hybrid", "remote_llm"):
                     continue
                 engine = get_engine(provider.id, provider)
@@ -92,9 +94,11 @@ class DecisionService:
         model_id: str,
         allow_image_generation: bool,
         state_snapshot: Optional[Dict[str, Any]] = None,
+        provider_id: str | None = None,
+        timeout: float = DIRECTOR_TIMEOUT_SECONDS,
     ) -> Optional[DirectorDecisionResult]:
         """Tier 1: Dispatch to `remote_agent` `/v1/decisions` on CPU/RAM."""
-        targets = self._find_remote_agent_targets()
+        targets = self._find_remote_agent_targets(provider_id)
         if not targets:
             return None
         for provider_id, agent_url, agent_token in targets:
@@ -105,7 +109,7 @@ class DecisionService:
 
             started = time.perf_counter()
             try:
-                async with httpx.AsyncClient(timeout=DIRECTOR_TIMEOUT_SECONDS) as client:
+                async with httpx.AsyncClient(timeout=timeout) as client:
                     resp = await client.post(
                         f"{agent_url}/v1/decisions",
                         headers=headers,
@@ -152,6 +156,8 @@ class DecisionService:
         model_id: str,
         allow_image_generation: bool,
         state_snapshot: Optional[Dict[str, Any]] = None,
+        provider_id: str | None = None,
+        timeout: float = DIRECTOR_TIMEOUT_SECONDS,
     ) -> Optional[DirectorDecisionResult]:
         """Dispatch to Modal CPU function `evaluate_decisions`."""
         try:
@@ -166,6 +172,8 @@ class DecisionService:
                 .order_by(Provider.priority, Provider.id)
             ).all()
             for provider in providers:
+                if provider_id and provider.id != provider_id:
+                    continue
                 engine = get_engine(provider.id, provider)
                 if engine and hasattr(engine, "evaluate_decisions"):
                     started = time.perf_counter()
@@ -173,7 +181,7 @@ class DecisionService:
                         model_id=model_id,
                         context_text=context_text,
                         questions=questions,
-                        timeout=DIRECTOR_TIMEOUT_SECONDS,
+                        timeout=timeout,
                     )
                     if res and res.get("status") == "success":
                         answers = res.get("answers") or res
@@ -199,6 +207,8 @@ class DecisionService:
         model_id: str,
         allow_image_generation: bool,
         state_snapshot: Optional[Dict[str, Any]] = None,
+        provider_id: str | None = None,
+        timeout: float = DIRECTOR_TIMEOUT_SECONDS,
     ) -> Optional[DirectorDecisionResult]:
         """Dispatch to Beam `/v1/decisions` on CPU."""
         try:
@@ -213,6 +223,8 @@ class DecisionService:
                 .order_by(Provider.priority, Provider.id)
             ).all()
             for provider in providers:
+                if provider_id and provider.id != provider_id:
+                    continue
                 engine = get_engine(provider.id, provider)
                 if engine and hasattr(engine, "evaluate_decisions"):
                     started = time.perf_counter()
@@ -220,7 +232,7 @@ class DecisionService:
                         model_id=model_id,
                         context_text=context_text,
                         questions=questions,
-                        timeout=DIRECTOR_TIMEOUT_SECONDS,
+                        timeout=timeout,
                     )
                     if res and res.get("status") == "success":
                         answers = res.get("answers") or res
@@ -246,19 +258,24 @@ class DecisionService:
         model_id: str,
         allow_image_generation: bool,
         state_snapshot: Optional[Dict[str, Any]] = None,
+        timeout: float = TRIAGE_TIMEOUT_SECONDS,
     ) -> Optional[DirectorDecisionResult]:
         """Tier 2: Evaluate in-process on backend CPU via `LayaRunner`."""
         runner = get_laya_runner()
         if not runner.is_available():
+            logger.warning("director_local_laya_unavailable", model_id=model_id)
             return None
         try:
             import asyncio
 
-            res = await asyncio.to_thread(
-                runner.evaluate,
-                context_text=context_text,
-                questions=questions,
-                model_id=model_id,
+            res = await asyncio.wait_for(
+                asyncio.to_thread(
+                    runner.evaluate,
+                    context_text=context_text,
+                    questions=questions,
+                    model_id=model_id,
+                ),
+                timeout=timeout,
             )
             return parse_director_result(
                 res.get("answers") or {},
@@ -269,32 +286,28 @@ class DecisionService:
                 state_snapshot=state_snapshot,
                 context_text=context_text,
             )
+        except TimeoutError:
+            logger.warning("director_local_laya_timeout", model_id=model_id, timeout=timeout)
+            return None
         except Exception as exc:
-            logger.warning("director_local_laya_failed", model_id=model_id, error=str(exc))
+            logger.warning(
+                "director_local_laya_failed",
+                model_id=model_id,
+                error=f"{type(exc).__name__}: {exc}",
+            )
             return None
 
-    async def _try_generative_util_fallback(
+    async def _try_generative_json(
         self,
         *,
+        target: "ResolvedLLMTarget",
         context_text: str,
         has_secondary_character: bool,
         allow_image_generation: bool,
         allow_narration: bool,
         state_snapshot: Optional[Dict[str, Any]] = None,
     ) -> Optional[DirectorDecisionResult]:
-        """Tier 3: Evaluate via the resolved `util` target using JSON output.
-
-        Provider and model come from one `resolve_llm_target("tool_call")`
-        decision: the LB only breaks ties among providers that can serve
-        that exact model.
-        """
-        from services.llm_config import resolve_llm_target
-
-        try:
-            target = resolve_llm_target("tool_call", self.session)
-        except Exception as exc:
-            logger.warning("director_util_target_resolve_failed", error=str(exc))
-            return None
+        """Evaluate via a resolved target using JSON output."""
         provider = await self._select_healthy_llm_provider(provider_id=target.provider_id, model_id=target.model_id)
         if not provider:
             return None
@@ -324,7 +337,7 @@ class DecisionService:
                     {"role": "user", "content": prompt},
                 ],
                 "temperature": 0.1,
-                "max_output_tokens": 350,
+                "max_output_tokens": 1200,
             }
 
             started = time.perf_counter()
@@ -365,6 +378,89 @@ class DecisionService:
             )
         except Exception as exc:
             logger.warning("director_generative_fallback_failed", error=str(exc))
+            return None
+
+    async def _try_generative_util_fallback(
+        self,
+        *,
+        context_text: str,
+        has_secondary_character: bool,
+        allow_image_generation: bool,
+        allow_narration: bool,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> Optional[DirectorDecisionResult]:
+        """Legacy wrapper: the `util` target using JSON output."""
+        try:
+            target = resolve_llm_target("tool_call", self.session)
+        except Exception as exc:
+            logger.warning("director_util_target_resolve_failed", error=str(exc))
+            return None
+        return await self._try_generative_json(
+            target=target,
+            context_text=context_text,
+            has_secondary_character=has_secondary_character,
+            allow_image_generation=allow_image_generation,
+            allow_narration=allow_narration,
+            state_snapshot=state_snapshot,
+        )
+
+    async def _try_remote_decisions(
+        self,
+        *,
+        provider_id: str,
+        model_id: str,
+        path: str,
+        timeout: float,
+        context_text: str,
+        questions: List[Dict[str, Any]],
+        allow_image_generation: bool,
+        state_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> Optional[DirectorDecisionResult]:
+        """POST to a provider's own decisions endpoint (`/v1/decisions`)."""
+        provider = self.session.get(Provider, provider_id)
+        if provider is None or not provider.enabled:
+            return None
+        try:
+            from services.engines.engine_factory import get_engine
+
+            engine = get_engine(provider.id, provider)
+            if engine is None:
+                return None
+            base = (
+                getattr(engine, "agent_url", None)
+                or getattr(engine, "base_url", None)
+                or getattr(engine, "api_base", None)
+            )
+            if not base:
+                return None
+            token = getattr(engine, "agent_token", None) or getattr(engine, "api_key", None) or ""
+            headers: Dict[str, str] = {"Content-Type": "application/json"}
+            if token:
+                headers["X-Worker-Token"] = str(token)
+                headers["Authorization"] = f"Bearer {token}"
+            started = time.perf_counter()
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(
+                    f"{str(base).rstrip('/')}{path}",
+                    headers=headers,
+                    json={"model": model_id, "context": context_text, "questions": questions},
+                )
+            if resp.status_code >= 400:
+                return None
+            payload = resp.json()
+            answers = payload.get("answers") or payload
+            latency_ms = float(payload.get("latency_ms") or ((time.perf_counter() - started) * 1000))
+            return parse_director_result(
+                answers,
+                engine_used=f"remote_decisions:{provider_id}",
+                model_id=str(payload.get("model_id") or model_id),
+                latency_ms=latency_ms,
+                allow_image_generation=allow_image_generation,
+                state_snapshot=state_snapshot,
+                context_text=context_text,
+            )
+        except Exception as exc:
+            logger.warning("director_remote_decisions_failed", provider_id=provider_id, error=str(exc))
             return None
 
     async def _select_healthy_llm_provider(
@@ -452,6 +548,7 @@ class DecisionService:
         chat_id: Optional[str] = None,
         message_id: Optional[str] = None,
         turn: int = 1,
+        attempts: Optional[List[Dict[str, Any]]] = None,
     ) -> DirectorDecisionResult:
         res.workflow_stage = stage
         res = resolve_fate_check(res, state_snapshot=state_snapshot, context_text=context_text)
@@ -554,6 +651,7 @@ class DecisionService:
                         "model_id": res.model_id,
                         "latency_ms": res.latency_ms,
                         "variant_scope": variant_scope,
+                        "pipeline_attempts": attempts or [],
                     },
                 )
                 self.session.add(trace)
@@ -561,6 +659,8 @@ class DecisionService:
             except Exception as exc:
                 logger.warning("record_director_trace_failed", chat_id=chat_id, error=str(exc))
 
+        if attempts:
+            res.pipeline_attempts = attempts
         return res
 
     async def _run_cascade(
@@ -581,8 +681,163 @@ class DecisionService:
     ) -> DirectorDecisionResult:
         started = time.perf_counter()
         active_model = model_override or self._active_decisions_model()
+        from services.llm_config import get_decision_pipeline
 
+        pipeline = get_decision_pipeline(self.session)
         if active_model == "disabled":
+            pipeline = {"steps": [], "on_exhausted": "heuristic", "deadline_seconds": None}
+        elif active_model == "same_as_util":
+            pipeline = {
+                "steps": [
+                    {
+                        "kind": "generative_json",
+                        "provider_id": None,
+                        "model_id": None,
+                        "target": "util",
+                        "path": "/v1/decisions",
+                        "enabled": True,
+                        "timeout_seconds": 15,
+                    }
+                ],
+                "on_exhausted": "fail",
+                "deadline_seconds": None,
+            }
+        elif model_override:
+            pipeline = {
+                **pipeline,
+                "steps": [
+                    {**step, "model_id": model_override}
+                    if step.get("kind") in ("remote_laya", "modal_laya", "beam_laya", "local_laya")
+                    else step
+                    for step in pipeline.get("steps", [])
+                ],
+            }
+
+        attempts: List[Dict[str, Any]] = []
+        import asyncio as _asyncio
+
+        deadline = pipeline.get("deadline_seconds")
+        if not deadline:
+            # No stored deadline: bound the whole cascade with headroom for
+            # the slowest step's own budget (local_laya measured ~100s warm
+            # on the evaluate union set) instead of sprawling unbounded.
+            deadline = 240.0
+        deadline_at = time.monotonic() + float(deadline)
+
+        for step in pipeline.get("steps", []):
+            if not step.get("enabled", True):
+                continue
+            if deadline_at is not None and time.monotonic() > deadline_at:
+                logger.warning("director_pipeline_deadline_reached", stage=stage, deadline=deadline)
+                break
+            kind = step.get("kind")
+            provider_id = step.get("provider_id")
+            model_id = step.get("model_id")
+            step_timeout = float(step.get("timeout_seconds") or DIRECTOR_TIMEOUT_SECONDS)
+            remaining = deadline_at - time.monotonic()
+            if remaining <= 0:
+                logger.warning("director_pipeline_deadline_reached", stage=stage, deadline=deadline)
+                break
+            effective_timeout = min(step_timeout, remaining)
+            step_started = time.perf_counter()
+            res: Optional[DirectorDecisionResult] = None
+            error_text: Optional[str] = None
+            try:
+                if kind == "generative_json":
+                    from services.llm_config import resolve_llm_target
+
+                    role = "decisions" if step.get("target") == "decisions" else "tool_call"
+                    if model_id:
+                        target = ResolvedLLMTarget(
+                            role=role,
+                            model_id=str(model_id),
+                            provider_id=provider_id,
+                            source="pipeline",
+                        )
+                    else:
+                        target = resolve_llm_target(role, self.session)
+                    res = await _asyncio.wait_for(
+                        self._try_generative_json(
+                            target=target,
+                            context_text=context_text,
+                            has_secondary_character=has_secondary_character,
+                            allow_image_generation=allow_image_generation,
+                            allow_narration=allow_narration,
+                            state_snapshot=state_snapshot,
+                        ),
+                        timeout=effective_timeout,
+                    )
+                else:
+                    from services.llm_config import resolve_llm_target
+
+                    if not model_id or not provider_id:
+                        target = resolve_llm_target("decisions", self.session)
+                        model_id = model_id or target.model_id
+                        provider_id = provider_id or target.provider_id
+                    if kind == "remote_decisions":
+                        if not provider_id:
+                            raise ValueError("remote_decisions step needs a provider")
+                        res = await self._try_remote_decisions(
+                            provider_id=provider_id,
+                            model_id=str(model_id),
+                            path=str(step.get("path") or "/v1/decisions"),
+                            timeout=effective_timeout,
+                            context_text=context_text,
+                            questions=questions,
+                            allow_image_generation=allow_image_generation,
+                            state_snapshot=state_snapshot,
+                        )
+                    else:
+                        tier = {
+                            "remote_laya": self._try_remote_agent,
+                            "modal_laya": self._try_modal_laya,
+                            "beam_laya": self._try_beam_laya,
+                            "local_laya": self._try_local_laya,
+                        }.get(kind)
+                        if tier is None:
+                            raise ValueError(f"unknown pipeline step {kind!r}")
+                        res = await _asyncio.wait_for(
+                            tier(
+                                context_text=context_text,
+                                questions=questions,
+                                model_id=str(model_id),
+                                allow_image_generation=allow_image_generation,
+                                state_snapshot=state_snapshot,
+                                timeout=effective_timeout,
+                                **({"provider_id": provider_id} if kind != "local_laya" else {}),
+                            ),
+                            timeout=effective_timeout + 5,
+                        )
+            except TimeoutError:
+                error_text = f"timeout after {effective_timeout:.0f}s"
+                logger.warning("director_pipeline_step_timeout", kind=kind, timeout=effective_timeout)
+            except Exception as exc:
+                error_text = f"{type(exc).__name__}: {exc}"
+                logger.warning("director_pipeline_step_failed", kind=kind, error=error_text)
+            attempts.append(
+                {
+                    "kind": kind,
+                    "provider_id": provider_id,
+                    "model_id": model_id,
+                    "ok": res is not None,
+                    "latency_ms": (time.perf_counter() - step_started) * 1000,
+                    "error": error_text,
+                }
+            )
+            if res is not None:
+                return self._finalize_result(
+                    res,
+                    stage=stage,
+                    questions=questions,
+                    state_snapshot=state_snapshot,
+                    context_text=context_text,
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    turn=turn,
+                    attempts=attempts,
+                )
+
+        if pipeline.get("on_exhausted") == "heuristic":
             res = heuristic_director_decision(
                 context_text,
                 last_speaker=last_speaker,
@@ -592,8 +847,8 @@ class DecisionService:
                 latency_ms=(time.perf_counter() - started) * 1000,
                 state_snapshot=state_snapshot,
             )
-            res.engine_used = "disabled"
-            res.model_id = "disabled"
+            res.engine_used = "heuristic"
+            res.model_id = "heuristic"
             return self._finalize_result(
                 res,
                 stage=stage,
@@ -603,119 +858,14 @@ class DecisionService:
                 chat_id=chat_id,
                 message_id=message_id,
                 turn=turn,
+                attempts=attempts,
             )
 
-        # Tier 1: Remote Providers (remote_agent, modal_llm, beam_llm) CPU/RAM Laya
-        if active_model != "same_as_util":
-            remote_res = await self._try_remote_agent(
-                context_text=context_text,
-                questions=questions,
-                model_id=active_model,
-                allow_image_generation=allow_image_generation,
-                state_snapshot=state_snapshot,
-            )
-            if remote_res is not None:
-                return self._finalize_result(
-                    remote_res,
-                    stage=stage,
-                    questions=questions,
-                    state_snapshot=state_snapshot,
-                    context_text=context_text,
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    turn=turn,
-                )
-
-            modal_res = await self._try_modal_laya(
-                context_text=context_text,
-                questions=questions,
-                model_id=active_model,
-                allow_image_generation=allow_image_generation,
-                state_snapshot=state_snapshot,
-            )
-            if modal_res is not None:
-                return self._finalize_result(
-                    modal_res,
-                    stage=stage,
-                    questions=questions,
-                    state_snapshot=state_snapshot,
-                    context_text=context_text,
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    turn=turn,
-                )
-
-            beam_res = await self._try_beam_laya(
-                context_text=context_text,
-                questions=questions,
-                model_id=active_model,
-                allow_image_generation=allow_image_generation,
-                state_snapshot=state_snapshot,
-            )
-            if beam_res is not None:
-                return self._finalize_result(
-                    beam_res,
-                    stage=stage,
-                    questions=questions,
-                    state_snapshot=state_snapshot,
-                    context_text=context_text,
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    turn=turn,
-                )
-
-            # Tier 2: Local Backend CPU LayaRunner
-            local_res = await self._try_local_laya(
-                context_text=context_text,
-                questions=questions,
-                model_id=active_model,
-                allow_image_generation=allow_image_generation,
-                state_snapshot=state_snapshot,
-            )
-            if local_res is not None:
-                return self._finalize_result(
-                    local_res,
-                    stage=stage,
-                    questions=questions,
-                    state_snapshot=state_snapshot,
-                    context_text=context_text,
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    turn=turn,
-                )
-
-        # Tier 3: Generative JSON fallback on active `util` LLM provider
-        gen_res = await self._try_generative_util_fallback(
-            context_text=context_text,
-            has_secondary_character=has_secondary_character,
-            allow_image_generation=allow_image_generation,
-            allow_narration=allow_narration,
-            state_snapshot=state_snapshot,
-        )
-        if gen_res is not None:
-            return self._finalize_result(
-                gen_res,
-                stage=stage,
-                questions=questions,
-                state_snapshot=state_snapshot,
-                context_text=context_text,
-                chat_id=chat_id,
-                message_id=message_id,
-                turn=turn,
-            )
-
-        # Tier 4: fail closed. Every LLM tier above failed or timed out;
-        # substituting heuristic routing here would silently generate with
-        # guessed decisions (wrong speaker/variant, no gates fired, state
-        # never updated) while looking like a normal turn. The explicit
-        # "disabled" model above keeps its heuristic — that is a user
-        # setting, not a failure. Everything else errors loudly so the
-        # operator can fix the Laya provider instead of debugging phantom
-        # behavior.
+        tried = ", ".join(str(a.get("kind")) for a in attempts) or "no steps"
+        reasons = "; ".join(f"{a.get('kind')}: {a.get('error') or 'no result'}" for a in attempts if not a.get("ok"))
         raise ServiceUnavailableError(
-            f"Director unavailable at stage {stage!r}: all Laya tiers "
-            f"(remote, modal, beam, local, util fallback) failed for model "
-            f"{active_model!r}. Check the decisions provider configuration.",
+            f"Director unavailable at stage {stage!r}: pipeline exhausted "
+            f"({tried}) for model {active_model!r}. {reasons} Check the decisions pipeline.",
             service="director",
         )
 

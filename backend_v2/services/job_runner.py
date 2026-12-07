@@ -3,6 +3,7 @@ import random
 from datetime import datetime, timezone
 
 from core.entities import JobStatus, Provider
+from core.events import EventType
 from core.exceptions import NotFoundError
 from core.workflow_parser import extract_models_from_workflow, extract_sampler_scheduler_from_workflow
 from infrastructure.logging import get_logger
@@ -92,6 +93,38 @@ def read_fallback_enabled(session) -> bool:
     """
     config = ProviderService(session).get_load_balancing_config()
     return bool(getattr(config, "fallback_enabled", True))
+
+
+def next_fallback_action(
+    *,
+    error_retryable: bool,
+    targets: list | None,
+    target_index: int,
+    current_provider_id: str | None,
+    fallback_enabled: bool,
+) -> dict | None:
+    """The next cross-provider target to try, or None.
+
+    Same-provider model advancement already happened inside
+    `provider_client`; re-dispatching it here would double-bill the same
+    engine. A model-level advance therefore only happens when the next target
+    names a different provider.
+    """
+    if not fallback_enabled or not error_retryable or not targets:
+        return None
+    next_index = target_index + 1
+    if next_index >= len(targets):
+        return None
+    target = targets[next_index]
+    if not isinstance(target, dict) or not target.get("model_id"):
+        return None
+    if target.get("provider_id") == current_provider_id:
+        return None
+    return {
+        "target_index": next_index,
+        "provider_id": target.get("provider_id"),
+        "model_id": target["model_id"],
+    }
 
 
 async def select_next_provider(
@@ -390,6 +423,61 @@ async def execute_job(
             # the settings API writes through.
             fallback_enabled = read_fallback_enabled(session)
 
+            fallback_targets = (
+                job.workflow.get("_llm_fallback_targets") if isinstance(job.workflow, dict) else None
+            ) or []
+            target_index = int((job.metadata_ or {}).get("llm_target_index") or 0)
+
+            async def _advance_cross_provider(error_retryable: bool = True) -> bool:
+                """Move to the next target whose provider differs, if any."""
+                nonlocal current_provider, target_index, required_model_id, preferred_provider_id, retry_count
+                action = next_fallback_action(
+                    error_retryable=error_retryable,
+                    targets=fallback_targets,
+                    target_index=target_index,
+                    current_provider_id=current_provider.id if current_provider else None,
+                    fallback_enabled=fallback_enabled,
+                )
+                if not action or current_provider is None:
+                    return False
+                failed_provider_id = current_provider.id
+                await load_balancer.release_job(failed_provider_id)
+                target_index = action["target_index"]
+                required_model_id = action["model_id"]
+                preferred_provider_id = action["provider_id"]
+                if isinstance(job.workflow, dict):
+                    job.workflow["model"] = action["model_id"]
+                job.metadata_ = {
+                    **(job.metadata_ or {}),
+                    "llm_model": action["model_id"],
+                    "llm_target_index": target_index,
+                    "preferred_provider_id": action["provider_id"],
+                }
+                await job_service.update_job(
+                    job_id,
+                    workflow=job.workflow,
+                    metadata=job.metadata_,
+                    event_extra={
+                        "phase": "stream_reset",
+                        "stream_chunk": "",
+                        "text": "",
+                        "provider_id": action["provider_id"],
+                        "model": action["model_id"],
+                    },
+                    event_type=EventType.JOB_PROGRESS,
+                )
+                logger.info(
+                    "llm_model_fallback",
+                    job_id=job_id,
+                    from_provider=failed_provider_id,
+                    to_provider=action["provider_id"],
+                    model=action["model_id"],
+                    target_index=target_index,
+                )
+                current_provider = None
+                retry_count = 0
+                return True
+
             while True:
                 if current_provider is None or current_provider.id in exhausted_providers:
                     if exhausted_providers and stagger_delay > 0:
@@ -625,6 +713,8 @@ async def execute_job(
                     logger.warning(
                         "provider_max_retries", job_id=job_id, provider=current_provider.id, retries=retry_count
                     )
+                    if await _advance_cross_provider(True):
+                        continue
                     await mark_provider_exhausted(
                         load_balancer=load_balancer,
                         exhausted_providers=exhausted_providers,
@@ -669,6 +759,8 @@ async def execute_job(
 
                     if should_retry:
                         continue
+                    if await _advance_cross_provider(error.is_retryable):
+                        continue
 
                     failed_provider_id = current_provider.id
                     await mark_provider_exhausted(
@@ -697,6 +789,8 @@ async def execute_job(
                     await _abort_provider_attempt(
                         runtime, current_provider.id, job_id, load_balancer, "timeout_exceeded"
                     )
+                    if await _advance_cross_provider(True):
+                        continue
                     await mark_provider_exhausted(
                         load_balancer=load_balancer,
                         exhausted_providers=exhausted_providers,

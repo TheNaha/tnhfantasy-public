@@ -25,7 +25,7 @@ function ContextField({
     const [localValue, setLocalValue] = useState(value || '');
     const inputRef = useRef(null);
 
-    useEffect(() => { setLocalValue(value || ''); }, [value]);
+    useEffect(() => { if (!editing) setLocalValue(value || ''); }, [value, editing]);
 
     const commit = () => {
         setEditing(false);

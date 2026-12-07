@@ -1,3 +1,14 @@
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_operator_llm_config(tmp_path, monkeypatch):
+    from services import llm_config
+
+    monkeypatch.setattr(llm_config, "_CONFIG_PATH", str(tmp_path / "llm_config.json"))
+    monkeypatch.setattr(llm_config, "_read_cache", {"mtime": None, "data": None})
+
+
 from services.llm_workflow import build_llm_workflow, sampler_overrides
 
 

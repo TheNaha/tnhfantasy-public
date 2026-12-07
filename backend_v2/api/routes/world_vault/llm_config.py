@@ -14,19 +14,42 @@ from services.agent_variants import resolve_agent
 from core.entities import AgentProfile, AgentPromptVariant
 from services.llm_config import resolve_default_provider
 from services.provider_runtime import resolve_provider_runtime_async
+from services.model_capabilities import list_capabilities, parse_capability_entry, row_to_dict, upsert_capabilities
 
 logger = get_logger("llm_config_route")
 router = APIRouter()
 
 
+class RoleTargetFallback(BaseModel):
+    provider_id: str | None = None
+    model_id: str
+
+
 class RoleTargetRequest(BaseModel):
-    # One role-target upsert. `role` is `rp` | `util` | `decisions`;
+    # One role-target upsert. `role` | `util` | `decisions`;
     # empty/null `model_id` clears the target. Free-text model ids are
     # accepted verbatim (no registry validation for direct providers).
     # `decisions` also accepts the `disabled` sentinel (rules-only mode).
     role: str
     model_id: str | None = None
     provider_id: str | None = None
+    fallbacks: list[RoleTargetFallback] | None = None
+
+
+class DecisionStepRequest(BaseModel):
+    kind: str
+    provider_id: str | None = None
+    model_id: str | None = None
+    target: str = "util"
+    path: str = "/v1/decisions"
+    enabled: bool = True
+    timeout_seconds: int = 15
+
+
+class DecisionPipelineRequest(BaseModel):
+    steps: list[DecisionStepRequest]
+    on_exhausted: str = "fail"
+    deadline_seconds: int | None = None
 
 
 class DefaultProviderResponse(BaseModel):
@@ -112,8 +135,13 @@ def get_model_catalog(session: Session = Depends(get_session)):
 
 def _routing_payload(session: Session) -> dict[str, Any]:
     """Per-role resolved + configured targets with sources (routing view)."""
-    from services.context_builder import default_context_budget
-    from services.llm_config import ROLE_NAMES, get_role_targets, resolve_llm_target
+    from services.llm_config import (
+        ROLE_NAMES,
+        effective_limits,
+        get_decision_pipeline,
+        get_role_targets,
+        resolve_llm_target,
+    )
     from services.llm_router import get_router
 
     described = get_router().describe()
@@ -127,39 +155,81 @@ def _routing_payload(session: Session) -> dict[str, Any]:
                 "model_id": resolved.model_id,
                 "provider_id": resolved.provider_id,
                 "source": resolved.source,
+                "fallbacks": [{"model_id": f.model_id, "provider_id": f.provider_id} for f in resolved.fallbacks],
             }
         except Exception as exc:
             info["resolved"] = {"model_id": None, "provider_id": None, "source": "unconfigured", "error": str(exc)}
         info["configured"] = configured.get(role)
+        info["fallbacks"] = (configured.get(role) or {}).get("fallbacks") or []
         info["context_budget"] = None
+        info["capability"] = None
+        info["effective"] = None
         if not (role == "decisions" and info["resolved"].get("model_id") in ("disabled", "same_as_util")):
             try:
-                info["context_budget"] = default_context_budget(role, session=session)
+                limits = effective_limits(session, role)
+                info["context_budget"] = limits["context_budget"]
+                info["effective"] = {
+                    "context_budget": limits["context_budget"],
+                    "max_output_tokens": limits["max_output_tokens"],
+                    "sources": limits["sources"],
+                }
+                capability = limits.get("capability")
+                if capability is not None:
+                    info["capability"] = {k: v for k, v in capability.items() if k not in ("raw", "pricing")}
             except Exception:
                 info["context_budget"] = None
         roles[role] = info
-    return {**described, "roles": roles, "role_targets": configured}
+    return {
+        **described,
+        "roles": roles,
+        "role_targets": configured,
+        "decision_pipeline": get_decision_pipeline(session),
+    }
 
 
 @router.put("/role-targets")
 def set_role_target_endpoint(request: RoleTargetRequest, session: Session = Depends(get_session)):
     """Upsert one role's (provider, model) target. Accepts free-text model ids."""
-    from services.llm_config import ROLE_NAMES, set_role_target
+    from services.llm_config import ROLE_NAMES, set_role_target, validate_llm_provider
 
     if request.role not in ROLE_NAMES:
         raise ValidationError(f"role must be one of {list(ROLE_NAMES)}")
-    if request.provider_id:
-        provider = session.get(Provider, request.provider_id)
-        if provider is None or not provider.enabled:
-            raise ValidationError("LLM provider", request.provider_id)
-        if not (provider.worker_type in ("llm", "hybrid") or (hasattr(provider, "serves") and provider.serves("llm"))):
-            raise ValidationError("LLM provider", request.provider_id)
-    model_id = (request.model_id or "").strip() or None
     try:
-        targets = set_role_target(request.role, model_id, request.provider_id, session=session)
+        validate_llm_provider(session, request.provider_id)
+        for fallback in request.fallbacks or []:
+            validate_llm_provider(session, fallback.provider_id)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+    model_id = (request.model_id or "").strip() or None
+    fallbacks = None
+    if request.fallbacks is not None:
+        fallbacks = [f.model_dump() for f in request.fallbacks]
+    try:
+        targets = set_role_target(request.role, model_id, request.provider_id, session=session, fallbacks=fallbacks)
     except ValueError as exc:
         raise ValidationError(str(exc)) from exc
     return {"status": "success", "role_targets": targets}
+
+
+@router.get("/decision-pipeline")
+def get_decision_pipeline_endpoint(session: Session = Depends(get_session)):
+    """The ordered Director cascade and its exhaustion policy."""
+    from services.llm_config import get_decision_pipeline
+
+    return get_decision_pipeline(session)
+
+
+@router.put("/decision-pipeline")
+def set_decision_pipeline_endpoint(request: DecisionPipelineRequest, session: Session = Depends(get_session)):
+    """Replace the Director cascade order, providers, and exhaustion policy."""
+    from services.llm_config import set_decision_pipeline, validate_llm_provider
+
+    try:
+        for step in request.steps:
+            validate_llm_provider(session, step.provider_id)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+    return set_decision_pipeline(session, request.model_dump())
 
 
 @router.post("/decisions/evaluate")
@@ -349,28 +419,74 @@ async def _fetch_remote_list_models(base_url: str) -> list[Any]:
     return files if isinstance(files, list) else []
 
 
-async def _list_provider_models(provider: Provider) -> list[dict[str, str]]:
-    """Models one LLM provider currently advertises.
+async def _fetch_provider_raw_models(provider: Provider) -> list[Any]:
+    """Raw upstream model entries for one provider (un-normalised)."""
+    runtime = await resolve_provider_runtime_async(provider)
+    if runtime.mode == "in_process":
+        from services.engines.engine_factory import get_engine
 
-    Unlike `/available-models`, this never invents a placeholder row: a
-    picker can still accept a free-text id, and a fake entry is worse than
-    an empty list.
-    """
-    try:
-        runtime = await resolve_provider_runtime_async(provider)
-        if runtime.mode == "in_process":
-            from services.engines.engine_factory import get_engine
-
-            engine = get_engine(provider.id, provider)
-            if engine is None:
-                return []
-            return _normalize_model_entries(await engine.list_models(""))
-        if not runtime.worker_url:
+        engine = get_engine(provider.id, provider)
+        if engine is None:
             return []
-        return _normalize_model_entries(await _fetch_remote_list_models(runtime.worker_url.rstrip("/")))
+        return list(await engine.list_models(""))
+    if not runtime.worker_url:
+        return []
+    return await _fetch_remote_list_models(runtime.worker_url.rstrip("/"))
+
+
+def _capability_model_item(cap: dict[str, Any], name: str | None = None) -> dict[str, Any]:
+    return {
+        "id": cap["model_id"],
+        "name": name or cap["model_id"],
+        "context_window": cap.get("context_window"),
+        "max_output_tokens": cap.get("max_output_tokens"),
+        "supports_tools": cap.get("supports_tools"),
+        "supports_vision": cap.get("supports_vision"),
+        "supports_json_schema": cap.get("supports_json_schema"),
+        "supports_streaming": cap.get("supports_streaming"),
+        "input_modalities": cap.get("input_modalities") or [],
+        "output_modalities": cap.get("output_modalities") or [],
+        "pricing": cap.get("pricing"),
+        "capability_source": cap.get("source"),
+        "capability_fetched_at": cap.get("fetched_at"),
+    }
+
+
+async def _list_provider_models(
+    provider: Provider, session: Session | None = None, *, refresh: bool = True
+) -> list[dict[str, Any]]:
+    """Models one LLM provider advertises, enriched with known capabilities.
+
+    A live listing refreshes the capability registry; a failed listing
+    serves the cached rows. This never invents a placeholder row: a picker
+    can still accept a free-text id, and a fake entry is worse than [].
+    """
+    if not refresh:
+        if session is None:
+            return []
+        return [_capability_model_item(c) for c in list_capabilities(session, provider.id)]
+    try:
+        raw_models = await _fetch_provider_raw_models(provider)
     except Exception as exc:
         logger.debug("llm_provider_models_failed", provider_id=provider.id, error=str(exc))
+        raw_models = []
+    if not raw_models:
+        if session is not None:
+            cached = list_capabilities(session, provider.id)
+            if cached:
+                return [_capability_model_item(c) for c in cached]
         return []
+    names = {m["id"]: m["name"] for m in _normalize_model_entries(raw_models)}
+    parsed = [p for p in (parse_capability_entry(provider.id, m) for m in raw_models) if p]
+    if session is not None and parsed:
+        try:
+            upsert_capabilities(session, provider.id, parsed)
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            logger.debug("llm_provider_models_persist_failed", provider_id=provider.id, error=str(exc))
+    items = [_capability_model_item(p, names.get(p["model_id"])) for p in parsed]
+    return items or _normalize_model_entries(raw_models)
 
 
 @router.get("/available-models")
@@ -537,10 +653,89 @@ def _llm_provider_row(session: Session, provider_id: str) -> Provider:
 
 
 @router.get("/providers/{provider_id}/models")
-async def list_provider_models(provider_id: str, session: Session = Depends(get_session)):
-    """Models advertised by one LLM provider, for the shared model picker."""
+async def list_provider_models(provider_id: str, refresh: bool = True, session: Session = Depends(get_session)):
+    """Models advertised by one LLM provider, for the shared model picker.
+
+    `refresh=false` answers from the persisted capability registry only.
+    """
     provider = await asyncio.to_thread(_llm_provider_row, session, provider_id)
-    return await _list_provider_models(provider)
+    return await _list_provider_models(provider, session=session, refresh=refresh)
+
+
+class ModelCapabilityRequest(BaseModel):
+    provider_id: str = ""
+    model_id: str
+    context_window: int | None = None
+    max_output_tokens: int | None = None
+    supports_tools: bool | None = None
+    supports_vision: bool | None = None
+    supports_json_schema: bool | None = None
+    supports_streaming: bool | None = None
+    input_modalities: list[str] | None = None
+    output_modalities: list[str] | None = None
+
+
+@router.put("/model-capabilities")
+def upsert_model_capability(request: ModelCapabilityRequest, session: Session = Depends(get_session)):
+    """Hand-entered capability override. Wins over provider refreshes."""
+    model_id = (request.model_id or "").strip()
+    if not model_id:
+        raise ValidationError("model_id is required")
+    for field_name, value in (
+        ("context_window", request.context_window),
+        ("max_output_tokens", request.max_output_tokens),
+    ):
+        if value is not None and value <= 0:
+            raise ValidationError(f"{field_name} must be positive")
+    from core.entities import LLMModelCapability
+
+    provider_key = (request.provider_id or "").strip()
+    entry: dict[str, Any] = {
+        "model_id": model_id,
+        "provider_key": provider_key,
+        "context_window": request.context_window,
+        "max_output_tokens": request.max_output_tokens,
+        "supports_tools": request.supports_tools,
+        "supports_vision": request.supports_vision,
+        "supports_json_schema": request.supports_json_schema,
+        "supports_streaming": request.supports_streaming,
+        "source": "user",
+    }
+    if request.input_modalities is not None:
+        entry["input_modalities"] = request.input_modalities
+    if request.output_modalities is not None:
+        entry["output_modalities"] = request.output_modalities
+    upsert_capabilities(session, provider_key, [entry])
+    session.commit()
+    row = session.exec(
+        select(LLMModelCapability).where(
+            LLMModelCapability.provider_key == provider_key,
+            LLMModelCapability.model_id == model_id,
+        )
+    ).first()
+    return {"status": "success", "capability": row_to_dict(row) if row else entry}
+
+
+@router.delete("/model-capabilities")
+def delete_model_capability(provider_id: str = "", model_id: str = "", session: Session = Depends(get_session)):
+    """Delete one capability row (provider refresh may recreate it)."""
+    from core.entities import LLMModelCapability
+
+    model_id = (model_id or "").strip()
+    if not model_id:
+        raise ValidationError("model_id is required")
+    provider_key = (provider_id or "").strip()
+    row = session.exec(
+        select(LLMModelCapability).where(
+            LLMModelCapability.provider_key == provider_key,
+            LLMModelCapability.model_id == model_id,
+        )
+    ).first()
+    if row is None:
+        raise NotFoundError("LLM model capability", model_id)
+    session.delete(row)
+    session.commit()
+    return {"status": "success"}
 
 
 async def _check_single_provider_health(provider: Provider) -> dict:
@@ -751,25 +946,37 @@ def list_agents_with_variants(session: Session = Depends(get_session)):
 
 
 @router.get("/runtime-defaults")
-def get_runtime_defaults():
-    """Return effective global LLM sampling, token budget, and Director defaults."""
+def get_runtime_defaults(session: Session = Depends(get_session)):
+    """Return GLOBAL sampling/limits plus the resolved `rp` effective values.
+
+    `max_context_tokens`/`max_output_tokens` stay global on purpose: the chat
+    slider uses them as the inherit target when it PATCHes a chat. Consumers
+    that need the model-aware answer read the `effective_*` keys.
+    """
     from config import get_config
     from services.context_builder import DEFAULT_MAX_TOKENS
     from services.decision_schema import IMAGE_TRIGGER_THRESHOLD, UPDATER_GATE_THRESHOLD
-    from services.llm_router import get_router
+    from services.llm_config import effective_limits
 
-    router_inst = get_router()
-    role_sampler = router_inst.registry.role_sampler("rp")
     cfg = get_config()
     ai_cfg = cfg.get("ai") or {}
     llm_job = (cfg.get("jobs") or {}).get("llm") or {}
+    try:
+        limits = effective_limits(session, "rp")
+    except Exception:
+        limits = {}
+    effective_sampler = limits.get("sampler") or {}
     return {
         "max_context_tokens": ai_cfg.get("maxContextTokens") or DEFAULT_MAX_TOKENS,
-        "max_output_tokens": role_sampler.get("max_tokens") or role_sampler.get("max_output_tokens") or 2048,
-        "temperature": role_sampler.get("temperature") or ai_cfg.get("temperature") or 1.0,
-        "top_p": role_sampler.get("top_p") or 0.95,
-        "frequency_penalty": role_sampler.get("frequency_penalty") or 0.0,
-        "presence_penalty": role_sampler.get("presence_penalty") or 0.0,
+        "max_output_tokens": ai_cfg.get("max_output_tokens"),
+        "temperature": ai_cfg.get("temperature"),
+        "top_p": ai_cfg.get("top_p"),
+        "frequency_penalty": ai_cfg.get("frequency_penalty"),
+        "presence_penalty": ai_cfg.get("presence_penalty"),
+        "effective_max_context_tokens": limits.get("context_budget"),
+        "effective_max_output_tokens": limits.get("max_output_tokens"),
+        "effective_temperature": effective_sampler.get("temperature"),
+        "effective_top_p": effective_sampler.get("top_p"),
         "director_mode": "steered",
         "gate_threshold": UPDATER_GATE_THRESHOLD,
         "image_threshold": IMAGE_TRIGGER_THRESHOLD,

@@ -164,7 +164,7 @@ async def _handle_impersonation(job_data: dict[str, Any], session: Any = None):
                         # so an impersonated reply was the one reply path that
                         # dropped the user's persona and their World's lorebooks.
                         session=session,
-                        max_context_tokens=_resolve_context_tokens(_chat),
+                        max_context_tokens=_resolve_context_tokens(_chat, session),
                     ),
                 )
                 _reply_job_svc = JobService(session)
@@ -178,6 +178,8 @@ async def _handle_impersonation(job_data: dict[str, Any], session: Any = None):
                     # The character card is the first system message in `messages`.
                     model=_impersonation_reply_model(_chat, session),
                     session=session,
+                    pin_provider_id=_chat.llm_provider_id,
+                    pin_fallbacks=_chat.llm_fallback_targets,
                     workspace="chat",
                 )
                 _reply_job = await _reply_job_svc.create_job(
@@ -488,7 +490,14 @@ def _impersonation_reply_model(chat, session) -> str:
     """
     from services.llm_config import resolve_llm_target
 
-    return resolve_llm_target("chat_reply", session, chat_model=getattr(chat, "llm_model", None)).model_id
+    pin = None
+    if getattr(chat, "llm_model", None):
+        pin = {
+            "model_id": chat.llm_model,
+            "provider_id": getattr(chat, "llm_provider_id", None),
+            "fallbacks": getattr(chat, "llm_fallback_targets", None) or [],
+        }
+    return resolve_llm_target("chat_reply", session, pin=pin).model_id
 
 
 async def _handle_chat_reply(job_data: dict[str, Any], session: Any = None):
@@ -930,6 +939,14 @@ async def _handle_story_continue(job_data: dict[str, Any], session: Any = None):
     # separator.
     content = _persistable_text(job_data)
     if not chapter_id or not content:
+        if session is not None and chapter_id:
+            # Pre-completion call: an empty completion is a failed generation,
+            # not a success. Raising here routes through
+            # `complete_when_ready`'s failure path (job FAILED,Retryable error
+            # surfaced) instead of COMPLETED-with-no-beat, which made Retry
+            # look inert. The event-bus redelivery (session=None) stays a
+            # no-op: by then the job is already terminal either way.
+            raise ValueError("story_continue_empty_completion: provider returned no prose")
         return
 
     async def _write(active_session):

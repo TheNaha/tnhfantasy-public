@@ -2,6 +2,7 @@ import { useEffect, useRef, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import * as ws from '../api/websocket';
 import { invalidateGalleryAggregates, refetchNewestGalleryPage } from './useGallery';
+import { PROVIDERS_PAGE_QUERY_KEYS } from './useProvidersPageData';
 import { jobMetadata } from '../utils/jobStatus';
 import { isJobToastClaimed } from '../utils/jobToastOwnership';
 import toast from 'react-hot-toast';
@@ -63,10 +64,12 @@ export function useJobsRealtime() {
     const refreshServerState = useCallback(() => {
         invalidateIfMounted(['jobs', 'active']);
         invalidateIfMounted(['jobs', 'failed']);
-        // Newest page only — see `refreshNewestGalleryPageIfMounted` for why a
-        // bare invalidation of an infinite query is the wrong shape here.
         void refreshNewestGalleryPageIfMounted();
         invalidateIfMounted(['statistics']);
+        invalidateIfMounted(PROVIDERS_PAGE_QUERY_KEYS.providers);
+        invalidateIfMounted(PROVIDERS_PAGE_QUERY_KEYS.loadBalancer);
+        invalidateIfMounted(['llm', 'runtime-defaults']);
+        invalidateIfMounted(['llm', 'routing']);
     }, [invalidateIfMounted, refreshNewestGalleryPageIfMounted]);
 
     // Replay events missed during a disconnect. lastSequenceNumberRef is the

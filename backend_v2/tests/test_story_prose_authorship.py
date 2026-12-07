@@ -16,7 +16,6 @@ same two things in a different situation: the render round-trips, and the beat
 list still describes the text.
 """
 
-
 import pytest
 from unittest.mock import AsyncMock
 
@@ -32,6 +31,7 @@ from core.entities import (
     Job,
     JobStatus,
     Persona,
+    Provider,
     Story,
     StoryBeatRole,
     StoryChapter,
@@ -155,15 +155,15 @@ class TestAbsorbProseEdit:
         assert chapter.beats[-1]["role"] == StoryBeatRole.USER.value
         assert _render_ok(chapter)
 
-    def test_a_fold_that_would_change_the_users_text_is_refused(self, session, chapter):
-        """Deleting a whole paragraph is genuinely ambiguous, and says so.
+    def test_a_fold_that_would_change_the_users_text_rebases_the_beats(self, session, chapter):
+        """Deleting a whole paragraph is genuinely ambiguous.
 
         The minimal diff between the old and new prose matches the deleted
         paragraph's words inside the replacement, so the edit reads as an
-        insertion into the preceding beat and the beat that was deleted survives
-        as a stale duplicate. Expressing it either way changes what the user
-        typed, so the fold is refused, the prose is kept exactly, and the beat
-        list is left alone rather than guessing.
+        insertion into the preceding beat and the beat that was deleted would
+        survive as a stale duplicate. The typed prose now becomes one beat:
+        folding is refused, but the beat record is rebased onto exactly what
+        the user sees instead of drifting beside it.
         """
         append_beat(chapter, session, role=StoryBeatRole.NARRATOR.value, content="one")
         append_beat(chapter, session, role=StoryBeatRole.NARRATOR.value, content="two")
@@ -173,10 +173,9 @@ class TestAbsorbProseEdit:
 
         absorb_prose_edit(chapter, session, edited)
 
-        # The user's text survives byte for byte.
         assert chapter.content == edited
-        # Nothing was garbled and nothing was silently dropped from the log.
-        assert [b["content"] for b in chapter.beats] == ["one", "two", "three"]
+        assert [b["content"] for b in chapter.beats] == [edited.strip("\n")]
+        assert _render_ok(chapter)
 
     def test_a_fold_inside_one_beat_stays_exact(self, session, chapter):
         """The common case, and the one the whole change is for."""
@@ -228,6 +227,30 @@ class TestAbsorbProseEdit:
         # The prose wins, the beats are untouched, and nothing is garbled.
         assert chapter.content == "prose the user typed, with a new word"
         assert chapter.beats[0]["content"] == "the beat's own text"
+
+    def test_a_whole_chapter_rewrite_rebases_beats_instead_of_drifting(self, session, chapter):
+        """A non-foldable rewrite must not leave stale rows behind.
+
+        The live failure was: replace the whole visible chapter, then Continue.
+        `append_beat` re-rendered from rows, so the generated beat replaced the
+        user's visible prose. The rewrite now becomes the beat record itself.
+        """
+        append_beat(chapter, session, role=StoryBeatRole.NARRATOR.value, content="The old visible prose.")
+        session.commit()
+
+        absorb_prose_edit(chapter, session, "HANDWRITTEN MARKER: replacement prose.")
+        session.commit()
+        session.refresh(chapter)
+
+        assert chapter.content == "\n\nHANDWRITTEN MARKER: replacement prose.\n\n"
+        assert [b.get("content") for b in chapter.beats] == ["HANDWRITTEN MARKER: replacement prose."]
+
+        append_beat(chapter, session, role=StoryBeatRole.NARRATOR.value, content="Generated continuation.")
+        session.commit()
+
+        assert "HANDWRITTEN MARKER: replacement prose." in chapter.content
+        assert "Generated continuation." in chapter.content
+        assert _render_ok(chapter)
 
     def test_an_audio_beat_survives_a_prose_edit_that_empties_it(self, session, chapter):
         """A TTS beat's content is `""` by construction.
@@ -305,9 +328,7 @@ class TestTheWriterRoutesRoundTrip:
             )
         chapter_id = chapter.id
         beat_id = session.get(StoryChapter, chapter_id).beats[0]["id"]
-        resp = client.delete(
-            f"/api/v2/stories/{story.id}/chapters/{chapter_id}/beats/{beat_id}"
-        )
+        resp = client.delete(f"/api/v2/stories/{story.id}/chapters/{chapter_id}/beats/{beat_id}")
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert _render_ok_from(body)
@@ -340,9 +361,7 @@ class TestTheWriterRoutesRoundTrip:
             json={"role": "narrator", "content": "One."},
         )
         chapter_id = chapter.id
-        revision = client.post(
-            f"/api/v2/stories/{story.id}/chapters/{chapter_id}/revisions"
-        )
+        revision = client.post(f"/api/v2/stories/{story.id}/chapters/{chapter_id}/revisions")
         assert revision.status_code == 200, revision.text
         revision_id = revision.json()["id"]
 
@@ -352,9 +371,7 @@ class TestTheWriterRoutesRoundTrip:
         )
         assert len(session.get(StoryChapter, chapter_id).beats) == 2
 
-        resp = client.post(
-            f"/api/v2/stories/{story.id}/chapters/{chapter_id}/revisions/{revision_id}/restore"
-        )
+        resp = client.post(f"/api/v2/stories/{story.id}/chapters/{chapter_id}/revisions/{revision_id}/restore")
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert _render_ok_from(body)
@@ -393,14 +410,24 @@ class TestBeatAlternates:
     def test_a_retry_stores_its_take_beside_the_original(self, session, chapter):
         from api.routes.world_vault.stories import append_beat_alternate
 
-        chapter = self._chapter_with_beats(session, chapter, [
-            {"id": "b1", "parent_beat_id": None, "role": "user", "content": "Opening move"},
-            {"id": "b2", "parent_beat_id": None, "role": "narrator",
-             "content": "A shadow moved.", "source_job_id": "job-first"},
-        ])
+        chapter = self._chapter_with_beats(
+            session,
+            chapter,
+            [
+                {"id": "b1", "parent_beat_id": None, "role": "user", "content": "Opening move"},
+                {
+                    "id": "b2",
+                    "parent_beat_id": None,
+                    "role": "narrator",
+                    "content": "A shadow moved.",
+                    "source_job_id": "job-first",
+                },
+            ],
+        )
 
         beat = append_beat_alternate(
-            chapter, session,
+            chapter,
+            session,
             role=StoryBeatRole.NARRATOR.value,
             content="A cat watched.",
             retry_of="b2",
@@ -420,24 +447,98 @@ class TestBeatAlternates:
         """The anchor is gone: a fresh beat is the honest recovery."""
         from api.routes.world_vault.stories import append_beat_alternate
 
-        chapter = self._chapter_with_beats(session, chapter, [
-            {"id": "b1", "parent_beat_id": None, "role": "narrator", "content": "One."},
-        ])
-        append_beat_alternate(
-            chapter, session, role="narrator", content="Two.", retry_of="does-not-exist"
+        chapter = self._chapter_with_beats(
+            session,
+            chapter,
+            [
+                {"id": "b1", "parent_beat_id": None, "role": "narrator", "content": "One."},
+            ],
         )
+        append_beat_alternate(chapter, session, role="narrator", content="Two.", retry_of="does-not-exist")
         assert [b["content"] for b in chapter.beats] == ["One.", "Two."]
         assert _render_ok(chapter)
+
+    def test_a_retry_on_a_drifted_chapter_keeps_the_visible_prose(self, session, chapter):
+        """Retry anchors on a beat picked from rows that do not describe the
+        visible prose. Anchoring there would rewrite a stale row and let
+        `sync_from_rows` drop the user's text; the writer must rebase onto
+        the prose and append instead.
+        """
+        from api.routes.world_vault.stories import append_beat_alternate
+
+        chapter = self._chapter_with_beats(
+            session,
+            chapter,
+            [
+                {"id": "b1", "parent_beat_id": None, "role": "narrator", "content": "The stale beat text."},
+            ],
+        )
+        chapter.content = "HANDWRITTEN MARKER: prose the beats do not describe."
+        session.add(chapter)
+        session.commit()
+
+        append_beat_alternate(
+            chapter,
+            session,
+            role="narrator",
+            content="A fresh take.",
+            retry_of="b1",
+        )
+        session.commit()
+
+        assert "HANDWRITTEN MARKER: prose the beats do not describe." in chapter.content
+        assert "The stale beat text." not in chapter.content
+        assert "A fresh take." in chapter.content
+        assert _render_ok(chapter)
+
+    def test_selecting_on_a_drifted_chapter_refuses_and_keeps_the_prose(self, session, chapter):
+        """Selecting an alternate syncs from rows; on a drifted chapter that
+        would drop the visible prose. There is no take to select against
+        text the rows never described, so it refuses and writes nothing.
+        """
+        from api.routes.world_vault.stories import select_beat_alternate
+
+        chapter = self._chapter_with_beats(
+            session,
+            chapter,
+            [
+                {
+                    "id": "b2",
+                    "parent_beat_id": None,
+                    "role": "narrator",
+                    "content": "second",
+                    "alternates": [{"text": "first"}, {"text": "second"}],
+                    "active_index": 1,
+                },
+            ],
+        )
+        chapter.content = "HANDWRITTEN MARKER: prose the beats do not describe."
+        session.add(chapter)
+        session.commit()
+
+        assert select_beat_alternate(chapter, session, "b2", 0) is False
+        session.rollback()
+        session.refresh(chapter)
+        assert chapter.content == "HANDWRITTEN MARKER: prose the beats do not describe."
+        assert chapter.beats[0]["content"] == "second"
 
     def test_selecting_switches_which_take_renders(self, session, chapter):
         from api.routes.world_vault.stories import select_beat_alternate
 
-        chapter = self._chapter_with_beats(session, chapter, [
-            {"id": "b2", "parent_beat_id": None, "role": "narrator", "content": "second",
-             "alternates": [{"text": "first", "source_job_id": "j1"},
-                            {"text": "second", "source_job_id": "j2"}],
-             "active_index": 1},
-        ])
+        chapter = self._chapter_with_beats(
+            session,
+            chapter,
+            [
+                {
+                    "id": "b2",
+                    "parent_beat_id": None,
+                    "role": "narrator",
+                    "content": "second",
+                    "alternates": [{"text": "first", "source_job_id": "j1"}, {"text": "second", "source_job_id": "j2"}],
+                    "active_index": 1,
+                },
+            ],
+        )
 
         assert select_beat_alternate(chapter, session, "b2", 0) is True
         assert chapter.beats[0]["content"] == "first"
@@ -449,10 +550,20 @@ class TestBeatAlternates:
     def test_selecting_an_out_of_range_index_is_refused(self, session, chapter):
         from api.routes.world_vault.stories import select_beat_alternate
 
-        chapter = self._chapter_with_beats(session, chapter, [
-            {"id": "b2", "parent_beat_id": None, "role": "narrator", "content": "only",
-             "alternates": [{"text": "only"}], "active_index": 0},
-        ])
+        chapter = self._chapter_with_beats(
+            session,
+            chapter,
+            [
+                {
+                    "id": "b2",
+                    "parent_beat_id": None,
+                    "role": "narrator",
+                    "content": "only",
+                    "alternates": [{"text": "only"}],
+                    "active_index": 0,
+                },
+            ],
+        )
         assert select_beat_alternate(chapter, session, "b2", 5) is False
         assert select_beat_alternate(chapter, session, "no-such-beat", 0) is False
 
@@ -460,14 +571,16 @@ class TestBeatAlternates:
         """`alternates` only exists from the first retry on."""
         from api.routes.world_vault.stories import select_beat_alternate
 
-        chapter = self._chapter_with_beats(session, chapter, [
-            {"id": "b1", "parent_beat_id": None, "role": "narrator", "content": "one take"},
-        ])
+        chapter = self._chapter_with_beats(
+            session,
+            chapter,
+            [
+                {"id": "b1", "parent_beat_id": None, "role": "narrator", "content": "one take"},
+            ],
+        )
         assert select_beat_alternate(chapter, session, "b1", 0) is False
 
-    def test_the_stamp_inside_an_alternate_is_found_by_the_reconciler(
-        self, session, wired_engine
-    ):
+    def test_the_stamp_inside_an_alternate_is_found_by_the_reconciler(self, session, wired_engine):
         """A retry's stamp lives inside the alternate, not on the beat.
 
         The detector scans the serialised beats column, so it finds one anywhere
@@ -487,29 +600,41 @@ class TestBeatAlternates:
         session.commit()
         session.refresh(story)
         chapter = StoryChapter(
-            story_id=story.id, chapter_number=1, title="c1", content="",
-            beats=[{"id": "b2", "parent_beat_id": None, "role": "narrator",
+            story_id=story.id,
+            chapter_number=1,
+            title="c1",
+            content="",
+            beats=[
+                {
+                    "id": "b2",
+                    "parent_beat_id": None,
+                    "role": "narrator",
                     "content": "the take on screen",
                     "alternates": [{"text": "an earlier take", "source_job_id": "job-earlier"}],
-                    "active_index": 0, "source_job_id": "job-earlier"}],
+                    "active_index": 0,
+                    "source_job_id": "job-earlier",
+                }
+            ],
         )
         session.add(chapter)
         session.commit()
         session.refresh(chapter)
 
-        session.add(Job(
-            id="job-earlier",
-            task_type="llm",
-            status=JobStatus.COMPLETED,
-            workflow={"type": "story_continue", "story_id": story.id},
-            metadata_={
-                "type": "story_continue",
-                "story_id": story.id,
-                "chapter_id": chapter.id,
-                "retry_of": "b2",
-            },
-            outputs=[{"role": "assistant", "content": "an earlier take"}],
-        ))
+        session.add(
+            Job(
+                id="job-earlier",
+                task_type="llm",
+                status=JobStatus.COMPLETED,
+                workflow={"type": "story_continue", "story_id": story.id},
+                metadata_={
+                    "type": "story_continue",
+                    "story_id": story.id,
+                    "chapter_id": chapter.id,
+                    "retry_of": "b2",
+                },
+                outputs=[{"role": "assistant", "content": "an earlier take"}],
+            )
+        )
         session.commit()
 
         # Already written, as an alternate, so the sweep must be clean.
@@ -530,10 +655,13 @@ class TestStoryPersonaReachesTheModel:
         session.commit()
         session.refresh(story)
 
-        resp = client.put(f"/api/v2/stories/{story.id}", json={
-            "persona_name": "Kai",
-            "persona_description": "A tired courier with a bad knee.",
-        })
+        resp = client.put(
+            f"/api/v2/stories/{story.id}",
+            json={
+                "persona_name": "Kai",
+                "persona_description": "A tired courier with a bad knee.",
+            },
+        )
         assert resp.status_code == 200, resp.text
         session.expire_all()
         after = session.get(Story, story.id)
@@ -543,6 +671,11 @@ class TestStoryPersonaReachesTheModel:
     def test_a_library_persona_fills_what_the_story_leaves_blank(self, session, monkeypatch):
         """The same precedence `chat_context_kwargs` uses: story first, library second."""
         from api.routes.world_vault.stories import _enqueue_story_continuation
+
+        # Role resolution stamps the default `omniroute` provider; submission
+        # validation requires that row to exist even though enqueue is mocked.
+        session.add(Provider(id="omniroute", type="openai_compat", enabled=True))
+        session.commit()
 
         persona = Persona(name="FromLibrary", description="Someone else's.")
         session.add(persona)
@@ -567,9 +700,7 @@ class TestStoryPersonaReachesTheModel:
         # Patched on the source module: `build_context` calls this internally
         # with the fully-resolved kwargs from `story_context_kwargs`.
         monkeypatch.setattr(context_builder, "build_chat_context_with_sections", _spy)
-        monkeypatch.setattr(
-            "services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True)
-        )
+        monkeypatch.setattr("services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True))
 
         import asyncio
 
@@ -577,6 +708,38 @@ class TestStoryPersonaReachesTheModel:
 
         assert seen["persona_name"] == "FromLibrary"
         assert seen["persona_description"] == "Someone else's."
+
+    def test_a_narrator_terminal_chapter_still_ends_with_a_user_turn(self, session, chapter, monkeypatch):
+        """The pinned DeepSeek route rejects assistant-terminal prompts.
+
+        A normal AI-written chapter ends in a narrator beat. Continuing it must
+        therefore add an explicit user cue, and that cue must carry the current
+        chapter prose rather than only repeating stale beat rows.
+        """
+        from api.routes.world_vault.stories import _enqueue_story_continuation
+
+        append_beat(chapter, session, role=StoryBeatRole.NARRATOR.value, content="The visible ending.")
+        chapter.content = "HANDWRITTEN MARKER: the visible prose."
+        session.commit()
+
+        captured = {}
+
+        async def _capture_submit(_session, workflow, _metadata):
+            captured.update(workflow)
+            return type("JobStub", (), {"id": "job-1"})()
+
+        monkeypatch.setattr(
+            "api.routes.world_vault.stories.submit_llm_job",
+            _capture_submit,
+        )
+
+        import asyncio
+
+        asyncio.run(_enqueue_story_continuation(session, None, chapter))
+
+        messages = captured["messages"]
+        assert messages[-1]["role"] == "user"
+        assert "HANDWRITTEN MARKER: the visible prose." in messages[-1]["content"]
 
 
 class TestChapterPruning:
@@ -606,8 +769,7 @@ class TestChapterPruning:
         from services.context_builder import estimate_tokens, prune_context
 
         beats = [
-            {"id": f"b{i}", "role": "narrator" if i % 2 else "user",
-             "content": f"Beat {i}. " + ("filler text " * 30)}
+            {"id": f"b{i}", "role": "narrator" if i % 2 else "user", "content": f"Beat {i}. " + ("filler text " * 30)}
             for i in range(12)
         ]
         turns = self._turns_for(session, beats)
@@ -671,7 +833,9 @@ class TestBeatsMigration:
 
         with engine.connect() as conn:
             return conn.execute(
-                text("SELECT id, position, role, content, source_job_id, extra, alternates, active_index FROM story_beats ORDER BY position")
+                text(
+                    "SELECT id, position, role, content, source_job_id, extra, alternates, active_index FROM story_beats ORDER BY position"
+                )
             ).all()
 
     def test_a_backfill_preserves_order_and_stamps(self, session):
@@ -681,12 +845,24 @@ class TestBeatsMigration:
         from infrastructure.migrations.steps import _migration_095_beats_as_rows
 
         engine = create_engine("sqlite://")
-        self._legacy(engine, json.dumps([
-            {"id": "b1", "parent_beat_id": None, "role": "user", "content": "Opening move"},
-            {"id": "b2", "parent_beat_id": "b1", "role": "narrator", "content": "Rain fell.",
-             "source_job_id": "job-x", "orchestrator_depth": 1, "intermediate": True},
-            {"id": "b3", "parent_beat_id": "b2", "role": "tts", "content": "", "audio_path": "a.wav"},
-        ]))
+        self._legacy(
+            engine,
+            json.dumps(
+                [
+                    {"id": "b1", "parent_beat_id": None, "role": "user", "content": "Opening move"},
+                    {
+                        "id": "b2",
+                        "parent_beat_id": "b1",
+                        "role": "narrator",
+                        "content": "Rain fell.",
+                        "source_job_id": "job-x",
+                        "orchestrator_depth": 1,
+                        "intermediate": True,
+                    },
+                    {"id": "b3", "parent_beat_id": "b2", "role": "tts", "content": "", "audio_path": "a.wav"},
+                ]
+            ),
+        )
 
         assert _migration_095_beats_as_rows(engine.connect()) is True
         rows = self._rows(engine)
@@ -741,3 +917,82 @@ class TestBeatsMigration:
         _migration_095_beats_as_rows(engine.connect())
         with engine.connect() as conn:
             assert conn.execute(text("SELECT COUNT(*) FROM story_beats")).scalar() == 0
+
+
+class TestBeatlessProseSurvivesContinue:
+    """A hand-written chapter (content, zero beats) continued for the first
+    time must keep its prose byte-for-byte: `sync_from_rows` renders from beats
+    only, so append_beat absorbs the stored prose first. The seed must be a
+    narrator beat — a USER seed renders as a `> ` blockquote and silently
+    rewrites the user's opening paragraph."""
+
+    def test_append_beat_preserves_beatless_prose(self, session, chapter):
+        chapter.content = "My hand-written opening paragraph."
+        session.add(chapter)
+        session.commit()
+
+        append_beat(chapter, session, role=StoryBeatRole.NARRATOR.value, content="AI continuation.")
+        session.commit()
+
+        # Exact render, not substring survival: no blockquote marker, no
+        # rewriting of the opening.
+        assert chapter.content == "\n\nMy hand-written opening paragraph.\n\n\n\nAI continuation.\n\n"
+        roles = [b.get("role") for b in (chapter.beats or [])]
+        assert roles == [StoryBeatRole.NARRATOR.value, StoryBeatRole.NARRATOR.value]
+        assert _render_ok(chapter)
+
+    def test_append_beat_with_no_prose_adds_no_phantom_seed_beat(self, session, chapter):
+        append_beat(chapter, session, role=StoryBeatRole.NARRATOR.value, content="First AI beat.")
+        session.commit()
+
+        roles = [b.get("role") for b in (chapter.beats or [])]
+        assert roles == [StoryBeatRole.NARRATOR.value]
+
+    def test_append_beat_on_a_drifted_chapter_rebases_onto_visible_prose(self, session, chapter):
+        """Beats present but describing different text than the prose.
+
+        This is the already-drifted state absorb deliberately leaves alone
+        (a pre-`092` restore). Appending must not re-render from the stale
+        rows and drop the visible prose: append rebases first, exactly like
+        a non-foldable manual edit.
+        """
+        append_beat(chapter, session, role=StoryBeatRole.NARRATOR.value, content="the stale beat text")
+        session.commit()
+        chapter.content = "HANDWRITTEN MARKER: prose the beats do not describe."
+        session.add(chapter)
+        session.commit()
+
+        append_beat(chapter, session, role=StoryBeatRole.NARRATOR.value, content="AI continuation.")
+        session.commit()
+
+        assert "HANDWRITTEN MARKER: prose the beats do not describe." in chapter.content
+        assert "the stale beat text" not in chapter.content
+        assert "AI continuation." in chapter.content
+        assert _render_ok(chapter)
+
+
+class TestEmptyStoryCompletionFails:
+    """An empty story_continue completion must fail the job pre-completion,
+    not record COMPLETED with no beat (which made Retry look inert)."""
+
+    async def test_empty_content_raises_on_precompletion_call(self, session, chapter):
+        from services.world_integration_service import _handle_story_continue
+
+        job_data = {
+            "id": "job-empty-1",
+            "metadata": {"chapter_id": chapter.id, "type": "story_continue"},
+            "outputs": [{"role": "assistant", "content": ""}],
+        }
+        with pytest.raises(ValueError, match="story_continue_empty_completion"):
+            await _handle_story_continue(job_data, session)
+
+    async def test_empty_content_is_noop_on_redelivery(self, session, chapter):
+        from services.world_integration_service import _handle_story_continue
+
+        job_data = {
+            "id": "job-empty-2",
+            "metadata": {"chapter_id": chapter.id, "type": "story_continue"},
+            "outputs": [{"role": "assistant", "content": "   "}],
+        }
+        # session=None is the event-bus redelivery: must not raise.
+        await _handle_story_continue(job_data, None)

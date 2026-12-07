@@ -75,17 +75,18 @@ router = APIRouter()
 MAX_STORIES_PAGE_SIZE = 200
 
 
-def _model_for_kind(kind: str, override: str | None, session) -> str:
-    """Resolve the model for a job kind, honouring a per-story pin.
-
-    Declared here so the call sites in this module stay short, but the
-    decision itself is `services.llm_config.resolve_llm_target` — the single
-    control-plane authority shared with the chat routes. The pin is passed
-    as the explicit override (highest precedence, verbatim).
-    """
+def _model_for_kind(kind: str, override: str | None, session, story=None) -> str:
+    """Resolve the model for a job kind, honouring a per-story pin."""
     from services.llm_config import resolve_llm_target
 
-    return resolve_llm_target(kind, session, override=override).model_id
+    pin = None
+    if story is not None and not override and getattr(story, "llm_model", None):
+        pin = {
+            "model_id": story.llm_model,
+            "provider_id": getattr(story, "llm_provider_id", None),
+            "fallbacks": getattr(story, "llm_fallback_targets", None) or [],
+        }
+    return resolve_llm_target(kind, session, override=None if pin else override, pin=pin).model_id
 
 
 class StoryContinueRequest(BaseModel):
@@ -172,7 +173,8 @@ class UpdateStoryRequest(BaseModel):
     location_ids: list[str] | None = None
     scenario_id: str | None = None
     llm_model: str | None = None
-    memory: str | None = None
+    llm_provider_id: str | None = None
+    llm_fallback_targets: list[dict] | None = None
     is_archived: bool | None = None
     max_agentic_depth: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     # Declared here as well as in `update_story`'s allow-list. Both are needed:
@@ -196,6 +198,7 @@ class UpdateStoryRequest(BaseModel):
     presence_penalty: float | None = None
     pov: str | None = None
     word_count_goal: int | None = None
+    memory: str | None = None
 
     @model_validator(mode="after")
     def _reject_null_required(self):
@@ -942,7 +945,8 @@ def update_story(
         "lorebook_ids",
         "location_ids",
         "llm_model",
-        "memory",
+        "llm_provider_id",
+        "llm_fallback_targets",
         "scenario_id",
         "is_archived",
         "max_agentic_depth",
@@ -957,7 +961,20 @@ def update_story(
         "presence_penalty",
         "pov",
         "word_count_goal",
+        "memory",
     }
+
+    if "llm_provider_id" in update_data or "llm_fallback_targets" in update_data:
+        from services.llm_config import normalize_fallback_targets, validate_llm_provider
+
+        try:
+            validate_llm_provider(session, update_data.get("llm_provider_id", story.llm_provider_id))
+            for entry in update_data.get("llm_fallback_targets") or []:
+                validate_llm_provider(session, (entry or {}).get("provider_id"))
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        if "llm_fallback_targets" in update_data:
+            update_data["llm_fallback_targets"] = normalize_fallback_targets(update_data["llm_fallback_targets"])
     for key, value in update_data.items():
         if key in allowed:
             setattr(story, key, value)
@@ -1304,7 +1321,8 @@ async def _enqueue_story_continuation(
     # prior assistant turns, which is both the correct role and cheaper than
     # stuffing them into the system prompt.
     story_premise = (story.description or "").strip() if story else ""
-    prior_chapters = await asyncio.to_thread(_prior_chapter_messages, session, story_id, chapter.id)
+    context_tokens = _resolve_context_tokens(session, story)
+    prior_chapters = await asyncio.to_thread(_prior_chapter_messages, session, story_id, chapter.id, context_tokens)
 
     # The CURRENT chapter goes in as its beats, one turn each, rather than as one
     # `content` blob.
@@ -1342,6 +1360,23 @@ async def _enqueue_story_continuation(
         *[{"role": "assistant", "content": text} for text in prior_chapters],
         *[t for t in chapter_turns if t["content"]],
     ]
+    if messages and messages[-1].get("role") != "user":
+        # Some providers/models require the final turn to be user-role. A
+        # chapter ending in a narrator beat otherwise submits an assistant-
+        # terminal prompt and is rejected before generation. Echoing the
+        # current prose tail makes the cue useful even when a manual whole-
+        # chapter rewrite has intentionally left the beat rows unchanged:
+        # the model continues the text the user actually sees.
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    "Continue the story naturally from the following prose:\n\n"
+                    f"{chapter.content.strip()}\n\n"
+                    "Write only the next prose passage."
+                ),
+            }
+        )
 
     DIRECTOR_PRESETS = {
         "conflict": "Introduce an immediate complication, obstacle, or dramatic plot twist that raises the stakes.",
@@ -1367,8 +1402,7 @@ async def _enqueue_story_continuation(
     if story_premise:
         base_prompt = f"{base_prompt}\n\n[Story premise]\n{story_premise}"
 
-    # Context tokens come from a pure config read, no session needed.
-    context_tokens = await asyncio.to_thread(_resolve_context_tokens)
+    # Context tokens were resolved before the prior-chapter window was chosen.
 
     # One assembly through the unified context builder. `story_context_kwargs`
     # resolves persona (library row fills blanks), world membership
@@ -1425,7 +1459,10 @@ async def _enqueue_story_continuation(
         type_="story_continue",
         story_id=story_id,
         chapter_id=chapter.id,
-        model=_model_for_kind("story_continue", story.llm_model if story else None, session),
+        model=_model_for_kind("story_continue", None, session, story=story),
+        session=session,
+        pin_provider_id=story.llm_provider_id if story else None,
+        pin_fallbacks=story.llm_fallback_targets if story else None,
         workspace="story",
         samplers=sampler_overrides(story),
         # Always carried when there is a story, not conditional on the depth cap
@@ -1456,53 +1493,74 @@ async def _enqueue_story_continuation(
     return job.id
 
 
-# How much of the preceding chapters to carry. Bounded because the whole thing
-# lands in a paid prompt: the builder's own `max_context_tokens` prunes after the
-# fact, but a chapter is potentially the user's most expensive input, so the
-# window is set here too and the budget argument still governs.
-PRIOR_CHAPTER_LIMIT = 4
+# How much of the preceding chapters to carry, and how many in total. Bounded
+# because the whole thing lands in a paid prompt; when the resolved model has a
+# large window the count bound rises and the token budget becomes the limiter.
+PRIOR_CHAPTER_LIMIT = 50
 PRIOR_CHAPTER_CHARS = 4000
 
 
-def _prior_chapter_messages(session: Session, story_id: str, before_chapter_id: str) -> list[str]:
+def _prior_chapter_messages(
+    session: Session, story_id: str, before_chapter_id: str, budget: int | None = None
+) -> list[str]:
     """The chapters before `before_chapter_id`, oldest first.
 
-    Ordered by chapter number rather than `created_at` so a branched or
-    reordered chapter list still produces a coherent prior context, and bounded
-    in both count and length.
+    Ordered by chapter number so a branched or reordered list stays coherent.
+    With a `budget`, chapters are taken newest-first until their estimated
+    tokens reach it, then returned in reading order.
     """
     from sqlmodel import select
 
-    prior = session.exec(
-        select(StoryChapter)
-        .where(StoryChapter.story_id == story_id)
-        .order_by(StoryChapter.chapter_number)
-        .limit(PRIOR_CHAPTER_LIMIT)
-    ).all()
-    texts: list[str] = []
+    prior = list(
+        session.exec(
+            select(StoryChapter).where(StoryChapter.story_id == story_id).order_by(StoryChapter.chapter_number)
+        ).all()
+    )
+    up_to = []
     for prior_chapter in prior:
         if prior_chapter.id == before_chapter_id:
             break
         text = (prior_chapter.content or "").strip()
         if text:
-            texts.append(text[-PRIOR_CHAPTER_CHARS:])
-    return texts
+            up_to.append(text[-PRIOR_CHAPTER_CHARS:])
+    up_to = up_to[-PRIOR_CHAPTER_LIMIT:]
+    if not budget or budget <= 0:
+        return up_to
+    from services.context_builder import estimate_tokens
+
+    selected: list[str] = []
+    used = 0
+    for text in reversed(up_to):
+        cost = estimate_tokens(text)
+        if selected and used + cost > budget:
+            break
+        selected.append(text)
+        used += cost
+    selected.reverse()
+    return selected
 
 
-def _resolve_context_tokens() -> int:
+def _resolve_context_tokens(session: Session | None = None, story=None, kind: str = "story_continue") -> int:
     """A story continuation's context budget.
 
-    `Story` has no per-story override (unlike `Chat.max_context_tokens`), so
-    this is the global `ai.maxContextTokens` — the same value every chat reply
-    path resolves. The important part is that it is resolved at all: unpassed,
-    `build_chat_context` fell back to `DEFAULT_MAX_TOKENS` (4096) and then
-    truncated the user's own prose to make room.
-
-    Delegates to `chat_utils.resolve_context_tokens` rather than reading the
-    config itself. This copy read only the camelCase key, so a config that set
-    `ai.max_context_tokens` (which the canonical helper and the config schema
-    also accept) left story continuations on the hardcoded fallback.
+    With a session this follows the model the resolver picks for the story's
+    role and that model's known window; without one it falls back to the
+    global `ai.maxContextTokens`.
     """
+    if session is not None:
+        try:
+            from services.llm_config import effective_limits
+
+            pin = None
+            if story is not None and getattr(story, "llm_model", None):
+                pin = {
+                    "model_id": story.llm_model,
+                    "provider_id": getattr(story, "llm_provider_id", None),
+                    "fallbacks": getattr(story, "llm_fallback_targets", None) or [],
+                }
+            return int(effective_limits(session, kind, pin=pin)["context_budget"])
+        except Exception as exc:
+            logger.debug("story_context_budget_failed", error=str(exc))
     from services.chat_utils import resolve_context_tokens
 
     return resolve_context_tokens(None)
@@ -1726,7 +1784,10 @@ async def story_ai_action(
         type_="story_action",
         story_id=story_id,
         chapter_id=chapter_id,
-        model=_model_for_kind("story_action", story.llm_model if story else None, session),
+        model=_model_for_kind("story_action", None, session, story=story),
+        session=session,
+        pin_provider_id=story.llm_provider_id if story else None,
+        pin_fallbacks=story.llm_fallback_targets if story else None,
         workspace="story",
         samplers=sampler_overrides(story),
     )
@@ -2253,15 +2314,21 @@ def absorb_prose_edit(chapter: StoryChapter, session: Session, new_content: str)
     # not, and that single normalisation is the only systematic difference.
     # Everything interior still has to match exactly.
     if rendered.rstrip("\n") != new_content.rstrip("\n"):
-        # `beats` is a working copy and is discarded. Assigning it here would
-        # store a spliced beat list that does not match the prose — the very
-        # state this function exists to prevent.
+        # The edit cannot be located safely enough to splice onto the old
+        # beats (for example, the user replaced the whole chapter). Keeping
+        # the typed prose beside stale beats is worse than losing the old
+        # beat segmentation: the next append re-renders from rows and silently
+        # drops the visible text. Rebase the visible prose as one narrator
+        # beat; the pre-edit revision snapshot remains the recovery path.
         logger.warning(
-            "chapter_prose_edit_not_foldable",
+            "chapter_prose_edit_not_foldable_rebased",
             chapter_id=chapter.id,
             beat_count=len(beats),
         )
-        chapter.content = new_content
+        rebased = {"role": StoryBeatRole.NARRATOR.value, "content": new_content.strip("\n")}
+        if beats and beats[0].get("id"):
+            rebased["id"] = beats[0]["id"]
+        write_beats(chapter, session, [rebased])
         return
 
     # The canonical render, not the text as typed, so the invariant holds for the
@@ -2331,6 +2398,43 @@ def sync_from_rows(chapter: StoryChapter, session: Session) -> list[dict]:
     return beats
 
 
+def _prose_is_drifted(chapter: StoryChapter, existing: list[dict]) -> bool:
+    """True when the visible prose is not the render of its beat rows."""
+    if not existing or not beats_are_renderable(existing):
+        return False
+    return (chapter.content or "").rstrip("\n") != render_beats(existing).rstrip("\n")
+
+
+def _rebase_drifted_prose(chapter: StoryChapter, session: Session, existing: list[dict]) -> bool:
+    """Rebase beat rows onto the visible prose when the two have drifted.
+
+    Drift means `chapter.content` is not the render of its beat rows (a
+    pre-`092` snapshot restore, or an edit absorb left alone). Every writer
+    that ends in `sync_from_rows` re-renders from rows only, so writing
+    without rebasing first silently drops the text the user sees. The prose
+    is the record: rows become one narrator beat carrying it, the same rule
+    `absorb_prose_edit` applies to a non-foldable edit. Beat identity is
+    lost; the revision snapshot taken before the write is the recovery path.
+
+    Returns True when a rebase happened.
+    """
+    if not _prose_is_drifted(chapter, existing):
+        return False
+    stored = chapter.content or ""
+    logger.warning(
+        "chapter_prose_beats_drifted_rebased",
+        chapter_id=chapter.id,
+        stored_len=len(stored),
+        rendered_len=len(render_beats(existing)),
+    )
+    write_beats(
+        chapter,
+        session,
+        [{"role": StoryBeatRole.NARRATOR.value, "content": stored.strip("\n")}],
+    )
+    return True
+
+
 def append_beat(
     chapter: StoryChapter,
     session: Session,
@@ -2358,6 +2462,25 @@ def append_beat(
     """
     repo = _beat_repo(session)
     existing = repo.list_by_chapter(chapter.id)
+    stored = chapter.content or ""
+    if _rebase_drifted_prose(chapter, session, existing):
+        existing = repo.list_by_chapter(chapter.id)
+    elif not existing and stored.strip():
+        # Hand-written prose with no beats yet (a chapter typed in the editor
+        # and continued for the first time). `sync_from_rows` re-renders
+        # content from beats only, so appending the AI beat would silently
+        # drop the user's text. Absorb it as a narrator beat first: a USER
+        # seed would render the prose as a `> ` blockquote, rewriting the
+        # opening; narrator renders it unchanged, in order.
+        repo.append(
+            chapter.id,
+            role=StoryBeatRole.NARRATOR.value,
+            content=stored.strip("\n"),
+            parent_beat_id=None,
+            source_job_id=None,
+            extra=None,
+        )
+        existing = repo.list_by_chapter(chapter.id)
     repo.append(
         chapter.id,
         role=role,
@@ -2403,6 +2526,21 @@ def append_beat_alternate(
     a redelivery finds its own job id whichever slot it landed in.
     """
     repo = _beat_repo(session)
+    if _rebase_drifted_prose(chapter, session, repo.list_by_chapter(chapter.id)):
+        # Drifted chapter: the anchor was picked from beats that do not
+        # describe the visible prose, and rebasing replaced the rows, so the
+        # anchor no longer exists. Appending is the honest recovery — same
+        # reasoning as the missing-anchor path below — and `append_beat`
+        # carries the visible prose instead of syncing it away.
+        logger.info("story_retry_anchor_drifted", retry_of=retry_of)
+        return append_beat(
+            chapter,
+            session,
+            role=role,
+            content=content,
+            source_job_id=source_job_id,
+            extra=extra,
+        )
     row = repo.get(retry_of)
     if row is None or row.chapter_id != chapter.id:
         # The anchor is gone. A fresh beat at the tail is the honest recovery:
@@ -2463,6 +2601,13 @@ def select_beat_alternate(chapter: StoryChapter, session: Session, beat_id: str,
     """
     repo = _beat_repo(session)
     row = repo.get(beat_id)
+    if _prose_is_drifted(chapter, repo.list_by_chapter(chapter.id)):
+        # Drifted chapter: the rows do not describe the visible prose, so
+        # there is no alternate selection that means anything against what
+        # the user sees. Refuse rather than sync the prose away; nothing is
+        # written, so the chapter is exactly as it was.
+        logger.info("story_alternate_select_drifted", beat_id=beat_id)
+        return False
     if row is None or row.chapter_id != chapter.id:
         return False
     alternates = list(row.alternates or [])
@@ -2754,7 +2899,10 @@ async def illustrate_chapter(
         type_="story_illustrate_prompt",
         story_id=story_id,
         chapter_id=chapter_id,
-        model=_model_for_kind("story_illustrate_prompt", story.llm_model if story else None, session),
+        model=_model_for_kind("story_illustrate_prompt", None, session, story=story),
+        session=session,
+        pin_provider_id=story.llm_provider_id if story else None,
+        pin_fallbacks=story.llm_fallback_targets if story else None,
         workspace="story",
         samplers=sampler_overrides(story),
         source="story_illustrate_prompt",

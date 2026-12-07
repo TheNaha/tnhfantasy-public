@@ -1,3 +1,5 @@
+import asyncio
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,16 +13,18 @@ from services.provider_status_service import (
 def test_build_provider_status_card_fallback_preserves_runtime_metadata():
     service = ProviderStatusService(session=MagicMock(), provider_service=MagicMock())
 
-    card = service.build_provider_status_card_fallback({
-        "id": "provider-1",
-        "type": "modal",
-        "enabled": True,
-        "runtime_state": {
-            "mode": "container_http",
-            "connected": True,
-        },
-        "reconciliation_state": {"status": "started"},
-    })
+    card = service.build_provider_status_card_fallback(
+        {
+            "id": "provider-1",
+            "type": "modal",
+            "enabled": True,
+            "runtime_state": {
+                "mode": "container_http",
+                "connected": True,
+            },
+            "reconciliation_state": {"status": "started"},
+        }
+    )
 
     assert card["provider_id"] == "provider-1"
     assert card["runtime"]["mode"] == "container_http"
@@ -28,6 +32,36 @@ def test_build_provider_status_card_fallback_preserves_runtime_metadata():
     assert card["reconciliation"]["status"] == "queued"
     assert card["diagnostics"]["worker"]["mode"] == "container_http"
 
+
+@pytest.mark.asyncio
+async def test_build_provider_status_card_returns_fallback_when_runtime_hangs(monkeypatch):
+    """A hung runtime probe degrades to the fallback card inside the bound,
+    instead of freezing the whole providers list behind it."""
+    from core.pipeline_limits import PROVIDER_STATUS_TIMEOUT_SECONDS
+
+    async def hang_forever(provider):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(
+        "services.provider_status_service.resolve_provider_runtime_async",
+        hang_forever,
+    )
+
+    service = ProviderStatusService(session=MagicMock(), provider_service=MagicMock())
+    provider = MagicMock()
+    provider_info = {"id": "provider-hang", "type": "modal", "enabled": True, "runtime_state": {}}
+
+    started = time.perf_counter()
+    card = await service.build_provider_status_card(
+        "provider-hang",
+        provider_payload=provider_info,
+        provider=provider,
+    )
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < PROVIDER_STATUS_TIMEOUT_SECONDS + 5
+    assert card["provider_id"] == "provider-hang"
+    assert "timed out" in card["error"]
 
 
 @pytest.mark.asyncio

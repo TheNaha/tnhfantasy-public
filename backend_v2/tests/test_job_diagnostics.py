@@ -1,5 +1,6 @@
 """Tests for job recovery/diagnostics: attempt history, failure kinds, retry
 transition, cancellation and stale-job recovery."""
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -11,12 +12,14 @@ from services.job_service import (
     FAILURE_NO_PROVIDERS,
     FAILURE_PROVIDER_ERROR,
     FAILURE_STALE,
+    FAILURE_STALLED,
     FAILURE_TIMEOUT,
     FAILURE_UNKNOWN,
     FAILURE_UNEXPECTED,
     JOB_DIAGNOSTICS_KEY,
     MAX_TRACKED_ATTEMPTS,
     STALE_JOB_ERROR,
+    STALLED_JOB_ERROR,
     JobService,
     build_job_diagnostics,
     classify_job_error,
@@ -124,9 +127,7 @@ class TestAttemptHistory:
         await service.record_attempt(
             job.id, provider_id="p1", attempt=1, outcome="error", error="OutOfMemory", duration_seconds=1.5
         )
-        await service.record_attempt(
-            job.id, provider_id="p1", attempt=2, outcome="completed", duration_seconds=9.0
-        )
+        await service.record_attempt(job.id, provider_id="p1", attempt=2, outcome="completed", duration_seconds=9.0)
 
         diagnostics = build_job_diagnostics(service.repo.get(job.id))
         assert diagnostics["attempt_count"] == 2
@@ -143,9 +144,7 @@ class TestAttemptHistory:
         job = make_job(session)
 
         for index in range(MAX_TRACKED_ATTEMPTS + 5):
-            await service.record_attempt(
-                job.id, provider_id=f"p{index}", attempt=index, outcome="error"
-            )
+            await service.record_attempt(job.id, provider_id=f"p{index}", attempt=index, outcome="error")
 
         diagnostics = build_job_diagnostics(service.repo.get(job.id))
         assert len(diagnostics["attempts"]) == MAX_TRACKED_ATTEMPTS
@@ -158,9 +157,7 @@ class TestAttemptHistory:
         service = JobService(session)
         job = make_job(session)
 
-        await service.record_attempt(
-            job.id, provider_id="p1", attempt=1, outcome="error", error="x" * 5000
-        )
+        await service.record_attempt(job.id, provider_id="p1", attempt=1, outcome="error", error="x" * 5000)
 
         attempt = build_job_diagnostics(service.repo.get(job.id))["attempts"][0]
         assert len(attempt["error"]) == 500
@@ -168,21 +165,15 @@ class TestAttemptHistory:
     @pytest.mark.asyncio
     async def test_record_attempt_on_missing_job_returns_none(self, session):
         service = JobService(session)
-        assert await service.record_attempt(
-            "nope", provider_id="p1", attempt=1, outcome="error"
-        ) is None
+        assert await service.record_attempt("nope", provider_id="p1", attempt=1, outcome="error") is None
 
     @pytest.mark.asyncio
     async def test_failed_transition_records_classified_cause(self, session):
         service = JobService(session)
         job = make_job(session)
 
-        await service.update_job(
-            job.id, status=JobStatus.SENT_TO_PROVIDER, provider_id="p1"
-        )
-        await service.update_job(
-            job.id, status=JobStatus.FAILED, error="No available providers"
-        )
+        await service.update_job(job.id, status=JobStatus.SENT_TO_PROVIDER, provider_id="p1")
+        await service.update_job(job.id, status=JobStatus.FAILED, error="No available providers")
 
         diagnostics = build_job_diagnostics(service.repo.get(job.id))
         assert diagnostics["error_type"] == FAILURE_NO_PROVIDERS
@@ -194,9 +185,7 @@ class TestAttemptHistory:
         service = JobService(session)
         job = make_job(session, status=JobStatus.GENERATING)
 
-        await service.mark_failed(
-            job.id, error="No available providers", error_type=FAILURE_FINALIZATION
-        )
+        await service.mark_failed(job.id, error="No available providers", error_type=FAILURE_FINALIZATION)
 
         diagnostics = build_job_diagnostics(service.repo.get(job.id))
         assert diagnostics["error_type"] == FAILURE_FINALIZATION
@@ -206,9 +195,7 @@ class TestAttemptHistory:
         service = JobService(session)
         job = make_job(session, status=JobStatus.POST_PROCESSING)
 
-        await service.mark_failed(
-            job.id, error="reconcile blew up", error_type=FAILURE_FINALIZATION
-        )
+        await service.mark_failed(job.id, error="reconcile blew up", error_type=FAILURE_FINALIZATION)
 
         diagnostics = build_job_diagnostics(service.repo.get(job.id))
         assert diagnostics["error_type"] == FAILURE_FINALIZATION
@@ -240,9 +227,7 @@ class TestStaleRecovery:
         service = JobService(session)
         old_started = datetime.now(timezone.utc) - timedelta(seconds=600)
         stuck = make_job(session, status=JobStatus.GENERATING, started_at=old_started)
-        healthy = make_job(
-            session, status=JobStatus.GENERATING, started_at=datetime.now(timezone.utc)
-        )
+        healthy = make_job(session, status=JobStatus.GENERATING, started_at=datetime.now(timezone.utc))
 
         failed = await service.fail_stale_running_jobs(timeout_seconds=300)
 
@@ -278,6 +263,39 @@ class TestStaleRecovery:
 
         assert await service.fail_stale_running_jobs(timeout_seconds=300) == []
         assert service.repo.get(job.id).status == JobStatus.SENT_TO_PROVIDER
+
+    @pytest.mark.asyncio
+    async def test_fails_silent_job_past_inactivity_window(self, session):
+        service = JobService(session)
+        now = datetime.now(timezone.utc)
+        silent = make_job(
+            session,
+            status=JobStatus.GENERATING,
+            started_at=now - timedelta(seconds=60),
+            updated_at=now - timedelta(seconds=601),
+        )
+        fresh = make_job(
+            session,
+            status=JobStatus.GENERATING,
+            started_at=now - timedelta(seconds=60),
+            updated_at=now - timedelta(seconds=10),
+        )
+        post_processing = make_job(
+            session,
+            status=JobStatus.POST_PROCESSING,
+            started_at=now - timedelta(seconds=60),
+            updated_at=now - timedelta(seconds=601),
+        )
+
+        failed = await service.fail_stale_running_jobs(timeout_seconds=3600)
+
+        assert [job.id for job in failed] == [silent.id]
+        refreshed = service.repo.get(silent.id)
+        assert refreshed.status == JobStatus.FAILED
+        assert refreshed.error == STALLED_JOB_ERROR
+        assert build_job_diagnostics(refreshed)["error_type"] == FAILURE_STALLED
+        assert service.repo.get(fresh.id).status == JobStatus.GENERATING
+        assert service.repo.get(post_processing.id).status == JobStatus.POST_PROCESSING
 
     @pytest.mark.asyncio
     async def test_queue_manager_recover_reports_summary(self, session):

@@ -8,6 +8,7 @@ from sqlmodel import Session
 
 from core.dtos import JobQueueItem
 from core.entities import ACTIVE_JOB_STATUSES, TERMINAL_JOB_STATUSES, Job, JobStatus
+from core.pipeline_limits import JOB_INACTIVITY_TIMEOUT_SECONDS
 from core.events import EventType, emit_job_event
 from core.exceptions import NotFoundError, ValidationError
 from infrastructure.logging import job_logger
@@ -52,6 +53,7 @@ MAX_ERROR_DETAIL_LENGTH = 500
 # `api/routes/jobs.py::_min_recover_timeout_seconds`, so a manual recover can
 # never be more aggressive than the shortest legal job timeout.
 STALE_JOB_ERROR = "Server restart during processing - job timed out"
+STALLED_JOB_ERROR = f"stalled: no progress for {JOB_INACTIVITY_TIMEOUT_SECONDS}s"
 
 # A job still PENDING with no `enqueued_at` was never handed to the queue.
 # Deliberately much larger than the running-state timeout: a stranded row can
@@ -59,13 +61,12 @@ STALE_JOB_ERROR = "Server restart during processing - job timed out"
 # row and then run the work themselves (the agentic narrator holds its parent's
 # queue slot), so this pass must not be the shorter of the two windows.
 STRANDED_PENDING_TIMEOUT_SECONDS = 900
-STRANDED_PENDING_JOB_ERROR = (
-    "Job was never handed to the queue - stranded by a failed enqueue"
-)
+STRANDED_PENDING_JOB_ERROR = "Job was never handed to the queue - stranded by a failed enqueue"
 
 # Failure kinds recorded on the job when it fails, so the diagnostics view can
 # group failures without parsing free-text error messages.
 FAILURE_STALE = "stale_recovery"
+FAILURE_STALLED = "stalled"
 FAILURE_STRANDED_PENDING = "stranded_pending"
 FAILURE_TIMEOUT = "timeout"
 FAILURE_NO_PROVIDERS = "no_providers"
@@ -99,7 +100,13 @@ JOB_STATUS_TRANSITIONS = {
     # PENDING forever with a 100% progress event instead of a completion.
     # The frontend polls on status, so the job was never finished and never
     # appeared in the gallery.
-    JobStatus.PENDING: {JobStatus.SENT_TO_PROVIDER, JobStatus.RETRYING, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.COMPLETED},
+    JobStatus.PENDING: {
+        JobStatus.SENT_TO_PROVIDER,
+        JobStatus.RETRYING,
+        JobStatus.FAILED,
+        JobStatus.CANCELLED,
+        JobStatus.COMPLETED,
+    },
     # SENT_TO_PROVIDER -> PENDING. Provider failover puts the job back on
     # the queue so a different provider can take it. The edge was missing,
     # so the failover write was rejected by the FSM and the job was left
@@ -114,12 +121,62 @@ JOB_STATUS_TRANSITIONS = {
     # whole failover, and every such failover logged a WARNING that looked
     # like a bug. The provider client writes those three statuses during
     # the call, so they are reachable in production, not just in theory.
-    JobStatus.SENT_TO_PROVIDER: {JobStatus.CONNECTED, JobStatus.PRE_GENERATION, JobStatus.GENERATING, JobStatus.POST_PROCESSING, JobStatus.RETRYING, JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.PENDING},
-    JobStatus.CONNECTED: {JobStatus.PRE_GENERATION, JobStatus.GENERATING, JobStatus.POST_PROCESSING, JobStatus.RETRYING, JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.PENDING},
-    JobStatus.PRE_GENERATION: {JobStatus.GENERATING, JobStatus.POST_PROCESSING, JobStatus.RETRYING, JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.PENDING},
-    JobStatus.GENERATING: {JobStatus.POST_PROCESSING, JobStatus.RETRYING, JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.PENDING},
-    JobStatus.POST_PROCESSING: {JobStatus.RETRYING, JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.PENDING},
-    JobStatus.RETRYING: {JobStatus.SENT_TO_PROVIDER, JobStatus.CONNECTED, JobStatus.PRE_GENERATION, JobStatus.GENERATING, JobStatus.POST_PROCESSING, JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.PENDING},
+    JobStatus.SENT_TO_PROVIDER: {
+        JobStatus.CONNECTED,
+        JobStatus.PRE_GENERATION,
+        JobStatus.GENERATING,
+        JobStatus.POST_PROCESSING,
+        JobStatus.RETRYING,
+        JobStatus.COMPLETED,
+        JobStatus.FAILED,
+        JobStatus.CANCELLED,
+        JobStatus.PENDING,
+    },
+    JobStatus.CONNECTED: {
+        JobStatus.PRE_GENERATION,
+        JobStatus.GENERATING,
+        JobStatus.POST_PROCESSING,
+        JobStatus.RETRYING,
+        JobStatus.COMPLETED,
+        JobStatus.FAILED,
+        JobStatus.CANCELLED,
+        JobStatus.PENDING,
+    },
+    JobStatus.PRE_GENERATION: {
+        JobStatus.GENERATING,
+        JobStatus.POST_PROCESSING,
+        JobStatus.RETRYING,
+        JobStatus.COMPLETED,
+        JobStatus.FAILED,
+        JobStatus.CANCELLED,
+        JobStatus.PENDING,
+    },
+    JobStatus.GENERATING: {
+        JobStatus.POST_PROCESSING,
+        JobStatus.RETRYING,
+        JobStatus.COMPLETED,
+        JobStatus.FAILED,
+        JobStatus.CANCELLED,
+        JobStatus.PENDING,
+    },
+    JobStatus.POST_PROCESSING: {
+        JobStatus.RETRYING,
+        JobStatus.COMPLETED,
+        JobStatus.FAILED,
+        JobStatus.CANCELLED,
+        JobStatus.PENDING,
+    },
+    JobStatus.RETRYING: {
+        JobStatus.SENT_TO_PROVIDER,
+        JobStatus.CONNECTED,
+        JobStatus.PRE_GENERATION,
+        JobStatus.GENERATING,
+        JobStatus.POST_PROCESSING,
+        JobStatus.COMPLETED,
+        JobStatus.FAILED,
+        JobStatus.CANCELLED,
+        JobStatus.PENDING,
+    },
     JobStatus.COMPLETED: set(),
     JobStatus.FAILED: {JobStatus.PENDING},
     JobStatus.CANCELLED: set(),
@@ -202,7 +259,6 @@ def coerce_diagnostic_int(value: Any, default: int = 0) -> int:
         return default
 
 
-
 def job_duration_seconds(job: Job) -> float | None:
     """Wall-clock seconds a job spent between started_at and completed_at."""
     if not job.started_at or not job.completed_at:
@@ -232,9 +288,7 @@ def build_job_diagnostics(job: Job) -> dict[str, Any]:
         "provider_id": job.provider_id,
         "last_provider_id": stored.get("last_provider_id"),
         "model": extract_job_model(job.metadata_ if isinstance(job.metadata_, dict) else None),
-        "attempt_count": coerce_diagnostic_int(
-            stored.get("attempt_count") or len(attempts), default=len(attempts)
-        ),
+        "attempt_count": coerce_diagnostic_int(stored.get("attempt_count") or len(attempts), default=len(attempts)),
         "attempts": attempts,
         "last_outcome": stored.get("last_outcome"),
         "error_type": failure_kind or classify_job_error(error_message),
@@ -274,7 +328,7 @@ class JobService:
     Handles job lifecycle and business logic.
     Publishes events for real-time updates.
     """
-    
+
     def __init__(self, session: Session):
         self.session = session
         self.repo = JobRepository(session)
@@ -290,6 +344,7 @@ class JobService:
         """
         try:
             from infrastructure.db_executor import _pool_is_single_connection
+
             if _pool_is_single_connection():
                 return None
         except Exception:
@@ -299,16 +354,15 @@ class JobService:
         if bind is None:
             try:
                 from infrastructure.database import engine as default_engine
+
                 bind = default_engine
             except Exception:
                 bind = None
         if bind is not None:
             return Session(bind, expire_on_commit=False)
         return None
-    
-    def _create_job_sync(
-        self, workflow: dict[str, Any], metadata: dict[str, Any], task_type: str
-    ) -> Job:
+
+    def _create_job_sync(self, workflow: dict[str, Any], metadata: dict[str, Any], task_type: str) -> Job:
         """The database half of `create_job`. One INSERT, one commit, one refresh.
 
         Two things changed here and both were costing a round trip on the event
@@ -363,26 +417,24 @@ class JobService:
     async def create_job(self, workflow: dict[str, Any], metadata: dict[str, Any], task_type: str = "image") -> Job:
         """
         Create a new job.
-        
+
         Args:
             workflow: ComfyUI workflow JSON
             metadata: Job metadata (prompt, seed, etc.)
-            
+
         Returns:
             Created job
         """
-        job = await asyncio.to_thread(
-            self._create_job_sync, workflow, metadata, task_type
-        )
+        job = await asyncio.to_thread(self._create_job_sync, workflow, metadata, task_type)
 
         logger.info("job_created", job_id=job.id)
         metrics.track_job_created()
-        
+
         # Emit creation event
         await emit_job_event(EventType.JOB_CREATED, self._job_to_dict(job))
-        
+
         return job
-    
+
     async def get_job(self, job_id: str) -> Job:
         """Get a job by ID.
 
@@ -393,6 +445,7 @@ class JobService:
         for the duration, which is what keeps a unit of work single-owner;
         see `infrastructure/db_executor.py`.
         """
+
         def _read() -> Job:
             work_session = self._create_isolated_session()
             if work_session is not None:
@@ -415,8 +468,9 @@ class JobService:
                 if self.session.get(Job, job_id) is None:
                     raise NotFoundError("Job", job_id) from e
             return job
+
         return await run_db(_read)
-    
+
     async def _offload_read(self, fn):
         """Run a repository read on the offload pool, with an isolated session.
 
@@ -428,6 +482,7 @@ class JobService:
         is never touched from the pool's thread when a second connection is
         available.
         """
+
         def _run():
             work_session = self._create_isolated_session()
             if work_session is not None:
@@ -472,9 +527,7 @@ class JobService:
         self, key: str, *, statuses: list[JobStatus] | None = None, limit: int = 25
     ) -> list[dict[str, Any]]:
         """Aggregate jobs by a top-level metadata_ key (JSONB/JSON1)."""
-        rows = await self._offload_read(
-            lambda repo: repo.get_metadata_key_counts(key, statuses=statuses, limit=limit)
-        )
+        rows = await self._offload_read(lambda repo: repo.get_metadata_key_counts(key, statuses=statuses, limit=limit))
         return [{"value": value, "count": count} for value, count in rows]
 
     async def get_failed_jobs(
@@ -503,9 +556,7 @@ class JobService:
 
         return await self._offload_read(_read)
 
-    async def acknowledge_jobs(
-        self, job_ids: Sequence[str], *, acknowledged: bool = True
-    ) -> int:
+    async def acknowledge_jobs(self, job_ids: Sequence[str], *, acknowledged: bool = True) -> int:
         """Acknowledge (or un-acknowledge) specific jobs.
 
         Acknowledgement hides a failure the user has read without retrying it and
@@ -514,24 +565,18 @@ class JobService:
         """
         return self.repo.set_acknowledged(job_ids, acknowledged)
 
-    def acknowledge_all(
-        self, *, acknowledged: bool = True, task_type: str | None = None
-    ) -> int:
+    def acknowledge_all(self, *, acknowledged: bool = True, task_type: str | None = None) -> int:
         """Acknowledge (or restore) every failed job matching the filter.
 
         Synchronous on purpose: this was `async def` around one synchronous
         UPDATE, so the route awaiting it blocked the event loop for the whole
         filtered write across every failed job.
         """
-        return self.repo.set_acknowledged_filtered(
-            acknowledged=acknowledged, task_type=task_type
-        )
+        return self.repo.set_acknowledged_filtered(acknowledged=acknowledged, task_type=task_type)
 
     async def count_acknowledged_failed(self, task_type: str | None = None) -> int:
         """How many failures are currently dismissed, for the 'show dismissed' toggle."""
-        return await self._offload_read(
-            lambda repo: repo.count_acknowledged_failed(task_type=task_type)
-        )
+        return await self._offload_read(lambda repo: repo.count_acknowledged_failed(task_type=task_type))
 
     def summarize_failed_jobs(self, jobs: list[dict[str, Any]]) -> dict[str, Any]:
         """Group a page of serialized failed jobs by cause/provider/task type.
@@ -558,9 +603,7 @@ class JobService:
             "by_error_type": by_error_type,
             "by_provider": by_provider,
             "by_task_type": by_task_type,
-            "retryable": sum(
-                1 for job in jobs if (job.get("diagnostics") or {}).get("is_retryable")
-            ),
+            "retryable": sum(1 for job in jobs if (job.get("diagnostics") or {}).get("is_retryable")),
         }
 
     async def record_attempt(
@@ -598,9 +641,7 @@ class JobService:
                 try:
                     metadata = dict(job.metadata_) if isinstance(job.metadata_, dict) else {}
                     diagnostics = dict(metadata.get(JOB_DIAGNOSTICS_KEY) or {})
-                    attempts = [
-                        entry for entry in (diagnostics.get("attempts") or []) if isinstance(entry, dict)
-                    ]
+                    attempts = [entry for entry in (diagnostics.get("attempts") or []) if isinstance(entry, dict)]
                     attempts.append(
                         {
                             "provider_id": provider_id,
@@ -612,9 +653,7 @@ class JobService:
                         }
                     )
                     diagnostics["attempts"] = attempts[-MAX_TRACKED_ATTEMPTS:]
-                    diagnostics["attempt_count"] = coerce_diagnostic_int(
-                        diagnostics.get("attempt_count")
-                    ) + 1
+                    diagnostics["attempt_count"] = coerce_diagnostic_int(diagnostics.get("attempt_count")) + 1
                     diagnostics["last_provider_id"] = provider_id
                     diagnostics["last_outcome"] = outcome
                     if error:
@@ -682,26 +721,19 @@ class JobService:
             updates["provider_id"] = provider_id
         return await self.update_job(job_id, **updates)
 
-    def _stale_running_candidates(
-        self, timeout_seconds: int | None = None
-    ) -> list[tuple[Job, float]]:
-        """The active jobs that have been running longer than their timeout.
+    def _stale_running_candidates(self, timeout_seconds: int | None = None) -> list[tuple[Job, float]]:
+        """Active jobs past their runtime cap OR silent past the inactivity window.
 
-        `timeout_seconds=None` means "use each job's own task-type timeout",
-        which is the only correct default. A single global window was 300
-        seconds, against a legal image timeout of 3600: the dashboard's
-        "Recover" button therefore failed every generation that was still
-        running perfectly well, and the frontend showed it as a failure.
-
-        POST_PROCESSING is never a candidate. A job in that state is writing
-        its outputs, which is work in progress, not a wedge - and it is the
-        one state where a false failure is most expensive, because the
-        generation behind it has already been paid for.
+        `timeout_seconds=None` means "use each job's own task-type timeout".
+        POST_PROCESSING is never a candidate by runtime. The inactivity rule
+        excludes POST_PROCESSING too: it is writing outputs, and progress
+        silence there is normal finalisation work, not a provider wedge.
         """
         from config import get_job_timeout
 
         now = datetime.now(timezone.utc)
         candidates: list[tuple[Job, float]] = []
+        seen: set[str] = set()
 
         for job in self.get_running_jobs():
             if job.status == JobStatus.POST_PROCESSING:
@@ -709,19 +741,26 @@ class JobService:
             if not job.started_at:
                 continue
             elapsed = (now - as_utc(job.started_at)).total_seconds()
-            limit = (
-                timeout_seconds
-                if timeout_seconds is not None
-                else get_job_timeout(job.task_type or "image")
-            )
+            limit = timeout_seconds if timeout_seconds is not None else get_job_timeout(job.task_type or "image")
             if elapsed > limit:
                 candidates.append((job, elapsed))
+                seen.add(job.id)
+
+        # Inactivity watchdog: a provider silent on an open socket never
+        # trips the runtime cap until 3600s, but freezes `updated_at`.
+        cutoff = now - timedelta(seconds=JOB_INACTIVITY_TIMEOUT_SECONDS)
+        for job in self.repo.get_by_statuses([s for s in ACTIVE_JOB_STATUSES if s != JobStatus.POST_PROCESSING]):
+            if job.id in seen or job.status == JobStatus.POST_PROCESSING:
+                continue
+            if not job.updated_at or as_utc(job.updated_at) >= cutoff:
+                continue
+            inactive_for = (now - as_utc(job.updated_at)).total_seconds()
+            candidates.append((job, inactive_for))
+            seen.add(job.id)
 
         return candidates
 
-    async def list_stale_running_jobs(
-        self, timeout_seconds: int | None = None
-    ) -> list[dict[str, Any]]:
+    async def list_stale_running_jobs(self, timeout_seconds: int | None = None) -> list[dict[str, Any]]:
         """The stale candidates, without failing anything.
 
         A report, so an operator can see what recovery WOULD do before
@@ -738,9 +777,7 @@ class JobService:
             for job, elapsed in self._stale_running_candidates(timeout_seconds)
         ]
 
-    async def fail_stale_running_jobs(
-        self, timeout_seconds: int | None = None
-    ) -> list[Job]:
+    async def fail_stale_running_jobs(self, timeout_seconds: int | None = None) -> list[Job]:
         """Fail jobs wedged in an active state for longer than the timeout.
 
         Used by startup recovery and by `POST /api/jobs/recover` so a job whose
@@ -756,23 +793,22 @@ class JobService:
 
         failed_jobs: list[Job] = []
         for job, elapsed in stale:
+            is_stalled = (
+                job.updated_at is not None
+                and (now - as_utc(job.updated_at)).total_seconds() > JOB_INACTIVITY_TIMEOUT_SECONDS
+            )
             metadata = dict(job.metadata_) if isinstance(job.metadata_, dict) else {}
             diagnostics = dict(metadata.get(JOB_DIAGNOSTICS_KEY) or {})
-            diagnostics["failure_kind"] = FAILURE_STALE
+            diagnostics["failure_kind"] = FAILURE_STALLED if is_stalled else FAILURE_STALE
             diagnostics["stale_seconds"] = round(elapsed, 3)
             diagnostics["failed_at"] = now.isoformat()
             metadata[JOB_DIAGNOSTICS_KEY] = diagnostics
 
-            # The atomic guard. A cancel request and this sweep are writers
-            # of the same row, and the sweep read its status a moment
-            # earlier; a plain read-then-write let a cancellation be
-            # overwritten, and both a `job.cancelled` and a `job.failed`
-            # event went out for the same id.
             failed = self.repo.update_where_status(
                 job.id,
                 job.status,
                 status=JobStatus.FAILED,
-                error=STALE_JOB_ERROR,
+                error=STALLED_JOB_ERROR if is_stalled else STALE_JOB_ERROR,
                 completed_at=now,
                 metadata_=metadata,
             )
@@ -784,7 +820,7 @@ class JobService:
                 )
                 continue
 
-            logger.warning("job_recovery_timeout", job_id=job.id, elapsed=f"{elapsed:.0f}s")
+            logger.warning("job_recovery_timeout", job_id=job.id, elapsed=f"{elapsed:.0f}s", stalled=is_stalled)
             try:
                 await emit_job_event(EventType.JOB_FAILED, self._job_to_dict(failed))
             except Exception as exc:
@@ -793,9 +829,7 @@ class JobService:
 
         return failed_jobs
 
-    async def fail_stranded_pending_jobs(
-        self, timeout_seconds: int = STRANDED_PENDING_TIMEOUT_SECONDS
-    ) -> list[Job]:
+    async def fail_stranded_pending_jobs(self, timeout_seconds: int = STRANDED_PENDING_TIMEOUT_SECONDS) -> list[Job]:
         """Fail PENDING jobs that were never handed to the queue.
 
         Second line of defence behind `JobQueue._mark_enqueued`'s propagation.
@@ -861,9 +895,7 @@ class JobService:
             try:
                 await emit_job_event(EventType.JOB_FAILED, self._job_to_dict(failed))
             except Exception as exc:
-                logger.warning(
-                    "job_recovery_stranded_emit_failed", job_id=job.id, error=str(exc)
-                )
+                logger.warning("job_recovery_stranded_emit_failed", job_id=job.id, error=str(exc))
             failed_jobs.append(failed)
 
         return failed_jobs
@@ -880,9 +912,7 @@ class JobService:
         job = await self.get_job(job_id)
 
         if job.status not in CANCELLABLE_JOB_STATUSES:
-            raise ValidationError(
-                f"Job is {job.status.value} and cannot be cancelled", field="status"
-            )
+            raise ValidationError(f"Job is {job.status.value} and cannot be cancelled", field="status")
 
         return await self.update_job(
             job_id,
@@ -894,10 +924,8 @@ class JobService:
         """Full-text search over job prompts (tsvector on Postgres, LIKE on SQLite)."""
         jobs = self.repo.search_prompts(query, limit=limit)
         return [self._job_to_dict(job) for job in jobs]
-    
-    async def job_event_payload(
-        self, job_id: str, *, include_full_metadata: bool = False
-    ) -> dict[str, Any] | None:
+
+    async def job_event_payload(self, job_id: str, *, include_full_metadata: bool = False) -> dict[str, Any] | None:
         """The job's wire representation, for an event that is not a status change.
 
         Some announcements are about the job but not a transition of it - "the
@@ -949,6 +977,7 @@ class JobService:
         Returns:
             Updated job
         """
+
         # Everything from here to the metrics block is one unit of sync
         # database work, and it runs on the offload pool. `update_job` is
         # called on every progress frame — throttled to one per second per
@@ -984,10 +1013,7 @@ class JobService:
                     allowed = JOB_STATUS_TRANSITIONS.get(job.status, set())
                     if status not in allowed:
                         logger.warning(
-                            "invalid_fsm_transition",
-                            job_id=job_id,
-                            from_status=job.status,
-                            to_status=status
+                            "invalid_fsm_transition", job_id=job_id, from_status=job.status, to_status=status
                         )
                         # Ignore invalid transitions (e.g. updating a cancelled job to completed)
                         updates.pop("status")
@@ -1071,12 +1097,10 @@ class JobService:
             self.session.expire_all()
         except Exception:
             pass
-        
+
         # Determine event type based on status
         if event_type is not None:
-            selected_event_type = (
-                event_type if isinstance(event_type, EventType) else EventType(event_type)
-            )
+            selected_event_type = event_type if isinstance(event_type, EventType) else EventType(event_type)
         elif status == JobStatus.COMPLETED:
             selected_event_type = EventType.JOB_COMPLETED
         elif status == JobStatus.POST_PROCESSING:
@@ -1132,7 +1156,7 @@ class JobService:
             merged.update(extra_metadata)
             payload["metadata"] = merged
         return payload
-    
+
     async def delete_job(self, job_id: str) -> bool:
         """Delete a job, refusing while it is still live.
 
@@ -1161,8 +1185,7 @@ class JobService:
             raise NotFoundError("Job", job_id)
         if job.status in CANCELLABLE_JOB_STATUSES:
             raise ValidationError(
-                f"Cannot delete a job that is still {job.status.value}. "
-                "Cancel it first, then delete it."
+                f"Cannot delete a job that is still {job.status.value}. Cancel it first, then delete it."
             )
         success = self.repo.delete(job_id)
         if not success:
@@ -1170,7 +1193,7 @@ class JobService:
             raise NotFoundError("Job", job_id)
         logger.info("job_deleted", job_id=job_id)
         return True
-    
+
     def clear_all_jobs(self) -> int:
         """Clear terminal jobs while preserving active work.
 
@@ -1187,13 +1210,12 @@ class JobService:
         """
         if self.repo.count_by_statuses(list(CANCELLABLE_JOB_STATUSES)):
             raise ValidationError(
-                "Cannot clear jobs while pending or active jobs exist. "
-                "Cancel them first, then clear."
+                "Cannot clear jobs while pending or active jobs exist. Cancel them first, then clear."
             )
         count = self.repo.delete_all(list(TERMINAL_JOB_STATUSES))
         logger.info("jobs_cleared", count=count)
         return count
-    
+
     def get_pending_jobs(self, limit: int | None = None) -> list[Job]:
         """Get pending jobs in FIFO order."""
         return self.repo.get_pending(limit=limit)
@@ -1201,7 +1223,7 @@ class JobService:
     def count_pending_jobs(self) -> int:
         """How many jobs are pending - without loading any of them."""
         return self.repo.count_pending()
-    
+
     def get_running_jobs(self) -> list[Job]:
         """Get all running/processing jobs."""
         return self.repo.get_by_statuses(list(ACTIVE_JOB_STATUSES))
@@ -1221,7 +1243,7 @@ class JobService:
     def get_running_queue_count(self) -> int:
         """Real active depth, not the capped page length."""
         return self.repo.count_by_statuses(list(ACTIVE_JOB_STATUSES))
-    
+
     def get_average_duration(self, task_type: str | None = None, sample_size: int = 10) -> float:
         """
         Calculate average job duration from recent completed jobs.
@@ -1247,20 +1269,20 @@ class JobService:
                 .limit(sample_size)
             )
             completed_jobs = list(self.session.exec(stmt).all())
-        
+
         durations = []
         for job in completed_jobs:
             if job.started_at and job.completed_at:
                 duration = (as_utc(job.completed_at) - as_utc(job.started_at)).total_seconds()
                 if duration > 0:
                     durations.append(duration)
-        
+
         if len(durations) >= 3:
             return sum(durations) / len(durations)
-        
+
         # Default estimate if not enough data
         return 30.0
-    
+
     def get_provider_cost_summary(self) -> dict:
         """Per-provider cost/job totals for the cost dashboard (F-11)."""
         providers = self.repo.provider_cost_summary()
@@ -1280,7 +1302,7 @@ class JobService:
         metrics.set_queue_size(stats.get("pending", 0))
         metrics.set_active_jobs(sum(stats.get(state.value, 0) for state in ACTIVE_JOB_STATUSES))
         return stats
-    
+
     #: Keys dropped from `metadata` in LIST payloads. `original_messages` holds
     #: the entire agentic conversation, and each chained hop stores the previous
     #: hop's context plus the new turns, so a single deep job's metadata can be
@@ -1314,11 +1336,7 @@ class JobService:
         """
         metadata = job.metadata_
         if not include_full_metadata and isinstance(metadata, dict):
-            metadata = {
-                key: value
-                for key, value in metadata.items()
-                if key not in self.LIST_METADATA_OMIT
-            }
+            metadata = {key: value for key, value in metadata.items() if key not in self.LIST_METADATA_OMIT}
 
         workflow_payload = job.workflow
         if isinstance(workflow_payload, dict):
@@ -1329,14 +1347,9 @@ class JobService:
             # kilobytes at best and megabytes at worst.
             messages = workflow_payload.get("messages")
             if isinstance(messages, list) and any(
-                isinstance(m, dict) and _contains_data_uri(m.get("content"))
-                for m in messages
+                isinstance(m, dict) and _contains_data_uri(m.get("content")) for m in messages
             ):
-                workflow_payload = {
-                    k: v
-                    for k, v in workflow_payload.items()
-                    if k not in self.EVENT_WORKFLOW_OMIT
-                }
+                workflow_payload = {k: v for k, v in workflow_payload.items() if k not in self.EVENT_WORKFLOW_OMIT}
         diagnostics = build_job_diagnostics(job)
         return {
             "id": job.id,

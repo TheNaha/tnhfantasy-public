@@ -51,7 +51,7 @@ const NavItem = ({ to, icon: Icon, label, onNavigate, isCollapsed, accent }) => 
 const EMPTY_STATS = Object.freeze({});
 
 const ProviderStatusPanel = memo(function ProviderStatusPanel({ isCollapsed }) {
-    const { providers, lbStats } = useProvidersPageData();
+    const { providers, lbStats, isLoading, isError } = useProvidersPageData();
 
     const providerStatsMap = useMemo(() => {
         const map = new Map();
@@ -95,6 +95,8 @@ const ProviderStatusPanel = memo(function ProviderStatusPanel({ isCollapsed }) {
                 : 'text-gray-500 bg-gray-500';
 
     const statusText = useMemo(() => {
+        if (isLoading) return 'Checking providers…';
+        if (isError) return 'Providers unavailable';
         if (providerEntries.length === 0) return '0 providers';
         if (disabledProviderCount === 0) {
             return `${runningProviderCount}/${providerEntries.length} online`;
@@ -103,7 +105,7 @@ const ProviderStatusPanel = memo(function ProviderStatusPanel({ isCollapsed }) {
             return `${disabledProviderCount} paused`;
         }
         return `${runningProviderCount}/${enabledProviderEntries.length} online · ${disabledProviderCount} paused`;
-    }, [providerEntries.length, disabledProviderCount, enabledProviderEntries.length, runningProviderCount]);
+    }, [isLoading, isError, providerEntries.length, disabledProviderCount, enabledProviderEntries.length, runningProviderCount]);
 
     if (isCollapsed) {
         return (

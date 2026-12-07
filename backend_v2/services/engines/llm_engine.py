@@ -624,7 +624,11 @@ class OpenAICompatLLMEngine(InProcessEngine):
                 )
             if resp.status_code == 200:
                 data = resp.json().get("data", [])
-                return [{"name": m.get("id"), "id": m.get("id"), "type": "llm"} for m in data if m.get("id")]
+                return [
+                    {**m, "name": m.get("name") or m.get("id"), "id": m.get("id"), "type": "llm"}
+                    for m in data
+                    if isinstance(m, dict) and m.get("id")
+                ]
             return []
         except EngineAuthError:
             raise
@@ -1612,8 +1616,11 @@ class AnthropicLLMEngine(InProcessEngine):
                 timeout=10.0,
             )
             resp.raise_for_status()
-            models = [m.get("id", "") for m in resp.json().get("data", []) if m.get("id")]
-            return [{"name": m, "id": m, "type": "llm"} for m in sorted(models)]
+            entries = [m for m in resp.json().get("data", []) if isinstance(m, dict) and m.get("id")]
+            return [
+                {**m, "name": m.get("name") or m.get("id"), "id": m.get("id"), "type": "llm"}
+                for m in sorted(entries, key=lambda m: m["id"])
+            ]
         except EngineAuthError:
             raise
         except Exception as exc:
@@ -1899,8 +1906,8 @@ class GoogleLLMEngine(InProcessEngine):
                 if name.startswith("models/"):
                     name = name[7:]
                 if "generateContent" in (m.get("supportedGenerationMethods") or []):
-                    models.append(name)
-            return [{"name": m, "id": m, "type": "llm"} for m in sorted(models)]
+                    models.append({**m, "id": name, "name": m.get("displayName") or name, "type": "llm"})
+            return sorted(models, key=lambda m: m["id"])
         except EngineAuthError:
             raise
         except Exception as exc:

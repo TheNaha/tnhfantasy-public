@@ -37,6 +37,7 @@ def client_fixture(session: Session):
 
     app.dependency_overrides[get_session] = get_session_override
     import infrastructure.database as _infra_db
+
     original_get_session = _infra_db.get_session
     _infra_db.get_session = get_session_override
     client = TestClient(app)
@@ -47,11 +48,7 @@ def client_fixture(session: Session):
 
 class TestChatsRoute:
     def test_create_and_get_chat(self, client, session):
-        response = client.post("/api/v2/chats", json={
-            "name": "Test Chat",
-            "chat_type": "chat",
-            "persona_name": "User"
-        })
+        response = client.post("/api/v2/chats", json={"name": "Test Chat", "chat_type": "chat", "persona_name": "User"})
         assert response.status_code == 200, response.text
         chat = response.json()
         chat_id = chat["id"]
@@ -91,10 +88,7 @@ class TestChatsRoute:
         create = client.post("/api/v2/chats", json={"name": "Msg Chat", "chat_type": "chat"})
         chat_id = create.json()["id"]
 
-        response = client.post(f"/api/v2/chats/{chat_id}/messages", json={
-            "role": "user",
-            "content": "Hello"
-        })
+        response = client.post(f"/api/v2/chats/{chat_id}/messages", json={"role": "user", "content": "Hello"})
         assert response.status_code == 200, response.text
         data = response.json()
         assert data["user_message_id"]
@@ -102,17 +96,60 @@ class TestChatsRoute:
         messages = client.get(f"/api/v2/chats/{chat_id}/messages").json()
         assert any(m["role"] == "user" and m["content"] == "Hello" for m in messages)
 
+    def test_send_message_compensates_when_submit_fails(self, client, session, monkeypatch):
+        create = client.post("/api/v2/chats", json={"name": "Orphan Chat", "chat_type": "chat"})
+        chat_id = create.json()["id"]
+
+        async def fail_submit(*args, **kwargs):
+            from core.exceptions import ComfyError
+
+            raise ComfyError("provider unavailable")
+
+        monkeypatch.setattr("api.routes.world_vault.chats.submit_llm_job", fail_submit)
+
+        response = client.post(
+            f"/api/v2/chats/{chat_id}/messages",
+            json={"role": "user", "content": "must not orphan"},
+        )
+
+        assert response.status_code >= 400
+        messages = client.get(f"/api/v2/chats/{chat_id}/messages").json()
+        assert not any(m["role"] == "user" and m["content"] == "must not orphan" for m in messages)
+
+    def test_send_message_continues_when_actor_resolve_fails(self, client, session, monkeypatch):
+        from types import SimpleNamespace
+
+        create = client.post("/api/v2/chats", json={"name": "Actor Fallback Chat", "chat_type": "chat"})
+        chat_id = create.json()["id"]
+
+        def fail_actor(*args, **kwargs):
+            raise RuntimeError("agent registry unavailable")
+
+        async def fake_submit(*args, **kwargs):
+            return SimpleNamespace(id="job-actor-fallback")
+
+        monkeypatch.setattr("api.routes.world_vault.chats._resolve_actor_agent", fail_actor)
+        monkeypatch.setattr("api.routes.world_vault.chats.submit_llm_job", fake_submit)
+
+        response = client.post(
+            f"/api/v2/chats/{chat_id}/messages",
+            json={"role": "user", "content": "Hello fallback"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["job_id"] == "job-actor-fallback"
+        messages = client.get(f"/api/v2/chats/{chat_id}/messages").json()
+        assert any(m["role"] == "user" and m["content"] == "Hello fallback" for m in messages)
+
     def test_chat_with_character_greeting(self, client, session):
         character = Character(name="TestChar", first_mes="Greetings, traveler!")
         session.add(character)
         session.commit()
         session.refresh(character)
 
-        response = client.post("/api/v2/chats", json={
-            "name": "Char Chat",
-            "chat_type": "chat",
-            "character_id": character.id
-        })
+        response = client.post(
+            "/api/v2/chats", json={"name": "Char Chat", "chat_type": "chat", "character_id": character.id}
+        )
         assert response.status_code == 200, response.text
         chat_id = response.json()["id"]
 
@@ -121,13 +158,127 @@ class TestChatsRoute:
         assert messages[0]["role"] == "char"
         assert "Greetings, traveler!" in messages[0]["content"]
 
+    def test_create_chat_promotes_first_additional_to_primary(self, client, session):
+        character = Character(name="Promoted Aria", first_mes="Hi")
+        session.add(character)
+        session.commit()
+        session.refresh(character)
+
+        response = client.post(
+            "/api/v2/chats",
+            json={
+                "name": "Promote Chat",
+                "chat_type": "chat",
+                "character_id": None,
+                "additional_character_ids": [character.id],
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["character_id"] == character.id
+        assert character.id not in (data["additional_character_ids"] or [])
+
+    def test_update_chat_promotes_first_additional_to_primary(self, client, session):
+        character = Character(name="Promoted On Update", first_mes="Hi")
+        session.add(character)
+        session.commit()
+        session.refresh(character)
+        create = client.post("/api/v2/chats", json={"name": "Promote Update Chat", "chat_type": "chat"})
+        chat_id = create.json()["id"]
+
+        response = client.patch(
+            f"/api/v2/chats/{chat_id}",
+            json={"additional_character_ids": [character.id]},
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["character_id"] == character.id
+        assert character.id not in (data["additional_character_ids"] or [])
+
+    def test_clearing_primary_promotes_existing_roster_member(self, client, session):
+        primary = Character(name="Old Primary", first_mes="Hi")
+        member = Character(name="Roster Member", first_mes="Hi")
+        session.add_all([primary, member])
+        session.commit()
+        session.refresh(primary)
+        session.refresh(member)
+        create = client.post(
+            "/api/v2/chats",
+            json={
+                "name": "Clear Primary Chat",
+                "chat_type": "chat",
+                "character_id": primary.id,
+                "additional_character_ids": [member.id],
+            },
+        )
+        chat_id = create.json()["id"]
+
+        response = client.patch(f"/api/v2/chats/{chat_id}", json={"character_id": None})
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["character_id"] == member.id
+        assert member.id not in (data["additional_character_ids"] or [])
+
+    def test_regenerate_on_trailing_assistant_message_reanchors_to_user(self, client, session, monkeypatch):
+        """Regenerate offered on the last message regardless of role must
+        re-anchor to the latest USER: the provider rejects a context whose
+        tail is assistant/system ("last message must have role=user")."""
+        from types import SimpleNamespace
+
+        from api.routes.world_vault import chats as chats_mod
+        from infrastructure.repositories.chat_repo import ChatRepository
+        from core.entities import MessageKind
+
+        create = client.post("/api/v2/chats", json={"name": "Regen Tail Chat", "chat_type": "chat"})
+        chat_id = create.json()["id"]
+
+        user_msg = Message(chat_id=chat_id, role=MessageRole.USER, content="hello?")
+        char_msg = Message(chat_id=chat_id, role=MessageRole.CHAR, content="hi there")
+        image_msg = Message(chat_id=chat_id, role=MessageRole.SYSTEM, kind=MessageKind.IMAGE, content="[Scene] a dock")
+        session.add_all([user_msg, char_msg, image_msg])
+        session.commit()
+
+        captured = {}
+
+        async def fake_submit(_session, workflow, metadata):
+            captured["workflow"] = workflow
+            return SimpleNamespace(id="job-regen-tail")
+
+        monkeypatch.setattr(chats_mod, "submit_llm_job", fake_submit)
+
+        import asyncio
+
+        result = asyncio.run(
+            chats_mod.regenerate_reply(
+                chat_id,
+                chats_mod.RegenerateRequest(message_id=image_msg.id),
+                session=session,
+                chat_repo=ChatRepository(session),
+            )
+        )
+        assert result["job_id"] == "job-regen-tail"
+        messages = captured["workflow"].get("messages") or []
+        assert messages, "workflow carried no messages"
+        assert messages[-1].get("role") == "user", messages[-1]
+
+    def test_update_chat_persists_director_mode(self, client, session):
+        create = client.post("/api/v2/chats", json={"name": "Mode Chat", "chat_type": "chat"})
+        chat_id = create.json()["id"]
+
+        response = client.patch(f"/api/v2/chats/{chat_id}", json={"director_mode": "wild"})
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["director_mode"] == "wild"
+        assert data["state_snapshot"]["director_mode"] == "wild"
+
 
 class TestCharactersRoute:
     def test_create_and_get_character(self, client, session):
-        response = client.post("/api/v2/characters", json={
-            "name": "Test Character",
-            "description": "A test character"
-        })
+        response = client.post("/api/v2/characters", json={"name": "Test Character", "description": "A test character"})
         assert response.status_code == 200, response.text
         char = response.json()
         char_id = char["id"]
@@ -166,10 +317,7 @@ class TestCharactersRoute:
 
 class TestStoriesRoute:
     def test_create_and_get_story(self, client, session):
-        response = client.post("/api/v2/stories", json={
-            "title": "Test Story",
-            "genre": "fantasy"
-        })
+        response = client.post("/api/v2/stories", json={"title": "Test Story", "genre": "fantasy"})
         assert response.status_code == 200, response.text
         story = response.json()
         story_id = story["id"]
@@ -191,10 +339,9 @@ class TestStoriesRoute:
         create = client.post("/api/v2/stories", json={"title": "Chapter Test"})
         story_id = create.json()["id"]
 
-        response = client.post(f"/api/v2/stories/{story_id}/chapters", json={
-            "title": "Chapter 1",
-            "content": "Once upon a time..."
-        })
+        response = client.post(
+            f"/api/v2/stories/{story_id}/chapters", json={"title": "Chapter 1", "content": "Once upon a time..."}
+        )
         assert response.status_code == 200, response.text
         chapter = response.json()
         assert chapter["title"] == "Chapter 1"
@@ -227,15 +374,19 @@ class TestStoriesRoute:
         session.commit()
         session.refresh(story)
 
-        response = client.post("/api/v2/stories/parse", json={
-            "story_id": story.id,
-            "text": "Alice was a brave knight who lived in the Shire. The Ancient Lore spoke of great magic.",
-        })
+        response = client.post(
+            "/api/v2/stories/parse",
+            json={
+                "story_id": story.id,
+                "text": "Alice was a brave knight who lived in the Shire. The Ancient Lore spoke of great magic.",
+            },
+        )
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["job_id"]
 
         from core.entities import Job
+
         job = session.get(Job, body["job_id"])
         assert job.task_type == "llm"
         assert job.workflow["type"] == "story_parse"

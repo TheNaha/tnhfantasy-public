@@ -4,6 +4,7 @@ Shared chat utility functions.
 Centralizes helpers that were previously duplicated between
 world_integration_service.py and api/routes/world_vault/chats.py.
 """
+
 import logging
 import random
 import re
@@ -23,22 +24,40 @@ logger = logging.getLogger("chat_utils")
 _DEFAULT_CONTEXT_TOKENS = 4096
 
 
-def resolve_context_tokens(chat) -> int:
+def resolve_context_tokens(chat, session=None, kind: str = "chat_reply") -> int:
     """Return the effective max context tokens for a chat.
 
-    Priority:
-    1. Per-chat ``max_context_tokens`` field (explicit override).
-    2. Global config ``ai.maxContextTokens`` / ``ai.max_context_tokens``.
-    3. Hard fallback: 4096.
+    With a `session`, the budget comes from `llm_config.effective_limits`:
+    per-chat override > provider explicit > the model's known context window
+    > global `ai.maxContextTokens` > 4096. Without one (scripts, imports)
+    today's per-chat > global > 4096 chain is preserved.
 
     Previously two divergent copies existed — one in world_integration_service
     (missing the global config lookup) and one in chats.py (correct).
     This is the single canonical implementation.
     """
+    if session is not None:
+        try:
+            from services.llm_config import effective_limits
+
+            pin = None
+            if getattr(chat, "llm_model", None):
+                pin = {
+                    "model_id": chat.llm_model,
+                    "provider_id": getattr(chat, "llm_provider_id", None),
+                    "fallbacks": getattr(chat, "llm_fallback_targets", None) or [],
+                }
+            entity = {}
+            if getattr(chat, "max_context_tokens", None):
+                entity["max_context_tokens"] = chat.max_context_tokens
+            return int(effective_limits(session, kind, pin=pin, entity_samplers=entity)["context_budget"])
+        except Exception as exc:
+            logger.debug("effective_context_tokens_failed", error=str(exc))
     if getattr(chat, "max_context_tokens", None) and chat.max_context_tokens > 0:
         return chat.max_context_tokens
     try:
         from config import get_config
+
         cfg = get_config() or {}
         ai_cfg = cfg.get("ai", {})
         val = ai_cfg.get("maxContextTokens") or ai_cfg.get("max_context_tokens")
@@ -47,6 +66,19 @@ def resolve_context_tokens(chat) -> int:
     except Exception as exc:
         logger.debug("max_context_tokens_config_parse_failed", error=str(exc))
     return _DEFAULT_CONTEXT_TOKENS
+
+
+def history_row_limit(budget: int) -> int:
+    """How many messages to load for a token budget.
+
+    A 200-row window holds roughly 30k tokens; a 1M-context model is served
+    nothing by it. Above 32k the loader may read a much deeper window and
+    `prune_context` remains the token enforcer.
+    """
+    try:
+        return 200 if int(budget) <= 32768 else 5000
+    except (TypeError, ValueError):
+        return 200
 
 
 # ---------------------------------------------------------------------------
@@ -245,7 +277,7 @@ def _expand_macros(text: str, depth: int, ctx: dict) -> str:
         if text.startswith("{{", i):
             end = _find_macro_end(text, i + 2)
             if end is not None:
-                body = _expand_macros(text[i + 2:end], depth + 1, ctx)
+                body = _expand_macros(text[i + 2 : end], depth + 1, ctx)
                 resolved = _resolve_macro(body, **ctx)
                 if resolved is not None:
                     out.append(resolved)
@@ -267,7 +299,7 @@ def _expand_macros(text: str, depth: int, ctx: dict) -> str:
 
         end = text.find("}", i + 1)
         if end != -1:
-            body = text[i + 1:end]
+            body = text[i + 1 : end]
             if "{" not in body:
                 resolved = _resolve_macro(_expand_macros(body, depth + 1, ctx), **ctx)
                 if resolved is not None:
@@ -373,7 +405,6 @@ def link_embedded_lorebook(active_lorebook_ids: list[str] | None, character) -> 
     return merged
 
 
-
 def insert_world_state_marker(session: Session, chat_id: str, changed: dict) -> None:
     """Insert a UI-only world-state divider marker message after a time/location change.
 
@@ -469,6 +500,7 @@ def resolve_voice_for_character(session: Session, char) -> tuple:
     language = None
     if voice_model_id:
         from core.entities import VoiceModel
+
         vm = session.get(VoiceModel, voice_model_id)
         if vm:
             voice_profile = vm.voice_preset or vm.voice_profile or vm.name
@@ -478,9 +510,7 @@ def resolve_voice_for_character(session: Session, char) -> tuple:
     return voice_profile, voice_model_id, language
 
 
-def resolve_scenario_defaults(
-    session: Session, entity
-) -> tuple[str | None, str | None]:
+def resolve_scenario_defaults(session: Session, entity) -> tuple[str | None, str | None]:
     """Resolve ``(default_checkpoint, default_voice_profile)`` from an entity's Scenario.
 
     Checks ``entity.scenario_id`` first, then falls back to the owning World's
@@ -505,4 +535,3 @@ def resolve_scenario_defaults(
         (scenario.default_checkpoint or "").strip() or None,
         (scenario.default_voice_profile or "").strip() or None,
     )
-

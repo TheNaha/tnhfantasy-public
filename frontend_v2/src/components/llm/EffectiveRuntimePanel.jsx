@@ -13,6 +13,21 @@ function directorModeLabel(modelId) {
     return 'Laya cascade (remote → Modal/Beam → local CPU → util JSON)';
 }
 
+function capabilityChips(capability) {
+    if (!capability) return 'unknown';
+    const chips = [];
+    if (capability.supports_vision === true) chips.push('vision');
+    if (capability.supports_tools === true) chips.push('tools');
+    if (capability.supports_json_schema === true) chips.push('JSON');
+    return chips.length ? chips.join(' · ') : 'unknown';
+}
+
+function fallbackSummary(info) {
+    const chain = info.resolved?.fallbacks || [];
+    if (!chain.length) return 'none';
+    return chain.map((f) => f.model_id).join(' → ');
+}
+
 function Stat({ label, value }) {
     return (
         <div className="rounded-xl bg-black/20 border border-white/5 px-3 py-2">
@@ -52,30 +67,47 @@ export default function EffectiveRuntimePanel({ routing, runtimeDefaults }) {
                         <tr>
                             <th className="py-1.5 pr-3 font-semibold">Role</th>
                             <th className="py-1.5 pr-3 font-semibold">Resolved model</th>
-                            <th className="py-1.5 pr-3 font-semibold">Source</th>
                             <th className="py-1.5 pr-3 font-semibold">Provider</th>
-                            <th className="py-1.5 pr-3 font-semibold">Context budget</th>
-                            <th className="py-1.5 font-semibold">Fallback</th>
+                            <th className="py-1.5 pr-3 font-semibold">Context</th>
+                            <th className="py-1.5 pr-3 font-semibold">Output</th>
+                            <th className="py-1.5 pr-3 font-semibold">Caps</th>
+                            <th className="py-1.5 font-semibold">Fallback chain</th>
                         </tr>
                     </thead>
                     <tbody className="text-gray-300">
                         {Object.keys(ROLE_LABELS).map((role) => {
                             const info = roles[role] || {};
-                            const chain = info.chain || [];
+                            const effective = info.effective || {};
                             return (
                                 <tr key={role} className="border-t border-white/5">
                                     <td className="py-2 pr-3 font-semibold text-gray-200">{ROLE_LABELS[role]}</td>
-                                    <td className="py-2 pr-3 font-mono">{info.resolved?.model_id || '—'}</td>
-                                    <td className="py-2 pr-3 text-gray-400">{info.resolved?.source || '—'}</td>
+                                    <td className="py-2 pr-3 font-mono">
+                                        {info.resolved?.model_id || '—'}
+                                        <span className="ml-1 text-3xs text-gray-500">
+                                            {info.resolved?.source || ''}
+                                        </span>
+                                    </td>
                                     <td className="py-2 pr-3 font-mono text-gray-400">
                                         {info.resolved?.provider_id || 'Auto'}
                                     </td>
                                     <td className="py-2 pr-3 font-mono">
-                                        {info.context_budget ? `${info.context_budget.toLocaleString()} tok` : '—'}
+                                        {effective.context_budget
+                                            ? `${effective.context_budget.toLocaleString()} tok`
+                                            : info.context_budget
+                                              ? `${info.context_budget.toLocaleString()} tok`
+                                              : '—'}
+                                        {effective.sources?.context && (
+                                            <span className="ml-1 text-3xs text-gray-500">{effective.sources.context}</span>
+                                        )}
                                     </td>
-                                    <td className="py-2 font-mono text-gray-400">
-                                        {chain.length > 1 ? `${chain.length} models` : 'Pinned / none'}
+                                    <td className="py-2 pr-3 font-mono">
+                                        {effective.max_output_tokens ?? '—'}
+                                        {effective.sources?.output && (
+                                            <span className="ml-1 text-3xs text-gray-500">{effective.sources.output}</span>
+                                        )}
                                     </td>
+                                    <td className="py-2 pr-3 text-gray-400">{capabilityChips(info.capability)}</td>
+                                    <td className="py-2 font-mono text-gray-400">{fallbackSummary(info)}</td>
                                 </tr>
                             );
                         })}
@@ -85,13 +117,19 @@ export default function EffectiveRuntimePanel({ routing, runtimeDefaults }) {
 
             <div className="text-3xs text-gray-400">
                 Director mode: <span className="text-gray-200">{directorModeLabel(directorModel)}</span>
+                {routing?.decision_pipeline && (
+                    <span className="ml-2 text-gray-500">
+                        {routing.decision_pipeline.steps?.length || 0} steps · on exhaustion:{' '}
+                        {routing.decision_pipeline.on_exhausted || 'fail'}
+                    </span>
+                )}
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <Stat label="Context tokens" value={runtimeDefaults?.max_context_tokens} />
-                <Stat label="Temperature" value={runtimeDefaults?.temperature} />
-                <Stat label="Top P" value={runtimeDefaults?.top_p} />
-                <Stat label="Max output" value={runtimeDefaults?.max_output_tokens} />
+                <Stat label="Global context fallback" value={runtimeDefaults?.max_context_tokens} />
+                <Stat label="Global temperature" value={runtimeDefaults?.temperature} />
+                <Stat label="Global top P" value={runtimeDefaults?.top_p} />
+                <Stat label="Global max output" value={runtimeDefaults?.max_output_tokens} />
                 <Stat label="RAG cutoff" value={runtimeDefaults?.rag_max_distance} />
                 <Stat
                     label="Memory extraction"

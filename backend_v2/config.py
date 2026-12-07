@@ -1000,7 +1000,7 @@ def _validate_config(config: dict[str, Any]) -> None:
     if "ai" in config:
         ai = _section_body(config, "ai")
         _reject_unknown_leaves("ai", ai)
-        _check_range("ai", "maxContextTokens", ai.get("maxContextTokens"), minimum=1024, maximum=32768)
+        _check_range("ai", "maxContextTokens", ai.get("maxContextTokens"), minimum=1024, maximum=2000000)
         _check_range("ai", "temperature", ai.get("temperature"), minimum=0, maximum=2)
         _check_range("ai", "top_p", ai.get("top_p"), minimum=0, maximum=1)
         _check_range("ai", "max_output_tokens", ai.get("max_output_tokens"), minimum=1, maximum=131072)

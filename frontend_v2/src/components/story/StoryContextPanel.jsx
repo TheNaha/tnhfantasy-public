@@ -9,6 +9,7 @@ import EntityContextInspector from '../workspace/EntityContextInspector';
 import WorldLinkRow from '../workspace/WorldLinkRow';
 import StoryOutlinePanel from './StoryOutlinePanel';
 import ModelPicker from '../llm/ModelPicker';
+import FallbackTargetsEditor from '../llm/FallbackTargetsEditor';
 
 export default React.memo(function StoryContextPanel({
     activeStory,
@@ -378,15 +379,17 @@ export default React.memo(function StoryContextPanel({
                             onChange={(value) => onUpdateStory({ llm_model: value || null })}
                             options={(llmModels || [])
                                 .filter((m) => !m?.is_placeholder)
-                                .map((m) => ({
-                                    id: typeof m === 'string' ? m : m.id,
-                                    label: typeof m === 'string' ? m : (m.name || m.id),
-                                }))}
+                                .map((m) => (typeof m === 'string' ? m : { ...m, id: m.id, label: m.name || m.id }))}
                             placeholder={`Provider Default (${defaultLlmConfig?.model_id || 'default'})`}
                             onClear={() => onUpdateStory({ llm_model: null })}
                             caption="Model pin only — the provider is the rp role target."
                         />
                          <p className="text-xs text-gray-500 mt-1">Per-story model override; used for continuations and titles.</p>
+                        <FallbackTargetsEditor
+                            value={activeStory?.llm_fallback_targets || []}
+                            onChange={(value) => onUpdateStory({ llm_fallback_targets: value })}
+                            providers={[]}
+                        />
                      </div>
                      <SamplingControls values={activeStory || {}} onChange={onUpdateStory} />
                       <div>

@@ -56,8 +56,8 @@ export default React.memo(function StoryActionBar({
         // `sm:overflow-x-auto` was what hid this: it turns "unreachable" into
         // "the whole page pans sideways", so the editor placeholder lost its left
         // half instead. `2xl` is where 649 + 299 + a usable input actually fit.
-        <div className="max-w-3xl mx-auto flex flex-col 2xl:flex-row gap-2 2xl:gap-3">
-            <div className="grid grid-cols-2 sm:flex gap-2 shrink-0">
+        <div className="max-w-3xl min-w-0 mx-auto flex flex-col 2xl:flex-row gap-2 2xl:gap-3">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 min-w-0">
                 <button
                     onClick={onToggleBeats}
                     className={clsx(
@@ -236,7 +236,7 @@ export default React.memo(function StoryActionBar({
                 )}
             </div>
 
-            <div className="flex gap-2 shrink-0">
+            <div className="flex flex-wrap gap-2 min-w-0">
                 {onScanWorldbuilding && (
                     <button
                         onClick={onScanWorldbuilding}

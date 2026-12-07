@@ -631,3 +631,52 @@ class TestMultimodalTurnsSurviveTranslation:
         # The block is dropped, and the resulting empty turn is dropped with it —
         # `_normalize_anthropic_messages` rule 3, which Anthropic also requires.
         assert messages == [], messages
+
+
+class TestFallbackTargets:
+    def test_role_target_keeps_ordered_fallbacks(self):
+        from services.llm_config import resolve_llm_target, resolve_llm_targets, set_role_target
+
+        set_role_target(
+            "rp",
+            "primary-model",
+            "prov-a",
+            fallbacks=[
+                {"provider_id": "prov-b", "model_id": "backup-model"},
+                {"provider_id": None, "model_id": "third-model"},
+                {"provider_id": "prov-b", "model_id": "backup-model"},
+            ],
+        )
+        target = resolve_llm_target("chat_reply", None)
+        assert target.model_id == "primary-model"
+        assert target.provider_id == "prov-a"
+        assert [f.model_id for f in target.fallbacks] == ["backup-model", "third-model"]
+        assert [t.model_id for t in resolve_llm_targets("chat_reply", None)] == [
+            "primary-model",
+            "backup-model",
+            "third-model",
+        ]
+
+    def test_pin_carries_provider_and_fallbacks(self):
+        from services.llm_config import resolve_llm_target
+
+        target = resolve_llm_target(
+            "chat_reply",
+            None,
+            pin={
+                "model_id": "chat-pin",
+                "provider_id": "prov-x",
+                "fallbacks": [{"model_id": "chat-backup", "provider_id": "prov-y"}],
+            },
+        )
+        assert (target.model_id, target.provider_id, target.source) == ("chat-pin", "prov-x", "pin")
+        assert [f.model_id for f in target.fallbacks] == ["chat-backup"]
+
+    def test_update_without_fallbacks_preserves_them(self):
+        from services.llm_config import get_role_targets, set_role_target
+
+        set_role_target("util", "u1", "prov", fallbacks=[{"model_id": "u2", "provider_id": "prov"}])
+        set_role_target("util", "u1b", "prov")
+        entry = get_role_targets(None)["util"]
+        assert entry["model_id"] == "u1b"
+        assert entry["fallbacks"] == [{"provider_id": "prov", "model_id": "u2"}]

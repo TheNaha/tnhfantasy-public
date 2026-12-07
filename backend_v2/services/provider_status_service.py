@@ -6,6 +6,7 @@ from sqlmodel import Session, func, select
 
 from config import get_worker_backend_url
 from core.entities import ModelFile, ModelV2, ModelVersion, ProviderVersionStatus
+from core.pipeline_limits import PROVIDER_STATUS_TIMEOUT_SECONDS
 from core.events import redact_secrets
 from infrastructure.logging import get_logger
 from services.provider_runtime import resolve_provider_runtime_async
@@ -110,11 +111,7 @@ class ProviderStatusService:
                 break
 
         if total_value is None and by_directory:
-            total_value = sum(
-                int(value)
-                for value in by_directory.values()
-                if isinstance(value, (int, float))
-            )
+            total_value = sum(int(value) for value in by_directory.values() if isinstance(value, (int, float)))
 
         if total_value is None:
             return None
@@ -159,19 +156,21 @@ class ProviderStatusService:
             normalized_status = "installed" if status == "ready" else status
             if normalized_status in stats:
                 stats[normalized_status] += 1
-            models.append({
-                "file_id": file.id,
-                "model_id": model.id,
-                "name": file.storage_filename,
-                "directory": f"models/{model.directory}",
-                "provider_status": {
-                    "status": normalized_status,
-                    "storage_path": provider_status.storage_path if provider_status else None,
-                    "size_bytes": provider_status.size_bytes if provider_status else None,
-                    "error_message": redact_secrets(provider_status.error_message) if provider_status else None,
-                },
-                "size": (file.size_kb or 0) * 1024,
-            })
+            models.append(
+                {
+                    "file_id": file.id,
+                    "model_id": model.id,
+                    "name": file.storage_filename,
+                    "directory": f"models/{model.directory}",
+                    "provider_status": {
+                        "status": normalized_status,
+                        "storage_path": provider_status.storage_path if provider_status else None,
+                        "size_bytes": provider_status.size_bytes if provider_status else None,
+                        "error_message": redact_secrets(provider_status.error_message) if provider_status else None,
+                    },
+                    "size": (file.size_kb or 0) * 1024,
+                }
+            )
 
         return {
             "provider": provider_id,
@@ -231,7 +230,6 @@ class ProviderStatusService:
             "has_install_intent": tracked_count > 0,
             "is_image_provider": True,
         }
-
 
     async def get_provider_sync_stats(
         self,
@@ -324,9 +322,12 @@ class ProviderStatusService:
         provider = ProviderRepository(self.session).get(provider_id)
         if provider is None:
             return {
-                "provider_id": provider_id, "total_models": 0,
-                "stats": _empty_sync_stats(), "catalog_models": None,
-                "has_install_intent": False, "is_image_provider": False,
+                "provider_id": provider_id,
+                "total_models": 0,
+                "stats": _empty_sync_stats(),
+                "catalog_models": None,
+                "has_install_intent": False,
+                "is_image_provider": False,
             }
         return self._sync_stats_core(provider_id, provider, catalog_models)
 
@@ -348,9 +349,11 @@ class ProviderStatusService:
 
         state_payload = self._storage_payload_from_reconciliation_state(provider_id, reconciliation_state)
         _modal_stats_cache = get_provider_stats_cache()
-        
+
         if state_payload:
-            _modal_stats_cache[cache_key] = dict(state_payload, by_directory=dict(state_payload.get("by_directory") or {}))
+            _modal_stats_cache[cache_key] = dict(
+                state_payload, by_directory=dict(state_payload.get("by_directory") or {})
+            )
             return dict(state_payload, by_directory=dict(state_payload.get("by_directory") or {}))
 
         if cache_key in _modal_stats_cache:
@@ -361,12 +364,10 @@ class ProviderStatusService:
         try:
             count = self.session.exec(
                 select(func.count(ProviderVersionStatus.id))
-                .where(
-                    ProviderVersionStatus.provider_id == provider_id
-                )
+                .where(ProviderVersionStatus.provider_id == provider_id)
                 .where(ProviderVersionStatus.status == "ready")
             ).one()
-            
+
             result = {
                 "provider_id": provider_id,
                 "total": count,
@@ -395,7 +396,9 @@ class ProviderStatusService:
         the caller already passed in.
         """
         if provider is not None:
-            persisted_state = await self.provider_service.reconciliation_service.get_provider_reconciliation_state(provider)
+            persisted_state = await self.provider_service.reconciliation_service.get_provider_reconciliation_state(
+                provider
+            )
         else:
             persisted_state = await self.provider_service.get_provider_reconciliation_state(provider_id)
         return self.normalize_reconciliation_for_card(persisted_state)
@@ -538,12 +541,22 @@ class ProviderStatusService:
         #   would race the sync-stats branch). See _reconciliation_for_card.
         # - deploy: in-memory dict read.
         # Storage depends on reconciliation's output, so it runs after.
-        runtime, sync_status, reconciliation_state, deploy_state = await asyncio.gather(
-            resolve_provider_runtime_async(provider),
-            run_db(self._sync_stats_for_card, provider_id, catalog_models),
-            run_db(self._reconciliation_for_card, provider_id),
-            self.get_live_deploy_state(provider_id, provider),
-        )
+        try:
+            runtime, sync_status, reconciliation_state, deploy_state = await asyncio.wait_for(
+                asyncio.gather(
+                    resolve_provider_runtime_async(provider),
+                    run_db(self._sync_stats_for_card, provider_id, catalog_models),
+                    run_db(self._reconciliation_for_card, provider_id),
+                    self.get_live_deploy_state(provider_id, provider),
+                ),
+                timeout=PROVIDER_STATUS_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            logger.warning("provider_status_timeout", provider_id=provider_id, timeout=PROVIDER_STATUS_TIMEOUT_SECONDS)
+            return self.build_provider_status_card_fallback(
+                provider_info,
+                error=f"Provider status timed out after {PROVIDER_STATUS_TIMEOUT_SECONDS:.0f}s",
+            )
         model_sync = {
             "provider_id": provider_id,
             "total_models": sync_status.get("total_models", 0),
@@ -557,11 +570,21 @@ class ProviderStatusService:
             "is_image_provider": bool(sync_status.get("is_image_provider", True)),
             "updated_at": ProviderService._utcnow_iso(),
         }
-        storage_stats = await self.get_provider_storage_stats(
-            provider_id,
-            provider,
-            reconciliation_state=reconciliation_state,
-        )
+        try:
+            storage_stats = await asyncio.wait_for(
+                self.get_provider_storage_stats(
+                    provider_id,
+                    provider,
+                    reconciliation_state=reconciliation_state,
+                ),
+                timeout=PROVIDER_STATUS_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            logger.warning("provider_storage_timeout", provider_id=provider_id, timeout=PROVIDER_STATUS_TIMEOUT_SECONDS)
+            return self.build_provider_status_card_fallback(
+                provider_info,
+                error=f"Provider storage lookup timed out after {PROVIDER_STATUS_TIMEOUT_SECONDS:.0f}s",
+            )
         diagnostics = self.build_provider_diagnostics(
             provider_id=provider_id,
             provider_info=provider_info,
@@ -588,12 +611,22 @@ class ProviderStatusService:
         telemetry: dict[str, Any] = {}
         if cached_engine is not None:
             last_health = getattr(cached_engine, "_last_health", None) or {}
-            gpu = getattr(cached_engine, "detected_gpu", None) or getattr(cached_engine, "_detected_gpu", None) or last_health.get("detected_gpu")
-            policy = getattr(cached_engine, "concurrency_policy", None) or getattr(cached_engine, "_resolved_policy", None) or last_health.get("concurrency_policy")
-            warm = getattr(cached_engine, "warm_workload", None) or getattr(cached_engine, "_last_workload", None) or last_health.get("warm_workload")
-            components = self._normalize_components(
-                last_health.get("components"), cached_engine
+            gpu = (
+                getattr(cached_engine, "detected_gpu", None)
+                or getattr(cached_engine, "_detected_gpu", None)
+                or last_health.get("detected_gpu")
             )
+            policy = (
+                getattr(cached_engine, "concurrency_policy", None)
+                or getattr(cached_engine, "_resolved_policy", None)
+                or last_health.get("concurrency_policy")
+            )
+            warm = (
+                getattr(cached_engine, "warm_workload", None)
+                or getattr(cached_engine, "_last_workload", None)
+                or last_health.get("warm_workload")
+            )
+            components = self._normalize_components(last_health.get("components"), cached_engine)
             if gpu or policy or warm or components:
                 telemetry = {
                     "detected_gpu": gpu,
@@ -604,7 +637,16 @@ class ProviderStatusService:
 
         poller_status = telemetry_service.get_provider_status(provider_id)
         if transport in SERVERLESS_TRANSPORTS:
-            lifecycle = await telemetry_service.compute_serverless_lifecycle(provider)
+            try:
+                lifecycle = await asyncio.wait_for(
+                    telemetry_service.compute_serverless_lifecycle(provider),
+                    timeout=PROVIDER_STATUS_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                logger.warning(
+                    "provider_lifecycle_timeout", provider_id=provider_id, timeout=PROVIDER_STATUS_TIMEOUT_SECONDS
+                )
+                lifecycle = None
         else:
             lifecycle = None
         # The P4 spike's Modal management-plane metadata (App.lookup + info),
@@ -674,9 +716,7 @@ class ProviderStatusService:
                 "is_image_provider": True,
             },
             "storage": self.empty_storage_payload(provider_id, error),
-            "reconciliation": self.normalize_reconciliation_for_card(
-                provider_info.get("reconciliation_state") or {}
-            ),
+            "reconciliation": self.normalize_reconciliation_for_card(provider_info.get("reconciliation_state") or {}),
             "deploy": redact_secrets(provider_info.get("deploy_state") or {"status": "idle"}),
             "diagnostics": {
                 "provider_id": provider_id,
@@ -770,10 +810,21 @@ class ProviderStatusService:
 
         async def _build(provider: dict[str, Any], provider_id: str) -> dict[str, Any]:
             try:
-                return await self.build_provider_record(
-                    provider_id,
-                    provider_payload=provider,
-                    catalog_models=catalog_models,
+                return await asyncio.wait_for(
+                    self.build_provider_record(
+                        provider_id,
+                        provider_payload=provider,
+                        catalog_models=catalog_models,
+                    ),
+                    timeout=PROVIDER_STATUS_TIMEOUT_SECONDS * 3,
+                )
+            except TimeoutError:
+                logger.warning(
+                    "provider_record_timeout", provider_id=provider_id, timeout=PROVIDER_STATUS_TIMEOUT_SECONDS * 3
+                )
+                return self.build_provider_status_card_fallback(
+                    provider,
+                    error=f"Provider status timed out after {PROVIDER_STATUS_TIMEOUT_SECONDS * 3:.0f}s",
                 )
             except Exception as exc:
                 logger.warning("provider_record_failed", provider_id=provider_id, error=str(exc))

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-function ContextSlider({ activeChat, defaultTokens = 4096, onChange }) {
+function ContextSlider({ activeChat, defaultTokens = 4096, maxTokens = 2000000, onChange }) {
     const serverVal = activeChat?.max_context_tokens || defaultTokens;
     const [localVal, setLocalVal] = useState(serverVal);
     const [prevServerVal, setPrevServerVal] = useState(serverVal);
@@ -15,7 +15,7 @@ function ContextSlider({ activeChat, defaultTokens = 4096, onChange }) {
         <input
             type="range"
             min="1024"
-            max="32768"
+            max={maxTokens}
             step="1024"
             value={localVal}
             onChange={(e) => setLocalVal(parseInt(e.target.value))}

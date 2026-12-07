@@ -44,8 +44,10 @@ from core.entities import (
 from core.exceptions import ComfyError, NotFoundError, ValidationError
 from core.pipeline_limits import (
     AUTONOMY_CHAIN_THRESHOLDS,
+    DIRECTOR_MODES,
     MAX_AGENTIC_OVERRIDE,
     MAX_AUTONOMOUS_TURNS,
+    TRIAGE_TIMEOUT_SECONDS,
 )
 from core.sql_search import LIKE_ESCAPE_CHAR, like_contains
 from core.upload_validation import (
@@ -54,6 +56,7 @@ from core.upload_validation import (
     require_declared_size,
 )
 from services.chat_utils import (
+    history_row_limit,
     insert_world_state_marker,
     link_embedded_lorebook,
     render_agent_template,
@@ -126,6 +129,22 @@ def _load_characters_ordered(session: Session, primary_id: str | None, additiona
     return [char_map[cid] for cid in ids if cid in char_map]
 
 
+def _promote_primary_if_missing(
+    character_id: str | None, additional_ids: list[str] | None
+) -> tuple[str | None, list[str]]:
+    """A chat with group members but no primary promotes the first member.
+
+    Cast renders the primary card from `character_id` and the Scenes gate
+    reads the same field, while group membership lives in
+    `additional_character_ids`. A null primary with a non-empty roster made
+    both surfaces claim no character was assigned to a chat that had one.
+    """
+    roster = [cid for cid in (additional_ids or []) if cid]
+    if character_id or not roster:
+        return character_id, roster
+    return roster[0], roster[1:]
+
+
 def _chat_context_prep_sync(
     session: Session, chat_repo: ChatRepository, chat_id: str
 ) -> tuple[Chat, list[Message], list]:
@@ -154,17 +173,22 @@ def _chat_context_prep_sync(
     return chat, past_messages, characters
 
 
-def _model_for_kind(kind: str, override: str | None, session) -> str:
+def _model_for_kind(kind: str, override: str | None, session, chat=None) -> str:
     """Resolve the model for a job kind, honouring a per-chat pin.
 
-    Declared here so the call sites in this module stay short, but the
-    decision itself is `services.llm_config.resolve_llm_target` — the single
-    control-plane authority shared with the story routes. The pin is passed
-    as the explicit override (highest precedence, verbatim).
+    The pin carries the chat's provider and ordered fallbacks; an explicit
+    `override` (agent model target) still wins.
     """
     from services.llm_config import resolve_llm_target
 
-    return resolve_llm_target(kind, session, override=override).model_id
+    pin = None
+    if chat is not None and not override and getattr(chat, "llm_model", None):
+        pin = {
+            "model_id": chat.llm_model,
+            "provider_id": getattr(chat, "llm_provider_id", None),
+            "fallbacks": getattr(chat, "llm_fallback_targets", None) or [],
+        }
+    return resolve_llm_target(kind, session, override=None if pin else override, pin=pin).model_id
 
 
 def _validate_autonomy_level(value: str | None) -> str | None:
@@ -179,6 +203,15 @@ def _validate_autonomy_level(value: str | None) -> str | None:
         return None
     if value not in AUTONOMY_CHAIN_THRESHOLDS:
         raise ValueError("director_autonomy_level must be one of: " + ", ".join(sorted(AUTONOMY_CHAIN_THRESHOLDS)))
+    return value
+
+
+def _validate_director_mode(value: str | None) -> str | None:
+    """Reject a narrative mode the pipeline does not know."""
+    if value is None:
+        return None
+    if value not in DIRECTOR_MODES:
+        raise ValueError("director_mode must be one of: " + ", ".join(DIRECTOR_MODES))
     return value
 
 
@@ -206,6 +239,8 @@ class UpdateChatRequest(BaseModel):
     location_id: str | None = None
     active_lorebook_ids: list[str] | None = None
     llm_model: str | None = None
+    llm_provider_id: str | None = None
+    llm_fallback_targets: list[dict] | None = None
     allow_image_generation: bool | None = None
     allow_narration: bool | None = None
     system_prompt_override: str | None = None
@@ -239,6 +274,7 @@ class UpdateChatRequest(BaseModel):
     authors_note: str | None = None
     authors_note_depth: int | None = None
     director_enabled: bool | None = None
+    director_mode: str | None = None
     # The Director's autonomy level and its turn budget. The same failure as
     # `additional_character_ids` and the two budget columns above, one level
     # down: the COLUMNS existed (`core/entities.py:1434`), the pipeline read
@@ -251,6 +287,11 @@ class UpdateChatRequest(BaseModel):
     director_autonomy_level: str | None = None
     max_autonomous_turns: int | None = Field(default=None, ge=1, le=MAX_AUTONOMOUS_TURNS)
     state_snapshot: dict | None = None
+
+    @field_validator("director_mode")
+    @classmethod
+    def _check_director_mode(cls, value: str | None) -> str | None:
+        return _validate_director_mode(value)
 
     @field_validator("director_autonomy_level")
     @classmethod
@@ -289,7 +330,7 @@ class CreateChatRequest(BaseModel):
     idle_sim_enabled: bool = False
     persona_id: str | None = None
     director_enabled: bool = True
-    # See `UpdateChatRequest.director_autonomy_level` — a chat that never set
+    director_mode: str | None = None
     # its autonomy could not be given one later without a PATCH, which is a
     # worse way to start than editing it.
     director_autonomy_level: str | None = None
@@ -780,10 +821,13 @@ def create_chat(
     character = None
     persona = None
     scenario = None
-    if req.character_id:
-        character = character_repo.get(req.character_id)
+    effective_character_id, effective_additional_ids = _promote_primary_if_missing(
+        req.character_id, req.additional_character_ids or []
+    )
+    if effective_character_id:
+        character = character_repo.get(effective_character_id)
         if not character:
-            raise NotFoundError("Character", req.character_id)
+            raise NotFoundError("Character", effective_character_id)
     if req.persona_id:
         persona = session.get(Persona, req.persona_id)
         if not persona:
@@ -794,9 +838,7 @@ def create_chat(
             raise NotFoundError("Scenario", req.scenario_id)
     require_world(session, req.world_id)
 
-    # A character card's embedded ("character_book") lorebook is active in every
-    # chat with that character, so link it alongside any requested lorebooks.
-    active_lorebook_ids = link_embedded_lorebook(req.active_lorebook_ids, character if req.character_id else None)
+    active_lorebook_ids = link_embedded_lorebook(req.active_lorebook_ids, character if effective_character_id else None)
 
     story_location = req.story_location or (getattr(character, "default_location", None) if character else None)
     story_time = req.story_time or (getattr(character, "default_time", None) if character else None)
@@ -812,7 +854,7 @@ def create_chat(
         if matched_loc:
             location_id = matched_loc.id
 
-    additional_chars = _load_characters_ordered(session, None, req.additional_character_ids or [])
+    additional_chars = _load_characters_ordered(session, None, effective_additional_ids)
 
     from services.updater_service import seed_initial_state_snapshot
 
@@ -832,9 +874,8 @@ def create_chat(
 
     chat = Chat(
         name=req.name,
-        character_id=req.character_id,
-        additional_character_ids=list(req.additional_character_ids or []),
-        scenario_id=req.scenario_id,
+        character_id=effective_character_id,
+        additional_character_ids=list(effective_additional_ids),
         chat_type=req.chat_type,
         persona_name=req.persona_name or (persona.name if persona else None),
         persona_description=persona.description if persona and persona.description else None,
@@ -847,6 +888,7 @@ def create_chat(
         idle_sim_enabled=req.idle_sim_enabled,
         persona_id=req.persona_id,
         director_enabled=req.director_enabled,
+        director_mode=req.director_mode or "steered",
         # Both columns are NOT NULL, so an unset value takes the entity's own
         # default rather than being written as null.
         director_autonomy_level=req.director_autonomy_level or "balanced",
@@ -1015,12 +1057,34 @@ def update_chat(
         for cid in roster:
             if not session.get(Character, cid):
                 raise NotFoundError("Character", cid)
-        if chat.character_id and chat.character_id in roster:
+        effective_primary = update_fields.get("character_id", chat.character_id)
+        promoted_primary, promoted_roster = _promote_primary_if_missing(effective_primary, roster)
+        if not effective_primary and promoted_primary:
+            for cid in promoted_roster:
+                if not session.get(Character, cid):
+                    raise NotFoundError("Character", cid)
+            if promoted_primary in promoted_roster:
+                raise ValidationError(
+                    "The primary character is already the speaker; it does not need to be in the group roster"
+                )
+            update_fields["character_id"] = promoted_primary
+            roster = promoted_roster
+        elif effective_primary and effective_primary in roster:
             raise ValidationError(
                 "The primary character is already the speaker; it does not need to be in the group roster"
             )
-        # Preserve the panel's order, drop duplicates, keep it deterministic.
         update_fields["additional_character_ids"] = list(dict.fromkeys(roster))
+    elif "character_id" in update_fields and not update_fields["character_id"]:
+        # Standalone primary clear (Cast select sends `{character_id: null}`
+        # alone): promote from the effective roster instead of recreating
+        # the null-primary state the roster branch prevents.
+        effective_roster = [
+            cid for cid in (update_fields.get("additional_character_ids") or chat.additional_character_ids or []) if cid
+        ]
+        promoted_primary, promoted_roster = _promote_primary_if_missing(None, effective_roster)
+        if promoted_primary:
+            update_fields["character_id"] = promoted_primary
+            update_fields["additional_character_ids"] = list(dict.fromkeys(promoted_roster))
     # Validate location_id if provided
     if "location_id" in update_fields and update_fields["location_id"] is not None:
         location = location_repo.get(update_fields["location_id"])
@@ -1064,8 +1128,25 @@ def update_chat(
     # system block. Same bounds, same numbers, so the two cannot disagree.
     if "max_context_tokens" in update_fields and update_fields["max_context_tokens"] is not None:
         _tokens = update_fields["max_context_tokens"]
-        if _tokens < 1024 or _tokens > 32768:
-            raise ValidationError("max_context_tokens must be between 1024 and 32768")
+        if _tokens < 1024 or _tokens > 2000000:
+            raise ValidationError("max_context_tokens must be between 1024 and 2000000")
+    if "llm_provider_id" in update_fields or "llm_fallback_targets" in update_fields:
+        from services.llm_config import normalize_fallback_targets, validate_llm_provider
+
+        try:
+            validate_llm_provider(session, update_fields.get("llm_provider_id", chat.llm_provider_id))
+            for entry in update_fields.get("llm_fallback_targets") or []:
+                validate_llm_provider(session, (entry or {}).get("provider_id"))
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        if "llm_fallback_targets" in update_fields:
+            update_fields["llm_fallback_targets"] = normalize_fallback_targets(update_fields["llm_fallback_targets"])
+    if "director_mode" in update_fields and update_fields["director_mode"]:
+        # Mirror into the snapshot: the pipeline/updater read director_mode
+        # from state_snapshot, so the column and the snapshot must not drift.
+        _snapshot = dict(chat.state_snapshot or {})
+        _snapshot["director_mode"] = update_fields["director_mode"]
+        update_fields["state_snapshot"] = _snapshot
     changed_state = {}
     if "story_time" in update_fields and update_fields["story_time"] != chat.story_time:
         changed_state["time"] = update_fields["story_time"]
@@ -1101,6 +1182,31 @@ def update_chat(
 # Helper: resolve effective context window for a chat
 # ---------------------------------------------------------------------------
 from services.chat_utils import resolve_context_tokens as _resolve_context_tokens
+
+
+def _delete_message_sync(session: Session, chat_id: str, message_id: str) -> None:
+    """Delete one committed message row by id (send-failure compensation)."""
+    session.execute(delete(Message).where(Message.id == message_id, Message.chat_id == chat_id))
+    session.commit()
+
+
+def _default_actor() -> dict[str, Any]:
+    """Character-actor fallback matching `_resolve_actor_agent` defaults."""
+    return {
+        "slug": "character",
+        "variant_slug": None,
+        "resolved": None,
+        "prompt": None,
+        "is_character": True,
+    }
+
+
+def _fallback_context(messages: list[Message]) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Minimal context when `build_context` fails after the user commit."""
+    context = [
+        {"role": m.role.value if hasattr(m.role, "value") else str(m.role), "content": m.content} for m in messages
+    ]
+    return "", context, []
 
 
 def _add_message_prep_sync(
@@ -1180,9 +1286,10 @@ def _add_message_prep_sync(
         # originals' `created_at`, so an unfiltered read hands the model the same
         # conversation duplicated and interleaved. The read route was fixed for
         # this; this is the other read of the same data, on the paid path.
+        context_budget = _resolve_context_tokens(chat, session)
         past_messages = message_repo.list_by_chat(
             chat_id,
-            limit=MAX_CONTEXT_MESSAGES,
+            limit=history_row_limit(context_budget),
             newest_first=True,
             branch_id=message.branch_id,
         )
@@ -1192,7 +1299,7 @@ def _add_message_prep_sync(
         ctx_overrides = {
             "characters": characters,
             "lorebook_ids": request.lorebook_ids,
-            "max_context_tokens": _resolve_context_tokens(chat),
+            "max_context_tokens": context_budget,
             "active_character_id": request.target_character_id,
         }
     return message, message.id, chat, past_messages, ctx_overrides
@@ -1345,26 +1452,35 @@ async def _send_message(
             try:
                 from services.pipeline_runner import run_from
 
-                # Stage 1 of the manifest. The runner resolves the executor
-                # the manifest names, so the order and the shape of the
-                # pipeline come from `services/chat_pipeline.py` rather than
-                # from the shape of this route.
-                triage_ctx = await run_from(
-                    "triage",
-                    {
-                        "session": session,
-                        "chat": chat,
-                        "chat_id": chat_id,
-                        "ctx_overrides": ctx_overrides,
-                        "past_messages": past_messages or [],
-                        "request": request,
-                    },
+                triage_ctx = await asyncio.wait_for(
+                    run_from(
+                        "triage",
+                        {
+                            "session": session,
+                            "chat": chat,
+                            "chat_id": chat_id,
+                            "ctx_overrides": ctx_overrides,
+                            "past_messages": past_messages or [],
+                            "request": request,
+                        },
+                    ),
+                    timeout=TRIAGE_TIMEOUT_SECONDS,
                 )
                 director_decision_dict = triage_ctx.get("director_decision_dict")
+            except TimeoutError:
+                logger.warning("triage_timeout", chat_id=chat_id, timeout=TRIAGE_TIMEOUT_SECONDS)
+            except asyncio.CancelledError:
+                try:
+                    await asyncio.to_thread(_delete_message_sync, session, chat_id, message_id)
+                except Exception as cleanup_exc:
+                    logger.warning(
+                        "send_cancel_cleanup_failed",
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        error=str(cleanup_exc),
+                    )
+                raise
             except Exception as dir_exc:
-                # The triage decision is what picks the speaker, the variant and
-                # the pacing directive, so skipping it is a real degradation and
-                # not a quiet fallback.
                 logger.warning("send_message_director_eval_skipped", chat_id=chat_id, error=str(dir_exc))
 
         if request.directive and request.directive.strip():
@@ -1374,13 +1490,28 @@ async def _send_message(
         # assembled: the character variant is an overlay on the character
         # card, so it has to be part of the context build rather than
         # patched onto the finished prompt.
-        actor = _resolve_actor_agent(
-            session,
-            chat=chat,
-            request=request,
-            director_decision_dict=director_decision_dict,
-            characters=ctx_overrides.get("characters"),
-        )
+        try:
+            actor = _resolve_actor_agent(
+                session,
+                chat=chat,
+                request=request,
+                director_decision_dict=director_decision_dict,
+                characters=ctx_overrides.get("characters"),
+            )
+        except asyncio.CancelledError:
+            try:
+                await asyncio.to_thread(_delete_message_sync, session, chat_id, message_id)
+            except Exception as cleanup_exc:
+                logger.warning(
+                    "send_cancel_cleanup_failed",
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    error=str(cleanup_exc),
+                )
+            raise
+        except Exception as actor_exc:
+            logger.warning("send_actor_resolve_failed", chat_id=chat_id, error=str(actor_exc))
+            actor = _default_actor()
         chosen_agent_slug = actor["slug"]
         resolved_agent = actor["resolved"]
         selected_variant = actor["variant_slug"]
@@ -1388,19 +1519,31 @@ async def _send_message(
         if actor["is_character"] and actor_prompt:
             ctx_overrides["agent_variant_prompt"] = actor_prompt
 
-        # One assembly through the unified context builder, run off the event
-        # loop like the previous async builder. The trace is the only record of
-        # what THIS reply was actually told.
         context_trace: dict[str, Any] = {}
-        system_prompt, context, _sections = await asyncio.to_thread(
-            build_context,
-            session,
-            "chat",
-            chat,
-            past_messages,
-            trace_out=context_trace,
-            **ctx_overrides,
-        )
+        try:
+            system_prompt, context, _sections = await asyncio.to_thread(
+                build_context,
+                session,
+                "chat",
+                chat,
+                past_messages,
+                trace_out=context_trace,
+                **ctx_overrides,
+            )
+        except asyncio.CancelledError:
+            try:
+                await asyncio.to_thread(_delete_message_sync, session, chat_id, message_id)
+            except Exception as cleanup_exc:
+                logger.warning(
+                    "send_cancel_cleanup_failed",
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    error=str(cleanup_exc),
+                )
+            raise
+        except Exception as context_exc:
+            logger.warning("send_context_build_failed", chat_id=chat_id, error=str(context_exc))
+            system_prompt, context, _sections = _fallback_context(past_messages or [])
         if request.directive and request.directive.strip():
             context_trace["user_directive"] = request.directive.strip()
         if director_decision_dict is not None:
@@ -1433,8 +1576,10 @@ async def _send_message(
                     chat_id=chat_id,
                     character_id=request.target_character_id or chat.character_id,
                     # The character card is the first system message in `messages`.
-                    model=_model_for_kind("narrator", chat.llm_model, session),
+                    model=_model_for_kind("narrator", None, session, chat=chat),
                     session=session,
+                    pin_provider_id=chat.llm_provider_id,
+                    pin_fallbacks=chat.llm_fallback_targets,
                     samplers=sampler_overrides(chat),
                     type_="narrator",
                     source="narrator",
@@ -1464,9 +1609,15 @@ async def _send_message(
                         character_id=request.target_character_id or chat.character_id,
                         # The character card is the first system message in `messages`.
                         model=_model_for_kind(
-                            custom_agent.model_target, custom_agent.model_override or chat.llm_model, session
+                            custom_agent.model_target,
+                            custom_agent.model_override,
+                            session,
+                            chat=chat,
                         ),
                         samplers={**sampler_overrides(chat), **resolved_agent.sampler_overrides()},
+                        session=session,
+                        pin_provider_id=chat.llm_provider_id,
+                        pin_fallbacks=chat.llm_fallback_targets,
                         type_="chat_reply",
                         source=custom_agent.slug,
                     )
@@ -1480,8 +1631,11 @@ async def _send_message(
                         chat_id=chat_id,
                         character_id=request.target_character_id or chat.character_id,
                         # The character card is the first system message in `messages`.
-                        model=_model_for_kind("chat_reply", chat.llm_model, session),
+                        model=_model_for_kind("chat_reply", None, session, chat=chat),
                         samplers=sampler_overrides(chat),
+                        session=session,
+                        pin_provider_id=chat.llm_provider_id,
+                        pin_fallbacks=chat.llm_fallback_targets,
                     )
                     metadata["selected_agent"] = "character"
                     metadata["agent_slug"] = "character"
@@ -1496,11 +1650,14 @@ async def _send_message(
                     chat_id=chat_id,
                     character_id=request.target_character_id or chat.character_id,
                     # The character card is the first system message in `messages`.
-                    model=_model_for_kind("chat_reply", chat.llm_model, session),
+                    model=_model_for_kind("chat_reply", None, session, chat=chat),
                     samplers={
                         **sampler_overrides(chat),
                         **(resolved_agent.sampler_overrides() if resolved_agent else {}),
                     },
+                    session=session,
+                    pin_provider_id=chat.llm_provider_id,
+                    pin_fallbacks=chat.llm_fallback_targets,
                 )
                 metadata["selected_agent"] = "character"
                 metadata["agent_slug"] = "character"
@@ -1543,12 +1700,38 @@ async def _send_message(
             )
             job_id = job.id
 
+        except asyncio.CancelledError:
+            try:
+                await asyncio.to_thread(_delete_message_sync, session, chat_id, message_id)
+            except Exception as cleanup_exc:
+                logger.warning(
+                    "send_cancel_cleanup_failed",
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    error=str(cleanup_exc),
+                )
+            raise
         except ComfyError:
-            # A domain error keeps its own status and code. Re-wrapping it as a
-            # bare `ComfyError` turned every 4xx raised in here into a 500 and
-            # discarded the `code`.
+            try:
+                await asyncio.to_thread(_delete_message_sync, session, chat_id, message_id)
+            except Exception as cleanup_exc:
+                logger.warning(
+                    "send_compensation_failed",
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    error=str(cleanup_exc),
+                )
             raise
         except Exception as e:
+            try:
+                await asyncio.to_thread(_delete_message_sync, session, chat_id, message_id)
+            except Exception as cleanup_exc:
+                logger.warning(
+                    "send_compensation_failed",
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    error=str(cleanup_exc),
+                )
             raise ComfyError(str(e))
 
     return {
@@ -1877,8 +2060,11 @@ async def generate_swipe(
         chat_id=chat_id,
         character_id=chat.character_id,
         # The character card is the first system message in `messages`.
-        model=_model_for_kind("chat_reply", chat.llm_model, session),
+        model=_model_for_kind("chat_reply", None, session, chat=chat),
         samplers=sampler_overrides(chat),
+        session=session,
+        pin_provider_id=chat.llm_provider_id,
+        pin_fallbacks=chat.llm_fallback_targets,
         extra_metadata={"is_swipe": True, "target_message_id": message_id},
     )
 
@@ -1986,7 +2172,7 @@ def _swipe_prep_sync(
 
     ctx_overrides = {
         "characters": characters,
-        "max_context_tokens": _resolve_context_tokens(chat),
+        "max_context_tokens": _resolve_context_tokens(chat, session),
     }
     # Mirror agentic state
     prev_agentic = target_msg.tool_calls is not None or (target_msg.message_metadata or {}).get("agentic", False)
@@ -2266,8 +2452,11 @@ async def regenerate_reply(
         chat_id=chat_id,
         character_id=anchor_character_id or chat.character_id,
         # The character card is the first system message in `messages`.
-        model=_model_for_kind("chat_reply", chat.llm_model, session),
+        model=_model_for_kind("chat_reply", None, session, chat=chat),
         samplers=sampler_overrides(chat),
+        session=session,
+        pin_provider_id=chat.llm_provider_id,
+        pin_fallbacks=chat.llm_fallback_targets,
         extra_metadata={
             "regenerated": True,
             # Same reason as the send path: `_handle_chat_reply` has no other way
@@ -2327,6 +2516,25 @@ def _regenerate_prep_sync(
         anchor = session.get(Message, message_id)
         if not anchor or anchor.chat_id != chat_id:
             raise NotFoundError("Message", message_id)
+        if anchor.role != MessageRole.USER:
+            # Regenerate on a trailing char/image message (the UI offers it on
+            # the last message of any role): re-anchor on the latest USER
+            # message at-or-before it in the same branch, so the rebuilt
+            # context ends with a user turn instead of an assistant/system
+            # tail the provider rejects ("last message must have role=user").
+            user_anchor = session.exec(
+                select(Message)
+                .where(
+                    Message.chat_id == chat_id,
+                    Message.role == MessageRole.USER,
+                    Message.created_at <= anchor.created_at,
+                    *_branch_scope(anchor),
+                )
+                .order_by(Message.created_at.desc(), Message.id.desc())
+                .limit(1)
+            ).first()
+            if user_anchor:
+                anchor = user_anchor
     else:
         # Find the most recent user message without scanning full history.
         # `branch_id IS NULL` for the same reason every other read in this file
@@ -2348,11 +2556,16 @@ def _regenerate_prep_sync(
     if not anchor:
         raise ValidationError("No user message to regenerate")
 
-    # Delete trailing messages at the SQL level.
+    # Delete trailing messages at the SQL level. Cut by (created_at, id) so
+    # batch-inserted rows sharing the anchor's timestamp (image batches) are
+    # deleted deterministically instead of surviving into the context tail.
+    from sqlalchemy import tuple_
+
+    anchor_key = (anchor.created_at, anchor.id)
     delete_result = session.execute(
         delete(Message).where(
             Message.chat_id == chat_id,
-            Message.created_at > anchor.created_at,
+            tuple_(Message.created_at, Message.id) > anchor_key,
             *_branch_scope(anchor),
         )
     )
@@ -2381,10 +2594,10 @@ def _regenerate_prep_sync(
         select(Message)
         .where(
             Message.chat_id == chat_id,
-            Message.created_at <= anchor.created_at,
+            tuple_(Message.created_at, Message.id) <= anchor_key,
             *_branch_scope(anchor),
         )
-        .order_by(Message.created_at.desc())
+        .order_by(Message.created_at.desc(), Message.id.desc())
         .limit(CHAT_HISTORY_HARD_CAP)
     ).all()
     remaining = list(reversed(recent))
@@ -2392,7 +2605,7 @@ def _regenerate_prep_sync(
 
     ctx_overrides = {
         "characters": characters,
-        "max_context_tokens": _resolve_context_tokens(chat),
+        "max_context_tokens": _resolve_context_tokens(chat, session),
     }
     return (
         chat,
@@ -2478,15 +2691,17 @@ async def impersonate(
             msg_list.append(turn)
 
     all_msgs = [{"role": "system", "content": imp_system}] + msg_list
-    all_msgs = prune_context(all_msgs, imp_system, [], _resolve_context_tokens(chat))
+    all_msgs = prune_context(all_msgs, imp_system, [], _resolve_context_tokens(chat, session))
 
     try:
         workflow, metadata = build_chat_llm_workflow(
             messages=all_msgs,
             chat_id=chat_id,
             character_id=chat.character_id,
-            model=_model_for_kind("suggest_reply", chat.llm_model, session),
+            model=_model_for_kind("suggest_reply", None, session, chat=chat),
             samplers=sampler_overrides(chat),
+            pin_provider_id=chat.llm_provider_id,
+            pin_fallbacks=chat.llm_fallback_targets,
             type_="suggest_reply",
             source="suggest_reply",
             extra_metadata={
@@ -2656,15 +2871,17 @@ async def suggest_reply(
     if req.draft and req.draft.strip():
         all_msgs.append({"role": "user", "content": f"[User's rough draft to refine]:\n{req.draft}"})
 
-    all_msgs = prune_context(all_msgs, suggest_system, [], _resolve_context_tokens(chat))
+    all_msgs = prune_context(all_msgs, suggest_system, [], _resolve_context_tokens(chat, session))
 
     try:
         workflow, metadata = build_chat_llm_workflow(
             messages=all_msgs,
             chat_id=chat_id,
             character_id=chat.character_id,
-            model=_model_for_kind("suggest_reply", chat.llm_model, session),
+            model=_model_for_kind("suggest_reply", None, session, chat=chat),
             samplers=sampler_overrides(chat),
+            pin_provider_id=chat.llm_provider_id,
+            pin_fallbacks=chat.llm_fallback_targets,
             type_="suggest_reply",
             extra_metadata={"is_suggestion": True, "max_agentic_depth": chat.max_agentic_depth},
         )
@@ -2809,8 +3026,10 @@ def _scene_job_prep_sync(
         ],
         chat_id=chat_id,
         character_id=chat.character_id,
-        model=_model_for_kind("chat_reply", chat.llm_model, session),
+        model=_model_for_kind("chat_reply", None, session, chat=chat),
         samplers=sampler_overrides(chat),
+        pin_provider_id=chat.llm_provider_id,
+        pin_fallbacks=chat.llm_fallback_targets,
         type_="chat_reply",
         workspace="roleplay",
         source="scene_prompt",
@@ -3249,6 +3468,12 @@ def patch_chat_state_snapshot(
         wc = dict(snapshot.get("world_clock") or {})
         wc["time_of_day"] = new_time
         snapshot["world_clock"] = wc
+    # Keep the column in sync when the panel writes director_mode into the
+    # snapshot (Statekeeper Sensitivity control): `chats.director_mode` is
+    # the header's source of truth, the snapshot key is the pipeline's.
+    _mode = snapshot.get("director_mode")
+    if isinstance(_mode, str) and _mode in DIRECTOR_MODES:
+        chat.director_mode = _mode
     snapshot["statekeeper_updated_at"] = datetime.now(timezone.utc).isoformat()
 
     chat.state_snapshot = snapshot

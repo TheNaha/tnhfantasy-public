@@ -805,12 +805,34 @@ class JobQueue:
                 logger.info("job_processing", job_id=job_id, worker_id=worker_id)
 
                 try:
-                    # Track active job
                     self._active_jobs[job_id] = current_task
 
-                    # Process the job
-                    await self._processor(job_id, provider_id)
+                    try:
+                        from config import get_job_timeout
 
+                        processor_timeout = max(
+                            (int(get_job_timeout(t)) for t in self._claim_task_types),
+                            default=3600,
+                        )
+                    except Exception as timeout_exc:
+                        logger.warning(
+                            "worker_processor_timeout_unreadable",
+                            job_id=job_id,
+                            error=str(timeout_exc),
+                        )
+                        processor_timeout = 3600
+                    try:
+                        await asyncio.wait_for(
+                            self._processor(job_id, provider_id),
+                            timeout=processor_timeout,
+                        )
+                    except TimeoutError:
+                        logger.warning(
+                            "worker_job_timeout", job_id=job_id, worker_id=worker_id, timeout=processor_timeout
+                        )
+
+                except asyncio.CancelledError:
+                    raise
                 except Exception as e:
                     logger.error("job_failed", job_id=job_id, worker_id=worker_id, error=str(e))
                     # Job failure handling should be done by the processor

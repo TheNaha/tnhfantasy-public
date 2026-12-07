@@ -57,6 +57,23 @@ def _agent_model_scopes(session, chat) -> dict[str, set[str]]:
     return scopes
 
 
+def _chat_pin(chat) -> dict[str, Any] | None:
+    if not getattr(chat, "llm_model", None):
+        return None
+    return {
+        "model_id": chat.llm_model,
+        "provider_id": getattr(chat, "llm_provider_id", None),
+        "fallbacks": getattr(chat, "llm_fallback_targets", None) or [],
+    }
+
+
+def _chat_model(kind: str, chat, session, override: str | None = None) -> str:
+    from services.llm_config import resolve_llm_target
+
+    pin = None if override else _chat_pin(chat)
+    return resolve_llm_target(kind, session, override=None if pin else override, pin=pin).model_id
+
+
 # ---------------------------------------------------------------------------
 # Stage 1: Triage
 # ---------------------------------------------------------------------------
@@ -241,7 +258,6 @@ async def _enqueue_continuation(ctx: dict[str, Any], *, finish_reason: str) -> s
     from services.agent_variants import resolve_agent
     from services.chat_utils import render_agent_template
     from services.llm_workflow import build_chat_llm_workflow, sampler_overrides
-    from services.llm_config import resolve_llm_target
     from services.context_builder import build_context
     from services.job_queue import queue_manager
 
@@ -321,9 +337,11 @@ async def _enqueue_continuation(ctx: dict[str, Any], *, finish_reason: str) -> s
         chat_id=chat_id,
         character_id=char_obj.id if char_obj else None,
         # The character card is the first system message in `messages`.
-        model=resolve_llm_target("chat_reply", session, chat_model=chat_obj.llm_model).model_id,
+        model=_chat_model("chat_reply", chat_obj, session),
         samplers={**sampler_overrides(chat_obj), **cont_samplers},
         session=session,
+        pin_provider_id=chat_obj.llm_provider_id,
+        pin_fallbacks=chat_obj.llm_fallback_targets,
         type_="chat_reply",
         source="continuation",
         extra_metadata={
@@ -539,7 +557,6 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
     from services.agent_variants import resolve_agent
     from services.chat_utils import render_agent_template
     from services.llm_workflow import build_chat_llm_workflow, sampler_overrides
-    from services.llm_config import resolve_llm_target
     from services.context_builder import build_context
     from config import get_system_prompt_blocks
     from services.orchestrator_service import (
@@ -594,14 +611,14 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
     msg_repo = MessageRepository(session)
     # Two windows, on purpose. The decision services take a SHORT recent
     # exchange (they only need the last beat or two); the model transcript must
-    # be the same window a direct reply gets — `MessageRepository.DEFAULT_LIMIT`,
-    # which is the `MAX_CONTEXT_MESSAGES` the chat route passes. Using the
-    # 8-row decision window for `build_context` meant turns 2-4 of an exchange
-    # saw four turns of history while turn 1 saw up to two hundred, and lost
-    # every earlier canon exactly when the character spoke on its own.
+    # be the same window a direct reply gets, sized by the chat's resolved
+    # model window rather than a fixed row count.
+    from services.chat_utils import history_row_limit, resolve_context_tokens
+
+    context_budget = resolve_context_tokens(chat_obj, session)
     context_msgs_objs = msg_repo.list_by_chat(
         chat_id,
-        limit=MessageRepository.DEFAULT_LIMIT,
+        limit=history_row_limit(context_budget),
         newest_first=True,
         branch_id=branch_id,
     )
@@ -729,9 +746,11 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             chat_id=chat_id,
             character_id=char_obj.id if char_obj else None,
             # The character card is the first system message in `messages`.
-            model=resolve_llm_target("narrator", session, chat_model=chat_obj.llm_model).model_id,
+            model=_chat_model("narrator", chat_obj, session),
             samplers={**sampler_overrides(chat_obj), **(resolved_agent.sampler_overrides() if resolved_agent else {})},
             session=session,
+            pin_provider_id=chat_obj.llm_provider_id,
+            pin_fallbacks=chat_obj.llm_fallback_targets,
             type_="narrator",
             source="narrator",
             extra_metadata={
@@ -797,8 +816,10 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             chat_id=chat_id,
             character_id=secondary_id,
             # The character card is the first system message in `messages`.
-            model=resolve_llm_target("chat_reply", session, chat_model=chat_obj.llm_model).model_id,
+            model=_chat_model("chat_reply", chat_obj, session),
             session=session,
+            pin_provider_id=chat_obj.llm_provider_id,
+            pin_fallbacks=chat_obj.llm_fallback_targets,
             samplers={**sampler_overrides(chat_obj), **(resolved_agent.sampler_overrides() if resolved_agent else {})},
             type_="chat_reply",
             source="character",
@@ -857,8 +878,10 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             chat_id=chat_id,
             character_id=char_obj.id,
             # The character card is the first system message in `messages`.
-            model=resolve_llm_target("chat_reply", session, chat_model=chat_obj.llm_model).model_id,
+            model=_chat_model("chat_reply", chat_obj, session),
             session=session,
+            pin_provider_id=chat_obj.llm_provider_id,
+            pin_fallbacks=chat_obj.llm_fallback_targets,
             samplers={**sampler_overrides(chat_obj), **(resolved_agent.sampler_overrides() if resolved_agent else {})},
             type_="chat_reply",
             source="character",
@@ -911,12 +934,15 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
             chat_id=chat_id,
             character_id=char_obj.id if char_obj else None,
             # The character card is the first system message in `messages`.
-            model=resolve_llm_target(
+            model=_chat_model(
                 custom_agent.model_target or "chat_reply",
+                chat_obj,
                 session,
-                override=custom_agent.model_override or chat_obj.llm_model,
-            ).model_id,
+                override=custom_agent.model_override,
+            ),
             session=session,
+            pin_provider_id=chat_obj.llm_provider_id,
+            pin_fallbacks=chat_obj.llm_fallback_targets,
             samplers={**sampler_overrides(chat_obj), **resolved_agent.sampler_overrides()},
             type_="chat_reply",
             source="custom_agent",

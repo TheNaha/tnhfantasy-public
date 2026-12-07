@@ -1,3 +1,4 @@
+from core.entities import Provider
 from typing import Any
 
 from core.pipeline_limits import MAX_ACT_OUTPUT_TOKENS
@@ -35,6 +36,8 @@ def build_llm_workflow(
     extra_metadata: dict[str, Any] | None = None,
     background: bool = False,
     session: Any = None,
+    pin_provider_id: str | None = None,
+    pin_fallbacks: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build a standardized LLM job workflow + metadata pair.
 
@@ -82,24 +85,25 @@ def build_llm_workflow(
     # reasoning eating `max_tokens` before any prose was inert, and the empty
     # reply it was written to prevent was avoided only by the accident of no
     # limit being sent at all.
-    try:
-        from services.llm_router import get_router
+    # Session-less builds keep the old registry-only defaults. With a session,
+    # `effective_limits` below is the single source of truth: applying the
+    # registry sampler here would stamp 2048 onto a direct-provider model whose
+    # own cap is 128k before resolution ever runs.
+    if session is None:
+        try:
+            from services.llm_router import get_router
 
-        role_sampler = get_router().registry.role_sampler(get_router().role_for_kind(type_))
-    except Exception:
-        role_sampler = {}
-    if role_sampler:
-        workflow.update(role_sampler)
-        if "max_tokens" in role_sampler and "max_output_tokens" not in role_sampler:
-            workflow["max_output_tokens"] = role_sampler["max_tokens"]
-
-    # The Act stage's cap is a DEFAULT, not an override: an explicit chat/story
-    # sampler still wins below. Before this, the manifest advertised 1200 while
-    # this builder silently sent the role sampler's 2048.
-    if default_max_output_tokens is None and type_ in ("chat_reply", "narrator"):
-        default_max_output_tokens = MAX_ACT_OUTPUT_TOKENS
-    if default_max_output_tokens is not None:
-        workflow["max_output_tokens"] = default_max_output_tokens
+            role_sampler = get_router().registry.role_sampler(get_router().role_for_kind(type_))
+        except Exception:
+            role_sampler = {}
+        if role_sampler:
+            workflow.update(role_sampler)
+            if "max_tokens" in role_sampler and "max_output_tokens" not in role_sampler:
+                workflow["max_output_tokens"] = role_sampler["max_tokens"]
+        if default_max_output_tokens is None and type_ in ("chat_reply", "narrator"):
+            default_max_output_tokens = MAX_ACT_OUTPUT_TOKENS
+        if default_max_output_tokens is not None:
+            workflow["max_output_tokens"] = default_max_output_tokens
 
     # The ordered chain this job may advance through on a retryable failure.
     # `provider_client` walks it inside one dispatch; the provider fallback in
@@ -113,26 +117,47 @@ def build_llm_workflow(
     # a session (tests, scripts) the router-only chain below preserves the
     # previous behaviour exactly.
     _pinned = model not in (None, "", "default", "rp", "util", "same_as_rp", "same")
+    _resolved_target = None
+    _pin = None
+    if pin_provider_id or pin_fallbacks:
+        _pin = {"model_id": model, "provider_id": pin_provider_id, "fallbacks": pin_fallbacks or []}
     try:
         if session is not None:
-            from services.llm_config import resolve_fallback_chain, resolve_llm_target
+            from services.llm_config import (
+                provider_sampler_defaults,
+                resolve_llm_targets,
+            )
 
-            chain_ids = resolve_fallback_chain(type_, session=session, override=model if _pinned else None)
-            if chain_ids:
-                workflow["_llm_fallback_models"] = chain_ids
-                if not _pinned:
-                    workflow["model"] = chain_ids[0]
-            # Stamp the control-plane target so submission/dispatch consume
-            # the same (provider, model) pair the resolver decided.
+            targets = resolve_llm_targets(type_, session, override=model if _pinned else None, pin=_pin)
             _target_meta: dict[str, Any] = {}
             try:
-                _target = resolve_llm_target(type_, session, override=model if _pinned else None)
+                _target = targets[0]
+                _resolved_target = _target
+                if targets:
+                    workflow["_llm_fallback_targets"] = [
+                        {"provider_id": t.provider_id, "model_id": t.model_id} for t in targets
+                    ]
+                    same_provider = [t.model_id for t in targets if t.provider_id == _target.provider_id]
+                    workflow["_llm_fallback_models"] = same_provider or [_target.model_id]
+                    if not _pinned:
+                        workflow["model"] = _target.model_id
                 workflow["role"] = _target.role
                 _target_meta["llm_model"] = _target.model_id
                 _target_meta["llm_role"] = _target.role
                 _target_meta["llm_target_source"] = _target.source
+                _target_meta["llm_target_index"] = 0
+                _target_meta["llm_fallback_targets"] = [
+                    {"provider_id": t.provider_id, "model_id": t.model_id} for t in targets
+                ]
                 if _target.provider_id:
                     _target_meta["preferred_provider_id"] = _target.provider_id
+                    # Provider defaults sit above the registry role sampler and
+                    # below caller samplers, which are applied further down.
+                    provider_row = session.get(Provider, _target.provider_id)
+                    _prov_defaults = provider_sampler_defaults(provider_row)
+                    if _prov_defaults:
+                        workflow.update(_prov_defaults)
+                        workflow["_llm_provider_sampler_keys"] = sorted(_prov_defaults)
             except Exception:
                 try:
                     from services.llm_router import get_router
@@ -161,6 +186,29 @@ def build_llm_workflow(
         pass
     if samplers:
         workflow.update(samplers)
+    _limit_meta: dict[str, Any] = {}
+    if session is not None and _resolved_target is not None:
+        try:
+            from services.llm_config import effective_limits
+
+            _entity = dict(samplers or {})
+            if default_max_output_tokens is not None and "max_output_tokens" not in _entity:
+                _entity["max_output_tokens"] = default_max_output_tokens
+            _limits = effective_limits(session, type_, target=_resolved_target, entity_samplers=_entity)
+            # The wire must carry the same output budget the panel reports.
+            workflow["max_output_tokens"] = _limits["max_output_tokens"]
+            for _key, _value in _limits["sampler"].items():
+                workflow.setdefault(_key, _value)
+            _limit_meta = {
+                "llm_context_budget": _limits["context_budget"],
+                "llm_max_output_tokens": _limits["max_output_tokens"],
+                "llm_limit_sources": _limits["sources"],
+                "llm_capability": {
+                    k: v for k, v in (_limits.get("capability") or {}).items() if k not in ("raw", "pricing")
+                },
+            }
+        except Exception:
+            _limit_meta = {}
     if response_format is not None:
         workflow["response_format"] = response_format
     if chat_id is not None:
@@ -194,6 +242,7 @@ def build_llm_workflow(
         metadata["background"] = True
     if "_target_meta" in locals():
         metadata.update(_target_meta)
+    metadata.update(_limit_meta)
 
     return workflow, metadata
 
@@ -211,6 +260,8 @@ def build_chat_llm_workflow(
     response_format: dict[str, Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
     session: Any = None,
+    pin_provider_id: str | None = None,
+    pin_fallbacks: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build an LLM workflow for a chat reply with pre-filled common metadata.
 
@@ -246,4 +297,6 @@ def build_chat_llm_workflow(
         response_format=response_format,
         extra_metadata=metadata,
         session=session,
+        pin_provider_id=pin_provider_id,
+        pin_fallbacks=pin_fallbacks,
     )

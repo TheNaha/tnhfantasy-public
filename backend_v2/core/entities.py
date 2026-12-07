@@ -21,6 +21,7 @@ JSONColumn = JSON().with_variant(JSONB(), "postgresql")
 
 class JobStatus(str, Enum):
     """Job lifecycle states."""
+
     PENDING = "pending"
     RETRYING = "retrying"  # In backoff before re-attempting the same provider
     SENT_TO_PROVIDER = "sent-to-provider"
@@ -124,40 +125,41 @@ class Job(SQLModel, table=True):
     Represents a ComfyUI workflow execution job.
     Migrated from JSON file storage to SQLite.
     """
+
     __tablename__ = "jobs"
     __table_args__ = (
         # Composite index for listing jobs by status (dashboard queries)
-        Index('idx_job_status_created', 'status', 'created_at'),
+        Index("idx_job_status_created", "status", "created_at"),
         # Composite index for provider-specific queries (load balancer)
-        Index('idx_job_provider_status', 'provider_id', 'status'),
+        Index("idx_job_provider_status", "provider_id", "status"),
     )
-    
+
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     task_type: str = Field(default="image")
     status: JobStatus = Field(default=JobStatus.PENDING)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    
+
     @field_validator("task_type")
     @classmethod
     def _validate_task_type(cls, value: str) -> str:
         if value not in VALID_TASK_TYPES:
             raise ValueError(f"task_type must be one of {sorted(VALID_TASK_TYPES)}, got {value!r}")
         return value
-    
+
     # Timing for ETA calculation
     started_at: datetime | None = Field(default=None)  # When job started processing
     completed_at: datetime | None = Field(default=None)  # When job finished
-    
+
     # Workflow data (ComfyUI workflow JSON)
     workflow: dict[str, Any] = Field(default={}, sa_column=Column(JSONColumn))
-    
+
     # Metadata (prompt, seed, dimensions, etc.)
     metadata_: dict[str, Any] = Field(default={}, sa_column=Column(JSONColumn), alias="metadata")
-    
+
     # Structured output entries produced by workers/post-processing.
     outputs: list[dict[str, Any]] = Field(default=[], sa_column=Column(JSONColumn))
-    
+
     # Progress tracking
     progress: float = Field(default=0.0)
     overall_progress: float = Field(default=0.0)
@@ -168,7 +170,7 @@ class Job(SQLModel, table=True):
     # hidden rather than removed, and clearing this brings it back.
     acknowledged_at: datetime | None = Field(default=None, index=True)
     error: str | None = Field(default=None)
-    
+
     # Provider assignment
     provider_id: str | None = Field(default=None)
 
@@ -208,8 +210,9 @@ class Provider(SQLModel, table=True):
     Represents a serverless compute provider configuration.
     Image: Modal, Beam, direct_url. LLM: openai_compat, anthropic, google, modal_llm.
     """
+
     __tablename__ = "providers"
-    
+
     id: str = Field(primary_key=True)  # e.g., "modal-primary", "modal-step"
     type: str = Field(default="modal")  # Provider type
     worker_type: str = Field(default="image")  # e.g., image, llm
@@ -242,9 +245,7 @@ class Provider(SQLModel, table=True):
         """
         for item in value or []:
             if item not in VALID_TASK_TYPES:
-                raise ValueError(
-                    f"capability {item!r} must be one of {sorted(VALID_TASK_TYPES)}"
-                )
+                raise ValueError(f"capability {item!r} must be one of {sorted(VALID_TASK_TYPES)}")
         # A provider that declares nothing serves whatever its worker_type says.
         # Returning worker_type here rather than keeping the list empty means
         # callers never have to remember the fallback rule.
@@ -300,7 +301,7 @@ class Provider(SQLModel, table=True):
 
     # Credentials (stored securely, used for container env vars)
     credentials: dict[str, Any] = Field(default={}, sa_column=Column(JSONColumn))
-    
+
     # Provider-specific config
     config: dict[str, Any] = Field(default={}, sa_column=Column(JSONColumn))
     # The `container_config` column is gone from the model: migration 089
@@ -310,11 +311,11 @@ class Provider(SQLModel, table=True):
     # nothing reads or writes it.
 
 
-
 class LoadBalancingConfig(SQLModel, table=True):
     """Load balancing configuration singleton."""
+
     __tablename__ = "load_balancing_config"
-    
+
     id: int = Field(default=1, primary_key=True)
     strategy: str = Field(default="round-robin")  # round-robin, random, priority
     fallback_enabled: bool = Field(default=True)
@@ -325,8 +326,9 @@ class LoadBalancerState(SQLModel, table=True):
     Persistent state for load balancer.
     Tracks round-robin index and per-provider statistics.
     """
+
     __tablename__ = "load_balancer_state"
-    
+
     id: int = Field(default=1, primary_key=True)
     round_robin_index: int = Field(default=0)
     provider_job_counts: dict[str, int] = Field(default={}, sa_column=Column(JSONColumn))
@@ -338,17 +340,19 @@ class LoadBalancerState(SQLModel, table=True):
 # PROMPT LIBRARY
 # ============================================================================
 
+
 class Prompt(SQLModel, table=True):
     """
     Saved prompt template with full generation settings.
     Migrated from localStorage to server-side for cross-device sync and FTS5 search.
     """
+
     __tablename__ = "prompts"
     __table_args__ = (
-        Index('idx_prompt_category', 'category'),
-        Index('idx_prompt_favorite', 'favorite'),
+        Index("idx_prompt_category", "category"),
+        Index("idx_prompt_favorite", "favorite"),
     )
-    
+
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     name: str = Field(index=True)
     text: str  # Positive prompt
@@ -358,10 +362,10 @@ class Prompt(SQLModel, table=True):
     tags: list[str] = Field(default=[], sa_column=Column(JSONColumn))
     favorite: bool = Field(default=False)
     usage_count: int = Field(default=0)
-    
+
     # Full generation settings (optional, includes model, LoRAs, etc.)
     settings: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONColumn))
-    
+
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -370,35 +374,39 @@ class Prompt(SQLModel, table=True):
 # COLLECTIONS
 # ============================================================================
 
+
 class Collection(SQLModel, table=True):
     """Image collection/album for organizing generated images."""
+
     __tablename__ = "collections"
-    
+
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     name: str = Field(index=True)
     color: str = Field(default="#3B82F6")
     description: str | None = Field(default=None)
     thumbnail: str | None = Field(default=None)  # First image filename
-    character_id: str | None = Field(foreign_key="characters.id", default=None, index=True)  # Link to character for auto-generated galleries
-    workspace: str | None = Field(default=None, index=True)  # Scope album to a workspace: 'image' | 'chat' | 'story' (issue #5)
-    
+    character_id: str | None = Field(
+        foreign_key="characters.id", default=None, index=True
+    )  # Link to character for auto-generated galleries
+    workspace: str | None = Field(
+        default=None, index=True
+    )  # Scope album to a workspace: 'image' | 'chat' | 'story' (issue #5)
+
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
     character: Optional["Character"] = Relationship(back_populates="collections")
     images: list["CollectionImage"] = Relationship(
-        back_populates="collection",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        back_populates="collection", sa_relationship_kwargs={"cascade": "all, delete-orphan"}
     )
 
 
 class CollectionImage(SQLModel, table=True):
     """Many-to-many relationship between collections and images."""
+
     __tablename__ = "collection_images"
-    __table_args__ = (
-        Index('idx_collection_image', 'collection_id', 'image_filename'),
-    )
-    
+    __table_args__ = (Index("idx_collection_image", "collection_id", "image_filename"),)
+
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     collection_id: str = Field(foreign_key="collections.id", index=True)
     image_filename: str = Field(index=True)  # References output filename
@@ -409,6 +417,7 @@ class CollectionImage(SQLModel, table=True):
 
 class AssetKind(str, Enum):
     """Type of a stored asset."""
+
     IMAGE = "image"
     TEXT = "text"
     AUDIO = "audio"
@@ -423,6 +432,7 @@ class Asset(SQLModel, table=True):
     workspace/character/story-scoped galleries, keyset pagination, and the
     future `/{user_id}/` partition without scanning thousands of files.
     """
+
     __tablename__ = "assets"
     __table_args__ = (
         Index("idx_asset_user_created", "user_id", "created_at"),
@@ -508,6 +518,7 @@ class Session(SQLModel, table=True):
     two sessions can legitimately share a signature after a split, and a
     database-level uniqueness constraint there would make the split fail.
     """
+
     __tablename__ = "sessions"
     __table_args__ = (
         # Recompute scans by signature to find an existing session for a
@@ -565,6 +576,7 @@ class SessionAsset(SQLModel, table=True):
     `image_filename`, which cannot be joined to `assets` in SQL and does not
     cascade; that is the mistake this deliberately does not repeat.
     """
+
     __tablename__ = "session_assets"
     __table_args__ = (
         UniqueConstraint("session_id", "asset_id", name="uq_session_asset"),
@@ -601,6 +613,7 @@ class AssetLora(SQLModel, table=True):
     `strength` is what that image actually used, which is not necessarily the
     LoRA's default — so it is stored per image rather than read off the model.
     """
+
     __tablename__ = "asset_loras"
     __table_args__ = (
         # Recomputing the index for an image must be idempotent: the same LoRA
@@ -662,6 +675,7 @@ class AssetTag(SQLModel, table=True):
     (`model_tags.tag`, `locations.tags` as a GIN-indexed JSONB array) without a
     vocabulary table. One indexed string, one shape.
     """
+
     __tablename__ = "asset_tags"
     __table_args__ = (
         # Idempotence: re-running the auto-tagger for an image must not double
@@ -698,6 +712,7 @@ from sqlalchemy import BigInteger, Text
 
 class ModelType(str, Enum):
     """CivitAI model types."""
+
     CHECKPOINT = "Checkpoint"
     LORA = "LORA"
     LOCON = "LoCon"
@@ -716,56 +731,54 @@ class ModelType(str, Enum):
 # BASE MODEL
 # ============================================================================
 
+
 class ModelV2(SQLModel, table=True):
     """
     Base model - represents a CivitAI/HuggingFace model.
     This is the "parent" entity that groups all versions together.
     """
+
     __tablename__ = "models_v2"
-    __table_args__ = (
-        UniqueConstraint('civitai_model_id', name='uq_civitai_model_id'),
-    )
-    
+    __table_args__ = (UniqueConstraint("civitai_model_id", name="uq_civitai_model_id"),)
+
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     civitai_model_id: int | None = Field(default=None, index=True)
-    
+
     # Basic info
     name: str = Field(index=True)  # Model display name
     type: str = Field(index=True)  # Checkpoint, LORA, ControlNet, etc.
     directory: str = Field(index=True)  # ComfyUI directory: checkpoints, loras, etc.
     description: str | None = Field(default=None, sa_column=Column(Text))
-    
+
     # NSFW/Safety
     nsfw: bool = Field(default=False)
     nsfw_level: int = Field(default=1)
-    
+
     # Creator info
     creator_username: str | None = Field(default=None, index=True)
     creator_image: str | None = None
-    
+
     # Stats (cached, can be refreshed periodically)
     stats_downloads: int = Field(default=0)
     stats_thumbs_up: int = Field(default=0)
     stats_thumbs_down: int = Field(default=0)
     stats_comments: int = Field(default=0)
     stats_updated_at: datetime | None = None
-    
+
     # Source tracking
     source: str = Field(default="civitai")  # civitai, huggingface, custom
     source_url: str | None = None  # Original URL for reference
-    
+
     # Timestamps
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    
+
     # Relationships (for eager loading)
     versions: list["ModelVersion"] = Relationship(
-        back_populates="model",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        back_populates="model", sa_relationship_kwargs={"cascade": "all, delete-orphan"}
     )
     tags: list["ModelTag"] = Relationship(
-        back_populates="model",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        back_populates="model", sa_relationship_kwargs={"cascade": "all, delete-orphan"}
     )
 
 
@@ -773,50 +786,50 @@ class ModelV2(SQLModel, table=True):
 # MODEL VERSION
 # ============================================================================
 
+
 class ModelVersion(SQLModel, table=True):
     """
     A specific version of a model.
     Only versions explicitly selected by the user are stored.
     """
+
     __tablename__ = "model_versions"
     __table_args__ = (
-        UniqueConstraint('civitai_version_id', name='uq_civitai_version_id'),
-        Index('idx_version_model', 'model_id'),
+        UniqueConstraint("civitai_version_id", name="uq_civitai_version_id"),
+        Index("idx_version_model", "model_id"),
     )
-    
+
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     model_id: str = Field(foreign_key="models_v2.id", index=True)
     civitai_version_id: int | None = Field(default=None, index=True)
-    
+
     # Version info
     name: str  # "v1.0", "v2.0-inpainting", etc.
     base_model: str | None = None  # "SDXL", "SD1.5", "Illustrious", "Pony"
     base_model_type: str | None = None  # "Standard", "Inpainting", "Turbo"
     description: str | None = Field(default=None, sa_column=Column(Text))
-    
+
     # User selection state
     is_enabled: bool = Field(default=True)  # User can disable without deleting
     is_default: bool = Field(default=False)  # Default version for generation
-    
+
     # LoRA-specific: trigger words (stored as JSON array string)
     trained_words: str | None = None
-    
+
     # Timestamps from CivitAI
     civitai_created_at: datetime | None = None
     civitai_published_at: datetime | None = None
-    
+
     # Local timestamps
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    
+
     # Relationships
     model: Optional["ModelV2"] = Relationship(back_populates="versions")
     files: list["ModelFile"] = Relationship(
-        back_populates="version",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        back_populates="version", sa_relationship_kwargs={"cascade": "all, delete-orphan"}
     )
     images: list["ModelImage"] = Relationship(
-        back_populates="version",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        back_populates="version", sa_relationship_kwargs={"cascade": "all, delete-orphan"}
     )
 
 
@@ -824,44 +837,43 @@ class ModelVersion(SQLModel, table=True):
 # MODEL FILE
 # ============================================================================
 
+
 class ModelFile(SQLModel, table=True):
     """
     Individual file within a model version.
     Models can have multiple files (e.g., model + config, fp16 + fp32).
     """
+
     __tablename__ = "model_files"
-    __table_args__ = (
-        Index('idx_file_version', 'version_id'),
-    )
-    
+    __table_args__ = (Index("idx_file_version", "version_id"),)
+
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     version_id: str = Field(foreign_key="model_versions.id", index=True)
     civitai_file_id: int | None = Field(default=None, index=True)
-    
+
     # File info
     original_filename: str  # Original filename from source
     storage_filename: str  # Computed: {model}_{version}_{id}.safetensors
     size_kb: float = Field(default=0.0)
     format: str | None = None  # SafeTensor, PickleTensor, Diffusers, etc.
-    
+
     # Hashes for integrity verification
     hash_sha256: str | None = None
     hash_autov2: str | None = None
     hash_blake3: str | None = None
     hash_crc32: str | None = None
-    
+
     # Download URL (with token placeholder)
     download_url: str | None = None
-    
+
     # File type
     is_primary: bool = Field(default=True)  # Primary model file for this version
     file_type: str = Field(default="Model")  # Model, Config, VAE, etc.
-    
+
     # Relationships
     version: Optional["ModelVersion"] = Relationship(back_populates="files")
     provider_statuses: list["ProviderVersionStatus"] = Relationship(
-        back_populates="file",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        back_populates="file", sa_relationship_kwargs={"cascade": "all, delete-orphan"}
     )
 
 
@@ -869,36 +881,36 @@ class ModelFile(SQLModel, table=True):
 # MODEL IMAGE
 # ============================================================================
 
+
 class ModelImage(SQLModel, table=True):
     """
     Preview/example images for a model version.
     Used for display in Model Manager and search results.
     """
+
     __tablename__ = "model_images"
-    __table_args__ = (
-        Index('idx_image_version', 'version_id'),
-    )
-    
+    __table_args__ = (Index("idx_image_version", "version_id"),)
+
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     version_id: str = Field(foreign_key="model_versions.id", index=True)
-    
+
     # Image data
     url: str
     width: int | None = None
     height: int | None = None
     blurhash: str | None = None  # For progressive loading
-    
+
     # Type and safety
     type: str = Field(default="image")  # image, video
     nsfw_level: int = Field(default=1)  # 1=SFW, higher=NSFW
-    
+
     # Metadata flags
     has_meta: bool = Field(default=False)  # Has generation metadata
     has_positive_prompt: bool = Field(default=False)
-    
+
     # Sort order (first image is primary)
     sort_order: int = Field(default=0)
-    
+
     # Relationships
     version: Optional["ModelVersion"] = Relationship(back_populates="images")
 
@@ -907,21 +919,23 @@ class ModelImage(SQLModel, table=True):
 # PROVIDER VERSION STATUS
 # ============================================================================
 
+
 class ProviderVersionStatus(SQLModel, table=True):
     """
     Tracks download status of a specific file on a specific provider.
     This is the key table for reconciliation.
     """
+
     __tablename__ = "provider_version_status"
     __table_args__ = (
-        Index('idx_file_provider_id_unique', 'file_id', 'provider_id', unique=True),
-        Index('idx_provider_status_provider_id', 'provider_id', 'status'),
+        Index("idx_file_provider_id_unique", "file_id", "provider_id", unique=True),
+        Index("idx_provider_status_provider_id", "provider_id", "status"),
     )
-    
+
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     file_id: str = Field(foreign_key="model_files.id", index=True)
     provider_id: str | None = Field(default=None, index=True)
-    
+
     # Status tracking
     status: str = Field(default="pending")  # pending, downloading, ready, failed
     storage_path: str | None = None  # Actual path on provider storage
@@ -936,11 +950,11 @@ class ProviderVersionStatus(SQLModel, table=True):
     queued_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     downloaded_at: datetime | None = None
     verified_at: datetime | None = None  # Last integrity check
-    
+
     # Error tracking
     error_message: str | None = None
     retry_count: int = Field(default=0)
-    
+
     # Relationships
     file: Optional["ModelFile"] = Relationship(back_populates="provider_statuses")
 
@@ -948,6 +962,7 @@ class ProviderVersionStatus(SQLModel, table=True):
 # ============================================================================
 # MODEL TAG
 # ============================================================================
+
 
 class ModelTag(SQLModel, table=True):
     """
@@ -960,17 +975,18 @@ class ModelTag(SQLModel, table=True):
     (model_id, tag): a tag both sources know about is stored once, owned by
     whichever writer got there first, and is never duplicated.
     """
+
     __tablename__ = "model_tags"
     __table_args__ = (
-        UniqueConstraint('model_id', 'tag', name='uq_model_tag'),
-        Index('idx_tag_search', 'tag'),
+        UniqueConstraint("model_id", "tag", name="uq_model_tag"),
+        Index("idx_tag_search", "tag"),
     )
-    
+
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     model_id: str = Field(foreign_key="models_v2.id", index=True)
     tag: str = Field(index=True)
     source: str = Field(default="civitai")  # civitai | user
-    
+
     # Relationships
     model: Optional["ModelV2"] = Relationship(back_populates="tags")
 
@@ -979,21 +995,22 @@ class ModelTag(SQLModel, table=True):
 # HELPER FUNCTIONS
 # ============================================================================
 
+
 def get_directory_from_type(model_type: str, base_model: str = None) -> str:
     """
     Map CivitAI model type to ComfyUI directory.
-    
+
     Args:
         model_type: CivitAI model type (e.g., "Checkpoint", "LORA")
         base_model: Optional base model string (e.g., "Flux.1 D", "SDXL")
-        
+
     Returns:
         ComfyUI directory name
     """
     # Special case: Flux "Checkpoints" are actually UNETs
     if model_type == "Checkpoint" and base_model and is_unet_only_model(base_model):
         return "unet"
-    
+
     type_to_dir = {
         "Checkpoint": "checkpoints",
         "LORA": "loras",
@@ -1010,30 +1027,25 @@ def get_directory_from_type(model_type: str, base_model: str = None) -> str:
     return type_to_dir.get(model_type, "other")
 
 
-def compute_storage_filename(
-    model_name: str,
-    version_name: str,
-    version_id: int,
-    original_filename: str
-) -> str:
+def compute_storage_filename(model_name: str, version_name: str, version_id: int, original_filename: str) -> str:
     """
     Compute standardized storage filename to avoid conflicts.
     Format: {sanitized_model}_{sanitized_version}_{version_id}.{ext}
     """
     import re
-    
+
     # Sanitize names (remove special chars, replace spaces with underscores)
     def sanitize(s: str) -> str:
-        s = re.sub(r'[^\w\s-]', '', s)
-        s = re.sub(r'[\s]+', '_', s)
+        s = re.sub(r"[^\w\s-]", "", s)
+        s = re.sub(r"[\s]+", "_", s)
         return s.lower()[:30]  # Limit length
-    
+
     # Get extension from original filename
-    ext = original_filename.rsplit('.', 1)[-1] if '.' in original_filename else 'safetensors'
-    
+    ext = original_filename.rsplit(".", 1)[-1] if "." in original_filename else "safetensors"
+
     model_part = sanitize(model_name)
     version_part = sanitize(version_name)
-    
+
     return f"{model_part}_{version_part}_{version_id}.{ext}"
 
 
@@ -1045,7 +1057,7 @@ def compute_storage_filename(
 UNET_ONLY_BASE_MODELS = [
     # Flux family
     "Flux.1 D",
-    "Flux.1 S", 
+    "Flux.1 S",
     "Flux.2",
     "Flux",
     # AuraFlow (DiT-based, may lack CLIP)
@@ -1056,19 +1068,19 @@ UNET_ONLY_BASE_MODELS = [
 def is_unet_only_model(base_model: str) -> bool:
     """
     Check if a model is UNET-only based on its base_model.
-    
+
     UNET-only models require separate CLIP and VAE loaders.
     """
     if not base_model:
         return False
-    
+
     # Normalize for comparison
     base_lower = base_model.lower().strip()
-    
+
     for unet_base in UNET_ONLY_BASE_MODELS:
         if unet_base.lower() in base_lower or base_lower.startswith("flux") or base_lower.startswith("aura"):
             return True
-    
+
     return False
 
 
@@ -1080,15 +1092,15 @@ FLUX_DEFAULT_COMPONENTS = {
             "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp16.safetensors",
             "directory": "clip",
             "size_mb": 9787,
-            "description": "T5-XXL Text Encoder (FP16) - Required for Flux"
+            "description": "T5-XXL Text Encoder (FP16) - Required for Flux",
         },
         {
             "name": "clip_l.safetensors",
             "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors",
             "directory": "clip",
             "size_mb": 246,
-            "description": "CLIP-L Text Encoder - Required for Flux"
-        }
+            "description": "CLIP-L Text Encoder - Required for Flux",
+        },
     ],
     "vae": [
         {
@@ -1096,9 +1108,9 @@ FLUX_DEFAULT_COMPONENTS = {
             "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors",
             "directory": "vae",
             "size_mb": 335,
-            "description": "Flux VAE (Autoencoder) - From Kijai/flux-fp8 mirror"
+            "description": "Flux VAE (Autoencoder) - From Kijai/flux-fp8 mirror",
         }
-    ]
+    ],
 }
 
 # Default components for AuraFlow (uses SDXL VAE + T5)
@@ -1109,7 +1121,7 @@ AURAFLOW_DEFAULT_COMPONENTS = {
             "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp16.safetensors",
             "directory": "clip",
             "size_mb": 9787,
-            "description": "T5-XL Text Encoder - Required for AuraFlow"
+            "description": "T5-XL Text Encoder - Required for AuraFlow",
         }
     ],
     "vae": [
@@ -1118,9 +1130,9 @@ AURAFLOW_DEFAULT_COMPONENTS = {
             "url": "https://huggingface.co/stabilityai/sdxl-vae/resolve/main/sdxl_vae.safetensors",
             "directory": "vae",
             "size_mb": 335,
-            "description": "SDXL VAE - Required for AuraFlow"
+            "description": "SDXL VAE - Required for AuraFlow",
         }
-    ]
+    ],
 }
 
 
@@ -1135,6 +1147,7 @@ class DeletedFileTombstone(SQLModel, table=True):
 # WORLD VAULT (ROLEPLAY & STORY)
 # ============================================================================
 
+
 class VoiceModel(SQLModel, table=True):
     __tablename__ = "voice_models"
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
@@ -1143,7 +1156,7 @@ class VoiceModel(SQLModel, table=True):
     type: str = Field(default="qwen3_tts")  # "qwen3_tts", "qwen3_preset", "clone"
     voice_profile: str | None = Field(default=None)  # Profile name or speaker reference
     voice_preset: str | None = Field(default=None)  # e.g. "friendly", "professional" (Qwen3-TTS preset)
-    voice_style: str | None = Field(default=None)   # Style control parameters
+    voice_style: str | None = Field(default=None)  # Style control parameters
     source: str = Field(default="design")  # "design" | "preset" | "clone" | "manual"
     model_path: str | None = Field(default=None)  # Path to model files
     language: str | None = Field(default=None)  # e.g. "en", "ja"
@@ -1177,19 +1190,21 @@ class Character(SQLModel, table=True):
     append_system_prompt: str | None = Field(default=None, sa_column=Column(Text))
     # Suggested user persona when chatting with this character
     suggested_persona: str | None = Field(default=None, sa_column=Column(Text))
-    
+
     visual_tags: list[str] = Field(default=[], sa_column=Column(JSONColumn))
     lora_triggers: list[str] | None = Field(default=None, sa_column=Column(JSONColumn))
-    voice_profile: str | None = Field(default=None) # Optional voice model profile
+    voice_profile: str | None = Field(default=None)  # Optional voice model profile
     voice_model_id: str | None = Field(foreign_key="voice_models.id", default=None, index=True)
     alternate_greetings: list[str] | None = Field(default=None, sa_column=Column(JSONColumn))
     expressions: dict[str, str] | None = Field(default=None, sa_column=Column(JSONColumn))  # emotion name → avatar_path
-    expressions_lora: list[str] | None = Field(default=None, sa_column=Column(JSONColumn))  # LORA triggers per expression
-    
+    expressions_lora: list[str] | None = Field(
+        default=None, sa_column=Column(JSONColumn)
+    )  # LORA triggers per expression
+
     # Generation Settings
     checkpoint: str | None = Field(default=None)
     lora: str | None = Field(default=None)
-    
+
     # World Context
     default_time: str | None = Field(default=None)
     default_location: str | None = Field(default=None)
@@ -1262,9 +1277,7 @@ class Character(SQLModel, table=True):
             raise ValueError("lorebook_ids must be a list of lorebook ids, not null")
         for item in value:
             if not isinstance(item, str) or not item.strip():
-                raise ValueError(
-                    f"lorebook_ids entries must be lorebook ids, got {item!r}"
-                )
+                raise ValueError(f"lorebook_ids entries must be lorebook ids, got {item!r}")
         return list(value)
 
     @validates("lorebook_ids")
@@ -1300,8 +1313,7 @@ class Character(SQLModel, table=True):
     # `collection.character_id` so the album survives as an unscoped one, the
     # same policy the `chats` relationship below documents.
     collections: list["Collection"] = Relationship(
-        back_populates="character",
-        sa_relationship_kwargs={"cascade": "save-update, merge"}
+        back_populates="character", sa_relationship_kwargs={"cascade": "save-update, merge"}
     )
     # Deliberately NOT "delete-orphan": deleting a character must orphan its
     # chats, not destroy them.  scrub_entity_references() nulls
@@ -1310,8 +1322,7 @@ class Character(SQLModel, table=True):
     # rows (and, via Chat.messages, every message) right after the scrub, which
     # silently destroyed full chat history on every character delete.
     chats: list["Chat"] = Relationship(
-        back_populates="character",
-        sa_relationship_kwargs={"cascade": "save-update, merge"}
+        back_populates="character", sa_relationship_kwargs={"cascade": "save-update, merge"}
     )
     voice_models: list["VoiceModel"] = Relationship(
         back_populates="character",
@@ -1322,13 +1333,14 @@ class Character(SQLModel, table=True):
         sa_relationship_kwargs={"cascade": "all, delete-orphan"},
     )
 
+
 class Chat(SQLModel, table=True):
     __tablename__ = "chats"
-    __table_args__ = (Index('idx_chat_type', 'chat_type'),)
+    __table_args__ = (Index("idx_chat_type", "chat_type"),)
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     character_id: str | None = Field(foreign_key="characters.id", default=None, index=True)
     name: str = Field(default="New Chat")
-    chat_type: str = Field(default="chat") # "chat" or "story"
+    chat_type: str = Field(default="chat")  # "chat" or "story"
     # The world this chat belongs to. Nullable, so an existing chat is not
     # forced into one and the migration is a pure addition. This is the
     # ownership of record — `World.chat_ids` is a denormalised index for the
@@ -1339,15 +1351,17 @@ class Chat(SQLModel, table=True):
     # = unset; a chat can reference a Scenario row through this FK, or rely on
     # its Character.scenario free-text and system_prompt_override instead.
     scenario_id: str | None = Field(foreign_key="scenarios.id", default=None, index=True)
-    persona_name: str | None = Field(default=None) # Used for {{user}} substitutions
+    persona_name: str | None = Field(default=None)  # Used for {{user}} substitutions
     additional_character_ids: list[str] = Field(default=[], sa_column=Column(JSONColumn))
     story_time: str | None = Field(default=None)
     story_location: str | None = Field(default=None)
     location_id: str | None = Field(default=None, foreign_key="locations.id", index=True)  # Links to a Location entity
-    llm_model: str | None = Field(default=None) # Per-chat LLM model override (falls back to global default)
-    allow_image_generation: bool = Field(default=True) # Gates the agentic generate_image tool
-    allow_narration: bool = Field(default=True) # Gates the narrator: Laya may route a turn to it
-    idle_sim_enabled: bool = Field(default=False) # Opt-in idle simulation: background cron keeps the scene alive
+    llm_model: str | None = Field(default=None)  # Per-chat LLM model override (falls back to global default)
+    llm_provider_id: str | None = Field(default=None)  # Per-chat LLM provider pin paired with llm_model
+    llm_fallback_targets: list[dict[str, Any]] = Field(default=[], sa_column=Column(JSONColumn))
+    allow_image_generation: bool = Field(default=True)  # Gates the agentic generate_image tool
+    allow_narration: bool = Field(default=True)  # Gates the narrator: Laya may route a turn to it
+    idle_sim_enabled: bool = Field(default=False)  # Opt-in idle simulation: background cron keeps the scene alive
     # Tiered system-prompt customisation:
     #   system_prompt_override — replaces EVERYTHING (character prompt + all blocks).
     #   append_system_prompt   — appended after the character block, before global roleplay_default.
@@ -1407,6 +1421,7 @@ class Chat(SQLModel, table=True):
     authors_note_depth: int | None = Field(default=None)  # None → default depth 4
     # System 1 Director (Decision Maker) & Statekeeper (Updater) live state snapshot
     director_enabled: bool = Field(default=True)
+    director_mode: str = Field(default="steered")  # "steered", "wild", "manual"
     director_autonomy_level: str = Field(default="balanced")  # "strict", "balanced", "cinematic"
     max_autonomous_turns: int = Field(default=MAX_AUTONOMOUS_TURNS)  # See core.pipeline_limits
     state_snapshot: dict = Field(default_factory=dict, sa_column=Column(JSONColumn))
@@ -1417,9 +1432,9 @@ class Chat(SQLModel, table=True):
 
     character: Optional["Character"] = Relationship(back_populates="chats")
     messages: list["Message"] = Relationship(
-        back_populates="chat",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        back_populates="chat", sa_relationship_kwargs={"cascade": "all, delete-orphan"}
     )
+
 
 class MessageRole(str, Enum):
     USER = "user"
@@ -1437,6 +1452,7 @@ class MessageKind(str, Enum):
     `role=SYSTEM` (which previously made them exempt from context pruning and
     silently ate the whole context window).
     """
+
     USER = "user"
     CHAR = "char"
     SYSTEM = "system"
@@ -1448,8 +1464,8 @@ class MessageKind(str, Enum):
 class Message(SQLModel, table=True):
     __tablename__ = "messages"
     __table_args__ = (
-        Index('idx_message_chat_id', 'chat_id'),
-        Index('idx_message_chat_created', 'chat_id', 'created_at'),
+        Index("idx_message_chat_id", "chat_id"),
+        Index("idx_message_chat_created", "chat_id", "created_at"),
     )
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     chat_id: str = Field(foreign_key="chats.id", index=True)
@@ -1469,9 +1485,15 @@ class Message(SQLModel, table=True):
     message_metadata: dict | None = Field(default=None, sa_column=Column(JSONColumn))
     pinned: bool = Field(default=False)
     # Branching / timeline support
-    parent_id: str | None = Field(default=None, foreign_key="messages.id", index=True, description="Parent message this is a reply/alternate of")
-    branch_id: str | None = Field(default=None, index=True, description="UUID grouping messages within the same conversation branch")
-    branch_name: str | None = Field(default=None, description="Human-readable branch label, e.g. 'Original', 'Branch 1'")
+    parent_id: str | None = Field(
+        default=None, foreign_key="messages.id", index=True, description="Parent message this is a reply/alternate of"
+    )
+    branch_id: str | None = Field(
+        default=None, index=True, description="UUID grouping messages within the same conversation branch"
+    )
+    branch_name: str | None = Field(
+        default=None, description="Human-readable branch label, e.g. 'Original', 'Branch 1'"
+    )
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -1486,8 +1508,8 @@ class Message(SQLModel, table=True):
 class CharacterMemory(SQLModel, table=True):
     __tablename__ = "character_memories"
     __table_args__ = (
-        Index('idx_character_memory_char', 'character_id'),
-        Index('idx_character_memory_accessed', 'last_accessed_at'),
+        Index("idx_character_memory_char", "character_id"),
+        Index("idx_character_memory_accessed", "last_accessed_at"),
     )
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     character_id: str = Field(foreign_key="characters.id", index=True)
@@ -1513,6 +1535,7 @@ class CharacterMemory(SQLModel, table=True):
 
     character: Optional["Character"] = Relationship(back_populates="memories")
 
+
 class Lorebook(SQLModel, table=True):
     __tablename__ = "lorebooks"
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
@@ -1522,12 +1545,12 @@ class Lorebook(SQLModel, table=True):
     world_id: str | None = Field(foreign_key="worlds.id", default=None, index=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    
+
     # Relationships
     entries: list["LorebookEntry"] = Relationship(
-        back_populates="lorebook",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        back_populates="lorebook", sa_relationship_kwargs={"cascade": "all, delete-orphan"}
     )
+
 
 class LorebookEntry(SQLModel, table=True):
     __tablename__ = "lorebook_entries"
@@ -1567,6 +1590,7 @@ class LorebookEntry(SQLModel, table=True):
 
     lorebook: Optional["Lorebook"] = Relationship(back_populates="entries")
 
+
 class Scenario(SQLModel, table=True):
     __tablename__ = "scenarios"
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
@@ -1580,8 +1604,10 @@ class Scenario(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
+
 class Persona(SQLModel, table=True):
     """Reusable user-persona template assignable to any chat (persona library)."""
+
     __tablename__ = "personas"
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     name: str = Field(index=True)
@@ -1592,6 +1618,7 @@ class Persona(SQLModel, table=True):
 
 class AgentProfile(SQLModel, table=True):
     """Configurable system and custom agents for autonomous roleplay and utility workflows."""
+
     __tablename__ = "agent_profiles"
     __table_args__ = (
         Index("idx_agent_slug", "slug", unique=True),
@@ -1599,7 +1626,9 @@ class AgentProfile(SQLModel, table=True):
     )
 
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
-    slug: str = Field(index=True)  # unique identifier e.g. "character", "narrator", "illustrator", "updater", "continuation", "inner_monologue"
+    slug: str = Field(
+        index=True
+    )  # unique identifier e.g. "character", "narrator", "illustrator", "updater", "continuation", "inner_monologue"
     name: str = Field(index=True)  # human-readable label
     agent_type: str = Field(default="generation")  # "generation", "utility", "multimodal", "router"
     description: str = Field(sa_column=Column(Text))  # routing guidance for Laya
@@ -1615,6 +1644,7 @@ class AgentProfile(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
+
 class AgentPromptVariant(SQLModel, table=True):
     """A named alternate system prompt for an :class:`AgentProfile`.
 
@@ -1623,6 +1653,7 @@ class AgentPromptVariant(SQLModel, table=True):
     variant carries the user's alternative. At most one variant per agent is
     active; resolution falls back to the profile template when none is.
     """
+
     __tablename__ = "agent_prompt_variants"
     __table_args__ = (
         Index("idx_agent_variant_slug", "slug", unique=True),
@@ -1686,10 +1717,9 @@ class LayaQuestionOverride(SQLModel, table=True):
     probability reaches `threshold` its `directive` is injected into the actor's
     prompt for that turn.
     """
+
     __tablename__ = "laya_question_overrides"
-    __table_args__ = (
-        Index("idx_laya_question_stage_key", "stage", "key", unique=True),
-    )
+    __table_args__ = (Index("idx_laya_question_stage_key", "stage", "key", unique=True),)
 
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     stage: str = Field(index=True)  # "triage" | "audit" | "chaining"
@@ -1707,10 +1737,9 @@ class LayaQuestionOverride(SQLModel, table=True):
 class DirectorTrace(SQLModel, table=True):
     """One recorded pipeline decision, so LLM Studio can show what Laya was
     asked and answered for a given message. Written per stage, per turn."""
+
     __tablename__ = "director_traces"
-    __table_args__ = (
-        Index("idx_director_trace_chat_created", "chat_id", "created_at"),
-    )
+    __table_args__ = (Index("idx_director_trace_chat_created", "chat_id", "created_at"),)
 
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     chat_id: str = Field(index=True)
@@ -1723,6 +1752,37 @@ class DirectorTrace(SQLModel, table=True):
     decision: dict[str, Any] = Field(default={}, sa_column=Column(JSONColumn))
     extra: dict[str, Any] = Field(default={}, sa_column=Column(JSONColumn))
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), index=True)
+
+
+class LLMModelCapability(SQLModel, table=True):
+    """A model's known limits and feature support, learned from a provider's
+    model listing (or entered by hand). One row per (provider_key, model_id);
+    provider_key "" means provider-agnostic (registry-synthesised rows).
+
+    Nullable booleans are deliberate: None means "the provider did not say",
+    which gates nothing; False means "known not supported", which does.
+    """
+
+    __tablename__ = "llm_model_capabilities"
+    __table_args__ = (UniqueConstraint("provider_key", "model_id", name="uq_llm_model_capabilities_provider_model"),)
+
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    provider_key: str = Field(default="", index=True)
+    model_id: str = Field(index=True)
+    context_window: int | None = Field(default=None)
+    max_output_tokens: int | None = Field(default=None)
+    supports_tools: bool | None = Field(default=None)
+    supports_vision: bool | None = Field(default=None)
+    supports_json_schema: bool | None = Field(default=None)
+    supports_streaming: bool | None = Field(default=None)
+    input_modalities: list[str] = Field(default=[], sa_column=Column(JSONColumn))
+    output_modalities: list[str] = Field(default=[], sa_column=Column(JSONColumn))
+    pricing: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONColumn))
+    raw: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONColumn))
+    source: str = Field(default="provider")  # provider | registry | user
+    fetched_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class Story(SQLModel, table=True):
@@ -1739,6 +1799,8 @@ class Story(SQLModel, table=True):
     # See `Chat.world_id`.
     world_id: str | None = Field(foreign_key="worlds.id", default=None, index=True)
     llm_model: str | None = Field(default=None)  # Per-story LLM model override
+    llm_provider_id: str | None = Field(default=None)  # Per-story LLM provider pin paired with llm_model
+    llm_fallback_targets: list[dict[str, Any]] = Field(default=[], sa_column=Column(JSONColumn))
     memory: str | None = Field(default=None, sa_column=Column(Text))  # Global author's note / story memory
     # Who the reader character IS. A chat resolves persona from the library via
     # `chat_context_kwargs`, a story had nothing — so `Story.character_ids` gave
@@ -1777,19 +1839,20 @@ class Story(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     chapters: list["StoryChapter"] = Relationship(
-        back_populates="story",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        back_populates="story", sa_relationship_kwargs={"cascade": "all, delete-orphan"}
     )
-    __table_args__ = (Index('idx_story_updated', 'updated_at'),)
+    __table_args__ = (Index("idx_story_updated", "updated_at"),)
+
 
 class StoryBeatRole(str, Enum):
     NARRATOR = "narrator"  # AI-generated story prose
-    USER = "user"          # Player/user input
-    SYSTEM = "system"      # System injections (scene breaks, etc.)
+    USER = "user"  # Player/user input
+    SYSTEM = "system"  # System injections (scene breaks, etc.)
+
 
 class StoryChapter(SQLModel, table=True):
     __tablename__ = "story_chapters"
-    __table_args__ = (Index('idx_chapter_story_id', 'story_id'),)
+    __table_args__ = (Index("idx_chapter_story_id", "story_id"),)
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     story_id: str = Field(foreign_key="stories.id", index=True)
     chapter_number: int = Field(default=1)
@@ -1799,12 +1862,15 @@ class StoryChapter(SQLModel, table=True):
     # Individual beats/turns within the chapter
     # MutableList tracks in-place appends (JSON columns don't by default).
     # A fresh JSON type is used so as_mutable() does not poison the shared JSONColumn.
-    beats: list[dict[str, Any]] = Field(default=[], sa_column=Column(MutableList.as_mutable(JSON().with_variant(JSONB(), "postgresql"))))
+    beats: list[dict[str, Any]] = Field(
+        default=[], sa_column=Column(MutableList.as_mutable(JSON().with_variant(JSONB(), "postgresql")))
+    )
     # Images generated for this chapter
     image_paths: list[str] = Field(default=[], sa_column=Column(JSONColumn))
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     story: Optional["Story"] = Relationship(back_populates="chapters")
+
 
 class StoryBeat(SQLModel, table=True):
     """One beat of a chapter, as a row.
@@ -1833,8 +1899,9 @@ class StoryBeat(SQLModel, table=True):
     drag-to-move, so an ordering that cannot be renumbered would have to be
     encoded in a linked list and `parent_beat_id` already is one.
     """
+
     __tablename__ = "story_beats"
-    __table_args__ = (Index('idx_beat_chapter_position', 'chapter_id', 'position'),)
+    __table_args__ = (Index("idx_beat_chapter_position", "chapter_id", "position"),)
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     chapter_id: str = Field(foreign_key="story_chapters.id", index=True)
     # Ordering within the chapter. Dense and renumbered on move, so the beats
@@ -1887,15 +1954,14 @@ class StoryChapterRevision(SQLModel, table=True):
     `""` for an empty list — so `restore` on a legacy snapshot restores the prose
     and leaves the beats as they are, which is the behaviour it already had.
     """
+
     __tablename__ = "story_chapter_revisions"
-    __table_args__ = (Index('idx_revision_chapter_id', 'chapter_id'),)
+    __table_args__ = (Index("idx_revision_chapter_id", "chapter_id"),)
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     chapter_id: str = Field(foreign_key="story_chapters.id", index=True)
     story_id: str = Field(foreign_key="stories.id", index=True)
     content: str = Field(default="", sa_column=Column(Text))
-    beats: list[dict[str, Any]] = Field(
-        default=[], sa_column=Column(MutableList.as_mutable(JSON()))
-    )
+    beats: list[dict[str, Any]] = Field(default=[], sa_column=Column(MutableList.as_mutable(JSON())))
     # manual | pre_retry | pre_beat_edit | pre_beat_delete | pre_restore
     source: str = Field(default="manual")
     word_count: int = Field(default=0)
@@ -1945,6 +2011,7 @@ class World(SQLModel, table=True):
     array bought, and nothing can desync because there is only one thing to
     write. Every direction goes through `services/world_ownership.py`.
     """
+
     __tablename__ = "worlds"
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     name: str = Field(index=True)
@@ -1964,9 +2031,7 @@ class GraphLayout(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-    __table_args__ = (
-        Index('idx_graph_layout_name_entity', 'name', 'entity_type', 'entity_id', unique=True),
-    )
+    __table_args__ = (Index("idx_graph_layout_name_entity", "name", "entity_type", "entity_id", unique=True),)
 
 
 class WorldEdge(SQLModel, table=True):
@@ -1987,6 +2052,7 @@ class WorldEdge(SQLModel, table=True):
     "loves", …) so the graph can express anything the vault's static schema
     cannot.
     """
+
     __tablename__ = "world_edges"
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     source_entity_type: str = Field(index=True)  # "character", "story", "chat", …
@@ -2000,13 +2066,12 @@ class WorldEdge(SQLModel, table=True):
 
     __table_args__ = (
         Index(
-            'idx_world_edge_unique',
-            'source_entity_type',
-            'source_entity_id',
-            'target_entity_type',
-            'target_entity_id',
-            'relation_type',
+            "idx_world_edge_unique",
+            "source_entity_type",
+            "source_entity_id",
+            "target_entity_type",
+            "target_entity_id",
+            "relation_type",
             unique=True,
         ),
     )
-

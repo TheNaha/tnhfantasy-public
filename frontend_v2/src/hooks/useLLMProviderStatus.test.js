@@ -177,7 +177,8 @@ describe('useLLMRuntimeDefaults', () => {
         apiMock.get.mockRejectedValue(Object.assign(new Error('502'), { status: 502 }));
         const { wrapper } = createWrapper();
         const { result } = renderHook(() => useLLMRuntimeDefaults(), { wrapper });
-        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        await waitFor(() => expect(result.current.isError).toBe(true));
+        expect(result.current.degraded).toBe(true);
         expect(result.current.data.degraded).toBe(true);
         expect(result.current.data.context_tokens).toBe(4096);
     });

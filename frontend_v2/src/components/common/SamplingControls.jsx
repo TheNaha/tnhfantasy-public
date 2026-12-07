@@ -4,7 +4,7 @@ import { useLLMRuntimeDefaults } from '../../hooks/useWorldVault';
 const FIELDS = [
     { key: 'temperature', label: 'Temp', min: 0, max: 2, step: 0.05 },
     { key: 'top_p', label: 'Top P', min: 0, max: 1, step: 0.01 },
-    { key: 'max_output_tokens', label: 'Max Tokens', min: 16, max: 32768, step: 16, int: true },
+    { key: 'max_output_tokens', label: 'Max Tokens', min: 16, max: 2000000, step: 16, int: true },
     { key: 'frequency_penalty', label: 'Freq Pen', min: -2, max: 2, step: 0.1 },
     { key: 'presence_penalty', label: 'Pres Pen', min: -2, max: 2, step: 0.1 },
 ];
@@ -166,9 +166,9 @@ export default function SamplingControls({ values = {}, onChange }) {
     const anySet = FIELDS.some(f => values[f.key] != null);
 
     const defaultValues = {
-        temperature: runtimeDefaults?.temperature ?? 1.0,
-        top_p: runtimeDefaults?.top_p ?? 1.0,
-        max_output_tokens: runtimeDefaults?.max_output_tokens ?? 2048,
+        temperature: runtimeDefaults?.effective_temperature ?? runtimeDefaults?.temperature ?? 1.0,
+        top_p: runtimeDefaults?.effective_top_p ?? runtimeDefaults?.top_p ?? 1.0,
+        max_output_tokens: runtimeDefaults?.effective_max_output_tokens ?? runtimeDefaults?.max_output_tokens ?? 2048,
         frequency_penalty: runtimeDefaults?.frequency_penalty ?? 0.0,
         presence_penalty: runtimeDefaults?.presence_penalty ?? 0.0,
     };

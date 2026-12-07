@@ -35,32 +35,19 @@ DEFAULT_MAX_TOKENS = 4096
 CONTEXT_OUTPUT_HEADROOM = 2048
 
 
-def default_context_budget(kind: str = "chat_reply", session=None) -> int:
+def default_context_budget(kind: str = "chat_reply", session=None, *, target=None) -> int:
     """The token budget for a context of this kind.
 
     With a `session`, the budget follows the model the resolver actually
-    picks for the kind (`llm_config.resolve_llm_target`) — a per-role
-    provider config model with a smaller window must shrink the budget,
-    not inherit the router primary's. A resolved model absent from the
-    registry (arbitrary direct-provider id) has no known window here, so
-    the safe default applies. Without a session, today's router read is
-    preserved for session-less callers.
+    picks for the kind and that model's known capability (context window),
+    falling back to the global `ai.maxContextTokens` only when the window is
+    unknown. Without a session, today's router read is preserved.
     """
     if session is not None:
         try:
-            from services.llm_config import resolve_llm_target
-            from services.llm_router import get_router
+            from services.llm_config import effective_limits
 
-            model_id = resolve_llm_target(kind, session).model_id
-            try:
-                entry = get_router().registry.get(model_id)
-            except KeyError:
-                # Arbitrary direct-provider id: no registry window known.
-                return DEFAULT_MAX_TOKENS
-            ctx = int(getattr(entry, "ctx", 0) or 0)
-            if ctx > 0:
-                return max(ctx - CONTEXT_OUTPUT_HEADROOM, 1024)
-            return DEFAULT_MAX_TOKENS
+            return effective_limits(session, kind, target=target)["context_budget"]
         except Exception as exc:
             # A session was supplied but resolution failed: use the safe
             # default rather than sizing to a different (router) model.

@@ -61,9 +61,36 @@ class ResolvedLLMTarget:
     model_id: str
     provider_id: str | None = None
     source: str = ""
+    fallbacks: tuple["ResolvedLLMTarget", ...] = ()
 
 
 logger = get_logger("llm_config")
+
+
+def _clean_model_id(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _pin_target(role: str, pin: dict[str, Any] | None) -> ResolvedLLMTarget | None:
+    if not isinstance(pin, dict):
+        return None
+    model_id = _clean_model_id(pin.get("model_id"))
+    if not model_id:
+        return None
+    fallbacks = tuple(
+        ResolvedLLMTarget(role=role, model_id=f["model_id"], provider_id=f.get("provider_id"), source="fallback")
+        for f in normalize_fallback_targets(pin.get("fallbacks"))
+    )
+    return ResolvedLLMTarget(
+        role=role,
+        model_id=model_id,
+        provider_id=_clean_model_id(pin.get("provider_id")),
+        source="pin",
+        fallbacks=fallbacks,
+    )
 
 
 def _read_config() -> dict[str, Any] | None:
@@ -261,11 +288,41 @@ def _role_for_kind(kind: str | None) -> str:
     return "rp"
 
 
-def _clean_model_id(value: Any) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
+def normalize_fallback_targets(raw: Any) -> list[dict[str, Any]]:
+    """Normalize an ordered fallback list, capped at 5, deduped by pair."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str | None, str]] = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        model_id = _clean_model_id(entry.get("model_id"))
+        if not model_id:
+            continue
+        provider_id = _clean_model_id(entry.get("provider_id"))
+        key = (provider_id, model_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"provider_id": provider_id, "model_id": model_id})
+        if len(out) >= 5:
+            break
+    return out
+
+
+def validate_llm_provider(session: Session | None, provider_id: str | None) -> None:
+    """Raise ValueError unless `provider_id` names an enabled LLM provider."""
+    cleaned = _clean_model_id(provider_id)
+    if cleaned is None:
+        return
+    if session is None:
+        raise ValueError(f"LLM provider {cleaned!r} cannot be validated without a session")
+    provider = session.get(Provider, cleaned)
+    if provider is None or not provider.enabled:
+        raise ValueError(f"LLM provider {cleaned!r} does not exist or is disabled")
+    if not (provider.worker_type in ("llm", "hybrid") or (hasattr(provider, "serves") and provider.serves("llm"))):
+        raise ValueError(f"provider {cleaned!r} does not serve LLM work")
 
 
 def _normalize_role_targets(raw: Any) -> dict[str, dict[str, Any]]:
@@ -282,6 +339,7 @@ def _normalize_role_targets(raw: Any) -> dict[str, dict[str, Any]]:
         targets[role] = {
             "model_id": model_id,
             "provider_id": _clean_model_id(entry.get("provider_id")),
+            "fallbacks": normalize_fallback_targets(entry.get("fallbacks")),
         }
     return targets
 
@@ -413,19 +471,214 @@ def can_provider_serve_model(provider: Any, model_id: str | None) -> bool:
     return True
 
 
+#: Provider config keys that are inference samplers or the context budget.
+#: A provider row only contributes these when the user actually edited them
+#: and the save recorded the key in `_explicit_sampler_keys`; the schema
+#: defaults (temperature 0.7, max_output_tokens 4096) used to be persisted as
+#: if they were choices and were silently inert. Missing marker = untouched.
+_EXPLICIT_SAMPLER_KEYS = (
+    "temperature",
+    "top_p",
+    "max_output_tokens",
+    "frequency_penalty",
+    "presence_penalty",
+    "max_context_tokens",
+)
+
+_EFFECTIVE_SAMPLER_KEYS = ("temperature", "top_p", "frequency_penalty", "presence_penalty")
+
+
+def provider_sampler_defaults(provider: Any) -> dict[str, Any]:
+    """Inference defaults a provider row explicitly declares.
+
+    Only keys listed in `provider.config["_explicit_sampler_keys"]` count.
+    Legacy rows persisted schema defaults without the marker; honouring them
+    would resurrect values the user never chose.
+    """
+    if provider is None:
+        return {}
+    cfg = getattr(provider, "config", None) or {}
+    explicit = cfg.get("_explicit_sampler_keys")
+    if not isinstance(explicit, list):
+        return {}
+    allowed = {str(k) for k in explicit}
+    return {key: cfg[key] for key in _EXPLICIT_SAMPLER_KEYS if key in allowed and cfg.get(key) is not None}
+
+
+def _global_ai_config() -> dict[str, Any]:
+    try:
+        from config import get_config
+
+        return (get_config() or {}).get("ai", {}) or {}
+    except Exception:
+        return {}
+
+
+def _positive_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        ivalue = int(value)
+    except (TypeError, ValueError):
+        return None
+    return ivalue if ivalue > 0 else None
+
+
+def effective_limits(
+    session: Session | None,
+    kind: str | None,
+    *,
+    target: "ResolvedLLMTarget | None" = None,
+    entity_samplers: dict[str, Any] | None = None,
+    pin: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Context/output/sampler limits for `kind`, with where each came from.
+
+    Precedence for output: entity override > provider explicit > registry role
+    sampler > global `ai.*` > kind default; then clamped to the model's known
+    output cap. For context: entity override > provider explicit > the model's
+    known window > global `ai.maxContextTokens` > 4096; then clamped so at
+    least 1024 prompt tokens remain below the window.
+
+    Unknown capabilities never cap anything: ``None`` contributes no value.
+    """
+    role = _role_for_kind(kind)
+    if target is None:
+        target = resolve_llm_target(kind, session, pin=pin)
+    entity = entity_samplers or {}
+    provider = None
+    if session is not None and target.provider_id:
+        provider = session.get(Provider, target.provider_id)
+    provider_defaults = provider_sampler_defaults(provider)
+    registry_sampler: dict[str, Any] = {}
+    try:
+        from services.llm_router import get_router
+
+        registry = get_router().registry
+        # Registry sampler defaults describe registry models. Applying them to
+        # an arbitrary direct-provider model gave it 2048 output and the rp
+        # finetune's temperature, no matter what the provider advertised.
+        if target.model_id in registry.models:
+            registry_sampler = registry.role_sampler(role)
+    except Exception:
+        registry_sampler = {}
+    global_ai = _global_ai_config()
+    capability = None
+    if session is not None:
+        try:
+            from services.model_capabilities import get_model_capability
+
+            capability = get_model_capability(session, target.provider_id, target.model_id)
+        except Exception:
+            capability = None
+
+    # ---- output ----
+    desired_output = _positive_int(entity.get("max_output_tokens"))
+    if desired_output is not None:
+        output_source = "entity"
+    else:
+        desired_output = _positive_int(provider_defaults.get("max_output_tokens"))
+        output_source = "provider" if desired_output is not None else ""
+    if desired_output is None:
+        # The model's own published cap is a real default, not only a ceiling.
+        # Without this, a direct-provider model fell through to the registry's
+        # per-role sampler (2048) even when the provider advertised 128k.
+        desired_output = _positive_int((capability or {}).get("max_output_tokens"))
+        if desired_output is not None:
+            output_source = "model"
+    if desired_output is None:
+        desired_output = _positive_int(registry_sampler.get("max_output_tokens")) or _positive_int(
+            registry_sampler.get("max_tokens")
+        )
+        if desired_output is not None:
+            output_source = "registry"
+    if desired_output is None:
+        desired_output = _positive_int(global_ai.get("max_output_tokens")) or _positive_int(
+            global_ai.get("maxOutputTokens")
+        )
+        if desired_output is not None:
+            output_source = "global"
+    if desired_output is None:
+        desired_output = 2048 if kind in ("chat_reply", "narrator") else 1024
+        output_source = "fallback"
+    cap_output = _positive_int((capability or {}).get("max_output_tokens"))
+    if cap_output is not None:
+        desired_output = min(desired_output, cap_output)
+    max_output_tokens = max(desired_output, 16)
+
+    # ---- context ----
+    desired_context = _positive_int(entity.get("max_context_tokens"))
+    if desired_context is not None:
+        context_source = "entity"
+    else:
+        desired_context = _positive_int(provider_defaults.get("max_context_tokens"))
+        context_source = "provider" if desired_context is not None else ""
+    window = _positive_int((capability or {}).get("context_window"))
+    if desired_context is None and window is not None:
+        desired_context = window
+        context_source = "model"
+    if desired_context is None:
+        desired_context = _positive_int(global_ai.get("maxContextTokens")) or _positive_int(
+            global_ai.get("max_context_tokens")
+        )
+        if desired_context is not None:
+            context_source = "global"
+    if desired_context is None:
+        desired_context = 4096
+        context_source = "fallback"
+    if window is not None:
+        context_budget = min(desired_context, max(window - max(max_output_tokens, 2048), 1024))
+    else:
+        context_budget = desired_context
+
+    # ---- sampler ----
+    sampler: dict[str, Any] = {}
+    sampler_sources: dict[str, str] = {}
+    for key in _EFFECTIVE_SAMPLER_KEYS:
+        value = entity.get(key)
+        if value is not None:
+            sampler[key] = value
+            sampler_sources[key] = "entity"
+            continue
+        if key in provider_defaults:
+            sampler[key] = provider_defaults[key]
+            sampler_sources[key] = "provider"
+            continue
+        if key in registry_sampler:
+            sampler[key] = registry_sampler[key]
+            sampler_sources[key] = "registry"
+            continue
+        if global_ai.get(key) is not None:
+            sampler[key] = global_ai[key]
+            sampler_sources[key] = "global"
+
+    sources = {
+        "context": context_source,
+        "output": output_source,
+        "sampler": sampler_sources,
+    }
+    return {
+        "context_budget": int(context_budget),
+        "max_output_tokens": int(max_output_tokens),
+        "sampler": sampler,
+        "capability": capability,
+        "sources": sources,
+    }
+
+
 def set_role_target(
     role: str,
     model_id: str | None,
     provider_id: str | None = None,
     session: Session | None = None,
+    *,
+    fallbacks: list[dict[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Upsert (or, with no `model_id`, clear) one role target.
 
-    The first write migrates `llm_config.json`: legacy keys are seeded into
-    `role_targets` from the effective legacy resolution (see
-    `_effective_role_targets`) and then dropped — atomically, under
-    `_write_lock`, so a concurrent reader never sees a partial file.
-    Returns the full stored targets mapping.
+    `fallbacks=None` preserves the entry's existing list; any provided list
+    (including `[]`) replaces it. The first write migrates `llm_config.json`
+    under `_write_lock`, so a concurrent reader never sees a partial file.
     """
     if role not in ROLE_NAMES:
         raise ValueError(f"unknown LLM role {role!r}; expected one of {ROLE_NAMES}")
@@ -442,7 +695,12 @@ def set_role_target(
             targets = _effective_role_targets(session, data=current)
             payload = {k: v for k, v in current.items() if k not in _LEGACY_CONFIG_KEYS}
         if cleaned_model:
-            targets[role] = {"model_id": cleaned_model, "provider_id": cleaned_provider}
+            preserved = targets.get(role, {}).get("fallbacks", []) if fallbacks is None else fallbacks
+            targets[role] = {
+                "model_id": cleaned_model,
+                "provider_id": cleaned_provider,
+                "fallbacks": normalize_fallback_targets(preserved),
+            }
         else:
             targets.pop(role, None)
         payload["role_targets"] = targets
@@ -457,38 +715,90 @@ def resolve_llm_target(
     override: str | None = None,
     chat_model: str | None = None,
     story_model: str | None = None,
+    pin: dict[str, Any] | None = None,
 ) -> ResolvedLLMTarget:
     """The single control-plane decision: provider+model for `kind`'s role.
 
-    Precedence (see module header): override > chat/story pin > role target
-    > registry primary > fail naming the role. Explicit pins/targets honor
-    arbitrary model ids verbatim — no registry/served gate.
+    Precedence (see module header): override > entity pin > chat/story pin >
+    role target > registry primary > fail naming the role. Explicit
+    pins/targets honor arbitrary model ids verbatim — no registry gate.
     """
     role = _role_for_kind(kind)
     if override:
         return ResolvedLLMTarget(role=role, model_id=override, provider_id=None, source="override")
+    pinned = _pin_target(role, pin)
+    if pinned is not None:
+        return pinned
     if chat_model:
         return ResolvedLLMTarget(role=role, model_id=chat_model, provider_id=None, source="pin")
     if story_model:
         return ResolvedLLMTarget(role=role, model_id=story_model, provider_id=None, source="pin")
     target = _effective_role_targets(session).get(role)
     if target and target.get("model_id"):
+        fallbacks = tuple(
+            ResolvedLLMTarget(
+                role=role,
+                model_id=f["model_id"],
+                provider_id=f.get("provider_id"),
+                source="fallback",
+            )
+            for f in normalize_fallback_targets(target.get("fallbacks"))
+        )
         return ResolvedLLMTarget(
             role=role,
             model_id=target["model_id"],
             provider_id=target.get("provider_id"),
             source="role_target",
+            fallbacks=fallbacks,
         )
     try:
         from services.llm_router import get_router
 
-        primary = get_router().registry.primary(role)
-        return ResolvedLLMTarget(role=role, model_id=primary.id, provider_id=None, source="registry")
+        registry = get_router().registry
+        primary = registry.primary(role)
+        fallbacks = tuple(
+            ResolvedLLMTarget(role=role, model_id=m.id, provider_id=None, source="fallback")
+            for m in registry.enabled_for(role)
+            if m.id != primary.id
+        )
+        return ResolvedLLMTarget(
+            role=role, model_id=primary.id, provider_id=None, source="registry", fallbacks=fallbacks
+        )
     except Exception as exc:
         raise ServiceUnavailableError(
             f"no model configured for role `{role}` (kind {kind!r}): set a {role} role target in LLM Studio routing",
             service=f"llm:{role}",
         ) from exc
+
+
+def resolve_llm_targets(
+    kind: str | None,
+    session: Session | None = None,
+    *,
+    override: str | None = None,
+    chat_model: str | None = None,
+    story_model: str | None = None,
+    pin: dict[str, Any] | None = None,
+) -> list[ResolvedLLMTarget]:
+    """The ordered targets a job may advance through: primary, then fallbacks."""
+    primary = resolve_llm_target(
+        kind,
+        session,
+        override=override,
+        chat_model=chat_model,
+        story_model=story_model,
+        pin=pin,
+    )
+    ordered = [primary, *primary.fallbacks]
+    out: list[ResolvedLLMTarget] = []
+    seen: set[tuple[str | None, str]] = set()
+    for target in ordered:
+        key = (target.provider_id, target.model_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(target)
+    return out
 
 
 def resolve_fallback_chain(
@@ -498,6 +808,7 @@ def resolve_fallback_chain(
     override: str | None = None,
     chat_model: str | None = None,
     story_model: str | None = None,
+    pin: dict[str, Any] | None = None,
 ) -> list[str]:
     """The ordered model ids a job of this kind may advance through.
 
@@ -507,11 +818,18 @@ def resolve_fallback_chain(
     plane never silently substitutes a different model.
     """
     try:
-        target = resolve_llm_target(kind, session, override=override, chat_model=chat_model, story_model=story_model)
+        target = resolve_llm_target(
+            kind, session, override=override, chat_model=chat_model, story_model=story_model, pin=pin
+        )
     except ServiceUnavailableError:
         return [get_default_llm_model()]
     if target.source != "registry":
-        return [target.model_id]
+        return [
+            t.model_id
+            for t in resolve_llm_targets(
+                kind, session, override=override, chat_model=chat_model, story_model=story_model, pin=pin
+            )
+        ]
     try:
         from services.llm_router import get_router
 
@@ -624,3 +942,151 @@ def get_active_models(registry: Any = None) -> dict[str, str]:
         "decisions": active_decisions,
         "image": active_image,
     }
+
+
+DECISION_STEP_KINDS = (
+    "remote_laya",
+    "modal_laya",
+    "beam_laya",
+    "local_laya",
+    "generative_json",
+    "remote_decisions",
+)
+
+
+def _legacy_decisions_target(session: Session | None) -> tuple[str | None, str | None]:
+    target = _effective_role_targets(session).get("decisions") or {}
+    model_id = _clean_model_id(target.get("model_id"))
+    if not model_id:
+        try:
+            from services.llm_router import get_router
+
+            model_id = get_router().registry.primary("decisions").id
+        except Exception:
+            model_id = None
+    return model_id, _clean_model_id(target.get("provider_id"))
+
+
+def _natural_pipeline(model_id: str | None, provider_id: str | None) -> dict[str, Any]:
+    if model_id == "disabled":
+        return {"steps": [], "on_exhausted": "heuristic", "deadline_seconds": None}
+    if model_id == "same_as_util":
+        return {
+            "steps": [
+                {
+                    "kind": "generative_json",
+                    "provider_id": None,
+                    "model_id": None,
+                    "target": "util",
+                    "path": "/v1/decisions",
+                    "enabled": True,
+                    "timeout_seconds": 15,
+                }
+            ],
+            "on_exhausted": "fail",
+            "deadline_seconds": None,
+        }
+    steps = [
+        {
+            "kind": kind,
+            "provider_id": provider_id,
+            "model_id": model_id,
+            "target": "decisions",
+            "path": "/v1/decisions",
+            "enabled": True,
+            "timeout_seconds": 15,
+        }
+        for kind in ("remote_laya", "modal_laya", "beam_laya")
+    ]
+    steps.append(
+        {
+            "kind": "generative_json",
+            "provider_id": None,
+            "model_id": None,
+            "target": "util",
+            "path": "/v1/decisions",
+            "enabled": True,
+            "timeout_seconds": 30,
+        }
+    )
+    steps.append(
+        {
+            "kind": "local_laya",
+            "provider_id": None,
+            "model_id": model_id,
+            "target": "decisions",
+            "path": "/v1/decisions",
+            "enabled": True,
+            "timeout_seconds": 150,
+        }
+    )
+    return {"steps": steps, "on_exhausted": "fail", "deadline_seconds": 240}
+
+
+def normalize_decision_pipeline(
+    raw: Any,
+    legacy_model_id: str | None = None,
+    legacy_provider_id: str | None = None,
+) -> dict[str, Any]:
+    """Normalize a stored/requested cascade; synthesize the legacy order."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("steps"), list):
+        return _natural_pipeline(legacy_model_id, legacy_provider_id)
+    steps: list[dict[str, Any]] = []
+    for entry in raw["steps"]:
+        if len(steps) >= 12:
+            break
+        if not isinstance(entry, dict):
+            continue
+        kind = str(entry.get("kind") or "").strip()
+        if kind not in DECISION_STEP_KINDS:
+            continue
+        try:
+            timeout = int(entry.get("timeout_seconds") or 15)
+        except (TypeError, ValueError):
+            timeout = 15
+        spend_floor = 150 if kind == "local_laya" else 60
+        if kind == "local_laya":
+            # Measured in the backend container: cold load ~24-45s, warm
+            # inference on the full evaluate union set ~100s. Any budget
+            # under that cuts the only in-process tier before it answers.
+            timeout = max(timeout, spend_floor)
+        steps.append(
+            {
+                "kind": kind,
+                "provider_id": _clean_model_id(entry.get("provider_id")),
+                "model_id": _clean_model_id(entry.get("model_id")),
+                "target": "decisions" if entry.get("target") == "decisions" else "util",
+                "path": str(entry.get("path") or "/v1/decisions"),
+                "enabled": bool(entry.get("enabled", True)),
+                "timeout_seconds": max(1, min(timeout, spend_floor)),
+            }
+        )
+    # Generative-first: measured local_laya inference on the evaluate union
+    # set is ~190s in this container while generative_json answers in ~8s.
+    # Keep local as the deep fallback, not the gate every Evaluate waits on.
+    steps.sort(key=lambda s: 0 if s["kind"] == "generative_json" else 1)
+    on_exhausted = "heuristic" if raw.get("on_exhausted") == "heuristic" else "fail"
+    deadline = raw.get("deadline_seconds")
+    try:
+        deadline = max(5, min(int(deadline), 300)) if deadline is not None else None
+    except (TypeError, ValueError):
+        deadline = None
+    return {"steps": steps, "on_exhausted": on_exhausted, "deadline_seconds": deadline}
+
+
+def get_decision_pipeline(session: Session | None = None) -> dict[str, Any]:
+    """The configured cascade, or the legacy order synthesized in memory."""
+    data = _read_config() or {}
+    model_id, provider_id = _legacy_decisions_target(session)
+    return normalize_decision_pipeline(data.get("decision_pipeline"), model_id, provider_id)
+
+
+def set_decision_pipeline(session: Session | None, pipeline: Any) -> dict[str, Any]:
+    model_id, provider_id = _legacy_decisions_target(session)
+    normalized = normalize_decision_pipeline(pipeline, model_id, provider_id)
+    with _write_lock:
+        current = _read_config() or {}
+        payload = dict(current)
+        payload["decision_pipeline"] = normalized
+        _atomic_write_config(payload)
+    return normalized

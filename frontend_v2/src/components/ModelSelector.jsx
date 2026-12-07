@@ -53,6 +53,7 @@ const ModelSelector = memo(function ModelSelector({
   onChange,
   directory,
   initialModels = [],
+  modelsError = null,
   autoOpen = false,
   onAutoOpenComplete,
   onVersionChange,
@@ -488,17 +489,10 @@ const ModelSelector = memo(function ModelSelector({
                 <div className="flex justify-center py-20 text-gray-500">
                   <Loader2 className="animate-spin" />
                 </div>
-              ) : isError ? (
-                /* Not the empty state. A failed GET /api/files leaves `models`
-                   at its `|| []` default, so `filteredAndSortedModels.length ===
-                   0` was satisfied by an outage and printed "No models found"
-                   next to a picker for a directory that holds hundreds of
-                   files. Only reachable when the query actually ran, so the
-                   `initialModels` path (no `directory`, query disabled) cannot
-                   land here. */
+              ) : isError || (modelsError && models.length === 0) ? (
                 <QueryErrorState
                   noun={`${label || 'models'} in this picker`}
-                  error={error}
+                  error={modelsError || error}
                   onRetry={refetch}
                   className="text-left"
                 />

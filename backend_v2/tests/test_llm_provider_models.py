@@ -39,10 +39,12 @@ def test_lists_models_for_one_provider(client, session, monkeypatch):
     resp = client.get(f"/api/v2/llm/providers/{provider_id}/models")
 
     assert resp.status_code == 200, resp.text
-    assert resp.json() == [
-        {"id": "m1", "name": "Model One"},
-        {"id": "m2", "name": "m2"},
-    ]
+    items = resp.json()
+    assert [m["id"] for m in items] == ["m1", "m2"]
+    assert items[0]["name"] == "Model One"
+    # Enriched capability fields ride along; unknown ones stay null/empty.
+    assert items[0]["context_window"] is None
+    assert items[0]["capability_source"] == "provider"
 
 
 def test_listing_failure_returns_empty(client, session, monkeypatch):

@@ -9,7 +9,7 @@
  * offers these categories" legible, and an unfilled cell must still appear so it
  * reads as "not available" rather than as a choice nobody made.
  */
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
@@ -146,5 +146,26 @@ describe('ProviderModal type selector', () => {
         const select = document.querySelector('select');
         expect(select).toBeTruthy();
         expect(Array.from(select.options).length).toBeGreaterThan(10);
+    });
+
+    it('does not persist schema sampler defaults as if they were choices', async () => {
+        const saveProvider = vi.fn().mockResolvedValue({});
+        render(
+            <ProviderModal
+                provider={{ id: 'omni', type: 'openai_compat', deploy_config: {} }}
+                onClose={() => {}}
+                onSave={() => {}}
+                saveProvider={saveProvider}
+            />
+        );
+        await waitFor(() => expect(getSchemasMock).toHaveBeenCalled());
+
+        fireEvent.submit(document.querySelector('form'));
+        await waitFor(() => expect(saveProvider).toHaveBeenCalled());
+        const payload = saveProvider.mock.calls[0][1];
+        expect(payload.config.temperature).toBeUndefined();
+        expect(payload.config.max_output_tokens).toBeUndefined();
+        expect(payload.config._explicit_sampler_keys).toBeUndefined();
+        expect(payload.deploy_config._explicit_sampler_keys).toBeUndefined();
     });
 });

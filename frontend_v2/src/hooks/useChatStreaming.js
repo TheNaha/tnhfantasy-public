@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { useWebSocket, EventTypes } from '../api/websocket';
 import { getStreamingJob, setStreamingJob, clearStreamingJob } from './useStreamingJobs';
-import { jobMetadata, JOB_STATUS } from '../utils/jobStatus';
+import { jobMetadata, JOB_STATUS, isTerminalJobStatus } from '../utils/jobStatus';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { DIRECTOR_TRACES_KEY } from './usePipeline';
 
@@ -104,6 +104,23 @@ export function useChatStreaming({
 
             const existingJob = getStreamingJob(queryClient, eventId);
             const eventChatId = meta.chat_id || existingJob?.chatId;
+            // A cross-provider fallback discards partial output and restarts
+            // the turn on the next target. Clear the bubble instead of letting
+            // the old provider's tokens sit in front of the new reply.
+            if (job.phase === 'stream_reset') {
+                setStreamingJob(queryClient, eventId, {
+                    text: '',
+                    status: job.status || existingJob?.status || JOB_STATUS.CONNECTED,
+                    phase: 'evaluating_prompt',
+                    providerId: job.provider_id ?? existingJob?.providerId ?? null,
+                    model: job.model ?? existingJob?.model ?? null,
+                    chatId: eventChatId,
+                    type: meta.workspace || existingJob?.type,
+                    taskType: job.task_type ?? existingJob?.taskType ?? null,
+                });
+                armStallTimer(eventId);
+                return;
+            }
             if (eventChatId && (streamText != null || job.phase || job.status === JOB_STATUS.CONNECTED)) {
                 setStreamingJob(queryClient, eventId, {
                     text: streamText ?? existingJob?.text ?? '',
@@ -198,7 +215,13 @@ export function useChatStreaming({
             const existing = getStreamingJob(queryClient, eventId);
             if (!existing) return;
 
-            // Merge status/metadata updates without clobbering progress.
+            if (isTerminalJobStatus(job.status)) {
+                pendingStream.delete(eventId);
+                clearStreamingJob(queryClient, eventId, meta.chat_id || existing.chatId);
+                clearStallTimer(eventId);
+                return;
+            }
+
             setStreamingJob(queryClient, eventId, {
                 status: job.status ?? existing.status,
                 chatId: meta.chat_id || existing.chatId,
@@ -258,7 +281,11 @@ export function useChatStreaming({
                     clearStallTimer(eventId);
                 }
                 const outputText = job.outputs?.[0]?.content ?? null;
-                if (outputText) setMessage(outputText);
+                if (outputText && outputText.trim()) {
+                    setMessage(outputText);
+                } else {
+                    toast.error('Suggestion came back empty — try again');
+                }
                 setSuggestJobId(null);
                 return;
             }
@@ -411,4 +438,6 @@ export function useChatStreaming({
             unsubCreated(); unsubUpdated(); unsubPostProcessing();
         };
     }, [subscribe, activeChatId, queryClient, setMessage, setSuggestJobId, setSceneJobId, setIsGeneratingScene, suggestJobIdRef, sceneJobIdRef, armStallTimer, clearStallTimer]);
+
+    return { armStallTimer, clearStallTimer };
 }

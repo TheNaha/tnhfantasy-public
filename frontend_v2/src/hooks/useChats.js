@@ -280,7 +280,7 @@ export const useSendMessage = () => {
         // `isPending` guard is the only protection there is, and it covers one
         // tab.
         mutationFn: ({ chatId, message, idempotencyKey }) =>
-            api.post(`/api/v2/chats/${chatId}/messages`, message, { idempotencyKey }),
+            api.post(`/api/v2/chats/${chatId}/messages`, message, { idempotencyKey, timeout: 120000 }),
         onMutate: async ({ chatId, message }) => {
             const keyPrefix = [...MESSAGES_ROOT_KEY, chatId];
             await queryClient.cancelQueries({ queryKey: keyPrefix });
@@ -336,7 +336,7 @@ export const useEvaluateChatDirector = () => {
     const queryClient = useQueryClient();
     return useMutation({
         mutationFn: ({ chatId, force_updater = false }) =>
-            api.post(`/api/v2/chats/${chatId}/director/evaluate`, { force_updater }),
+            api.post(`/api/v2/chats/${chatId}/director/evaluate`, { force_updater }, { timeout: 300000 }),
         onSuccess: (_, variables) => {
             queryClient.invalidateQueries({ queryKey: CHAT_DETAIL_KEY(variables.chatId) });
             queryClient.invalidateQueries({ queryKey: CHAT_LIST_KEY });
@@ -355,15 +355,26 @@ export const useUpdateChatStateSnapshot = () => {
     return useMutation({
         mutationFn: ({ chatId, state_snapshot }) =>
             api.patch(`/api/v2/chats/${chatId}/state-snapshot`, { state_snapshot }),
-        onSuccess: (_, variables) => {
+        onMutate: async ({ chatId, state_snapshot }) => {
+            const detailKey = CHAT_DETAIL_KEY(chatId);
+            await queryClient.cancelQueries({ queryKey: detailKey });
+            const previous = queryClient.getQueryData(detailKey);
+            if (previous?.state_snapshot) {
+                queryClient.setQueryData(detailKey, (old) =>
+                    old ? { ...old, state_snapshot: { ...old.state_snapshot, ...state_snapshot } } : old
+                );
+            }
+            return { previous, detailKey };
+        },
+        onError: (error, _variables, context) => {
+            if (context?.previous) {
+                queryClient.setQueryData(context.detailKey, context.previous);
+            }
+            toast.error(`Could not save chat state: ${error?.message || 'request failed'}`);
+        },
+        onSettled: (_, _error, variables) => {
             queryClient.invalidateQueries({ queryKey: CHAT_DETAIL_KEY(variables.chatId) });
             queryClient.invalidateQueries({ queryKey: CHAT_LIST_KEY });
-        },
-        // Autosave path: the panel writes on field blur. Without an error
-        // handler a failed save was invisible — the next refetch quietly put
-        // the old snapshot back and the edit was simply gone.
-        onError: (error) => {
-            toast.error(`Could not save chat state: ${error?.message || 'request failed'}`);
         },
     });
 };

@@ -26,6 +26,7 @@ import ContextSlider from './ContextSlider';
 import SamplingControls from '../common/SamplingControls';
 import { QueryErrorState } from '../common/QueryState';
 import ModelPicker from '../llm/ModelPicker';
+import FallbackTargetsEditor from '../llm/FallbackTargetsEditor';
 import SystemPromptPanel from './SystemPromptPanel';
 import ExpressionSelector from './ExpressionSelector';
 import MemoriesPanel from './MemoriesPanel';
@@ -716,7 +717,7 @@ function ChatContextPanel() {
                         <div className="bg-gray-800/40 border border-white/5 rounded-lg p-2">
                             <span className="block text-2xs text-gray-500 font-medium uppercase tracking-wider">Max Input</span>
                             <span className="font-mono text-gray-200 font-semibold">
-                                {(activeChat?.max_context_tokens ?? runtimeDefaults?.max_context_tokens ?? runtimeDefaults?.context_tokens ?? 4096).toLocaleString()} tok
+                                {(activeChat?.max_context_tokens ?? runtimeDefaults?.effective_max_context_tokens ?? runtimeDefaults?.max_context_tokens ?? runtimeDefaults?.context_tokens ?? 4096).toLocaleString()} tok
                             </span>
                             <span className="block text-2xs text-gray-500 truncate">
                                 {activeChat?.max_context_tokens ? 'Per-chat override' : 'Engine default'}
@@ -725,7 +726,7 @@ function ChatContextPanel() {
                         <div className="bg-gray-800/40 border border-white/5 rounded-lg p-2">
                             <span className="block text-2xs text-gray-500 font-medium uppercase tracking-wider">Max Output</span>
                             <span className="font-mono text-gray-200 font-semibold">
-                                {(activeChat?.max_output_tokens ?? runtimeDefaults?.max_output_tokens ?? 2048).toLocaleString()} tok
+                                {(activeChat?.max_output_tokens ?? runtimeDefaults?.effective_max_output_tokens ?? runtimeDefaults?.max_output_tokens ?? 2048).toLocaleString()} tok
                             </span>
                             <span className="block text-2xs text-gray-500 truncate">
                                 {activeChat?.max_output_tokens ? 'Per-chat override' : 'Engine default'}
@@ -734,10 +735,10 @@ function ChatContextPanel() {
                         <div className="bg-gray-800/40 border border-white/5 rounded-lg p-2">
                             <span className="block text-2xs text-gray-500 font-medium uppercase tracking-wider">Temperature</span>
                             <span className="font-mono text-gray-200 font-semibold">
-                                {Number(activeChat?.temperature ?? runtimeDefaults?.temperature ?? 1.0).toFixed(2)}
+                                {Number(activeChat?.temperature ?? runtimeDefaults?.effective_temperature ?? runtimeDefaults?.temperature ?? 1.0).toFixed(2)}
                             </span>
                             <span className="block text-2xs text-gray-500 truncate">
-                                Top P: {Number(activeChat?.top_p ?? runtimeDefaults?.top_p ?? 1.0).toFixed(2)}
+                                Top P: {Number(activeChat?.top_p ?? runtimeDefaults?.effective_top_p ?? runtimeDefaults?.top_p ?? 1.0).toFixed(2)}
                             </span>
                         </div>
                         <div className="bg-gray-800/40 border border-white/5 rounded-lg p-2">
@@ -765,15 +766,17 @@ function ChatContextPanel() {
                             onChange={(value) => onChatUpdate({ llm_model: value || null })}
                             options={(availableModels || [])
                                 .filter((m) => !m?.is_placeholder)
-                                .map((m) => ({
-                                    id: typeof m === 'string' ? m : m.id,
-                                    label: typeof m === 'string' ? m : (m.name || m.id),
-                                }))}
+                                .map((m) => (typeof m === 'string' ? m : { ...m, id: m.id, label: m.name || m.id }))}
                             placeholder={`Default (${defaultLlmConfig?.model_id || 'default'})`}
                             onClear={() => onChatUpdate({ llm_model: null })}
                             caption="Model pin only — the provider is the RP role target."
                         />
                     </div>
+                        <FallbackTargetsEditor
+                            value={activeChat?.llm_fallback_targets || []}
+                            onChange={(value) => onChatUpdate({ llm_fallback_targets: value })}
+                            providers={[]}
+                        />
 
                     {/* Context window size */}
                     <div>
@@ -782,23 +785,23 @@ function ChatContextPanel() {
                             <span className="text-xs text-gray-500 font-mono min-w-0 truncate text-right">
                                 {activeChat?.max_context_tokens
                                     ? `${(activeChat.max_context_tokens / 1024).toFixed(0)}k tokens (${activeChat.max_context_tokens.toLocaleString()})`
-                                    : `Default (${(runtimeDefaults?.max_context_tokens || runtimeDefaults?.context_tokens || 4096).toLocaleString()} tok · 32k max)`}
+                                    : `Default (${(runtimeDefaults?.effective_max_context_tokens || runtimeDefaults?.max_context_tokens || runtimeDefaults?.context_tokens || 4096).toLocaleString()} tok · model window)`}
                             </span>
                         </div>
                         <ContextSlider
                             activeChat={activeChat}
-                            defaultTokens={runtimeDefaults?.max_context_tokens || runtimeDefaults?.context_tokens || 4096}
+                            defaultTokens={runtimeDefaults?.effective_max_context_tokens || runtimeDefaults?.max_context_tokens || runtimeDefaults?.context_tokens || 4096}
                             onChange={(val) => onChatUpdate({ max_context_tokens: val })}
                         />
                         <div className="flex justify-between text-xs text-gray-600 mt-0.5">
-                            <span>1k</span><span>8k</span><span>16k</span><span>24k</span><span>32k</span>
+                            <span>1k</span><span>8k</span><span>32k</span><span>128k</span><span>1M</span>
                         </div>
                         {activeChat?.max_context_tokens && (
                             <button
                                 onClick={() => onChatUpdate({ max_context_tokens: null })}
                                 className="mt-1 inline-flex items-center min-h-[24px] text-xs text-gray-500 hover:text-red-400 transition-colors"
                             >
-                                Reset to default ({(runtimeDefaults?.max_context_tokens || runtimeDefaults?.context_tokens || 4096).toLocaleString()} tokens)
+                                Reset to default ({(runtimeDefaults?.effective_max_context_tokens || runtimeDefaults?.max_context_tokens || runtimeDefaults?.context_tokens || 4096).toLocaleString()} tokens)
                             </button>
                         )}
                     </div>
@@ -1151,7 +1154,11 @@ function DirectorStatekeeperSection({ chat, onSave }) {
     // from the chat, not only on the Studio's Decision Traces tab.
     const engineInfo = classifyDirectorEngine(lastDecision);
     const tension = Number(snap.scene_tension || lastDecision?.scene_tension || 2);
-    const tensionLabel = snap.scene_tension_label || lastDecision?.scene_tension_label || 'normal';
+    // Derive from the number (same 1-5 map as decision_schema.to_dict) so
+    // manual button presses — which never round-trip a director label —
+    // display correctly instead of the stale snapshot label.
+    const tensionLabels = { 1: 'calm', 2: 'warm', 3: 'rising', 4: 'high', 5: 'climactic' };
+    const tensionLabel = tensionLabels[Math.max(1, Math.min(5, Math.round(tension)))] || 'normal';
     const inventoryList = Array.isArray(snap.inventory) ? snap.inventory : [];
     const charSkills = Array.isArray(snap.character_skills) ? snap.character_skills : [];
     const userSkills = Array.isArray(snap.user_skills) ? snap.user_skills : [];
@@ -1419,11 +1426,15 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         value={snap.director_mode === 'wild' ? 'wild' : String(snap.gate_threshold || '0.55')}
                         onChange={(e) => {
                             const val = e.target.value;
+                            // One mutate, not two parallel PATCHes against the
+                            // same snapshot row (lost-update race).
                             if (val === 'wild') {
-                                handleFieldSave('director_mode', 'wild');
+                                updateSnapshot.mutate({ chatId: chat.id, state_snapshot: { director_mode: 'wild' } });
                             } else {
-                                handleFieldSave('director_mode', 'steered');
-                                handleFieldSave('gate_threshold', parseFloat(val));
+                                updateSnapshot.mutate({
+                                    chatId: chat.id,
+                                    state_snapshot: { director_mode: 'steered', gate_threshold: parseFloat(val) },
+                                });
                             }
                         }}
                         className="bg-gray-800 border border-white/10 rounded px-2 py-1 text-2xs text-purple-200 focus:outline-none focus:border-purple-500/50"
@@ -1517,8 +1528,12 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         </div>
                         <input
                             type="text"
-                            value={snap.emotional_tone || ''}
-                            onChange={(e) => handleFieldSave('emotional_tone', e.target.value)}
+                            defaultValue={snap.emotional_tone || ''}
+                            key={`tone-${snap.emotional_tone || ''}`}
+                            onBlur={(e) => {
+                                if (e.target.value !== (snap.emotional_tone || '')) handleFieldSave('emotional_tone', e.target.value);
+                            }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                             placeholder="e.g. Warm & intimate, tense suspense, rain-soaked noir..."
                             className="w-full bg-gray-900/80 border border-white/10 rounded px-2 py-1 text-2xs text-purple-200 placeholder-gray-600 focus:outline-none focus:border-purple-500/50"
                         />
@@ -1863,8 +1878,12 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                                     </span>
                                     <input
                                         type="text"
-                                        value={rel.status || ''}
-                                        onChange={(e) => handleUpdateRelationship(idx, { status: e.target.value })}
+                                        defaultValue={rel.status || ''}
+                                        key={`bond-${idx}-${rel.status || ''}`}
+                                        onBlur={(e) => {
+                                            if (e.target.value !== (rel.status || '')) handleUpdateRelationship(idx, { status: e.target.value });
+                                        }}
+                                        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                                         className="flex-1 min-w-0 bg-transparent text-2xs text-gray-200 focus:outline-none border-b border-transparent focus:border-rose-500/40 px-1"
                                         placeholder="Bond / stance..."
                                     />

@@ -74,6 +74,20 @@ function schemaConfigDefaults(schema) {
     return out;
 }
 
+// Keys whose schema default is not a user choice. A provider save records
+// only the ones the user actually edited, plus `_explicit_sampler_keys`, so
+// the backend can tell a chosen temperature from a schema default.
+const SAMPLER_CONFIG_KEYS = [
+    'temperature', 'top_p', 'max_output_tokens',
+    'frequency_penalty', 'presence_penalty', 'max_context_tokens',
+];
+
+function nonSamplerDefaults(schema) {
+    const out = schemaConfigDefaults(schema);
+    for (const key of SAMPLER_CONFIG_KEYS) delete out[key];
+    return out;
+}
+
 function sanitizeCredentials(credentials, preserveEmpty = false) {
     return Object.fromEntries(
         Object.entries(credentials || {}).filter(([, value]) => (
@@ -105,6 +119,10 @@ export default function ProviderModal({ provider, onClose, onSave, saveProvider 
     const preservedRuntimeConfig = provider?.runtime_config ?? null;
     const [testingConnection, setTestingConnection] = useState(false);
     const [testResult, setTestResult] = useState(null);
+    const [touchedConfigKeys, setTouchedConfigKeys] = useState(() => {
+        const marked = provider?.deploy_config?._explicit_sampler_keys;
+        return new Set(Array.isArray(marked) ? marked : []);
+    });
 
     useEffect(() => {
         let mounted = true;
@@ -243,9 +261,10 @@ export default function ProviderModal({ provider, onClose, onSave, saveProvider 
             type,
             deploy_config: provider?.type === type
                 ? (provider.deploy_config || {})
-                : schemaConfigDefaults(engineSchemas?.[type]),
+                : {},
             credentials: {},
         }));
+        setTouchedConfigKeys(new Set());
     };
 
     const updateDeployConfig = (updates) => {
@@ -256,6 +275,11 @@ export default function ProviderModal({ provider, onClose, onSave, saveProvider 
                 ...updates,
             },
         }));
+        setTouchedConfigKeys((current) => {
+            const next = new Set(current);
+            for (const key of Object.keys(updates)) next.add(key);
+            return next;
+        });
     };
 
     const handleSubmit = async (event) => {
@@ -270,6 +294,20 @@ export default function ProviderModal({ provider, onClose, onSave, saveProvider 
         // Container-era baggage is never written: the backend resolves
         // in-process engines from credentials + engine config alone.
         delete engineConfig.deploy_mode;
+        // Persist only sampler values the user actually edited (or that a
+        // previous save marked explicit). Schema defaults otherwise became
+        // indistinguishable from choices and silently drove inference.
+        for (const key of SAMPLER_CONFIG_KEYS) {
+            if (!touchedConfigKeys.has(key)) delete engineConfig[key];
+        }
+        const explicitSamplerKeys = SAMPLER_CONFIG_KEYS.filter(
+            (key) => touchedConfigKeys.has(key) && engineConfig[key] !== undefined,
+        );
+        if (explicitSamplerKeys.length > 0) {
+            engineConfig._explicit_sampler_keys = explicitSamplerKeys;
+        } else {
+            delete engineConfig._explicit_sampler_keys;
+        }
         const payload = {
             id: formData.id.trim(),
             type: formData.type,
@@ -278,7 +316,7 @@ export default function ProviderModal({ provider, onClose, onSave, saveProvider 
             enabled: formData.enabled,
             priority: Number(formData.priority) || 1,
             config: {
-                ...schemaConfigDefaults(currentSchema),
+                ...nonSamplerDefaults(currentSchema),
                 ...engineConfig,
             },
             runtime_config: preservedRuntimeConfig,

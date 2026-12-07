@@ -33,6 +33,9 @@ vi.mock('../api/websocket', () => ({
         JOB_COMPLETED: 'job.completed',
         JOB_FAILED: 'job.failed',
         JOB_CANCELLED: 'job.cancelled',
+        JOB_CREATED: 'job.created',
+        JOB_UPDATED: 'job.updated',
+        JOB_POST_PROCESSING: 'job.post_processing',
     },
 }));
 
@@ -137,6 +140,51 @@ describe('useChatStreaming', () => {
         });
     });
 
+    it('clears partial text when a fallback restarts the turn', async () => {
+        const qc = createQueryClient();
+        renderChatStreaming(qc);
+
+        await act(async () => {
+            wsMock.emit('job.progress', {
+                data: {
+                    job: {
+                        id: 'job-fb',
+                        task_type: 'llm',
+                        status: 'connected',
+                        text: 'partial from provider A',
+                        metadata_: { chat_id: 'chat-1', workspace: 'chat' },
+                    },
+                },
+            });
+            await sleep(150);
+        });
+        expect(qc.getQueryData(['streaming', 'job-fb']).text).toBe('partial from provider A');
+
+        await act(async () => {
+            wsMock.emit('job.progress', {
+                data: {
+                    job: {
+                        id: 'job-fb',
+                        task_type: 'llm',
+                        status: 'connected',
+                        phase: 'stream_reset',
+                        text: '',
+                        provider_id: 'provider-b',
+                        model: 'backup-model',
+                        metadata_: { chat_id: 'chat-1', workspace: 'chat' },
+                    },
+                },
+            });
+            await sleep(150);
+        });
+
+        const state = qc.getQueryData(['streaming', 'job-fb']);
+        expect(state.text).toBe('');
+        expect(state.phase).toBe('evaluating_prompt');
+        expect(state.providerId).toBe('provider-b');
+        expect(state.model).toBe('backup-model');
+    });
+
     it('carries the continuation parent job id into the streaming payload', async () => {
         const qc = createQueryClient();
         renderChatStreaming(qc);
@@ -207,6 +255,24 @@ describe('useChatStreaming', () => {
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats', 'chat-1'], exact: true });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['world_vault', 'chats', 'chat-1', 'images'], exact: true });
         expect(toast.success).toHaveBeenCalledWith('Image generated!', { icon: '🖼️' });
+    });
+
+    it('clears a seeded stream when JOB_UPDATED reports a terminal status', async () => {
+        const qc = createQueryClient();
+        const { hook } = renderChatStreaming(qc);
+        const { armStallTimer } = hook.result.current;
+
+        setStreamingJob(qc, 'job-updated', { text: '', status: 'sent-to-provider', chatId: 'chat-1' });
+        armStallTimer('job-updated');
+
+        await act(async () => {
+            wsMock.emit('job.updated', {
+                data: { job: { id: 'job-updated', status: 'failed', metadata_: { chat_id: 'chat-1' } } },
+            });
+        });
+
+        expect(qc.getQueryData(['streaming', 'job-updated'])).toBeUndefined();
+        expect(qc.getQueryData(['streaming', 'active', 'chat-1'])).toEqual([]);
     });
 
     it('resolves chatId from the cached stream when the event has no metadata', async () => {

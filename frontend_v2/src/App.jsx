@@ -129,6 +129,8 @@ function AnimatedRoutes() {
                     <Route path=":storyId" element={<Boundary routeKey={routeKey}><GuardedStory><StorySandbox /></GuardedStory></Boundary>} />
                     <Route path=":storyId/chapter/:chapterId" element={<Boundary routeKey={routeKey}><GuardedStory><StorySandbox /></GuardedStory></Boundary>} />
                 </Route>
+                <Route path="/stories" element={<Navigate to="/story" replace />} />
+                <Route path="/stories/:storyId" element={<Navigate to="/story/:storyId" replace />} />
                 <Route path="/characters" element={<Boundary routeKey={routeKey}><Characters /></Boundary>} />
                 <Route path="/scenarios" element={<Boundary routeKey={routeKey}><Scenarios /></Boundary>} />
                 <Route path="/personas" element={<Boundary routeKey={routeKey}><Personas /></Boundary>} />
@@ -158,6 +160,7 @@ function AnimatedRoutes() {
                     rendered as a plausible empty vault. */}
                 <Route path="/campaigns" element={<Navigate to="/worlds" replace />} />
                 <Route path="/worlds" element={<Boundary routeKey={routeKey}><Worlds /></Boundary>} />
+                <Route path="/world" element={<Navigate to="/worlds" replace />} />
                 <Route path="/world-architect" element={<Boundary routeKey={routeKey}><WorldArchitect /></Boundary>} />
                 <Route path="/world-graph" element={<Boundary routeKey={routeKey}><RelationshipGraph /></Boundary>} />
 <Route path="/relationship-timeline" element={<Boundary routeKey={routeKey}><RelationshipTimeline /></Boundary>} />
