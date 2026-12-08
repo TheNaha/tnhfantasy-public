@@ -81,7 +81,7 @@ def test_prune_context_drops_oldest_unpinned_first():
         _msg("user", "newest"),
     ]
     # Budget = system + 1 token → forces dropping the oldest unpinned turns
-    pruned = prune_context(msgs, "SYS", [], max_tokens=estimate_tokens("SYS") + 1)
+    pruned = prune_context(msgs, max_tokens=estimate_tokens("SYS") + 1)
     contents = [m["content"] for m in pruned]
     assert "SYS" in contents
     assert "oldest" not in contents
@@ -94,7 +94,7 @@ def test_prune_context_keeps_pinned_messages():
         _msg("user", "middle"),
         _msg("user", "newest"),
     ]
-    pruned = prune_context(msgs, "SYS", [], max_tokens=estimate_tokens("SYS") + 3)
+    pruned = prune_context(msgs, max_tokens=estimate_tokens("SYS") + 3)
     contents = [m["content"] for m in pruned]
     assert "oldest" in contents  # pinned survives even when pruning
 
@@ -109,7 +109,7 @@ def test_prune_context_keeps_two_unpinned_floor():
         _msg("user", "c"),
         _msg("user", "d"),
     ]
-    pruned = prune_context(msgs, "SYS", [], max_tokens=estimate_tokens("SYS") + 2)
+    pruned = prune_context(msgs, max_tokens=estimate_tokens("SYS") + 2)
     contents = [m["content"] for m in pruned]
     assert "SYS" in contents
     assert "a" not in contents  # oldest dropped while above the floor
@@ -124,7 +124,7 @@ def test_prune_context_narrator_kind_is_prunable():
         _msg("system", "narrator scene 3", _kind="narrator"),
         _msg("user", "hi"),
     ]
-    pruned = prune_context(msgs, "SYS", [], max_tokens=estimate_tokens("SYS") + 2)
+    pruned = prune_context(msgs, max_tokens=estimate_tokens("SYS") + 2)
     contents = [m["content"] for m in pruned]
     # Narrator turns are NOT exempt and get pruned like conversation
     assert "narrator scene 1" not in contents
@@ -138,7 +138,7 @@ def test_prune_context_true_system_kind_exempt():
         _msg("user", "a"),
         _msg("user", "b"),
     ]
-    pruned = prune_context(msgs, "SYS", [], max_tokens=1)
+    pruned = prune_context(msgs, max_tokens=1)
     contents = [m["content"] for m in pruned]
     assert "roleplay instruction" in contents
 
@@ -150,7 +150,7 @@ def test_prune_context_matches_by_content_not_identity():
         {"role": "user", "content": "hello", "_pinned": True},
         {"role": "user", "content": "world"},
     ]
-    pruned = prune_context(rebuilt, "SYS", [], max_tokens=estimate_tokens("SYS") + 3)
+    pruned = prune_context(rebuilt, max_tokens=estimate_tokens("SYS") + 3)
     contents = [m["content"] for m in pruned]
     assert "hello" in contents
     assert "world" in contents
@@ -395,7 +395,7 @@ def test_a_narrator_turn_is_prunable_rather_than_exempt(session):
         for i in range(1, 5)
     ]
 
-    pruned = prune_context(msgs, "SYS", [], max_tokens=200)
+    pruned = prune_context(msgs, max_tokens=200)
 
     contents = [m["content"] for m in pruned]
     assert not any("rain falls" in c for c in contents)
@@ -414,7 +414,7 @@ def test_a_pinned_narrator_turn_is_never_pruned():
         {"role": "user", "content": "I go inside", "_pinned": False},
     ]
     budget = estimate_tokens("SYS") + estimate_tokens("I go inside")
-    pruned = prune_context(msgs, "SYS", [], max_tokens=budget)
+    pruned = prune_context(msgs, max_tokens=budget)
 
     contents = [m["content"] for m in pruned]
     assert any("rain falls" in c for c in contents)
@@ -446,7 +446,7 @@ def test_prune_context_uses_message_id_not_content_prefix():
     msg_a = {"role": "user", "content": shared_prefix + " Message A", "_id": "uuid-a1"}
     msg_b = {"role": "user", "content": shared_prefix + " Message B", "_id": "uuid-b2"}
 
-    pruned = prune_context([msg_a, msg_b], "", [], max_tokens=100000)
+    pruned = prune_context([msg_a, msg_b], max_tokens=100000)
     contents = [m["content"] for m in pruned]
     assert any("Message A" in c for c in contents)
     assert any("Message B" in c for c in contents)
@@ -466,7 +466,7 @@ def test_prune_context_id_based_keys_prevent_resurrection():
     # Without _id, all three share the same key and the set membership
     # would resurrect the pruned one. With _id, only the 2 that remain
     # in unpinned_msgs are kept.
-    pruned = prune_context([msg_a, msg_b, msg_c], "", [], max_tokens=5)
+    pruned = prune_context([msg_a, msg_b, msg_c], max_tokens=5)
     assert len(pruned) == 2
 
 

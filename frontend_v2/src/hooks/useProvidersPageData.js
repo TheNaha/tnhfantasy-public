@@ -335,7 +335,6 @@ export function useProvidersPageData({ realtime = true } = {}) {
         lbConfig: loadBalancerQuery.data?.config || null,
         lbStats: loadBalancerQuery.data?.stats || null,
         isLoading: providersQuery.isLoading,
-        isLoadBalancerLoading: loadBalancerQuery.isLoading,
         isError: providersQuery.isError,
         error: providersQuery.error,
         refreshAll: stableRefreshAll,
@@ -345,7 +344,6 @@ export function useProvidersPageData({ realtime = true } = {}) {
         providersQuery.error,
         loadBalancerQuery.data,
         providersQuery.isLoading,
-        loadBalancerQuery.isLoading,
         stableRefreshAll,
     ]);
 }

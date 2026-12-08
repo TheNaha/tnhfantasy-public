@@ -40,16 +40,6 @@ def calendar_phases(world) -> list[str]:
     return phase_names(resolve_calendar(world))
 
 
-def calendar_day_noun(world) -> str:
-    """The world's word for a day, or the default when unset."""
-    cal = getattr(world, "calendar", None) if world is not None else None
-    if isinstance(cal, dict):
-        noun = cal.get("day_noun")
-        if isinstance(noun, str) and noun.strip():
-            return noun
-    return DEFAULT_DAY_NOUN
-
-
 def _coerce_positive_int(value, default: int, *, minimum: int = 1, maximum: int | None = None) -> int:
     try:
         number = int(value)

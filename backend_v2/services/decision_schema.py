@@ -210,25 +210,6 @@ MEMORY_EXTRACTION_SCHEMA: Dict[str, Any] = {
     "required": ["memories"],
 }
 
-#: JSON Schema for the Director's generative Tier-3 fallback. The fields mirror
-#: `DirectorDecisionResult`'s serialized shape; keeping it permissive at the
-#: edges lets an older prompt answer without a hard 400.
-DIRECTOR_TIER3_SCHEMA: Dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "next_speaker": {"type": "string"},
-        "selected_agent": {"type": "string"},
-        "selected_variant": {"type": ["string", "null"]},
-        "continue_chain_probability": {"type": "number"},
-        "is_complete": {"type": "boolean"},
-        "pacing_directive": {"type": "string"},
-        "fate_outcome": {"type": "string"},
-        "fate_directive": {"type": "string"},
-        "updater_gates": {"type": "object"},
-    },
-    "additionalProperties": True,
-}
-
 
 def allowed_updater_fields(
     triggered_gates: Optional[List[str]],

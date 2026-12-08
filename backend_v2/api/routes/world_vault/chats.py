@@ -2907,7 +2907,7 @@ async def impersonate(
             msg_list.append(turn)
 
     all_msgs = [{"role": "system", "content": imp_system}] + msg_list
-    all_msgs = prune_context(all_msgs, imp_system, [], _resolve_context_tokens(chat, session))
+    all_msgs = prune_context(all_msgs, _resolve_context_tokens(chat, session))
 
     try:
         workflow, metadata = build_chat_llm_workflow(
@@ -3088,7 +3088,7 @@ async def suggest_reply(
     if req.draft and req.draft.strip():
         all_msgs.append({"role": "user", "content": f"[User's rough draft to refine]:\n{req.draft}"})
 
-    all_msgs = prune_context(all_msgs, suggest_system, [], _resolve_context_tokens(chat, session))
+    all_msgs = prune_context(all_msgs, _resolve_context_tokens(chat, session))
 
     try:
         workflow, metadata = build_chat_llm_workflow(

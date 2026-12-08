@@ -70,7 +70,7 @@ def _prune_messages_for_context_retry(messages: list[dict[str, Any]]) -> list[di
     if total <= 1024:
         return messages
     target = max(512, int(total * 0.65))
-    return prune_context(list(messages), "", [], max_tokens=target)
+    return prune_context(list(messages), max_tokens=target)
 
 
 class ProviderCallError(Exception):

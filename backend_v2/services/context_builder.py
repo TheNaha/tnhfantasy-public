@@ -387,12 +387,14 @@ def parse_mes_example(mes_example: str, char_name: str = "Character", user_name:
 
 def prune_context(
     messages: list[dict[str, Any]],
-    system_prompt: str,
-    lorebook_entries: list[dict],
     max_tokens: int = DEFAULT_MAX_TOKENS,
 ) -> list[dict[str, Any]]:
     """
     Prune context to fit within token budget.
+
+    (The old `system_prompt`/`lorebook_entries` parameters were never
+    read — the budget derives from the system messages in `messages`
+    themselves — and every caller passed `""`/`[]`. Removed 2026-12-09.)
 
     Priority (never pruned):
     1. System prompt messages
@@ -1770,7 +1772,7 @@ def build_chat_context_with_sections(
     else:
         all_msgs = example_messages + msg_list
 
-    all_msgs = prune_context(all_msgs, system_prompt, [], max_context_tokens)
+    all_msgs = prune_context(all_msgs, max_context_tokens)
 
     # Author's Note — deliberately injected AFTER pruning so a note the user
     # wrote always survives, even in long chats. Depth N places it N messages

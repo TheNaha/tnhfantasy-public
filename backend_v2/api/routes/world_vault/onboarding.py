@@ -646,6 +646,7 @@ async def visualize_item_endpoint(
     session: Session = Depends(get_session),
 ):
     """1-Click Inventory Item Visualizer: enqueue a ComfyUI concept art illustration for an item."""
+    from infrastructure.db_executor import run_db
     from services.image_submission import submit_image_job
     from services.model_availability_service import ModelAvailabilityService
 
@@ -653,21 +654,35 @@ async def visualize_item_endpoint(
     if not item_name:
         raise ValidationError("Item name is required")
 
-    chat = session.get(Chat, chat_id)
-    if not chat:
-        raise NotFoundError("Chat", chat_id)
-    if not chat.allow_image_generation:
-        raise ValidationError("Image generation is disabled for this chat")
+    # The DB reads (chat/character/checkpoint resolution) run on the
+    # offload pool: three sync queries inline on the event loop stalled
+    # every other request for their duration. `run_db` returns plain data
+    # here — no ORM object crosses the thread boundary.
+    def _resolve() -> tuple[str | None, str | None, str | None, str | None]:
+        chat = session.get(Chat, chat_id)
+        if not chat:
+            raise NotFoundError("Chat", chat_id)
+        if not chat.allow_image_generation:
+            raise ValidationError("Image generation is disabled for this chat")
 
-    character = session.get(Character, chat.character_id) if chat.character_id else None
-    checkpoint = character.checkpoint if character and character.checkpoint else None
-    if not checkpoint:
-        scenario_ckpt, _ = resolve_scenario_defaults(session, chat)
-        checkpoint = scenario_ckpt
-    if not checkpoint:
-        checkpoint = ModelAvailabilityService(session).resolve_checkpoint()
+        character = session.get(Character, chat.character_id) if chat.character_id else None
+        checkpoint = character.checkpoint if character and character.checkpoint else None
+        if not checkpoint:
+            scenario_ckpt, _ = resolve_scenario_defaults(session, chat)
+            checkpoint = scenario_ckpt
+        if not checkpoint:
+            checkpoint = ModelAvailabilityService(session).resolve_checkpoint()
 
-    loc_tag = f"in {chat.story_location}" if chat.story_location else "dramatic dark fantasy background"
+        return (
+            chat.story_location,
+            chat.character_id,
+            character.lora if character and character.lora else None,
+            checkpoint,
+        )
+
+    story_location, character_id, lora, checkpoint = await run_db(_resolve)
+
+    loc_tag = f"in {story_location}" if story_location else "dramatic dark fantasy background"
     prompt = (
         f"detailed close-up concept art of {item_name}, intricate craftsmanship, "
         f"glowing details, {loc_tag}, cinematic lighting, masterpiece, best quality, no humans"
@@ -677,12 +692,12 @@ async def visualize_item_endpoint(
         session,
         prompt=prompt,
         checkpoint=checkpoint,
-        lora=character.lora if character and character.lora else None,
+        lora=lora,
         filename_prefix="ItemVisualize",
         source="chat_image",
         workspace="chat",
         chat_id=chat_id,
-        character_id=chat.character_id,
+        character_id=character_id,
         branch_id=request.branch_id,
         extra_metadata={"image_context": f"Inventory Item: {item_name}"},
     )

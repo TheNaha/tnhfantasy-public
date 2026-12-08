@@ -12,6 +12,7 @@ from sqlalchemy import exists
 from sqlmodel import select
 
 from core.entities import ACTIVE_JOB_STATUSES, Character, Chat, Job, JobStatus, Message
+from infrastructure.db_executor import run_db
 from infrastructure.logging import get_logger
 from services.chat_utils import history_row_limit, resolve_context_tokens as _resolve_context_tokens
 
@@ -134,10 +135,46 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
             if chat.chat_type not in ("chat", "story"):
                 continue
 
-            last_message = session.exec(
-                select(Message).where(Message.chat_id == chat.id).order_by(Message.created_at.desc()).limit(1)
-            ).first()
-            last_activity = last_message.created_at if last_message else chat.updated_at
+            # The per-chat reads (last message, in-flight check, history)
+            # are sync queries inside the async tick — offloaded as one
+            # unit so the loop doesn't stall per idle chat. Plain data
+            # crosses back; the ORM objects the later awaits need
+            # (`chat`, `characters`) stay on the loop's session.
+            def _load_chat_inputs(_chat_id=chat.id):
+                _last = session.exec(
+                    select(Message).where(Message.chat_id == _chat_id).order_by(Message.created_at.desc()).limit(1)
+                ).first()
+                _busy = session.exec(
+                    select(
+                        exists(
+                            select(Job.id).where(
+                                Job.task_type == "llm",
+                                Job.created_at >= inflight_cutoff,
+                                Job.status.in_(IN_FLIGHT_JOB_STATUSES),
+                                Job.metadata_["chat_id"].as_string() == _chat_id,
+                            )
+                        )
+                    )
+                ).one()
+                _budget = _resolve_context_tokens(chat, session)
+                _past = list(
+                    session.exec(
+                        select(Message)
+                        .where(Message.chat_id == _chat_id)
+                        .order_by(Message.created_at.desc())
+                        .limit(history_row_limit(_budget))
+                    ).all()
+                )
+                _past.reverse()
+                return (
+                    _last.created_at if _last else None,
+                    bool(_busy),
+                    _budget,
+                    _past,
+                )
+
+            last_activity_ts, busy, context_budget, past_messages = await run_db(_load_chat_inputs)
+            last_activity = last_activity_ts if last_activity_ts is not None else chat.updated_at
             if last_activity is not None and last_activity.tzinfo is None:
                 last_activity = last_activity.replace(tzinfo=timezone.utc)
             if not last_activity or last_activity > activity_cutoff:
@@ -145,39 +182,10 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
 
             # Skip chats that already have an LLM job pending/running — the
             # reply is likely still landing or the user just re-engaged.
-            #
-            # `exists()` rather than loading the rows. This ran once per
-            # idle-sim-enabled chat on every tick and pulled every LLM job in
-            # the lookback window for that chat as a WHOLE `Job` — `workflow`,
-            # `metadata_` and `outputs` jsonb included — to read one enum field
-            # and then test it in Python. An existence check is what was being
-            # asked for and it is answered by the database, in one round trip
-            # per chat instead of one that grows with the job table.
-            busy = session.exec(
-                select(
-                    exists(
-                        select(Job.id).where(
-                            Job.task_type == "llm",
-                            Job.created_at >= inflight_cutoff,
-                            Job.status.in_(IN_FLIGHT_JOB_STATUSES),
-                            Job.metadata_["chat_id"].as_string() == chat.id,
-                        )
-                    )
-                )
-            ).one()
+            # (`exists()` in SQL, answered by the database in one round
+            # trip — see the comment this replaced.)
             if busy:
                 continue
-
-            context_budget = _resolve_context_tokens(chat, session)
-            past_messages = list(
-                session.exec(
-                    select(Message)
-                    .where(Message.chat_id == chat.id)
-                    .order_by(Message.created_at.desc())
-                    .limit(history_row_limit(context_budget))
-                ).all()
-            )
-            past_messages.reverse()
 
             characters: list[Character] = []
             if chat.character_id:

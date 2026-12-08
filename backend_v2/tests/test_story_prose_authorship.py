@@ -777,7 +777,7 @@ class TestChapterPruning:
         # A budget that fits the last few beats but not all twelve.
         system = "SYS"
         budget = estimate_tokens(system) + estimate_tokens(turns[-1]["content"]) + estimate_tokens(turns[-2]["content"])
-        pruned = prune_context(turns, system, [], max_tokens=budget)
+        pruned = prune_context(turns, max_tokens=budget)
 
         assert len(pruned) < len(turns), "the tail is kept but the head is not, which is the fix"
         assert pruned[-1]["content"] == turns[-1]["content"], "the most recent beat always survives"

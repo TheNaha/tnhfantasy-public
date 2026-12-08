@@ -581,6 +581,33 @@ def test_timeline_payload_carries_world_day_noun(client, session, world: World):
     assert payload["timeline"]["day_noun"] == "Bell"
 
 
+def test_timeline_payload_caps_commits_and_flags_truncation(session, world: World):
+    """A years-long chat's spine read must not ship its whole history.
+
+    The cap keeps the newest commits (head/tip are always among them) and
+    flags the truncation so the client knows the list is partial.
+    """
+    from api.routes.world_vault.timelines import SPINE_COMMIT_LIMIT, _timeline_payload
+
+    chat = Chat(name="Long chat", world_id=world.id)
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    tl = timeline_service.create_timeline(
+        session, world_id=world.id, kind="chat", chat_id=chat.id, name="Long chat"
+    )
+    session.commit()
+    for i in range(SPINE_COMMIT_LIMIT + 5):
+        timeline_service.append_commit(session, tl, kind="chat_turn", summary=f"turn {i}")
+    session.commit()
+    payload = _timeline_payload(session, tl)
+    assert payload["truncated"] is True
+    assert payload["total_commits"] == SPINE_COMMIT_LIMIT + 6  # + genesis
+    assert len(payload["commits"]) == SPINE_COMMIT_LIMIT
+    # Newest first-class data survives: tip is the last appended commit.
+    assert payload["tip_commit_id"] == payload["commits"][-1]["id"]
+
+
 def test_seed_initial_state_snapshot_honors_start_day():
     """A fresh seeded clock starts on the timeline's start_day, not Day 1."""
     from services.updater_service import seed_initial_state_snapshot

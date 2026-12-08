@@ -36,11 +36,32 @@ from services import timeline_service
 
 router = APIRouter()
 
+# Spine payload cap. A chat timeline gains one commit per turn forever;
+# shipping the whole history on every read grows without bound. The UI
+# renders from the head/tip (recent activity + rewind targets), so the
+# newest commits are what matter — `total_commits`/`truncated` tell the
+# client when the list is partial. Full pagination is a frontend-adopted
+# follow-up (additive query params then); the cap keeps the payload sane
+# meanwhile.
+SPINE_COMMIT_LIMIT = 500
+
 
 def _timeline_payload(session: Session, timeline: Timeline) -> dict:
     commits = timeline_service.commits_of(session, timeline)
+    total_commits = len(commits)
+    truncated = total_commits > SPINE_COMMIT_LIMIT
+    if truncated:
+        commits = commits[-SPINE_COMMIT_LIMIT:]
     tip = commits[-1] if commits else None
     forks = session.exec(select(Timeline).where(Timeline.forked_from_timeline_id == timeline.id)).all()
+    # One batched branch lookup for all forks instead of a get per fork.
+    fork_chat_ids = [f.chat_id for f in forks if f.chat_id]
+    branch_by_chat: dict[str, str | None] = {}
+    if fork_chat_ids:
+        branch_by_chat = {
+            c.id: c.active_branch_id
+            for c in session.exec(select(Chat).where(Chat.id.in_(fork_chat_ids))).all()
+        }
     world = session.get(World, timeline.world_id) if timeline.world_id else None
     cal = timeline_service.resolve_calendar(world)
     return {
@@ -98,12 +119,14 @@ def _timeline_payload(session: Session, timeline: Timeline) -> dict:
                 "kind": f.kind,
                 "name": f.name,
                 "forked_from_commit_id": f.forked_from_commit_id,
-                "branch_id": (getattr(session.get(Chat, f.chat_id), "active_branch_id", None) if f.chat_id else None),
+                "branch_id": branch_by_chat.get(f.chat_id) if f.chat_id else None,
             }
             for f in forks
         ],
         "head_commit_id": timeline.head_commit_id,
         "tip_commit_id": tip.id if tip else None,
+        "total_commits": total_commits,
+        "truncated": truncated,
     }
 
 
