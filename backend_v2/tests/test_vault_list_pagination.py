@@ -58,6 +58,7 @@ SEED = 7
 def _seed(client: TestClient, route: str) -> int:
     """Create SEED rows through the API and return the list length."""
     created = []
+    story_cast = None
     for index in range(SEED):
         if route.endswith("characters"):
             resp = client.post(route, json={"name": f"Char {index}", "world_id": None})
@@ -66,26 +67,57 @@ def _seed(client: TestClient, route: str) -> int:
         elif route.endswith("locations"):
             resp = client.post(route, json={"name": f"Location {index}"})
         elif route.endswith("scenarios"):
-            resp = client.post(route, json={
-                "name": f"Scenario {index}",
-                "prompt_template": "A test scenario.",
-            })
+            resp = client.post(
+                route,
+                json={
+                    "name": f"Scenario {index}",
+                    "prompt_template": "A test scenario.",
+                },
+            )
         elif route.endswith("lorebooks"):
             resp = client.post(route, json={"name": f"Lorebook {index}"})
         elif route.endswith("voices"):
-            resp = client.post(route, json={
-                "name": f"Voice {index}", "type": "preset",
-            })
+            resp = client.post(
+                route,
+                json={
+                    "name": f"Voice {index}",
+                    "type": "preset",
+                },
+            )
         elif route.endswith("worlds"):
             resp = client.post(route, json={"name": f"World {index}"})
         elif route.endswith("agents"):
-            resp = client.post(route, json={
-                "name": f"Agent {index}", "slug": f"agent-{index}",
-                "description": f"An agent for test {index}",
-                "system_prompt_template": "You are a helpful test agent.",
-            })
+            resp = client.post(
+                route,
+                json={
+                    "name": f"Agent {index}",
+                    "slug": f"agent-{index}",
+                    "description": f"An agent for test {index}",
+                    "system_prompt_template": "You are a helpful test agent.",
+                },
+            )
         elif route.endswith("stories"):
-            resp = client.post(route, json={"title": f"Story {index}"})
+            # Story create requires a minimal cast+scene (1 character,
+            # 1 location, 1 scenario); seed one of each once per _seed
+            # call (each test gets a fresh DB, so no cross-test cache).
+            if not story_cast:
+                char_id = client.post("/api/v2/characters", json={"name": "Cast"}).json()["id"]
+                loc_id = client.post("/api/v2/locations", json={"name": "Stage"}).json()["id"]
+                scen_id = client.post(
+                    "/api/v2/scenarios",
+                    json={"name": "Scene", "prompt_template": "A test scenario."},
+                ).json()["id"]
+                story_cast = (char_id, loc_id, scen_id)
+            char_id, loc_id, scen_id = story_cast
+            resp = client.post(
+                route,
+                json={
+                    "title": f"Story {index}",
+                    "character_ids": [char_id],
+                    "location_ids": [loc_id],
+                    "scenario_ids": [scen_id],
+                },
+            )
         else:  # chats
             resp = client.post(route, json={"name": f"Chat {index}"})
         assert resp.status_code == 200, f"{route}: {resp.status_code} {resp.text[:300]}"
@@ -102,9 +134,7 @@ def test_default_returns_everything_and_sets_no_headers(client: TestClient, rout
     assert resp.status_code == 200, resp.text
     assert isinstance(resp.json(), list), "the response shape is a bare array"
     assert len(resp.json()) >= SEED, "omitting limit must not truncate"
-    assert PAGE_HEADER not in resp.headers, (
-        "a caller that asked for everything must not be told it was truncated"
-    )
+    assert PAGE_HEADER not in resp.headers, "a caller that asked for everything must not be told it was truncated"
     assert MORE_HEADER not in resp.headers
 
 
@@ -135,15 +165,11 @@ def test_limit_above_the_cap_is_rejected(client: TestClient, route: str):
 
     # 422, not a silently larger page. The old stories/chats routes already did
     # this with their own `le=`; the new ones share `MAX_PAGE_SIZE`.
-    assert resp.status_code == 422, (
-        f"{route} accepted limit=100000; the cap must reject, not clamp"
-    )
+    assert resp.status_code == 422, f"{route} accepted limit=100000; the cap must reject, not clamp"
 
 
 @pytest.mark.parametrize("route", ALREADY_PAGINATED)
-def test_a_previously_paginated_route_now_advertises_its_total(
-    client: TestClient, route: str
-):
+def test_a_previously_paginated_route_now_advertises_its_total(client: TestClient, route: str):
     """`stories` and `chats` had a page size but no `X-Total-Count`.
 
     A client could not tell a full first page from the whole list, which is the
@@ -184,14 +210,22 @@ def test_voice_filter_and_page_agree(client: TestClient):
     other = client.post("/api/v2/characters", json={"name": "Other"}).json()
 
     for index in range(4):
-        client.post("/api/v2/voices", json={
-            "name": f"V{index}", "type": "preset",
-            "character_id": char["id"],
-        })
-    client.post("/api/v2/voices", json={
-        "name": "Elsewhere", "type": "preset",
-        "character_id": other["id"],
-    })
+        client.post(
+            "/api/v2/voices",
+            json={
+                "name": f"V{index}",
+                "type": "preset",
+                "character_id": char["id"],
+            },
+        )
+    client.post(
+        "/api/v2/voices",
+        json={
+            "name": "Elsewhere",
+            "type": "preset",
+            "character_id": other["id"],
+        },
+    )
 
     resp = client.get("/api/v2/voices", params={"character_id": char["id"], "limit": 10})
     assert resp.status_code == 200, resp.text
@@ -220,9 +254,26 @@ def test_archived_stories_are_not_counted_but_are_listed(client: TestClient):
     Counting every row made `X-Has-More` stay "true" after the last active
     story, so a client paging until it went false never terminated.
     """
+    # Story create requires a minimal cast+scene; seed one of each once.
+    cast_id = client.post("/api/v2/characters", json={"name": "Cast"}).json()["id"]
+    stage_id = client.post("/api/v2/locations", json={"name": "Stage"}).json()["id"]
+    scene_id = client.post(
+        "/api/v2/scenarios",
+        json={"name": "Scene", "prompt_template": "A test scenario."},
+    ).json()["id"]
     ids = []
     for index in range(4):
-        ids.append(client.post("/api/v2/stories", json={"title": f"S{index}"}).json()["id"])
+        ids.append(
+            client.post(
+                "/api/v2/stories",
+                json={
+                    "title": f"S{index}",
+                    "character_ids": [cast_id],
+                    "location_ids": [stage_id],
+                    "scenario_ids": [scene_id],
+                },
+            ).json()["id"]
+        )
     # Archive one through the update route.
     resp = client.put(f"/api/v2/stories/{ids[0]}", json={"is_archived": True})
     assert resp.status_code == 200, resp.text
@@ -240,9 +291,7 @@ def test_archived_stories_are_not_counted_but_are_listed(client: TestClient):
     assert last.headers[MORE_HEADER] == "false"
 
 
-def test_the_models_branch_of_a_batch_delete_reports_a_missing_file(
-    client: TestClient, tmp_path, monkeypatch
-):
+def test_the_models_branch_of_a_batch_delete_reports_a_missing_file(client: TestClient, tmp_path, monkeypatch):
     """A model row whose file is already gone is the common case.
 
     It used to increment nothing at all, so `deleted + failed + skipped < total`
@@ -271,9 +320,13 @@ def test_the_models_branch_of_a_batch_delete_reports_a_missing_file(
 def test_worlds_page_carries_the_same_roster_counts(client: TestClient):
     """A page of worlds still reports each world's roster size."""
     world = client.post("/api/v2/worlds", json={"name": "Paged World"}).json()
-    client.post("/api/v2/characters", json={
-        "name": "Member", "world_id": world["id"],
-    })
+    client.post(
+        "/api/v2/characters",
+        json={
+            "name": "Member",
+            "world_id": world["id"],
+        },
+    )
 
     resp = client.get("/api/v2/worlds", params={"limit": 50})
     assert resp.status_code == 200, resp.text
