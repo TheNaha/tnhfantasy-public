@@ -298,13 +298,15 @@ class CrossoverTimelineCreate(BaseModel):
     @classmethod
     def _check_kind(cls, value: str) -> str:
         if value not in ("chat", "story"):
-            raise ValidationError("kind must be 'chat' or 'story'")
+            # Must be ValueError: Pydantic converts only that to a 422.
+            # The ComfyError ValidationError propagates as an unhandled 500.
+            raise ValueError("kind must be 'chat' or 'story'")
         return value
 
     @model_validator(mode="after")
     def _check_distinct_worlds(self):
         if self.source_world_id == self.target_world_id:
-            raise ValidationError("source_world_id and target_world_id must differ")
+            raise ValueError("source_world_id and target_world_id must differ")
         return self
 
 

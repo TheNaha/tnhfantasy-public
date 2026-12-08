@@ -234,6 +234,43 @@ def test_resolve_calendar_spreads_legacy_string_phases(session, world: World):
     assert timeline_service.tick_of_phase(cal, "Night") == 960
 
 
+def test_resolve_calendar_never_raises_on_infinity(session, world: World):
+    """`int(float("inf"))` raises OverflowError, not ValueError.
+
+    `World.calendar` is client-writable JSON and `resolve_calendar`
+    promises never to raise; an `inf` slipped past the TypeError/
+    ValueError guards and broke every clock consumer with a 500.
+    """
+    world.calendar = {
+        "day_noun": "Day",
+        "hours_per_day": float("inf"),
+        "minutes_per_hour": float("nan"),
+        "epoch_year": float("inf"),
+        "phases": [{"name": "Dawn", "start_tick": float("inf")}, {"name": "Night", "start_tick": 100}],
+    }
+    cal = timeline_service.resolve_calendar(world)
+    # inf/nan numerics fall back to defaults; the inf-startTick band is dropped.
+    assert cal["hours_per_day"] == 24
+    assert cal["epoch_year"] == 1
+    assert [p["name"] for p in cal["phases"]] == ["Night"]
+
+
+def test_crossover_create_validators_raise_value_error_not_comfy_error():
+    """Pydantic converts only ValueError to a 422.
+
+    `CrossoverTimelineCreate` raised the ComfyError `ValidationError`
+    inside its validators, which propagated raw and surfaced as a 500.
+    """
+    from pydantic import ValidationError as PydanticValidationError
+
+    from api.routes.world_vault.worlds import CrossoverTimelineCreate
+
+    with pytest.raises(PydanticValidationError):
+        CrossoverTimelineCreate(source_world_id="a", target_world_id="a", name="x")
+    with pytest.raises(PydanticValidationError):
+        CrossoverTimelineCreate(source_world_id="a", target_world_id="b", name="x", kind="bogus")
+
+
 def test_advance_ticks_wraps_custom_day_shape(session, world: World):
     # A 14-hour day of 40-minute hours: 560 ticks/day.
     world.calendar = {

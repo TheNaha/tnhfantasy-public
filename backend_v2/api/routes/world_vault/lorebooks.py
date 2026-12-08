@@ -365,7 +365,10 @@ def update_entry(
         try:
             entry.embedding = embedding_service.generate_embedding(text_to_embed)
         except Exception as exc:
-            logger.debug("entry_embedding_failed", entry_id=entry.id, error=str(exc))
+            # A failed embedding leaves the entry unsearchable until the
+            # reindex backfill reaches it — warn, don't debug-swallow
+            # (the create path already warns).
+            logger.warning("entry_embedding_failed", entry_id=entry.id, error=str(exc))
 
     session.add(entry)
     session.commit()

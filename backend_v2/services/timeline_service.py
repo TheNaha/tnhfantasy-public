@@ -53,7 +53,10 @@ def calendar_day_noun(world) -> str:
 def _coerce_positive_int(value, default: int, *, minimum: int = 1, maximum: int | None = None) -> int:
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: int(float("inf")) — "nan" is ValueError, "inf" is not.
+        # `World.calendar` is client-writable JSON and this resolver
+        # promises never to raise.
         return default
     if number < minimum:
         return default
@@ -93,7 +96,7 @@ def resolve_calendar(world) -> dict:
     epoch_day_index = _coerce_positive_int(cal.get("epoch_day_index"), 0, minimum=0)
     try:
         epoch_year = int(cal.get("epoch_year"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         epoch_year = 1
 
     phases: list[dict] = []
@@ -117,7 +120,7 @@ def resolve_calendar(world) -> dict:
                 name = name.strip()
                 try:
                     start = int(entry.get("start_tick"))
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 start = max(0, min(start, ticks_per_day - 1))
             else:

@@ -60,9 +60,9 @@ class MemoryUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _reject_null_required(self):
-        # `content` is NOT NULL; an explicit null reached `setattr` and then
-        # `commit()` as an IntegrityError (500).
-        reject_explicit_null(self, ("content",))
+        # `content` and `importance` are NOT NULL; an explicit null reached
+        # `setattr` and then `commit()` as an IntegrityError (500).
+        reject_explicit_null(self, ("content", "importance"))
         return self
 
 

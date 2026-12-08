@@ -3374,6 +3374,7 @@ def commit_world_blueprint(
         )
 
         seeded_snapshot = seed_initial_state_snapshot(
+            session=session,
             character=primary_character,
             scenario=primary_scenario,
             persona_name=persona_cfg.get("name") if persona_cfg.get("create") else None,

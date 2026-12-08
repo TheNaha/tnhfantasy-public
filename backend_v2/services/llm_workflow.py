@@ -2,6 +2,9 @@ from core.entities import Provider
 from typing import Any
 
 from core.pipeline_limits import MAX_ACT_OUTPUT_TOKENS
+from infrastructure.logging import get_logger
+
+logger = get_logger("llm_workflow")
 
 # Per-entity LLM sampling override keys (Chat/Story columns; None = inherit global).
 SAMPLER_KEYS = (
@@ -158,7 +161,12 @@ def build_llm_workflow(
                     if _prov_defaults:
                         workflow.update(_prov_defaults)
                         workflow["_llm_provider_sampler_keys"] = sorted(_prov_defaults)
-            except Exception:
+            except Exception as exc:
+                # A resolver failure must not fail the build (submission
+                # re-resolves and validates), but it must not be silent
+                # either — an unstamped workflow that dispatch has to
+                # re-resolve is exactly the drift the stamps exist to kill.
+                logger.warning("llm_target_stamp_failed", type=type_, error=str(exc))
                 try:
                     from services.llm_router import get_router
 
@@ -182,8 +190,8 @@ def build_llm_workflow(
                     workflow["_llm_fallback_models"] = ids
                 elif _pinned:
                     workflow["_llm_fallback_models"] = [model]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("llm_workflow_resolve_failed", type=type_, error=str(exc))
     if samplers:
         workflow.update(samplers)
     _limit_meta: dict[str, Any] = {}
@@ -207,7 +215,8 @@ def build_llm_workflow(
                     k: v for k, v in (_limits.get("capability") or {}).items() if k not in ("raw", "pricing")
                 },
             }
-        except Exception:
+        except Exception as exc:
+            logger.warning("llm_effective_limits_stamp_failed", type=type_, error=str(exc))
             _limit_meta = {}
     if response_format is not None:
         workflow["response_format"] = response_format

@@ -196,3 +196,45 @@ def test_lorebook_entry_update_rejects_null_keys(client, session):
         f"/api/v2/lorebooks/{book.id}/entries/{entry.id}", json={"keys": None}
     )
     assert response.status_code == 422, response.text
+
+
+def test_memory_update_rejects_null_importance(client, session):
+    char = _seed(session, Character, name="Important")
+    memory = _seed(session, CharacterMemory, character_id=char.id, content="A fact", importance=7)
+    response = client.put(f"/api/v2/memories/{memory.id}", json={"importance": None})
+    assert response.status_code == 422, response.text
+    session.refresh(memory)
+    assert memory.importance == 7
+
+
+def test_scenario_update_rejects_null_is_primary(client, session):
+    scenario = _seed(session, Scenario, name="S", prompt_template="{{char}}", is_primary=True)
+    response = client.put(f"/api/v2/scenarios/{scenario.id}", json={"is_primary": None})
+    assert response.status_code == 422, response.text
+    session.refresh(scenario)
+    assert scenario.is_primary is True
+
+
+def test_scenario_create_primary_demotes_group_siblings(client, session):
+    """`group_id` on create: a new primary demotes the group's old one.
+
+    Before the fix `ScenarioCreate` had no `group_id`, so the create route's
+    `_clear_group_primaries` never fired and two primaries coexisted.
+    """
+    first = _seed(
+        session, Scenario, name="Opening A", prompt_template="{{char}}", group_id="g1", is_primary=True
+    )
+    response = client.post(
+        "/api/v2/scenarios",
+        json={
+            "name": "Opening B",
+            "prompt_template": "{{char}}",
+            "group_id": "g1",
+            "is_primary": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    session.refresh(first)
+    assert first.is_primary is False
+    assert response.json()["is_primary"] is True
+    assert response.json()["group_id"] == "g1"

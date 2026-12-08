@@ -844,7 +844,11 @@ def _import_chat_sync(
             )
         session.commit()
         session.refresh(chat)
-    except Exception:
+    except Exception as exc:
+        # Never blocks the import (the chat is already committed above), but
+        # must not be silent: a chat without a timeline quietly loses
+        # fork/rewind, and "no timeline" reads as data corruption later.
+        logger.warning("chat_import_timeline_backfill_failed", chat_id=chat.id, error=str(exc))
         session.rollback()
         try:
             session.refresh(chat)
@@ -920,6 +924,7 @@ def create_chat(
     initial_snapshot = dict(req.state_snapshot or {})
     if character or scenario or req.override_greeting or req.state_snapshot:
         initial_snapshot = seed_initial_state_snapshot(
+            session=session,
             character=character,
             scenario=scenario,
             persona=persona,

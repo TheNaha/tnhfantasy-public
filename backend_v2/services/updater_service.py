@@ -51,44 +51,58 @@ from services.memory_extraction import create_memories_from_extraction
 logger = get_logger("updater_service")
 
 
-def _snap_seed_time_label(world_id: str, time_label: str) -> str:
-    """Snap a seeded phase to its world's calendar, via a fresh session.
+def _snap_seed_time_label(world_id: str, time_label: str, session: Session | None = None) -> str:
+    """Snap a seeded phase to its world's calendar.
 
     `seed_initial_state_snapshot` is session-free by design (pure dict
-    builder called from routes that own the session); opening one short-
-    lived session here keeps that signature while still reading the real
-    `World.calendar` row for the snap.
+    builder called from routes that own the session); callers that have
+    one pass it in. Without one, a short-lived `get_session_sync()` session
+    reads the real `World.calendar` row — `get_session_sync` (not
+    `SessionLocal`) so the test/DI seam that rebinds it applies here too.
     """
     try:
         from services.timeline_service import snap_phase
-        from infrastructure.database import SessionLocal
 
-        with SessionLocal() as _session:
-            world = _session.get(World, world_id)
-            return snap_phase(world, time_label) if world is not None else time_label
-    except Exception:
+        if session is not None:
+            world = session.get(World, world_id)
+        else:
+            from infrastructure.database import get_session_sync
+
+            with get_session_sync() as _session:
+                world = _session.get(World, world_id)
+                return snap_phase(world, time_label) if world is not None else time_label
+        return snap_phase(world, time_label) if world is not None else time_label
+    except Exception as exc:
+        logger.warning("seed_snap_phase_failed", world_id=world_id, error=str(exc))
         return time_label
 
 
-def _seed_clock_tick(world_id: str | None, time_label: str) -> int | None:
+def _seed_clock_tick(world_id: str | None, time_label: str, session: Session | None = None) -> int | None:
     """Band-start tick for a seeded phase label under its world's calendar.
 
-    Same short-lived-session rationale as `_snap_seed_time_label`; returns
-    None when no world resolves (the caller then falls back to the default
+    Same session rationale as `_snap_seed_time_label`; returns None when
+    no world resolves (the caller then falls back to the default
     calendar), so a missing world never breaks seeding.
     """
     if not world_id:
         return None
     try:
         from services.timeline_service import resolve_calendar, tick_of_phase
-        from infrastructure.database import SessionLocal
 
-        with SessionLocal() as _session:
+        if session is not None:
+            world = session.get(World, world_id)
+            if world is None:
+                return None
+            return tick_of_phase(resolve_calendar(world), time_label)
+        from infrastructure.database import get_session_sync
+
+        with get_session_sync() as _session:
             world = _session.get(World, world_id)
             if world is None:
                 return None
             return tick_of_phase(resolve_calendar(world), time_label)
-    except Exception:
+    except Exception as exc:
+        logger.warning("seed_clock_tick_failed", world_id=world_id, error=str(exc))
         return None
 
 
@@ -306,6 +320,7 @@ def _infer_relationship_from_text(*texts: Optional[str]) -> Optional[str]:
 
 def seed_initial_state_snapshot(
     *,
+    session: Session | None = None,
     character: Optional[Character] = None,
     scenario: Optional[Scenario] = None,
     persona: Optional[Any] = None,
@@ -496,7 +511,7 @@ def seed_initial_state_snapshot(
     _seed_world_id = getattr(character, "world_id", None) if character else None
     time_label = story_time or (getattr(character, "default_time", None) if character else None) or "Day 1 · Evening"
     if _seed_world_id:
-        time_label = _snap_seed_time_label(_seed_world_id, time_label)
+        time_label = _snap_seed_time_label(_seed_world_id, time_label, session)
     if not isinstance(snap.get("world_clock"), dict):
         # Fresh clock only (an existing_snapshot clock is the caller's lived
         # state and is never rewritten here). An explicit `start_day` seeds
@@ -509,7 +524,7 @@ def seed_initial_state_snapshot(
         # calendar's band start for that label.
         seed_tick = start_tick if isinstance(start_tick, int) and start_tick >= 0 else None
         if seed_tick is None:
-            seed_tick = _seed_clock_tick(_seed_world_id, time_label)
+            seed_tick = _seed_clock_tick(_seed_world_id, time_label, session)
         if seed_tick is None:
             from services.timeline_service import resolve_calendar as _resolve_cal
             from services.timeline_service import tick_of_phase as _tick_of

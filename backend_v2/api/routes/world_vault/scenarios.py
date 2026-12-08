@@ -33,6 +33,11 @@ class ScenarioCreate(BaseModel):
     # member, not in an array on the `worlds` row — see `services/
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
+    # Display grouping for greeting-variant rows (see `Scenario.group_id`).
+    # Without this field the create route's primary-promotion check
+    # (`scenario.is_primary and scenario.group_id`) could never fire on
+    # create — `group_id` was always None from `payload.model_dump()`.
+    group_id: str | None = None
     is_primary: bool = False
 
 
@@ -59,15 +64,19 @@ class ScenarioUpdate(BaseModel):
     # member, not in an array on the `worlds` row — see `services/
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
+    # Display grouping (see `Scenario.group_id`); settable so a hand-made
+    # scenario can join a greeting group and take primacy in it.
+    group_id: str | None = None
     # Mark this row its group's canonical opening; setting it clears the
     # flag on every sibling in the same group (see the update route).
     is_primary: bool | None = None
 
     @model_validator(mode="after")
     def _reject_null_required(self):
-        # `name` and `prompt_template` are NOT NULL; an explicit null would
-        # reach `commit()` as an IntegrityError (500) and poison the session.
-        reject_explicit_null(self, ("name", "prompt_template"))
+        # `name`, `prompt_template` and `is_primary` are NOT NULL; an
+        # explicit null would reach `commit()` as an IntegrityError (500)
+        # and poison the session.
+        reject_explicit_null(self, ("name", "prompt_template", "is_primary"))
         return self
 
 
@@ -144,7 +153,15 @@ def update_scenario(
         scenario,
         update_data,
         world=True,
-        allowed={"name", "description", "prompt_template", "default_checkpoint", "default_voice_profile", "is_primary"},
+        allowed={
+            "name",
+            "description",
+            "prompt_template",
+            "default_checkpoint",
+            "default_voice_profile",
+            "group_id",
+            "is_primary",
+        },
     )
 
 

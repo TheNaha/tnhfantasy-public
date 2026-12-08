@@ -30,6 +30,10 @@ from datetime import datetime
 
 from sqlmodel import Session, select
 
+from infrastructure.logging import get_logger
+
+logger = get_logger("world_ownership")
+
 from core.entities import (
     Chat,
     Character,
@@ -364,13 +368,18 @@ def _fill_world_before_insert(mapper, connection, target) -> None:
         return
     from sqlmodel import Session as _Session
 
-    session = _Session(connection)
     try:
-        target.world_id = shared_bucket(session).id
-    except Exception:
+        with _Session(connection) as session:
+            target.world_id = shared_bucket(session).id
+    except Exception as exc:
         # Never let the safety net break the insert it protects; the NOT NULL
-        # constraint will surface a genuinely broken write as itself.
-        pass
+        # constraint will surface a genuinely broken write as itself. Log the
+        # real cause first, or the constraint error reads as a mystery.
+        logger.warning(
+            "world_bucket_fill_failed",
+            table=getattr(target, "__tablename__", type(target).__name__),
+            error=str(exc),
+        )
 
 
 def _register_bucket_fill() -> None:
