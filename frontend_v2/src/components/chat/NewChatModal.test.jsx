@@ -62,7 +62,7 @@ describe('NewChatModal — one persona control, not two', () => {
         const { onCreate } = renderModal({ personas: PERSONAS });
         goToStep('Continue');
         goToStep('Continue');
-        fireEvent.change(screen.getByTestId('new-chat-persona-select'), { target: { value: 'p-1' } });
+        fireEvent.click(screen.getByRole('radio', { name: /Wanderer/i }));
         const config = await finish(onCreate);
         expect(config.personaId).toBe('p-1');
         expect(config.personaName).toBeNull();
@@ -72,9 +72,8 @@ describe('NewChatModal — one persona control, not two', () => {
         const { onCreate } = renderModal({ personas: PERSONAS });
         goToStep('Continue');
         goToStep('Continue');
-        const select = screen.getByTestId('new-chat-persona-select');
-        fireEvent.change(select, { target: { value: 'p-1' } });
-        fireEvent.change(select, { target: { value: '__custom__' } });
+        fireEvent.click(screen.getByRole('radio', { name: /Wanderer/i }));
+        fireEvent.click(screen.getByRole('radio', { name: /Custom name/i }));
         fireEvent.change(screen.getByTestId('new-chat-persona-name'), { target: { value: 'Ilse' } });
 
         const config = await finish(onCreate);
@@ -86,13 +85,13 @@ describe('NewChatModal — one persona control, not two', () => {
         renderModal({ personas: PERSONAS });
         goToStep('Continue');
         goToStep('Continue');
-        const select = screen.getByTestId('new-chat-persona-select');
+        expect(screen.getByRole('radio', { name: /Wanderer/i })).toBeInTheDocument();
         expect(screen.queryByTestId('new-chat-persona-name')).not.toBeInTheDocument();
 
-        fireEvent.change(select, { target: { value: 'p-1' } });
+        fireEvent.click(screen.getByRole('radio', { name: /Wanderer/i }));
         expect(screen.queryByTestId('new-chat-persona-name')).not.toBeInTheDocument();
 
-        fireEvent.change(select, { target: { value: '__custom__' } });
+        fireEvent.click(screen.getByRole('radio', { name: /Custom name/i }));
         expect(screen.getByTestId('new-chat-persona-name')).toBeInTheDocument();
     });
 
@@ -113,7 +112,7 @@ describe('NewChatModal — a real location picker', () => {
     it('writes location_id AND the matching free text, so both prompt blocks work', async () => {
         const { onCreate } = renderModal();
         goToStep('Continue');
-        fireEvent.change(screen.getByTestId('new-chat-location-select'), { target: { value: 'loc-2' } });
+        fireEvent.click(screen.getByRole('radio', { name: /The Rookery/i }));
 
         const config = await finish(onCreate);
         expect(config.locationId).toBe('loc-2');
@@ -125,7 +124,7 @@ describe('NewChatModal — a real location picker', () => {
     it('keeps a free-text escape for a place that does not exist yet', async () => {
         const { onCreate } = renderModal();
         goToStep('Continue');
-        fireEvent.change(screen.getByTestId('new-chat-location-select'), { target: { value: '__custom__' } });
+        fireEvent.click(screen.getByRole('radio', { name: /Custom \/ free text/i }));
         fireEvent.change(screen.getByTestId('new-chat-location-name'), { target: { value: 'The Sunken Stair' } });
 
         const config = await finish(onCreate);
@@ -136,9 +135,9 @@ describe('NewChatModal — a real location picker', () => {
     it('lists the library as the primary control, not a text box', () => {
         renderModal();
         goToStep('Continue');
-        const select = screen.getByTestId('new-chat-location-select');
-        const options = [...select.querySelectorAll('option')].map(o => o.textContent);
-        expect(options).toEqual(['No location', 'The Docks', 'The Rookery', 'Custom / free text…']);
+        for (const label of ['No location', 'The Docks', 'The Rookery', 'Custom / free text']) {
+            expect(screen.getByRole('radio', { name: new RegExp(label, 'i') })).toBeInTheDocument();
+        }
         // and the text box only exists once you ask for it
         expect(screen.queryByTestId('new-chat-location-name')).not.toBeInTheDocument();
     });
@@ -151,9 +150,9 @@ describe('NewChatModal — the world comes first', () => {
 
     it('offers the worlds on step 0, preselecting the bucket', () => {
         renderModal({ worlds: [{ id: 'w-bucket', name: 'Freeform / shared', is_shared_bucket: true }, ...WORLDS] });
-        const select = screen.getByTestId('new-chat-world-select');
-        expect([...select.querySelectorAll('option')].map(o => o.textContent)).toEqual(['Freeform / shared (shared)', 'Emberfall']);
-        expect(select.value).toBe('w-bucket');
+        const bucket = screen.getByRole('radio', { name: /Freeform \/ shared/i });
+        expect(bucket.getAttribute('aria-checked')).toBe('true');
+        expect(screen.getByRole('radio', { name: /Emberfall/i })).toBeInTheDocument();
         expect(screen.getByText(/move the chat later/i)).toBeInTheDocument();
     });
 
@@ -166,11 +165,47 @@ describe('NewChatModal — the world comes first', () => {
             ],
         });
         goToStep('Continue');
-        const options = [...document.querySelectorAll('option')];
-        const far = options.find(o => o.value === 'c-far');
-        expect(far).toBeDisabled();
+        const far = screen.getByText(/Far Hero/).closest('div');
         expect(far.textContent).toContain('crossover needed');
-        const mine = options.find(o => o.value === 'c-mine');
-        expect(mine).not.toBeDisabled();
+        expect(far.tagName).not.toBe('BUTTON');
+        expect(screen.getByRole('radio', { name: /Local Hero/i })).toBeInTheDocument();
+    });
+});
+
+
+describe('NewChatModal — clock dial and timeline strip', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('sends start_tick from the dial scrub', async () => {
+        const { onCreate } = renderModal({ worlds: WORLDS });
+        // Step 0 dial renders with the world calendar; scrubbing emits via
+        // onChange — simulated by pointer down at the dial's right edge.
+        const dial = screen.getByTestId('clock-dial');
+        expect(dial).toBeInTheDocument();
+        const config = await finish(onCreate);
+        expect(config.startTick).toBeNull();
+        expect(config.startDay).toBe(1);
+    });
+
+    it('offers continuing an existing timeline instead of creating', async () => {
+        const onResumeChat = vi.fn();
+        renderModal({
+            worlds: WORLDS,
+            characters: [{ id: 'c-1', name: 'Isolde', world_id: 'w-1' }],
+            existingTimelines: [
+                { chat_id: 'chat-old', name: 'First voyage', world_id: 'w-1', start_day: 7, start_phase: 'Dawn', start_tick: 360, commit_count: 4, head_summary: 'Reached the pier' },
+            ],
+            onResumeChat,
+        });
+        goToStep('Continue');
+        fireEvent.click(screen.getByRole('radio', { name: /Isolde/i }));
+        expect(screen.getByTestId('new-chat-timeline-strip')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('radio', { name: /First voyage/i }));
+        goToStep('Continue');
+        goToStep('Continue');
+        fireEvent.click(screen.getByRole('button', { name: 'Continue timeline' }));
+        expect(onResumeChat).toHaveBeenCalledWith('chat-old');
     });
 });

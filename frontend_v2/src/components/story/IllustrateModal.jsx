@@ -2,6 +2,7 @@ import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ImageIcon } from 'lucide-react';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
+import ModalOverlay from '../common/ModalOverlay';
 
 export default React.memo(function IllustrateModal({ isOpen, prompt, onPromptChange, onConfirm, onClose }) {
     // Escape dismisses, matching every other dialog expectation.
@@ -13,14 +14,8 @@ export default React.memo(function IllustrateModal({ isOpen, prompt, onPromptCha
     return (
         <AnimatePresence>
             {isOpen && (
-                <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-                    onClick={onClose}
-                >
-                    <motion.div
+        <ModalOverlay isOpen={isOpen} onClose={onClose} className="z-50">
+            <motion.div
                         initial={{ scale: 0.95, opacity: 0 }}
                         animate={{ scale: 1, opacity: 1 }}
                         exit={{ scale: 0.95, opacity: 0 }}
@@ -57,7 +52,7 @@ export default React.memo(function IllustrateModal({ isOpen, prompt, onPromptCha
                             </button>
                         </div>
                     </motion.div>
-                </motion.div>
+                </ModalOverlay>
             )}
         </AnimatePresence>
     );

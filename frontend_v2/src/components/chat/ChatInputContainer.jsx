@@ -10,12 +10,13 @@ import StreamingInput from './StreamingInput';
 import TokenMeter from './TokenMeter';
 import MentionPicker from '../story/MentionPicker';
 import { hasOpenEscapeDialog, useEscapeKey } from '../../hooks/useEscapeKey';
+import { formatTimeOfDay, formatWorldClock, resolveCalendar } from '../../utils/worldClock';
 
 export default function ChatInputContainer({
     pendingAttachment, setPendingAttachment, activeChat, targetCharacterId,
     setTargetCharacterId, characters, message, activeCommand, setActiveCommand,
     setMessage, handleSuggestClick, fileInputRef, handleAttachmentChange,
-    textareaRef, handleTextChange, handleKeyDown, activeChatId,
+    textareaRef, handleTextChange, handleKeyDown, activeChatId, worlds,
     sendMessageMutation, isUploading, showMoreTools, setShowMoreTools,
     handleGenerateScene, isGeneratingScene, handleIllustrate, illustrateMutation,
     agenticMode, setAgenticMode, narrateMode, setNarrateMode,
@@ -64,6 +65,11 @@ export default function ChatInputContainer({
     const snapshot = activeChat?.state_snapshot || {};
     const actionChips = snapshot.last_director_decision?.suggested_action_chips || [];
     const hasState = Boolean(snapshot.location || snapshot.story_location || snapshot.time_of_day || snapshot.story_time || snapshot.mood || snapshot.character_mood || snapshot.outfit || snapshot.character_outfit || snapshot.relationship || snapshot.relationship_status);
+    const clockCal = resolveCalendar((worlds || []).find((w) => w.id === activeChat?.world_id) || null);
+    const worldClockSnap = snapshot.world_clock && typeof snapshot.world_clock === 'object' ? snapshot.world_clock : null;
+    const clockTick = worldClockSnap?.tick ?? null;
+    const clockLabel = formatTimeOfDay(clockCal, clockTick, snapshot.time_of_day || worldClockSnap?.time_of_day);
+    const clockFullLabel = formatWorldClock(clockCal, worldClockSnap?.day || 1, clockTick, snapshot.time_of_day || worldClockSnap?.time_of_day);
 
     const handleRollFate = useCallback(() => {
         const roll = Math.floor(Math.random() * 20) + 1;
@@ -136,7 +142,7 @@ export default function ChatInputContainer({
                         )}
                         {snapshot.time_of_day && (
                             <span className="shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-300">
-                                <Clock size={9} /> {snapshot.time_of_day}
+                                <Clock size={9} /> {clockLabel}
                             </span>
                         )}
                         {snapshot.outfit && (
@@ -175,7 +181,7 @@ export default function ChatInputContainer({
                         </div>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-3xs">
                             <div><strong className="text-gray-500 block">Location</strong><span className="text-gray-200">{snapshot.story_location || snapshot.location || '—'}</span></div>
-                            <div><strong className="text-gray-500 block">Time of Day</strong><span className="text-gray-200">{snapshot.story_time || snapshot.time_of_day || '—'}</span></div>
+                            <div><strong className="text-gray-500 block">Time</strong><span className="text-gray-200">{clockFullLabel}</span></div>
                             <div><strong className="text-gray-500 block">Outfit</strong><span className="text-gray-200">{snapshot.character_outfit || snapshot.outfit || '—'}</span></div>
                             <div><strong className="text-gray-500 block">Mood</strong><span className="text-gray-200">{snapshot.character_mood || snapshot.mood || '—'}</span></div>
                             <div><strong className="text-gray-500 block">Relationship</strong><span className="text-gray-200">{snapshot.relationship_status || snapshot.relationship || '—'}</span></div>

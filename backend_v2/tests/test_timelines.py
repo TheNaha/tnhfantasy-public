@@ -210,7 +210,7 @@ def test_advance_clock_wraps_into_next_day(session, world: World):
     assert timeline_service.advance_clock(world, day=2, phase="Night", steps=1) == (3, "Dawn")
     assert timeline_service.advance_clock(world, day=2, phase="Morning", steps=3) == (3, "Morning")
     assert timeline_service.advance_clock(world, day=2, phase="Morning", steps=0) == (2, "Morning")
-    assert timeline_service.format_clock(world, 2, "Night") == "Day 2, Night"
+    assert timeline_service.format_clock(world, 2, "Night") == "Day 2 · 16:00 · Night"
 
 
 def test_snap_phase_falls_back_to_first_phase(session, world: World):
@@ -218,6 +218,122 @@ def test_snap_phase_falls_back_to_first_phase(session, world: World):
     assert timeline_service.snap_phase(world, "Blue") == "Red"
     assert timeline_service.snap_phase(world, "Day 9 · Green") == "Green"
     assert timeline_service.snap_phase(None, "Evening") == "Evening"
+
+
+def test_resolve_calendar_spreads_legacy_string_phases(session, world: World):
+    world.calendar = {"day_noun": "Day", "phases": ["Dawn", "Midday", "Night"], "era_name": None}
+    cal = timeline_service.resolve_calendar(world)
+    assert cal["ticks_per_day"] == 1440
+    assert cal["phases"] == [
+        {"name": "Dawn", "start_tick": 0},
+        {"name": "Midday", "start_tick": 480},
+        {"name": "Night", "start_tick": 960},
+    ]
+    assert timeline_service.phase_at_tick(cal, 479) == "Dawn"
+    assert timeline_service.phase_at_tick(cal, 480) == "Midday"
+    assert timeline_service.tick_of_phase(cal, "Night") == 960
+
+
+def test_advance_ticks_wraps_custom_day_shape(session, world: World):
+    # A 14-hour day of 40-minute hours: 560 ticks/day.
+    world.calendar = {
+        "day_noun": "Bell",
+        "phases": [{"name": "Watch", "start_tick": 0}, {"name": "Deep", "start_tick": 280}],
+        "hours_per_day": 14,
+        "minutes_per_hour": 40,
+        "era_name": None,
+    }
+    assert timeline_service.advance_ticks(world, day=2, tick=559, minutes=1) == (3, 0)
+    assert timeline_service.advance_ticks(world, day=2, tick=100, minutes=500) == (3, 40)
+    assert timeline_service.advance_ticks(world, day=2, tick=100, minutes=0) == (2, 100)
+    assert timeline_service.advance_ticks(world, day=1, tick=0, minutes=-50) == (1, 0)
+
+
+def test_format_clock_tick_with_era(session, world: World):
+    world.calendar = {
+        "day_noun": "Day",
+        "era_name": "United Federation",
+        "epoch_year": 390,
+        "epoch_day_index": 85,
+        "days_per_year": 360,
+        "hours_per_day": 24,
+        "minutes_per_hour": 60,
+        "phases": [
+            {"name": "Night Watch", "start_tick": 0},
+            {"name": "Morning Watch", "start_tick": 360},
+            {"name": "Evening", "start_tick": 1080},
+        ],
+    }
+    assert (
+        timeline_service.format_clock_tick(world, 1, 554)
+        == "86th day of United Federation Year 390 · 09:14 · Morning Watch"
+    )
+    # Legacy adapter renders the same moment from its phase label.
+    assert timeline_service.format_clock(world, 1, "Morning Watch") == (
+        "86th day of United Federation Year 390 · 06:00 · Morning Watch"
+    )
+
+
+def test_format_clock_tick_without_era(session, world: World):
+    world.calendar = {"day_noun": "Bell", "phases": ["Dawn", "Night"], "era_name": None}
+    assert timeline_service.format_clock_tick(world, 7, 60) == "Bell 7 · 01:00 · Dawn"
+
+
+def test_migration_128_tick_clock(session):
+    from infrastructure.migrations.steps import _migration_128_tick_clock
+
+    w = World(
+        name="Tick World", calendar={"day_noun": "Bell", "phases": ["Dawn", "Evening", "Night"], "era_name": None}
+    )
+    session.add(w)
+    session.commit()
+    session.refresh(w)
+    chat = Chat(
+        name="Tick Chat",
+        world_id=w.id,
+        state_snapshot={"world_clock": {"day": 3, "time_of_day": "Evening", "location": "Pier"}},
+    )
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    tl = Timeline(
+        world_id=w.id,
+        kind="chat",
+        chat_id=chat.id,
+        name="Tick Chat",
+        start_day=3,
+        start_phase="Evening",
+        start_location_label="Pier",
+    )
+    session.add(tl)
+    session.flush()
+    commit = TimelineCommit(
+        timeline_id=tl.id,
+        seq=1,
+        parent_commit_ids=[],
+        kind="system",
+        clock_day=3,
+        clock_phase="Evening",
+        sealed_at=NOW,
+    )
+    session.add(commit)
+    session.commit()
+    _migration_128_tick_clock(session.connection())
+    session.commit()
+    session.expire_all()
+    # 3 phases over 1440 ticks: Dawn 0, Evening 480, Night 960.
+    refreshed_world = session.get(World, w.id)
+    assert refreshed_world.calendar["phases"][1] == {"name": "Evening", "start_tick": 480}
+    assert refreshed_world.calendar["hours_per_day"] == 24
+    refreshed_tl = session.get(Timeline, tl.id)
+    assert refreshed_tl.start_tick == 480
+    assert refreshed_tl.start_phase == "Evening"
+    refreshed_commit = session.get(TimelineCommit, commit.id)
+    assert refreshed_commit.clock_tick == 480
+    clock = session.get(Chat, chat.id).state_snapshot["world_clock"]
+    assert clock["tick"] == 480
+    assert clock["time_of_day"] == "Evening"
+    assert clock["day"] == 3
 
 
 def test_append_commit_snaps_invalid_phase(session, two_turn_chat):

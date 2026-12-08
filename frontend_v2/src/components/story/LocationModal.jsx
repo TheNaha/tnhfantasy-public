@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCreateLocation, useUpdateLocation } from '../../hooks/useLocations';
 import { useWorlds } from '../../hooks/useWorlds';
+import ModalOverlay from '../common/ModalOverlay';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
 
@@ -81,16 +82,11 @@ export function LocationModal({ isOpen, onClose, location }) {
         }
     };
 
+    if (!isOpen) return null;
+
     return (
-        <AnimatePresence>
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6">
-                <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    className="absolute inset-0 bg-black/60 backdrop-blur-sm"
-                    onClick={onClose}
-                />
+        <ModalOverlay isOpen={isOpen} onClose={onClose} className="z-50">
+            <AnimatePresence>
                 <motion.div
                     initial={{ opacity: 0, scale: 0.95, y: 20 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -222,7 +218,7 @@ export function LocationModal({ isOpen, onClose, location }) {
                         </button>
                     </div>
                 </motion.div>
-            </div>
-        </AnimatePresence>
+            </AnimatePresence>
+        </ModalOverlay>
     );
 }

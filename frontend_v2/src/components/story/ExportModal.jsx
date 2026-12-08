@@ -8,6 +8,7 @@ import { copyToClipboard } from '../../utils/clipboard';
 import { useJobStatus } from '../../hooks/useJobStatus';
 import { jobMetadata } from '../../utils/jobStatus';
 import { claimJobToast, releaseJobToast } from '../../utils/jobToastOwnership';
+import ModalOverlay from '../common/ModalOverlay';
 
 /**
  * ExportModal — Modal for exporting/publishing a story in multiple formats.
@@ -147,14 +148,8 @@ export default function ExportModal({ story, storyId, chapterId, token, isOpen, 
     return (
         <AnimatePresence>
             {isOpen && (
-                <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
-                    onClick={onClose}
-                >
-                    <motion.div
+        <ModalOverlay isOpen={isOpen} onClose={onClose} className="z-50">
+            <motion.div
                         initial={{ scale: 0.95, opacity: 0 }}
                         animate={{ scale: 1, opacity: 1 }}
                         exit={{ scale: 0.95, opacity: 0 }}
@@ -310,7 +305,7 @@ export default function ExportModal({ story, storyId, chapterId, token, isOpen, 
                             )}
                         </div>
                     </motion.div>
-                </motion.div>
+                </ModalOverlay>
             )}
         </AnimatePresence>
     );

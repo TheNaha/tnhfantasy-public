@@ -345,6 +345,10 @@ class CreateChatRequest(BaseModel):
     # snapshot's seeded phase). Labels are arbitrary per-world vocabulary.
     start_day: int | None = Field(default=None, ge=1)
     start_phase: str | None = None
+    # Minute-of-day under the world's tick calendar; when set it wins over
+    # start_phase (the phase is derived from it) and is range-checked
+    # against the world's ticks_per_day before anything persists.
+    start_tick: int | None = Field(default=None, ge=0)
 
     @field_validator("director_autonomy_level")
     @classmethod
@@ -926,6 +930,7 @@ def create_chat(
             additional_characters=additional_chars,
             existing_snapshot=initial_snapshot,
             start_day=req.start_day,
+            start_tick=req.start_tick,
         )
 
     chat = Chat(
@@ -977,6 +982,13 @@ def create_chat(
         except Exception:
             session.rollback()
             raise
+    if req.start_tick is not None:
+        _cal = _timeline_service.resolve_calendar(_world_row)
+        if not 0 <= req.start_tick < _cal["ticks_per_day"]:
+            session.rollback()
+            raise ValidationError(
+                f"start_tick {req.start_tick} is outside this world's day ({_cal['ticks_per_day']} ticks)"
+            )
     _seeded_phase = _seeded_clock.get("time_of_day")
     _effective_phase = _timeline_service.snap_phase(_world_row, _seeded_phase) if _seeded_phase else None
     _timeline_service.create_timeline(
@@ -987,6 +999,7 @@ def create_chat(
         name=chat.name,
         start_day=req.start_day or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
         start_phase=_explicit_phase or _effective_phase,
+        start_tick=req.start_tick,
         start_location_id=location_id,
         start_location_label=story_location or _seeded_clock.get("location"),
     )

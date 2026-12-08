@@ -24,6 +24,11 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
     }, [voiceMenuOpen]);
 
     const hasVoices = Array.isArray(voices) && voices.length > 0;
+    const macroCtx = {
+        char: linkedCharacter?.name || activeChat?.character_name || '',
+        user: activeChat?.persona_name || 'User',
+        persona: activeChat?.persona_description || '',
+    };
 
     const meta = msg.message_metadata || {};
     const isNarrator = msg.kind === 'narrator' || meta.source === 'narrator';
@@ -152,7 +157,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                     <>
                         {(msg.role === 'char' || msg.role === 'assistant') ? (
                             <div className="flex flex-col gap-1.5 w-full">
-                                {msg.content && <TavernMessage content={msg.content} />}
+                                {msg.content && <TavernMessage content={msg.content} macroCtx={macroCtx} />}
                                 {ttsEnabled && meta.audio_path && (
                                     <audio src={assetUrl(meta.audio_path)} controls className="h-8 rounded w-full max-w-xs mt-1" />
                                 )}
@@ -223,7 +228,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                             </div>
                         ) : msg.role === 'user' ? (
                             <div className="text-sm leading-relaxed break-words text-gray-100">
-                                <TavernMessage content={msg.content} alignRight />
+                                <TavernMessage content={msg.content} alignRight macroCtx={macroCtx} />
                                 {ttsEnabled && meta.audio_path && (
                                     <audio src={assetUrl(meta.audio_path)} controls className="h-8 rounded w-full max-w-xs mt-1" />
                                 )}

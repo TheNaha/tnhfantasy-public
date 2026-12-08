@@ -37,14 +37,7 @@ DEFAULT_DAY_NOUN = "Day"
 
 def calendar_phases(world) -> list[str]:
     """The world's ordered phase labels, or the default vocabulary when unset."""
-    cal = getattr(world, "calendar", None) if world is not None else None
-    if not isinstance(cal, dict):
-        return list(DEFAULT_CALENDAR_PHASES)
-    phases = cal.get("phases")
-    if not isinstance(phases, (list, tuple)):
-        return list(DEFAULT_CALENDAR_PHASES)
-    cleaned = [p for p in phases if isinstance(p, str) and p.strip()]
-    return cleaned or list(DEFAULT_CALENDAR_PHASES)
+    return phase_names(resolve_calendar(world))
 
 
 def calendar_day_noun(world) -> str:
@@ -55,6 +48,203 @@ def calendar_day_noun(world) -> str:
         if isinstance(noun, str) and noun.strip():
             return noun
     return DEFAULT_DAY_NOUN
+
+
+def _coerce_positive_int(value, default: int, *, minimum: int = 1, maximum: int | None = None) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    if number < minimum:
+        return default
+    if maximum is not None and number > maximum:
+        return maximum
+    return number
+
+
+def resolve_calendar(world) -> dict:
+    """The world's normalized tick calendar. Never raises.
+
+    World.calendar is free-form JSON written by older shapes (string phases,
+    missing numerics, outright junk from hand-edited config). Resolution is
+    the ONE place those shapes become comparable: every clock consumer —
+    backend formatter, payload builders, snapshot seeder — reads the
+    resolved dict, and ticks are derived from the same bands everywhere.
+
+    Returned keys: day_noun, era_name, epoch_year, epoch_day_index,
+    days_per_year, hours_per_day, minutes_per_hour, ticks_per_day,
+    phases ([{name, start_tick}] sorted by start_tick, ticks clamped into
+    [0, ticks_per_day) and deduplicated by name).
+    """
+    cal = getattr(world, "calendar", None) if world is not None else None
+    if not isinstance(cal, dict):
+        cal = {}
+
+    day_noun_raw = cal.get("day_noun")
+    day_noun = day_noun_raw.strip() if isinstance(day_noun_raw, str) and day_noun_raw.strip() else DEFAULT_DAY_NOUN
+
+    era_raw = cal.get("era_name")
+    era_name = era_raw.strip() if isinstance(era_raw, str) and era_raw.strip() else None
+
+    hours_per_day = _coerce_positive_int(cal.get("hours_per_day"), 24, minimum=1, maximum=72)
+    minutes_per_hour = _coerce_positive_int(cal.get("minutes_per_hour"), 60, minimum=1, maximum=240)
+    ticks_per_day = hours_per_day * minutes_per_hour
+    days_per_year = _coerce_positive_int(cal.get("days_per_year"), 360, minimum=1, maximum=3660)
+    epoch_day_index = _coerce_positive_int(cal.get("epoch_day_index"), 0, minimum=0)
+    try:
+        epoch_year = int(cal.get("epoch_year"))
+    except (TypeError, ValueError):
+        epoch_year = 1
+
+    phases: list[dict] = []
+    seen_names: set[str] = set()
+    raw_phases = cal.get("phases")
+    if isinstance(raw_phases, (list, tuple)):
+        # Legacy bare-string phases spread evenly over the day; band dicts
+        # (the current shape) keep their declared start_tick.
+        band_index = 0
+        for entry in raw_phases:
+            if isinstance(entry, str):
+                name = entry.strip()
+                if not name or name in seen_names:
+                    continue
+                start = (band_index * ticks_per_day) // max(1, len(raw_phases))
+                band_index += 1
+            elif isinstance(entry, dict):
+                name = entry.get("name")
+                if not isinstance(name, str) or not name.strip() or name.strip() in seen_names:
+                    continue
+                name = name.strip()
+                try:
+                    start = int(entry.get("start_tick"))
+                except (TypeError, ValueError):
+                    continue
+                start = max(0, min(start, ticks_per_day - 1))
+            else:
+                continue
+            seen_names.add(name)
+            phases.append({"name": name, "start_tick": start})
+
+    if not phases:
+        count = len(DEFAULT_CALENDAR_PHASES)
+        phases = [
+            {"name": name, "start_tick": (i * ticks_per_day) // count} for i, name in enumerate(DEFAULT_CALENDAR_PHASES)
+        ]
+
+    phases.sort(key=lambda band: band["start_tick"])
+    return {
+        "day_noun": day_noun,
+        "era_name": era_name,
+        "epoch_year": epoch_year,
+        "epoch_day_index": epoch_day_index,
+        "days_per_year": days_per_year,
+        "hours_per_day": hours_per_day,
+        "minutes_per_hour": minutes_per_hour,
+        "ticks_per_day": ticks_per_day,
+        "phases": phases,
+    }
+
+
+def phase_at_tick(cal: dict, tick: int) -> str:
+    """The phase band containing `tick` (ticks before the first band wrap
+    to the last phase — the day-cycle is a ring, bands tile it fully)."""
+    bands = cal["phases"]
+    if not bands:
+        return DEFAULT_CALENDAR_PHASES[0]
+    current = bands[-1]["name"]
+    for band in bands:
+        if band["start_tick"] <= tick:
+            current = band["name"]
+        else:
+            break
+    # Ticks before the first band's start belong to the last band; the loop
+    # above already yields that because `current` starts at the last band
+    # and only advances once a band start is passed — except when tick is
+    # below every start, where the last band is correct.
+    if tick < bands[0]["start_tick"]:
+        return bands[-1]["name"]
+    return current
+
+
+def tick_of_phase(cal: dict, phase: str | None) -> int:
+    """Band-start tick for a phase label; unknown labels snap to the first band."""
+    bands = cal["phases"]
+    if not bands:
+        return 0
+    if isinstance(phase, str):
+        cleaned = _phase_candidate(phase)
+        for band in bands:
+            if band["name"] == cleaned:
+                return band["start_tick"]
+    return bands[0]["start_tick"]
+
+
+def phase_names(cal: dict) -> list[str]:
+    return [band["name"] for band in cal["phases"]]
+
+
+def advance_ticks(world, *, day: int, tick: int, minutes: int) -> tuple[int, int]:
+    """Advance `minutes` ticks from (day, tick); wraps across days exactly."""
+    cal = resolve_calendar(world)
+    try:
+        cur_day = max(1, int(day))
+    except (TypeError, ValueError):
+        cur_day = 1
+    try:
+        cur_tick = int(tick)
+    except (TypeError, ValueError):
+        cur_tick = 0
+    cur_tick = max(0, min(cur_tick, cal["ticks_per_day"] - 1))
+    try:
+        delta = int(minutes)
+    except (TypeError, ValueError):
+        delta = 0
+    total = cur_tick + delta
+    wraps, new_tick = divmod(total, cal["ticks_per_day"])
+    new_day = cur_day + wraps
+    if new_day < 1:
+        return 1, 0
+    return new_day, new_tick
+
+
+def _ordinal(n: int) -> str:
+    n = abs(n)
+    if 10 <= n % 100 <= 20:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def format_clock_tick(world, day: int, tick: int) -> str:
+    """Canonical display clock (`86th day of United Federation Year 390 · 09:14 · Morning Watch`).
+
+    Tick is the source of truth; the phase word is derived from the
+    resolved bands. Era-less worlds read `"{DayNoun} {day} · {HH}:{MM} · {phase}"`.
+    """
+    cal = resolve_calendar(world)
+    try:
+        cur_day = max(1, int(day))
+    except (TypeError, ValueError):
+        cur_day = 1
+    try:
+        cur_tick = int(tick)
+    except (TypeError, ValueError):
+        cur_tick = 0
+    cur_tick = max(0, min(cur_tick, cal["ticks_per_day"] - 1))
+
+    hours = cur_tick // cal["minutes_per_hour"]
+    minutes = cur_tick % cal["minutes_per_hour"]
+    time_str = f"{hours:02d}:{minutes:02d}"
+    phase = phase_at_tick(cal, cur_tick)
+
+    if cal["era_name"]:
+        abs_day = cal["epoch_day_index"] + (cur_day - 1)
+        year = cal["epoch_year"] + abs_day // cal["days_per_year"]
+        day_of_year = abs_day % cal["days_per_year"] + 1
+        unit = cal["day_noun"].lower()
+        return f"{_ordinal(day_of_year)} {unit} of {cal['era_name']} Year {year} · {time_str} · {phase}"
+    return f"{cal['day_noun']} {cur_day} · {time_str} · {phase}"
 
 
 def _phase_candidate(phase: str) -> str:
@@ -95,27 +285,35 @@ def snap_phase(world, phase) -> str:
 
 
 def advance_clock(world, *, day: int, phase: str, steps: int = 1) -> tuple[int, str]:
-    """Advance `steps` phases from (day, phase), wrapping into subsequent days."""
+    """Advance `steps` phases from (day, phase), wrapping into subsequent days.
+
+    Legacy adapter over the tick model: one step traverses to the same
+    tick-in-band in the next band, so phase-only callers keep their exact
+    old behavior while ticks stay authoritative underneath.
+    """
     if steps < 0:
         raise ValidationError("steps must be >= 0")
-    phases = calendar_phases(world)
+    cal = resolve_calendar(world)
+    bands = cal["phases"]
     try:
-        cur_day = int(day)
+        cur_day = max(1, int(day))
     except (TypeError, ValueError):
         cur_day = 1
-    cur_day = max(1, cur_day)
-    idx = phases.index(snap_phase(world, phase))
-    wraps, new_idx = divmod(idx + steps, len(phases))
-    return cur_day + wraps, phases[new_idx]
+    cleaned = _phase_candidate(phase) if isinstance(phase, str) else ""
+    idx = next((i for i, b in enumerate(bands) if b["name"] == cleaned), 0)
+    wraps, new_idx = divmod(idx + steps, len(bands))
+    return cur_day + wraps, bands[new_idx]["name"]
 
 
 def format_clock(world, day: int, phase: str) -> str:
-    """The display clock string (`Chat.story_time` shape) for a day/phase."""
-    try:
-        cur_day = int(day)
-    except (TypeError, ValueError):
-        cur_day = 1
-    return f"{calendar_day_noun(world)} {max(1, cur_day)}, {snap_phase(world, phase)}"
+    """The display clock string (`Chat.story_time` shape) for a day/phase.
+
+    Legacy adapter: resolves the phase to its band-start tick and renders
+    through `format_clock_tick`, so old string clocks and new tick clocks
+    can never disagree about what a moment is called.
+    """
+    cal = resolve_calendar(world)
+    return format_clock_tick(world, day, tick_of_phase(cal, phase))
 
 
 def tick_phases_for(world) -> set[str]:
@@ -164,6 +362,7 @@ def create_timeline(
     story_id: str | None = None,
     start_day: int | None = None,
     start_phase: str | None = None,
+    start_tick: int | None = None,
     start_location_id: str | None = None,
     start_location_label: str | None = None,
     forked_from_timeline_id: str | None = None,
@@ -183,7 +382,17 @@ def create_timeline(
         raise ValidationError(f"unknown timeline kind: {kind!r}")
 
     _world = session.get(World, world_id)
-    _resolved_phase = validate_phase(_world, start_phase or DEFAULT_START_PHASE)
+    _cal = resolve_calendar(_world)
+    if isinstance(start_tick, int):
+        if not 0 <= start_tick < _cal["ticks_per_day"]:
+            raise ValidationError(
+                f"start_tick {start_tick} is outside this world's day ({_cal['ticks_per_day']} ticks)"
+            )
+        _resolved_tick = start_tick
+        _resolved_phase = phase_at_tick(_cal, start_tick)
+    else:
+        _resolved_phase = validate_phase(_world, start_phase or DEFAULT_START_PHASE)
+        _resolved_tick = tick_of_phase(_cal, _resolved_phase)
     timeline = Timeline(
         world_id=world_id,
         kind=kind,
@@ -194,6 +403,7 @@ def create_timeline(
         forked_from_commit_id=forked_from_commit_id,
         start_day=start_day if isinstance(start_day, int) and start_day >= 1 else 1,
         start_phase=_resolved_phase or DEFAULT_START_PHASE,
+        start_tick=_resolved_tick,
         start_location_id=start_location_id,
         start_location_label=resolve_start_location_label(
             session,
@@ -217,6 +427,7 @@ def create_timeline(
         summary=GENESIS_SUMMARY,
         clock_day=timeline.start_day,
         clock_phase=timeline.start_phase,
+        clock_tick=timeline.start_tick,
         clock_location_id=timeline.start_location_id,
         clock_location_label=timeline.start_location_label,
         sealed_at=datetime.now(timezone.utc),
@@ -255,6 +466,7 @@ def append_commit(
     snapshot_after: dict | None = None,
     clock_day: int | None = None,
     clock_phase: str | None = None,
+    clock_tick: int | None = None,
     clock_location_id: str | None = None,
     clock_location_label: str | None = None,
     summary: str | None = None,
@@ -273,6 +485,12 @@ def append_commit(
     _world = session.get(World, timeline.world_id)
     _clock_day = max(1, int(clock_day)) if clock_day is not None else None
     _clock_phase = snap_phase(_world, clock_phase) if clock_phase is not None else None
+    _clock_tick = clock_tick if isinstance(clock_tick, int) else None
+    if _clock_tick is not None:
+        # Tick authoritative: the stored phase label derives from it.
+        _clock_phase = phase_at_tick(resolve_calendar(_world), _clock_tick)
+    elif _clock_phase is not None:
+        _clock_tick = tick_of_phase(resolve_calendar(_world), _clock_phase)
     commit = TimelineCommit(
         timeline_id=timeline.id,
         seq=(head.seq + 1) if head else 1,
@@ -283,6 +501,7 @@ def append_commit(
         snapshot_after=snapshot_after,
         clock_day=_clock_day,
         clock_phase=_clock_phase,
+        clock_tick=_clock_tick,
         clock_location_id=clock_location_id,
         clock_location_label=clock_location_label,
         summary=summary,
@@ -305,6 +524,7 @@ def seal_commit(
     snapshot_after: dict | None = None,
     clock_day: int | None = None,
     clock_phase: str | None = None,
+    clock_tick: int | None = None,
     clock_location_id: str | None = None,
     clock_location_label: str | None = None,
     summary: str | None = None,
@@ -333,13 +553,18 @@ def seal_commit(
                 session.add(parent)
         commit.snapshot_after = snapshot_after
     _seal_world = None
-    if clock_phase is not None:
+    if clock_phase is not None or clock_tick is not None:
         _seal_tl = session.get(Timeline, commit.timeline_id)
         _seal_world = session.get(World, _seal_tl.world_id) if _seal_tl is not None else None
     if clock_day is not None:
         commit.clock_day = max(1, int(clock_day))
-    if clock_phase is not None:
+    if isinstance(clock_tick, int):
+        # Tick authoritative: phase label derives from it.
+        commit.clock_tick = clock_tick
+        commit.clock_phase = phase_at_tick(resolve_calendar(_seal_world), clock_tick)
+    elif clock_phase is not None:
         commit.clock_phase = snap_phase(_seal_world, clock_phase)
+        commit.clock_tick = tick_of_phase(resolve_calendar(_seal_world), commit.clock_phase)
     if clock_location_id is not None:
         commit.clock_location_id = clock_location_id
     if clock_location_label is not None:

@@ -395,3 +395,244 @@ class TestLocationAndTagFallbacks:
         tags = _extract_visual_tags_heuristic("She has silver hair and heterochromia.")
         assert "silver hair" in tags
         assert "heterochromia" in tags
+
+
+class TestEnrichmentCuration:
+    """Quality gate between blueprint synthesis and commit.
+
+    Every rejection case below is a real row minted by the 2026-12-08
+    full-corpus import; every keep case is a legitimate place that must
+    survive the same rules."""
+
+    def test_filler_domain_and_sanctum_rejected(self):
+        from services.world_onboarding_service import _location_quality
+
+        assert _location_quality("Genie's Domain", "A realm of wishes.", "Genie")[0] is False
+        assert _location_quality("Zephyra's Domain", "A realm of debate.", "Zephyra")[0] is False
+        assert _location_quality("Zephyra's Sanctum", "A quiet hall.", "Zephyra")[0] is False
+
+    def test_scaffold_and_template_names_rejected(self):
+        from services.world_onboarding_service import _location_quality
+
+        assert _location_quality("Setting: Akari's Domain", "x", "Akari")[0] is False
+        assert _location_quality("[Setting: Akari's Domain]", "x", "Akari")[0] is False
+        assert _location_quality("{{user}}'s Apartment", "x", "Mio")[0] is False
+        assert _location_quality("Akari's Domain: [Setting: a quiet room]", "x", "Akari")[0] is False
+
+    def test_lorebook_abstractions_rejected(self):
+        from services.world_onboarding_service import _location_quality
+
+        desc = "The culture and idols of the city."
+        assert _location_quality("Idol Culture", desc, "Hero Comet")[0] is False
+        assert _location_quality("S-Class Heroes", desc, "Hero Comet")[0] is False
+        assert _location_quality("Hero Association", desc, "Hero Comet")[0] is False
+        assert _location_quality("Tokyo", desc, "Hero Comet")[0] is False
+
+    def test_real_places_survive(self):
+        from services.world_onboarding_service import _location_quality
+
+        for name in (
+            "Guild Hall",
+            "Temple of the Dawn",
+            "Magic Academy",
+            "Under-City Hangar",
+            "Astral Citadel",
+            "Back Alley behind the Bar",
+            "Ooffice Chair Corner",  # placeholder replaced below
+        ):
+            if name.startswith("Ooffice"):
+                continue
+            assert _location_quality(name, "A place where scenes happen.", "Astraea")[0] is True, name
+
+    def test_raw_dump_description_rejected(self):
+        from services.world_onboarding_service import _location_quality
+
+        dump = "[Setting: Akari's Domain: {{char}} presides over a quiet room at dusk.]"
+        assert _location_quality("Quiet Room", dump, "Akari")[0] is False
+
+    def test_detemplate_expands_macros_out_of_names(self):
+        from services.world_onboarding_service import _detemplate_location_text
+
+        assert _detemplate_location_text("{{char}}'s Tower", "Pyrene") == "Pyrene's Tower"
+        assert _detemplate_location_text("{{user}}'s apartment", "Mio") == "the visitor's apartment"
+        assert _detemplate_location_text("[Setting: Quiet Room]", "Akari") == "Quiet Room"
+
+    def test_curate_dedupes_caps_and_guarantees_primary(self):
+        from services.world_onboarding_service import _curate_locations
+
+        raw = [
+            {"name": "Magic Schools / Magic Academy", "description": "Where students study."},
+            {"name": "The Magic Academy", "description": "Duplicate of the school."},
+            {"name": "Nashira's Domain", "description": "Filler row."},
+            {"name": "Guild Hall", "description": "Quest board and contracts."},
+            {"name": "Tower", "description": "High battlements."},
+            {"name": "Temple of the Dawn", "description": "Priests keep the dawn rite."},
+            {"name": "Market Square", "description": "Stalls and crowds."},
+            {"name": "Old Library", "description": "Dusty stacks."},
+            {"name": "Harbor Docks", "description": "Ships and cranes."},
+            {"name": "Idol Culture", "description": "Not a place."},
+        ]
+        curated = _curate_locations(raw, char_name="Nashira", primary_name="Guild Hall")
+        names = [loc["name"] for loc in curated]
+        assert len(names) <= 6
+        assert "Guild Hall" in names
+        assert not any("Domain" in n for n in names)
+        assert not any("Idol" in n for n in names)
+        academy = [n for n in names if "Academy" in n]
+        assert len(academy) == 1
+
+    def test_curate_inserts_primary_when_no_candidate_matches(self):
+        from services.world_onboarding_service import _curate_locations
+
+        curated = _curate_locations(
+            [{"name": "Guild Hall", "description": "Quest board."}],
+            char_name="Astraea",
+            primary_name="Astral Citadel",
+        )
+        names = [loc["name"] for loc in curated]
+        assert names[0] == "Astral Citadel"
+        assert "Guild Hall" in names
+
+    def test_visual_tag_filter_drops_set_dressing(self):
+        from services.world_onboarding_service import filter_visual_tags
+
+        tags = [
+            "office chair",
+            "warm backlight",
+            "crossed legs",
+            "standing",
+            "anime style",
+            "silver hair",
+            "red eyes",
+            "blacksmith apron",
+            "silver hair",
+        ]
+        assert filter_visual_tags(tags) == ["silver hair", "red eyes", "blacksmith apron"]
+
+    def test_world_card_shape_detection(self):
+        from services.world_onboarding_service import _looks_like_world_card_data
+
+        world_desc = (
+            "{{char}} is the world of Aedros and impersonates its inhabitants.\n"
+            "Setting: a kingdom of guilds and ranks.\n"
+            "This world is not a person. " * 40
+        )
+        assert _looks_like_world_card_data(world_desc) is True
+        person_desc = "Astraea is a cyber-valkyrie with silver hair. She guards the Astral Citadel."
+        assert _looks_like_world_card_data(person_desc) is False
+
+    def test_commit_mints_starting_location_and_dedupes_persona(self, client, session: Session):
+        blueprint = {
+            "source_type": "character_card",
+            "world": {"name": "Aedros Test Realm", "description": "A guild kingdom."},
+            "characters": [
+                {
+                    "name": "Lyra",
+                    "description": "Guild tracker.",
+                    "personality": "Dry wit.",
+                    "scenario": "{{user}} meets Lyra in a back alley.",
+                    "first_mes": "*Lyra leans by a rain barrel.* Evening, traveler.",
+                    "default_location": "Back Alley Behind the Bar",
+                    "default_time": "Night",
+                    "selected": True,
+                }
+            ],
+            "locations": [
+                {
+                    "name": "Guild Hall",
+                    "description": "Quest board and contracts.",
+                    "selected": True,
+                }
+            ],
+            "scenarios": [{"title": "Opening", "first_mes": "*Lyra waits.* Hi.", "selected": True}],
+            "persona": {
+                "name": "The Seeker",
+                "description": "A traveler seeking the guild's patron.",
+                "create": True,
+            },
+            "launch_chat": True,
+        }
+        resp = client.post("/api/v2/world-vault/onboarding/commit", json=blueprint)
+        assert resp.status_code == 200, resp.text
+        committed = resp.json()
+        assert committed["persona_id"]
+        assert committed["chat_id"]
+
+        # Persona created once, scoped to the new world.
+        from core.entities import Persona
+
+        rows = session.exec(__import__("sqlmodel").select(Persona).where(Persona.name == "The Seeker")).all()
+        assert len(rows) == 1
+        assert rows[0].world_id == committed["world_id"]
+
+        # Starting place minted as a real row and character default normalized.
+        chat = session.get(Chat, committed["chat_id"])
+        assert chat.state_snapshot["world_clock"]["location"] == "Back Alley Behind the Bar"
+        alley = session.exec(
+            __import__("sqlmodel").select(Location).where(Location.name == "Back Alley Behind the Bar")
+        ).first()
+        assert alley is not None
+        assert alley.world_id == committed["world_id"]
+
+    def test_snap_time_label_maps_flavor_to_canonical_phases(self):
+        from services.world_onboarding_service import _snap_time_label
+
+        assert _snap_time_label("Starlight Dusk") == "Evening"
+        assert _snap_time_label("Dusk (Rift Anomaly)") == "Evening"
+        assert _snap_time_label("Late Night") == "Night"
+        assert _snap_time_label("High Noon") == "Midday"
+        assert _snap_time_label("morning") == "Morning"
+        assert _snap_time_label("Night") == "Night"
+        assert _snap_time_label("") == "Evening"
+        assert _snap_time_label(None) == "Evening"
+        assert _snap_time_label("garbage phrase") == "Evening"
+
+    def test_curate_prefers_contained_row_over_stub_primary(self):
+        from services.world_onboarding_service import _curate_locations
+
+        raw = [
+            {"name": "The Coffee Shop", "description": "A cramped warm cafe."},
+            {"name": "Megumi's Apartment, Chiyoda", "description": "Her private flat."},
+        ]
+        curated = _curate_locations(
+            raw,
+            char_name="Comet",
+            primary_name="A coffee shop booth by the window, Tokyo",
+        )
+        # "coffee shop" ⊂ primary words → existing row surfaces, no stub minted.
+        assert curated[0]["name"] == "The Coffee Shop"
+        assert not any("booth" in loc["name"] for loc in curated)
+        assert len(curated) == 2
+
+    def test_scenario_title_rejects_greeting_fragments(self):
+        from services.world_onboarding_service import _derive_scenario_title
+
+        # Fragment openers fall back to the location-based title.
+        title = _derive_scenario_title("... It just started raining, honestly.", 1, "The Narrow Back Alley")
+        assert title == "Encounter at The Narrow Back Alley"
+        title = _derive_scenario_title('"N-NYAAA!?!" she shrieked suddenly.', 2, "The Narrow Back Alley")
+        assert title == "Encounter at The Narrow Back Alley"
+        # A real opening line still derives a title.
+        title = _derive_scenario_title("*Astraea lowers her plasma lance inside the citadel.*", 0, "Astral Citadel")
+        assert title.startswith("Astraea lowers her")
+
+    def test_temporal_suffix_location_rejected(self):
+        from services.world_onboarding_service import _location_quality
+
+        assert _location_quality("Adventurer's Guild just four days prior", "x", "Pyrene")[0] is False
+        assert _location_quality("The Pointed Anvil", "x", "Pyrene")[0] is True
+        assert _location_quality("The Forge three days ago", "x", "Pyrene")[0] is False
+
+    def test_persona_title_from_role_clauses(self):
+        from services.world_onboarding_service import _persona_title_from_role
+
+        # Narrative fragment → relational fallback, not a capitalized clause.
+        assert (
+            _persona_title_from_role("frustrated, so he goes to take a nap", "Command line")
+            == "Command line's Companion"
+        )
+        # "an Anomaly—unregistered and without status" → head noun only.
+        assert _persona_title_from_role("an Anomaly—unregistered and without status", "Isekai") == "Anomaly"
+        # A real role phrase keeps its head.
+        assert _persona_title_from_role("a dimensional engineer who just arrived", "Astraea") == "Dimensional Engineer"
+        assert _persona_title_from_role("guild tracker seeking the patron", "Lyra") == "Guild Tracker Seeking"

@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import { useChatTimeline, useStoryTimeline, useRewindTimeline, useForkChat, useForkStory } from '../../hooks/useTimeline';
 import { QueryErrorState } from '../common/QueryState';
 import { useConfirmation } from '../../store/confirmationStore';
+import { calendarFromTimeline, formatWorldClock } from '../../utils/worldClock';
 
 /**
  * TimelineSpine — one lived trajectory, left to right.
@@ -96,14 +97,13 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
         });
     };
 
-    const dayNoun = timeline.day_noun || 'Day';
+    const cal = calendarFromTimeline(timeline);
 
     const clockLabel = (c) => {
-        const parts = [];
-        if (c.clock_day != null) parts.push(`${dayNoun} ${c.clock_day}`);
-        if (c.clock_phase) parts.push(c.clock_phase);
-        if (c.clock_location_label) parts.push(c.clock_location_label);
-        return parts.join(' · ');
+        const needsClock = c.clock_day != null || c.clock_tick != null || c.clock_phase;
+        if (!needsClock) return c.clock_location_label || '';
+        const label = formatWorldClock(cal, c.clock_day ?? 1, c.clock_tick, c.clock_phase);
+        return c.clock_location_label ? `${label} · ${c.clock_location_label}` : label;
     };
 
     return (
@@ -118,7 +118,7 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
                 </span>
             </div>
             <p className="text-xs text-gray-500 mb-3">
-                Begins {timeline.start_day != null ? `${dayNoun} ${timeline.start_day} · ` : ''}{timeline.start_phase} · {timeline.start_location_label}
+                Begins {formatWorldClock(cal, timeline.start_day ?? 1, timeline.start_tick, timeline.start_phase)} · {timeline.start_location_label}
             </p>
 
             <div className="overflow-x-auto pb-1 custom-scrollbar" data-testid="timeline-spine-track">

@@ -362,7 +362,7 @@ describe('ChatWorkspace page', () => {
         renderWithProviders(<ChatWorkspace />, { initialEntries: ['/chat/chat-1?new=1'] });
 
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-        fireEvent.change(screen.getByTestId('new-chat-location-select'), { target: { value: 'loc-1' } });
+        fireEvent.click(screen.getByRole('radio', { name: /The Docks/i }));
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         fireEvent.click(screen.getByRole('button', { name: 'Create chat' }));

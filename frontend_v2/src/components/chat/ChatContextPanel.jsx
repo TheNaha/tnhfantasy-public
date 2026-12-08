@@ -22,6 +22,7 @@ import { useLocations } from '../../hooks/useLocations';
 import { isJobComplete, isJobFailed, isJobRunning } from '../../utils/jobStatus';
 import { parseGalleryDate } from '../../utils/dateTime';
 import { classifyDirectorEngine } from '../../utils/directorEngine';
+import { formatWorldClock, resolveCalendar } from '../../utils/worldClock';
 import ContextField from './ContextField';
 import ContextSlider from './ContextSlider';
 import SamplingControls from '../common/SamplingControls';
@@ -207,6 +208,12 @@ function ChatContextPanel() {
                     key={`dir-${activeChat?.id}`}
                     chat={activeChat}
                     onSave={onChatUpdate}
+                    calendar={resolveCalendar(worlds.find((w) => w.id === activeChat?.world_id) || null)}
+                    macroCtx={{
+                        char: linkedCharacter?.name || '',
+                        user: activeChat?.persona_name || 'User',
+                        persona: activeChat?.persona_description || '',
+                    }}
                 />
 
                 <SceneOverridesSection
@@ -1151,7 +1158,7 @@ function SceneOverridesSection({ chat, onSave }) {
     );
 }
 
-function DirectorStatekeeperSection({ chat, onSave }) {
+function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
     const navigate = useNavigate();
     const evaluateDirector = useEvaluateChatDirector();
     const updateSnapshot = useUpdateChatStateSnapshot();
@@ -1201,6 +1208,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
     const relationshipsList = Array.isArray(snap.relationships) ? snap.relationships : [];
     const worldClock = snap.world_clock && typeof snap.world_clock === 'object' ? snap.world_clock : null;
     const chronologyLog = Array.isArray(worldClock?.chronology_log) ? worldClock.chronology_log : [];
+    const clockCal = calendar || resolveCalendar(null);
 
     const fateEnabled = Boolean(snap.fate_check_enabled);
     const fateDifficulty = snap.fate_difficulty || 'auto';
@@ -1697,7 +1705,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                             <Clock size={11} /> World Clock &amp; Fast-Travel
                         </span>
                         <span className="text-2xs font-mono text-cyan-200">
-                            Day {worldClock?.day || 1} · {chat.story_time || worldClock?.time_of_day || 'Evening'}
+                            {formatWorldClock(clockCal, worldClock?.day || 1, worldClock?.tick ?? null, chat.story_time || worldClock?.time_of_day || 'Evening')}
                         </span>
                     </div>
 
@@ -1773,6 +1781,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         placeholder="e.g. neutral, happy, blushing, sad, angry, surprised, seductive"
                         locked={isLocked('character_expression')}
                         onToggleLock={() => toggleLock('character_expression')}
+                        macroCtx={macroCtx}
                         onSave={(val) => handleFieldSave('character_expression', val || '')}
                     />
 
@@ -1784,6 +1793,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         placeholder="e.g. Curious, Guarded"
                         locked={isLocked('character_mood')}
                         onToggleLock={() => toggleLock('character_mood')}
+                        macroCtx={macroCtx}
                         onSave={(val) => handleFieldSave('character_mood', val || '')}
                     />
                     <ContextField
@@ -1794,6 +1804,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         placeholder="e.g. Examining the artifact"
                         locked={isLocked('current_activity')}
                         onToggleLock={() => toggleLock('current_activity')}
+                        macroCtx={macroCtx}
                         onSave={(val) => handleFieldSave('current_activity', val || '')}
                     />
                     <ContextField
@@ -1804,6 +1815,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         placeholder="e.g. Traveling cloak"
                         locked={isLocked('character_outfit')}
                         onToggleLock={() => toggleLock('character_outfit')}
+                        macroCtx={macroCtx}
                         onSave={(val) => handleFieldSave('character_outfit', val || '')}
                     />
                     <ContextField
@@ -1814,6 +1826,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         placeholder="e.g. Uninjured, fatigued, wounded left shoulder"
                         locked={isLocked('physical_condition')}
                         onToggleLock={() => toggleLock('physical_condition')}
+                        macroCtx={macroCtx}
                         onSave={(val) => handleFieldSave('physical_condition', val || '')}
                     />
                     <ContextField
@@ -1824,6 +1837,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         placeholder="e.g. Torrential rain, clear night sky, dense fog"
                         locked={isLocked('weather')}
                         onToggleLock={() => toggleLock('weather')}
+                        macroCtx={macroCtx}
                         onSave={(val) => handleFieldSave('weather', val || '')}
                     />
 
@@ -1894,6 +1908,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         placeholder="e.g. Cautious allies (+1 trust)"
                         locked={isLocked('relationship_status')}
                         onToggleLock={() => toggleLock('relationship_status')}
+                        macroCtx={macroCtx}
                         onSave={(val) => handleFieldSave('relationship_status', val || '')}
                     />
 
@@ -2146,6 +2161,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         placeholder="e.g. Find the missing key, reach the mountain pass"
                         locked={isLocked('quests_and_goals')}
                         onToggleLock={() => toggleLock('quests_and_goals')}
+                        macroCtx={macroCtx}
                         onSave={(val) => handleFieldSave('quests_and_goals', val || '')}
                     />
                     <ContextField
@@ -2156,6 +2172,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         placeholder="e.g. Respected investigator, wanted fugitive"
                         locked={isLocked('social_status')}
                         onToggleLock={() => toggleLock('social_status')}
+                        macroCtx={macroCtx}
                         onSave={(val) => handleFieldSave('social_status', val || '')}
                     />
                 </div>

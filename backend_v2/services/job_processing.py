@@ -1088,6 +1088,7 @@ async def _finalize_llm_job(
                             snapshot_after=_snap or None,
                             clock_day=_clock.get("day") if isinstance(_clock.get("day"), int) else None,
                             clock_phase=_clock.get("time_of_day"),
+                            clock_tick=_clock.get("tick") if isinstance(_clock.get("tick"), int) else None,
                             clock_location_id=_chat.location_id,
                             clock_location_label=_clock.get("location") or _chat.story_location,
                             summary=_snap.get("scene_summary"),

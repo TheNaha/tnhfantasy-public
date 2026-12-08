@@ -3,6 +3,8 @@ import {
     Shield, Clock, Lock, Unlock, Sparkles, Wand2, Compass, AlertCircle,
     User, Plus, Trash2, Tag, Shirt, Heart
 } from 'lucide-react';
+import { phaseAtTick, resolveCalendar, tickOfPhase } from '../../utils/worldClock';
+import ClockDial from '../chat/WorldClock';
 
 export default function StatekeeperTurn0Tab({
     snapshot = {},
@@ -28,6 +30,27 @@ export default function StatekeeperTurn0Tab({
             ...snapshot,
             world_clock: wc,
         });
+    };
+
+    // Tick is authoritative in the editor: choosing a phase jumps to its
+    // band start; scrubbing the dial/slider derives the phase back. The
+    // blueprint has no world yet, so bands come from the default calendar
+    // (the same resolution seeding applies when no world is resolvable).
+    const wcCal = resolveCalendar(null);
+    const wcTick = Number.isFinite(snapshot.world_clock?.tick)
+        ? snapshot.world_clock.tick
+        : tickOfPhase(wcCal, snapshot.world_clock?.time_of_day);
+    const handleClockTick = (nextTick) => {
+        const wc = { ...(snapshot.world_clock || {}) };
+        wc.tick = nextTick;
+        wc.time_of_day = phaseAtTick(wcCal, nextTick);
+        onChangeSnapshot({ ...snapshot, world_clock: wc });
+    };
+    const handleClockPhase = (phase) => {
+        const wc = { ...(snapshot.world_clock || {}) };
+        wc.time_of_day = phase;
+        wc.tick = tickOfPhase(wcCal, phase);
+        onChangeSnapshot({ ...snapshot, world_clock: wc });
     };
 
     const handleAddSkill = (field) => {
@@ -304,13 +327,17 @@ export default function StatekeeperTurn0Tab({
                             placeholder="Starting Location"
                             className="bg-gray-900/80 border border-white/10 rounded-xl px-2.5 py-1 text-2xs text-gray-200"
                         />
-                        <input
-                            type="text"
+                        <select
                             value={snapshot.world_clock?.time_of_day || ''}
-                            onChange={(e) => handleClockChange('time_of_day', e.target.value)}
-                            placeholder="Starting Time of Day"
+                            onChange={(e) => handleClockPhase(e.target.value)}
                             className="bg-gray-900/80 border border-white/10 rounded-xl px-2.5 py-1 text-2xs text-gray-200"
-                        />
+                            aria-label="Starting phase"
+                        >
+                            <option value="">Phase…</option>
+                            {wcCal.phases.map((band) => (
+                                <option key={band.name} value={band.name}>{band.name}</option>
+                            ))}
+                        </select>
                         <input
                             type="number"
                             value={snapshot.world_clock?.day || 1}
@@ -318,6 +345,26 @@ export default function StatekeeperTurn0Tab({
                             placeholder="Starting Day"
                             className="bg-gray-900/80 border border-white/10 rounded-xl px-2.5 py-1 text-2xs text-gray-200"
                         />
+                    <div className="flex items-center gap-4 pt-1">
+                        <ClockDial cal={wcCal} tick={wcTick} onChange={handleClockTick} size={110} />
+                        <div className="flex-1 space-y-1">
+                            <label className="text-3xs font-bold uppercase tracking-wider text-gray-400" htmlFor="turn0-tick-slider">
+                                Minute of day
+                            </label>
+                            <input
+                                id="turn0-tick-slider"
+                                type="range"
+                                min={0}
+                                max={wcCal.ticks_per_day - 1}
+                                value={wcTick}
+                                onChange={(e) => handleClockTick(parseInt(e.target.value, 10) || 0)}
+                                className="w-full accent-emerald-400"
+                            />
+                            <div className="text-2xs text-gray-400">
+                                Tick {wcTick} of {wcCal.ticks_per_day} · {snapshot.world_clock?.time_of_day || phaseAtTick(wcCal, wcTick)}
+                            </div>
+                        </div>
+                    </div>
                     </div>
                 </div>
 

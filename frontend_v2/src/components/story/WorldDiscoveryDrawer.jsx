@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, Sparkles, MapPin, Shield, BookOpen, User, Check, Plus, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAdoptWorldbuilding } from '../../hooks/useStories';
+import ModalOverlay from '../common/ModalOverlay';
 
 const CATEGORY_ICONS = {
     location: MapPin,
@@ -58,7 +59,7 @@ export default function WorldDiscoveryDrawer({
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
+        <ModalOverlay onClose={onClose} className="z-50 bg-black/60 backdrop-blur-sm">
             <div className="w-full max-w-2xl bg-gray-900 border border-gray-700/60 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
                 {/* Header */}
                 <div className="flex items-center justify-between px-5 py-4 border-b border-gray-800 bg-gray-900/80">
@@ -186,6 +187,6 @@ export default function WorldDiscoveryDrawer({
                     </button>
                 </div>
             </div>
-        </div>
+        </ModalOverlay>
     );
 }

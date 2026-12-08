@@ -112,7 +112,7 @@ Return exactly these keys:
 
 Rules:
 - secondary_npcs: 0-5, only figures the card actually introduces (greetings, lorebook entries, description). Every NPC must want something; say what in "role". Invent a name only when the opening clearly needs a counterpart the card implies but does not name.
-- extra_locations: 2-6 places the card names (lorebook entry names are strong candidates). Each must be usable as a scene: a place someone can stand, speak, and act — not an abstraction.
+- extra_locations: 2-6 places the card names. Each must be usable as a scene: a place someone can stand, speak, and act — not an abstraction (a culture, a rank tier, a faction, an organization, a class of people), not a bare region or city name, and never a filler like "<Name>'s Domain" or "<Name>'s Sanctum". Lorebook entry names are candidates only when the entry describes a place; entries about people, ranks, rules or lore belong in world_description, not here.
 - character_skills: name the card's own systems when it has them (its ranks, schools, professions) instead of generic fantasy abilities.
 - Keep every string free of markdown and of {{char}}/{{user}} template syntax except relationship_status and user_skills where {{user}} is natural.
 - Return valid JSON only, no commentary before or after."""
@@ -385,6 +385,437 @@ def _extract_visual_tags_heuristic(text: str, existing_tags: Optional[List[str]]
     return tags[:12]
 
 
+# --- Enrichment curation -------------------------------------------------
+# The blueprint LLM is good at synthesis and careless at curation: lorebook
+# ENTRY TITLES ("Idol Culture", "S-Class Heroes") arrive as "locations",
+# heuristic extraction mints "<Name>'s Domain" filler rows, and raw card
+# scenario text dumps into descriptions. These helpers are the quality
+# gate between synthesis and commit. A location earns a row only if a
+# scene can physically happen there.
+
+_LOCATION_ABSTRACTION_HINTS = (
+    " culture",
+    " industry",
+    " society",
+    "religion",
+    "organization",
+    "organisation",
+    "faction",
+    "guild system",
+    "rank system",
+    "level system",
+    "magic system",
+    "politics",
+    "history",
+    "lore",
+    "species",
+    "identity",
+    "heroes",
+    "association",
+    "neighborhood",
+    "neighbourhood",
+    "students",
+    "citizens",
+)
+
+# Raw card-text dumps: ST scaffold keys and lorebook-entry headers that
+# heuristic extraction copies verbatim into descriptions. Checked against
+# the ORIGINAL text — `_detemplate_location_text` strips the brackets, so
+# a post-clean check would never see them.
+_LOCATION_RAW_DUMP_MARKERS = (
+    "[genre",
+    "[setting",
+    "[scenario",
+    "primary world setting surrounding",
+    "key setting associated with",
+)
+_LOCATION_RAW_DUMP_RE = re.compile(r"\[\s*[A-Z][A-Z0-9 _-]{2,40}:")
+
+
+def _is_raw_dump_description(description: str) -> bool:
+    lowered = (description or "").lower()
+    if any(marker in lowered for marker in _LOCATION_RAW_DUMP_MARKERS):
+        return True
+    return bool(_LOCATION_RAW_DUMP_RE.search(description or ""))
+
+
+_LOCATION_PLACE_HINTS = (
+    "plaza",
+    "market",
+    "square",
+    "street",
+    "alley",
+    "road",
+    "bridge",
+    "tower",
+    "castle",
+    "keep",
+    "temple",
+    "shrine",
+    "school",
+    "academy",
+    "university",
+    "college",
+    "library",
+    "tavern",
+    "inn",
+    "cafe",
+    "café",
+    "restaurant",
+    "shop",
+    "store",
+    "workshop",
+    "forge",
+    "office",
+    "headquarters",
+    "station",
+    "port",
+    "harbor",
+    "harbour",
+    "dock",
+    "forest",
+    "grove",
+    "field",
+    "garden",
+    "park",
+    "beach",
+    "shore",
+    "island",
+    "mountain",
+    "cave",
+    "tunnel",
+    "underpass",
+    "apartment",
+    "house",
+    "home",
+    "room",
+    "bedroom",
+    "hallway",
+    "corridor",
+    "stairwell",
+    "courtyard",
+    "palace",
+    "throne",
+    "vault",
+    "ruin",
+    "camp",
+    "village",
+    "town",
+    "city",
+    "kingdom",
+    "realm",
+    "district",
+    "sector",
+    "zone",
+    "spire",
+    "citadel",
+    "sanctuary",
+    "arena",
+    "colosseum",
+    "theater",
+    "theatre",
+    "church",
+    "cathedral",
+    "chapel",
+    "monastery",
+    "prison",
+    "dungeon",
+    "lab",
+    "laboratory",
+    "hospital",
+    "clinic",
+    "pharmacy",
+    "bakery",
+    "bar",
+    "club",
+    "gym",
+    "dojang",
+    "dojo",
+    "shrine",
+    "precinct",
+    "base",
+    "barracks",
+    "outpost",
+    "fort",
+    "gate",
+    "archway",
+    "window",
+    "windowsill",
+    "door",
+    "treeline",
+    "crossing",
+    "ford",
+    "warrens",
+    "slums",
+    "undercity",
+    "rooftop",
+    "balcony",
+    "terrace",
+    "deck",
+    "cabin",
+    "lodge",
+    "hut",
+    "tent",
+    "caravan",
+    "train",
+    "ship",
+    "airship",
+    "rig",
+)
+
+
+def _detemplate_location_text(value: str, char_name: str = "") -> str:
+    """Expand card macros in authored location text back to plain prose.
+
+    Location names/descriptions are world canon, not prompt templates:
+    `{{user}}'s House` and `[Setting: ...]` dumps must never reach the
+    vault. `{{char}}` resolves to the character name; `{{user}}` to a
+    neutral "the visitor" only inside descriptions (names come from the
+    card, so a macro in a NAME means the row is mislabeled anyway and the
+    quality gate rejects it before this runs).
+    """
+    text = str(value or "")
+    if char_name:
+        text = re.sub(r"\{\{char\}\}", char_name, text, flags=re.IGNORECASE)
+        text = re.sub(r"\{char\}", char_name, text)
+    text = re.sub(r"\{\{user\}\}", "the visitor", text, flags=re.IGNORECASE)
+    text = re.sub(r"\{user\}", "the visitor", text)
+    text = re.sub(r"\{\{persona\}\}", "the visitor", text, flags=re.IGNORECASE)
+    # Strip ST bracket scaffolding left by raw-dump descriptions.
+    text = re.sub(r"\[\s*(?:Setting|Scenario|World)\s*:\s*", "", text, flags=re.IGNORECASE)
+    text = text.replace("[", "").replace("]", "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _location_name_key(name: str) -> str:
+    """Dedupe key tolerant of the Academy duplicates we actually saw:
+    'Magic Schools / Magic Academy' vs 'The Magic Academy'."""
+    key = re.sub(r"[^a-z0-9 ]+", " ", (name or "").lower())
+    words = [w for w in key.split() if w not in ("the", "a", "an") and len(w) > 2]
+    return " ".join(sorted(set(words)))
+
+
+def _location_quality(name: str, description: str, char_name: str) -> tuple[bool, str]:
+    """(keep, reason) for one candidate location row.
+
+    `description` must be the ORIGINAL (pre-de-template) text when the
+    caller has it: raw-dump detection keys on ST scaffold (`[Setting:`,
+    `[GENRE:`) that de-templating strips. `_curate_locations` passes the
+    original; the commit-time mint passes "" (the name gate still runs).
+    """
+    clean_name = (name or "").strip()
+    desc = (description or "").strip()
+    if not clean_name or len(clean_name) < 3 or len(clean_name) > 75:
+        return False, "name-length"
+    if "{{" in clean_name or "{char}" in clean_name.lower() or "{user}" in clean_name.lower():
+        return False, "macro-in-name"
+    lowered_name = clean_name.lower().strip(" .,:;!?-")
+    # ST scaffold prefixes copied from card text ("Setting: X's Domain",
+    # "[Setting: ...]") — a description header, never a place name.
+    if lowered_name.startswith(("setting:", "scenario:", "world:", "[", "(")):
+        return False, "scaffold-prefix"
+    if clean_name.endswith(":"):
+        return False, "scaffold-suffix"
+    if any(filler in lowered_name for filler in ("'s domain", "'s vault", "'s sanctum", "'s realm", "'s territory")):
+        return False, "filler-possessive"
+    # Temporal narrative suffixes are greeting prose, not place names
+    # ("Adventurer's Guild just four days prior", "the forge three days ago").
+    if re.search(
+        r"\b(?:just|only)?\s*(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a few|several)\s+"
+        r"(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+(?:ago|prior|earlier|before)\s*$",
+        lowered_name,
+    ) or re.search(r"\b(?:yesterday|tonight|last night|this morning)\s*$", lowered_name):
+        return False, "temporal-suffix"
+    if char_name and lowered_name == char_name.lower():
+        return False, "character-name"
+    if any(hint in f" {lowered_name} " for hint in _LOCATION_ABSTRACTION_HINTS) and not any(
+        hint in lowered_name for hint in _LOCATION_PLACE_HINTS
+    ):
+        return False, "abstraction"
+    # Fragment names: a lone city/region word ("Tokyo") or a title tail
+    # with no place shape. Two-plus words with a capitalized word, or any
+    # known place hint, reads as a scene-usable name.
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]*", clean_name)]
+    if len(words) <= 2 and not any(hint in lowered_name for hint in _LOCATION_PLACE_HINTS):
+        if not (len(words) == 2 and words[1][0].isupper()):
+            return False, "fragment-name"
+    if _is_raw_dump_description(desc):
+        return False, "raw-dump"
+    if "{{" in desc:
+        return False, "raw-dump"
+    generic = (
+        "primary world setting surrounding",
+        "key setting associated with",
+        "region in ",
+    )
+    if any(g in desc.lower() for g in generic) and len(desc) < 120:
+        return False, "generic-description"
+    return True, "ok"
+
+
+def _curate_locations(
+    raw_locations: List[Dict[str, Any]],
+    *,
+    char_name: str,
+    primary_name: str = "",
+    cap: int = 6,
+) -> List[Dict[str, Any]]:
+    """Quality gate + dedupe + cap over blueprint location candidates.
+
+    The primary (opening) location is guaranteed a slot: it is prepended
+    when the candidates lack a usable row for it — the timeline start
+    label must resolve to a real Location, not free text.
+    """
+    cleaned: List[Dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    primary_clean = _detemplate_location_text(primary_name or "", char_name)
+    for loc in raw_locations or []:
+        if not isinstance(loc, dict):
+            continue
+        raw_name = str(loc.get("name") or "")
+        raw_desc = str(loc.get("description") or "")
+        name = _detemplate_location_text(raw_name, char_name)
+        desc = _detemplate_location_text(raw_desc, char_name)
+        # Gate on BOTH texts: the raw name/description carries the scaffold
+        # markers de-templating strips; the cleaned text carries the
+        # de-templated name the gate's name rules key on. A rejection from
+        # either check is final.
+        keep_raw, _ = _location_quality(name, raw_desc, char_name)
+        keep_clean, _ = _location_quality(name, desc, char_name)
+        if not (keep_raw and keep_clean):
+            continue
+        key = _location_name_key(name)
+        if key in seen_keys:
+            continue
+        # Containment dedupe: "The Magic Academy" vs "Magic Schools /
+        # Magic Academy" — sorted word sets differ but one contains the
+        # other and they share a distinctive word. First name wins.
+        key_words = set(key.split())
+        distinctive = {w for w in key_words if len(w) >= 5}
+        if any(
+            (key_words <= kept_words or kept_words <= key_words) and (key_words & kept_words & distinctive)
+            for kept_words in (set(k.split()) for k in seen_keys)
+        ):
+            continue
+        seen_keys.add(key)
+        cleaned.append(
+            {
+                "name": name[:75],
+                "description": desc[:400] or f"A place in {char_name}'s world.",
+                "tags": coerce_string_list(loc.get("tags")) or ["world location"],
+                "default_time": str(loc.get("default_time") or "").strip(),
+                "selected": True,
+            }
+        )
+    if primary_clean:
+        primary_key = _location_name_key(primary_clean)
+        primary_words = set(primary_key.split())
+        # Containment preference: the LLM's opening-place string is often a
+        # fuller phrase than the curated row ("A coffee shop booth by the
+        # window, Tokyo" vs the row "The Coffee Shop"). When a kept row's
+        # words sit inside the primary string, surface that row as primary
+        # instead of minting a stub-described duplicate.
+        contained_idx = next(
+            (
+                i
+                for i, loc in enumerate(cleaned)
+                if set(_location_name_key(loc["name"]).split()) <= primary_words
+                and len(set(_location_name_key(loc["name"]).split())) >= 1
+            ),
+            None,
+        )
+        if contained_idx is not None:
+            cleaned.insert(0, cleaned.pop(contained_idx))
+        elif primary_key not in seen_keys:
+            keep, _ = _location_quality(primary_clean, "", char_name)
+            if keep:
+                cleaned.insert(
+                    0,
+                    {
+                        "name": primary_clean[:75],
+                        "description": f"The opening setting where scenes with {char_name} begin.",
+                        "tags": ["primary setting"],
+                        "default_time": "",
+                        "selected": True,
+                    },
+                )
+    return cleaned[:cap]
+
+
+# Set-dressing terms vision loves to report that are not identity: they
+# make image prompts dress the scene instead of the character.
+_SET_DRESSING_TAG_PARTS = (
+    "chair",
+    "sofa",
+    "couch",
+    "table",
+    "desk setting",
+    "backlight",
+    "rim light",
+    "lighting",
+    "sitting",
+    "crossed legs",
+    "standing",
+    "pose",
+    "background",
+    "setting",
+    "indoors",
+    "outdoors",
+    "close-up",
+    "full body",
+    "upper body",
+    "portrait",
+    "photograph",
+    "illustration",
+    "anime style",
+    "wet hair",
+    "dirty face",
+)
+
+
+def filter_visual_tags(tags: List[str]) -> List[str]:
+    """Drop set-dressing tokens from vision/heuristic visual tags."""
+    out: List[str] = []
+    for raw in tags or []:
+        tag = str(raw or "").strip()
+        if not tag:
+            continue
+        lowered = tag.lower()
+        if any(part in lowered for part in _SET_DRESSING_TAG_PARTS):
+            continue
+        if tag not in out:
+            out.append(tag)
+    return out[:12]
+
+
+def _looks_like_world_card_data(description: str, personality: str = "") -> bool:
+    """World-card shape check for the blueprint path (mirrors the import
+    report's heuristic in api/routes/world_vault/characters.py, which this
+    service cannot import without a cycle)."""
+    desc = str(description or "")
+    if len(desc) < 1500:
+        return False
+    lowered = desc.lower()
+    markers = (
+        "is the world",
+        "{{char}} is",
+        "the world of",
+        "this world",
+        "world bible",
+        "setting:",
+        "impersonates",
+        "is not a person",
+        "not a character",
+        "is an object",
+        "roleplay setting",
+    )
+    if any(marker in lowered for marker in markers):
+        return True
+    heading_lines = sum(1 for line in desc.splitlines() if line.strip().endswith(":"))
+    first_person = lowered.count(" i ") + lowered.count(" i'm") + lowered.count(" my ")
+    return heading_lines >= 4 and first_person == 0
+
+
 def _extract_locations_from_card(
     char_name: str,
     description: str,
@@ -489,29 +920,42 @@ def _extract_locations_from_card(
 
 
 def _derive_scenario_title(text: str, idx: int, loc: Optional[str] = None) -> str:
-    """Derive a punchy, evocative scenario title from greeting text and location."""
+    """Derive a punchy, evocative scenario title from greeting text and location.
+
+    Greeting-opening fragments ("... It", "N-NYAAA!?!") are not titles:
+    the derived form needs real words before it wins over the
+    location-based or numbered fallbacks.
+    """
     clean = re.sub(r"[*_#\"“”\[\]\(\)]", "", (text or "").strip())
     clean = re.sub(r"!https?://\S+", "", clean).strip()
     first_non_empty = [line.strip() for line in clean.splitlines() if line.strip()]
     first_line = first_non_empty[0] if first_non_empty else ""
 
-    # Check for quotes naming a tavern, forge, institution, etc.
+    # Check for quotes naming a tavern, forge, institution, etc. A quoted
+    # greeting shout ("N-NYAAA!?!") is dialogue, not a place name: require
+    # at least two words.
     m_name = re.search(r"['\"‘“]([^'\"’”]{3,35})['\"’”]", text or "")
     if m_name:
         spot = m_name.group(1).strip()
-        if loc and spot.lower() in loc.lower():
-            return f"At {spot}"
-        return f"{spot} Encounter"
+        # Dialogue ends in terminal punctuation; a place name does not.
+        if len(spot.split()) >= 2 and not spot.endswith((".", "!", "?")):
+            if loc and spot.lower() in loc.lower():
+                return f"At {spot}"
+            return f"{spot} Encounter"
+
+    words = first_line.split()[:6]
+    derived = " ".join(words).rstrip(".,;:-!?—")
+    derived_words = [w for w in derived.split() if any(ch.isalpha() for ch in w)]
+    first_word_ok = bool(derived_words) and (
+        sum(ch.isalpha() for ch in derived_words[0]) / max(len(derived_words[0]), 1) >= 0.7
+    )
+    if len(derived_words) >= 3 and len(derived) >= 12 and derived[:1].isalnum() and first_word_ok:
+        return derived[:60]
 
     if loc and len(loc) <= 30 and loc.lower() not in ("starting area", "unknown", "domain"):
         if idx == 0:
             return f"Arrival at {loc}"
         return f"Encounter at {loc}"
-
-    words = first_line.split()[:6]
-    derived = " ".join(words).rstrip(".,;:-!?—")
-    if derived and len(derived) >= 5:
-        return derived[:60]
     return f"Scenario #{idx + 1}"
 
 
@@ -527,7 +971,7 @@ def _build_scenarios_from_greetings(
     scenarios: List[Dict[str, Any]] = []
     if first_mes and first_mes.strip():
         loc = _infer_location_from_text(first_mes, scenario_text) or default_location
-        tim = _infer_time_from_text(first_mes, scenario_text) or default_time
+        tim = _snap_time_label(_infer_time_from_text(first_mes, scenario_text) or default_time)
         title = _derive_scenario_title(first_mes, 0, loc)
         scenarios.append(
             {
@@ -547,7 +991,7 @@ def _build_scenarios_from_greetings(
         if not alt_clean:
             continue
         loc = _infer_location_from_text(alt_clean, scenario_text) or default_location
-        tim = _infer_time_from_text(alt_clean) or default_time
+        tim = _snap_time_label(_infer_time_from_text(alt_clean) or default_time)
         title = _derive_scenario_title(alt_clean, idx + 1, loc)
         scenarios.append(
             {
@@ -562,6 +1006,49 @@ def _build_scenarios_from_greetings(
             }
         )
     return scenarios[:30]
+
+
+def _persona_title_from_role(extracted: str, char_name: str) -> str:
+    """A picker-safe Persona name from a captured role clause.
+
+    The capture is a sentence fragment ("frustrated, so he goes to take a
+    nap", "an Anomaly—unregistered and without status"); the first four
+    words capitalized make a terrible name. Keep only the head noun
+    phrase: drop subordinate clauses (comma/conjunction tails), strip
+    leading articles, and take up to three content words. Narrative
+    fragments with no noun head fall back to a relational default.
+    """
+    head = re.split(r"[,;—]| and | but | who | which | so that ", extracted or "", maxsplit=1)[0].strip()
+    head = re.sub(r"^(?:a|an|the)\s+", "", head, flags=re.IGNORECASE)
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]*", head)]
+    stop_starts = {
+        "is",
+        "was",
+        "are",
+        "were",
+        "be",
+        "been",
+        "he",
+        "she",
+        "it",
+        "they",
+        "you",
+        "so",
+        "then",
+        "and",
+        "but",
+        "just",
+        "now",
+    }
+    if words and words[0].lower() in stop_starts:
+        words = []
+    # A lone participle ("frustrated") is a mood, not a name.
+    if len(words) == 1 and re.search(r"(ed|ing)$", words[0], flags=re.IGNORECASE):
+        words = []
+    title = " ".join(w.capitalize() for w in words[:3]).strip(" ,.")
+    if len(title) < 3 or not any(ch.isalpha() for ch in title):
+        return f"{char_name}'s Companion"
+    return title[:60]
 
 
 def _infer_persona_from_card(
@@ -587,9 +1074,7 @@ def _infer_persona_from_card(
             if m:
                 extracted = m.group(1).strip()
                 role_desc = f"Role inferred from {char_name}'s scenario: {extracted}."
-                words = extracted.split()[:4]
-                if words:
-                    role_title = " ".join(w.capitalize() for w in words).strip(",.")
+                role_title = _persona_title_from_role(extracted, char_name)
                 break
 
     if not role_desc:
@@ -781,18 +1266,53 @@ async def analyze_existing_character_for_onboarding(
     )
 
 
-def _plausible_location(value: object) -> str:
+def _plausible_location(value: object, char_name: str = "") -> str:
     """A default-location candidate that looks like a place, or "".
 
     The LLM blueprint pass echoes card-name fragments (“(Free-friendly)” from
     “(Free-friendly) Isekai - …”) when asked for a location and the card does
     not state one plainly. Those must fall through to text inference instead
-    of becoming the character's home.
+    of becoming the character's home. The name gate is the same one
+    `_curate_locations` applies to rows, minus description checks:
+    scaffold prefixes, filler possessives and fragment names are rejected
+    here so a junk default never seeds the timeline start label.
     """
     text = str(value or "").strip()
     if len(text) < 3 or text.startswith("(") or "friendly)" in text.lower():
         return ""
-    return text
+    keep, _ = _location_quality(text, "", char_name)
+    return text if keep else ""
+
+
+def _snap_time_label(value: object, fallback: str = "Evening") -> str:
+    """Map a free-text time label onto a canonical calendar phase.
+
+    Card text and the blueprint LLM both produce flavor labels
+    ("Starlight Dusk", "Dusk (Rift Anomaly)", "Late Night") that the
+    tick-calendar commit validation rejects outright. Synthesis must
+    emit only canonical phases (Dawn/Morning/Midday/Afternoon/Evening/
+    Night): exact match wins, then keyword containment, then fallback.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return fallback
+    lowered = text.lower()
+    for canonical in ("Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"):
+        if lowered == canonical.lower():
+            return canonical
+    keywords = (
+        (("dusk", "twilight", "sunset", "evening"), "Evening"),
+        (("dawn", "sunrise"), "Dawn"),
+        (("midnight", "late night"), "Night"),
+        (("high noon", "midday", "noon"), "Midday"),
+        (("morning",), "Morning"),
+        (("afternoon",), "Afternoon"),
+        (("night",), "Night"),
+    )
+    for needles, canonical in keywords:
+        if any(needle in lowered for needle in needles):
+            return canonical
+    return fallback
 
 
 async def _synthesize_card_blueprint(
@@ -865,30 +1385,34 @@ async def _synthesize_card_blueprint(
     llm_bp = llm_blueprint or {}
 
     # 3. Combine Vision + LLM + Heuristic fallbacks
-    visual_tags = (
+    is_world_card = _looks_like_world_card_data(description, personality)
+    visual_tags = filter_visual_tags(
         vision_data.get("visual_tags")
         if isinstance(vision_data.get("visual_tags"), list) and vision_data.get("visual_tags")
         else _extract_visual_tags_heuristic(description, char_data.get("visual_tags"))
     )
     default_location = (
-        _plausible_location(llm_bp.get("default_location"))
-        or _plausible_location(vision_data.get("inferred_location"))
-        or _plausible_location(char_data.get("default_location"))
-        or _plausible_location(_infer_location_from_text(first_mes, scenario_text, description))
-        or f"{char_name}'s Sanctum"
+        _plausible_location(llm_bp.get("default_location"), char_name)
+        or _plausible_location(vision_data.get("inferred_location"), char_name)
+        or _plausible_location(char_data.get("default_location"), char_name)
+        or _plausible_location(_infer_location_from_text(first_mes, scenario_text, description), char_name)
+        or f"{char_name} — Opening Scene"
     )
-    default_time = (
+    default_time = _snap_time_label(
         str(llm_bp.get("default_time") or "").strip()
         or str(vision_data.get("inferred_time_of_day") or "").strip()
         or str(char_data.get("default_time") or "").strip()
         or _infer_time_from_text(first_mes, scenario_text, description)
         or "Evening"
     )
+    # A world card has no body to dress: the portrait outfit is the artist's
+    # costume for a mascot, not scene canon. Blueprint outfit (scene dress)
+    # still applies; vision outfit is suppressed for world-shaped cards.
     outfit = (
-        str(vision_data.get("outfit_description") or "").strip()
+        ("" if is_world_card else str(vision_data.get("outfit_description") or "").strip())
         or str(llm_bp.get("character_outfit") or "").strip()
-        or _infer_outfit_from_text(description, first_mes)
-        or f"{char_name}'s signature attire"
+        or ("" if is_world_card else _infer_outfit_from_text(description, first_mes))
+        or ("" if is_world_card else f"{char_name}'s signature attire")
     )
     mood = (
         str(llm_bp.get("character_mood") or "").strip()
@@ -921,6 +1445,15 @@ async def _synthesize_card_blueprint(
     )
     if isinstance(llm_bp.get("user_skills"), list) and llm_bp.get("user_skills"):
         persona_bp["skills"] = coerce_string_list(llm_bp["user_skills"])[:8]
+    # The blueprint persona was always synthesized and always dropped at
+    # commit (`create` stayed False from the heuristic). It becomes a real
+    # Persona row when the card gives the {{user}} figure a distinct role
+    # (an inferred title/description beyond the generic fallback) or the
+    # card carries a suggested_persona of its own.
+    _persona_desc = str(persona_bp.get("description") or "").strip()
+    _generic_persona = f"The central counterpart interacting with {char_name} in this world."
+    if _persona_desc and _persona_desc != _generic_persona:
+        persona_bp["create"] = True
 
     wardrobe = _build_wardrobe_presets(
         char_name,
@@ -938,21 +1471,27 @@ async def _synthesize_card_blueprint(
         character_book=character_book,
     )
     if isinstance(llm_bp.get("extra_locations"), list):
-        existing_loc_names = {loc["name"].lower() for loc in locations}
         for eloc in llm_bp["extra_locations"]:
             if isinstance(eloc, dict) and eloc.get("name"):
-                ename = str(eloc["name"]).strip()
-                if ename.lower() not in existing_loc_names:
-                    existing_loc_names.add(ename.lower())
-                    locations.append(
-                        {
-                            "name": ename[:75],
-                            "description": str(eloc.get("description") or f"Region in {char_name}'s world.")[:400],
-                            "tags": eloc.get("tags") if isinstance(eloc.get("tags"), list) else ["world location"],
-                            "default_time": str(eloc.get("default_time") or default_time),
-                            "selected": True,
-                        }
-                    )
+                locations.append(
+                    {
+                        "name": str(eloc["name"]).strip()[:75],
+                        "description": str(eloc.get("description") or f"Region in {char_name}'s world.")[:400],
+                        "tags": eloc.get("tags") if isinstance(eloc.get("tags"), list) else ["world location"],
+                        "default_time": str(eloc.get("default_time") or default_time),
+                        "selected": True,
+                    }
+                )
+    # Quality gate over the merged candidates (heuristic + LLM): filler,
+    # abstractions, raw dumps and duplicates never reach the vault, and
+    # the opening place is guaranteed a real row.
+    locations = _curate_locations(locations, char_name=char_name, primary_name=default_location)
+    if locations:
+        # The curated list's first entry is the primary (containment
+        # preference or guaranteed mint). Every downstream reference —
+        # character default, snapshot clock, scenario fallbacks — must
+        # name that exact row, not the raw LLM string.
+        default_location = locations[0]["name"]
 
     scenarios = _build_scenarios_from_greetings(
         char_name=char_name,
@@ -1248,7 +1787,7 @@ def _heuristic_extract_cast_and_world_from_prose(text: str, title: str) -> Dict[
         sorted_names = ["Protagonist", "Deuteragonist"]
 
     default_loc = _infer_location_from_text(opening_prose, text[:4000]) or f"{title} — Central Setting"
-    default_time = _infer_time_from_text(opening_prose, text[:4000]) or "Day 1, Dusk"
+    default_time = _snap_time_label(_infer_time_from_text(opening_prose, text[:4000]) or "Evening")
 
     characters: List[Dict[str, Any]] = []
     for idx, cname in enumerate(sorted_names[:3]):
@@ -1700,9 +2239,11 @@ async def extract_statekeeper_turn0_section(
     curr = current_state or {}
 
     loc = (
-        default_location or _infer_location_from_text(first_mes, scenario_text, description) or f"{char_name}'s Sanctum"
+        _plausible_location(default_location, char_name)
+        or _plausible_location(_infer_location_from_text(first_mes, scenario_text, description), char_name)
+        or f"{char_name} — Opening Scene"
     )
-    tim = default_time or _infer_time_from_text(first_mes, scenario_text, description) or "Evening"
+    tim = _snap_time_label(default_time or _infer_time_from_text(first_mes, scenario_text, description) or "Evening")
 
     llm_system = (
         "You are the Statekeeper seeding Turn 0 of a lived timeline. Synthesize the starting state snapshot for the "
@@ -2275,9 +2816,10 @@ async def generate_world_crossover(
         target_location = session.exec(select(Location).where(Location.world_id == target_world.id)).first()
 
     loc_name = target_location.name if target_location else f"{target_world.name} — Arrival Point"
-    loc_time = (
-        target_location.atmosphere if target_location and target_location.atmosphere else None
-    ) or "Dusk (Rift Anomaly)"
+    loc_time = _snap_time_label(
+        (target_location.atmosphere if target_location and target_location.atmosphere else None)
+        or "Dusk (Rift Anomaly)"
+    )
 
     residents: List[Character] = []
     if resident_character_ids:
@@ -2534,19 +3076,21 @@ def commit_world_blueprint(
         locations_by_name[el.name.lower()] = el
 
     created_location_ids: List[str] = []
+    _primary_char_name = str((payload.get("characters") or [{}])[0].get("name") or "")
     for loc_bp in payload.get("locations") or []:
         if not isinstance(loc_bp, dict) or not loc_bp.get("selected", True):
             continue
-        lname = str(loc_bp.get("name") or "").strip()
+        lname = _detemplate_location_text(str(loc_bp.get("name") or ""), _primary_char_name)
         if not lname:
             continue
         existing = locations_by_name.get(lname.lower())
         if existing:
             created_location_ids.append(existing.id)
             continue
+        loc_desc = _detemplate_location_text(str(loc_bp.get("description") or ""), _primary_char_name)
         loc = Location(
             name=lname[:100],
-            description=str(loc_bp.get("description") or "").strip() or None,
+            description=loc_desc or None,
             atmosphere=str(loc_bp.get("default_time") or loc_bp.get("atmosphere") or "").strip() or None,
             tags=coerce_string_list(loc_bp.get("tags")),
             world_id=world.id,
@@ -2672,16 +3216,24 @@ def commit_world_blueprint(
     created_persona_id: Optional[str] = None
     persona_cfg = payload.get("persona") or {}
     if persona_cfg.get("create") and persona_cfg.get("name"):
-        persona = Persona(
-            name=str(persona_cfg["name"]).strip(),
-            description=str(persona_cfg.get("description") or "").strip() or None,
-            created_at=now,
-            updated_at=now,
-        )
-        session.add(persona)
-        session.commit()
-        session.refresh(persona)
-        created_persona_id = persona.id
+        _pname = str(persona_cfg["name"]).strip()
+        _existing_persona = session.exec(
+            select(Persona).where(Persona.world_id == world.id, Persona.name == _pname)
+        ).first()
+        if _existing_persona is not None:
+            created_persona_id = _existing_persona.id
+        else:
+            persona = Persona(
+                name=_pname,
+                description=str(persona_cfg.get("description") or "").strip() or None,
+                world_id=world.id,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(persona)
+            session.commit()
+            session.refresh(persona)
+            created_persona_id = persona.id
 
     # 5. Scenarios — one commit batch = one display group. Each greeting is
     # still its own row (prompt_template is NOT NULL per row and chats FK to
@@ -2782,6 +3334,34 @@ def commit_world_blueprint(
             or "Evening"
         )
         matched_loc = locations_by_name.get(str(start_loc or "").lower())
+        # The opening place must be a real Location row, not a label: mint
+        # it when no curated row matches, and normalize the character's
+        # default_location to the exact row name so timeline, graph and
+        # whereabouts all point at one place.
+        if start_loc:
+            _start_clean = _detemplate_location_text(str(start_loc), primary_character.name or "")
+            matched_loc = locations_by_name.get(_start_clean.lower())
+            if matched_loc is None and _start_clean:
+                keep_start, _ = _location_quality(_start_clean, "", primary_character.name or "")
+                if keep_start:
+                    matched_loc = Location(
+                        name=_start_clean[:100],
+                        description=f"The opening setting where scenes with {primary_character.name} begin.",
+                        tags=["primary setting"],
+                        world_id=world.id,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    session.add(matched_loc)
+                    session.commit()
+                    session.refresh(matched_loc)
+                    locations_by_name[_start_clean.lower()] = matched_loc
+                    created_location_ids.append(matched_loc.id)
+            if matched_loc is not None:
+                start_loc = matched_loc.name
+                primary_character.default_location = matched_loc.name
+                session.add(primary_character)
+                session.commit()
 
         selected_scen_bp = next(
             (s for s in (payload.get("scenarios") or []) if isinstance(s, dict) and s.get("selected", True)),
@@ -3353,6 +3933,8 @@ async def compile_chat_to_story(
 
 def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str):
     """Sync pre-phase of run_world_tick (runs via run_db)."""
+    from services import timeline_service as _ts_prepare
+
     world = session.get(World, world_id)
     if not world:
         raise NotFoundError("World", world_id)
@@ -3369,7 +3951,8 @@ def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str
         "off-screen events caused by what the world already contains (named characters, named places, standing tensions), "
         "each with the rumor it leaves behind, at honest phase scale (no unearned catastrophes or rescues). "
         "Return ONLY valid JSON:\n"
-        '`{"events": [{"actor": "...", "location": "...", "event": "...", "rumor": "..."}], "new_time_of_day": "..."}`'
+        '`{"events": [{"actor": "...", "location": "...", "event": "...", "rumor": "..."}], "new_time_of_day": "...", "new_tick": <int or null>}` '
+        "new_tick is the exact minute-of-day the clock lands on within the world's day length (given in the user content); "
     )
     return {
         "world": world,
@@ -3381,6 +3964,7 @@ def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str
         "user_content": (
             f"World: {world.name} — {(world.description or '')[:400]}\n"
             f"Time Advance: {time_advance_label}\n"
+            f"Day Length: {_ts_prepare.resolve_calendar(world)['ticks_per_day']} ticks (minutes per day in this world)\n"
             f"Characters in World: {', '.join(char_names)}\n"
             f"Locations in World: {', '.join(loc_names)}"
         ),
@@ -3404,7 +3988,7 @@ def _world_tick_persist(
     world = prims["world"]
     char_names = prims["char_names"]
     loc_names = prims["loc_names"]
-    phases = prims.get("phases") or _ts.calendar_phases(world)
+    new_tick_hint = llm_parsed.get("new_tick") if isinstance(llm_parsed, dict) else None
 
     # Resolve the target chat FIRST: fallback events (and only they) anchor
     # their first location at the chat's own location instead of the
@@ -3455,19 +4039,41 @@ def _world_tick_persist(
         wc = coerce_dict(snap.get("world_clock"))
         cur_day = coerce_int(wc.get("day"), 1)
         cur_phase = wc.get("time_of_day") if isinstance(wc.get("time_of_day"), str) else ""
-        _steps = len(phases) if "day" in time_advance_label.lower() else 1
-        day, new_tod = _ts.advance_clock(world, day=cur_day, phase=cur_phase, steps=_steps)
+        _cal = _ts.resolve_calendar(world)
+        _cur_tick = wc.get("tick")
+        _cur_tick = (
+            _cur_tick
+            if isinstance(_cur_tick, int) and 0 <= _cur_tick < _cal["ticks_per_day"]
+            else _ts.tick_of_phase(_cal, cur_phase)
+        )
+        if isinstance(new_tick_hint, int) and 0 <= new_tick_hint < _cal["ticks_per_day"]:
+            # The tick LLM named an exact minute; day rolls only if the
+            # hint wraps past the current tick (a new day began).
+            _delta = (new_tick_hint - _cur_tick) % _cal["ticks_per_day"]
+            if _delta == 0:
+                _delta = _cal["ticks_per_day"]
+            day, new_tod_tick = _ts.advance_ticks(world, day=cur_day, tick=_cur_tick, minutes=_delta)
+        elif "day" in time_advance_label.lower():
+            day, new_tod_tick = _ts.advance_ticks(world, day=cur_day, tick=_cur_tick, minutes=_cal["ticks_per_day"])
+        else:
+            # One phase step: minutes until the next band starts, min 1.
+            _next_starts = [b["start_tick"] for b in _cal["phases"] if b["start_tick"] > _cur_tick]
+            _to_next = (_next_starts[0] - _cur_tick) if _next_starts else (_cal["ticks_per_day"] - _cur_tick)
+            day, new_tod_tick = _ts.advance_ticks(world, day=cur_day, tick=_cur_tick, minutes=max(1, _to_next))
+        new_tod = _ts.phase_at_tick(_cal, new_tod_tick)
         log = coerce_dict_list(wc.get("chronology_log"))
         for ev in events[:2]:
             log.append(
                 {
                     "day": day,
+                    "tick": new_tod_tick,
                     "time": new_tod,
                     "location": ev["location"],
                     "event": f"[Living World Tick] {ev['event']}",
                 }
             )
         wc["day"] = day
+        wc["tick"] = new_tod_tick
         wc["time_of_day"] = new_tod
         wc["chronology_log"] = log[-30:]
         snap["world_clock"] = wc
@@ -3477,11 +4083,11 @@ def _world_tick_persist(
         for ev in events:
             _whereabouts[ev["actor"]] = {"location": ev["location"], "day": day, "phase": new_tod}
         snap["npc_whereabouts"] = _whereabouts
-        chat.story_time = _ts.format_clock(world, day, new_tod)
+        chat.story_time = _ts.format_clock_tick(world, day, new_tod_tick)
         chat.state_snapshot = snap
         session.add(chat)
         updated_snapshot = snap
-        tick_clock = {"day": day, "phase": new_tod}
+        tick_clock = {"day": day, "tick": new_tod_tick, "phase": new_tod}
 
         _target_tl = session.get(Timeline, resolved_timeline_id) if resolved_timeline_id else None
         if _target_tl is None:
@@ -3502,6 +4108,7 @@ def _world_tick_persist(
                     snapshot_after=_copy_module.deepcopy(snap),
                     clock_day=day,
                     clock_phase=new_tod,
+                    clock_tick=new_tod_tick,
                     clock_location_label=(events[0]["location"] if events else chat.story_location),
                     summary="; ".join(ev["event"] for ev in events[:2]),
                     sealed=True,

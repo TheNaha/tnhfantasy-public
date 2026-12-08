@@ -35,6 +35,7 @@ import filesApi from '../api/files';
 import MemoriesPanel from '../components/chat/MemoriesPanel';
 import RoleplayPageShell from '../components/RoleplayPageShell';
 import { QueryErrorState } from '../components/common/QueryState';
+import MacroTextarea from '../components/common/MacroTextarea';
 
 
 const CHARACTER_FIELDS = [
@@ -596,12 +597,13 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
                                     )}
                                 </div>
                                 {field.type === 'textarea' ? (
-                                    <textarea
-                                        value={form[field.key]}
-                                        onChange={e => setForm(f => ({ ...f, [field.key]: e.target.value }))}
-                                        className="mt-1 w-full bg-gray-800/50 border border-gray-700/50 rounded-lg px-4 py-2 text-gray-200 placeholder-gray-500 focus:outline-none focus:border-blue-500/50 transition-all resize-none"
+                                    <MacroTextarea
+                                        value={form[field.key] || ''}
+                                        onChange={(value) => setForm(f => ({ ...f, [field.key]: value }))}
                                         rows={field.key === 'system_prompt' ? 3 : 4}
                                         placeholder={field.placeholder}
+                                        ctx={{ char: form.name || character?.name || '', user: 'User' }}
+                                        ariaLabel={field.label}
                                     />
                                 ) : (
                                     <input
@@ -925,6 +927,7 @@ export default function Characters() {
     // duplicate. See components/common/QueryState.jsx.
     const { data: characters = [], isLoading, isError, error, refetch } = useCharacters();
     const { data: characterCollections } = useCharacterCollections(characters.map(c => c.id));
+    const { data: worlds = [] } = useWorlds();
     const createCharacter = useCreateCharacter();
     const updateCharacter = useUpdateCharacter();
     const deleteCharacter = useDeleteCharacter();
@@ -982,6 +985,14 @@ export default function Characters() {
         setEditingCharacter(null);
         setInitialWorldId(st.worldId || '');
         setModalOpen(true);
+        window.history.replaceState(null, '', window.location.pathname);
+    }, [location.state]);
+    // Landing "Import a card" tile lands here with router state asking for
+    // the file picker directly (the tile is worthless if it only navigates).
+    useEffect(() => {
+        const st = location.state;
+        if (!st?.importCard) return;
+        fileInputRef.current?.click();
         window.history.replaceState(null, '', window.location.pathname);
     }, [location.state]);
 
@@ -1241,8 +1252,8 @@ export default function Characters() {
                                     <SortableCharacterCard
                                         key={character.id}
                                         character={character}
+                                        worldName={worlds.find((w) => w.id === character.world_id)?.name}
                                         collection={characterCollections?.[character.id]}
-                                        onChat={handleStartChat}
                                         actions={{
                                             onEdit: openEdit,
                                             onDelete: handleDelete,

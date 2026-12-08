@@ -40,6 +40,7 @@ import { LorebookModal } from '../components/story/LorebookModal';
 import { LocationModal } from '../components/story/LocationModal';
 import WorldDiscoveryDrawer from '../components/story/WorldDiscoveryDrawer';
 
+import InspectorShell from '../components/common/InspectorShell';
 export default function StorySandbox() {
     // Only default the context panel open on desktop — on phones/tablets the
     // panel is an overlay tab, so don't mount (and animate) it on every visit.
@@ -1201,7 +1202,7 @@ export default function StorySandbox() {
         >
             <div className="flex flex-1 min-h-0 relative">
             <div className={clsx(
-                "lg:static inset-y-0 left-0 z-50 transform lg:transform-none transition-transform duration-300 ease-in-out h-full flex flex-col shrink-0 lg:w-64",
+                "lg:static inset-y-0 left-0 transform lg:transform-none transition-transform duration-300 ease-in-out h-full flex flex-col shrink-0 lg:w-64",
                 mobileTab === 'stories' ? "absolute inset-0 w-full z-40 bg-[#0B0E14] flex" : "hidden lg:flex"
             )}>
                 <StorySidebar
@@ -1370,46 +1371,38 @@ export default function StorySandbox() {
                 )}
             </div>
 
-            <AnimatePresence initial={false}>
-                {(isPanelOpen || mobileTab === 'context') && activeStoryId && (
-                    <motion.div
-                        initial={{ x: 360, opacity: 0 }}
-                        animate={{ x: 0, opacity: 1 }}
-                        exit={{ x: 360, opacity: 0 }}
-                        transition={{ duration: 0.3, ease: "easeInOut" }}
-                        className={clsx(
-                            "flex flex-col border-l border-white/5 bg-gray-900/95 overflow-hidden shrink-0 relative",
-                            "absolute lg:static inset-y-0 right-0 z-40 h-full max-w-full w-full lg:w-[360px] lg:bg-gray-900/40",
-                            mobileTab === 'context' ? "flex" : "hidden lg:flex"
-                        )}
-                    >
-                        <StoryContextPanel
-                            activeStory={activeStory}
-                            activeChapter={activeChapter}
-                            characters={characters}
-                            lorebooks={lorebooks}
-                            locations={locations}
-                            worlds={worlds}
-                            scenarios={scenarios}
-                            personas={personas}
-                            queryErrors={queryErrors}
-                            storyImages={storyImages}
-                            chapters={chapters}
-                            llmModels={llmModels}
-                            defaultLlmConfig={defaultLlmConfig}
-                            onClose={() => { setMobileTab('write'); setIsPanelOpen(false); }}
-                            onShowGallery={() => setShowGallery(true)}
-                            onUpdateStory={(updates) => { if (activeStoryId) updateStory.mutate({ id: activeStoryId, ...updates }); }}
-                            onEditCharacter={setEditingCharacter}
-                            onEditLorebook={(lb) => { setEditingLorebook(lb); setShowLorebookModal(true); }}
-                            onEditLocation={(loc) => { setEditingLocation(loc); setShowLocationModal(true); }}
-                            onOpenRevisions={activeChapterId ? () => setRevisionsOpen(true) : undefined}
-                            onSnapshotChapter={activeChapterId ? handleSaveRevision : undefined}
-                            isSnapshotting={createRevision.isPending}
-                        />
-                    </motion.div>
-                )}
-            </AnimatePresence>
+            <InspectorShell
+                open={Boolean(activeStoryId) && (isPanelOpen || mobileTab === 'context')}
+                onClose={() => { setMobileTab('write'); setIsPanelOpen(false); }}
+                title="Story Context"
+                tabs={[{ id: 'context', label: 'Context' }]}
+                activeTab="context"
+            >
+                <StoryContextPanel
+                    activeStory={activeStory}
+                    activeChapter={activeChapter}
+                    characters={characters}
+                    lorebooks={lorebooks}
+                    locations={locations}
+                    worlds={worlds}
+                    scenarios={scenarios}
+                    personas={personas}
+                    queryErrors={queryErrors}
+                    storyImages={storyImages}
+                    chapters={chapters}
+                    llmModels={llmModels}
+                    defaultLlmConfig={defaultLlmConfig}
+                    onClose={() => { setMobileTab('write'); setIsPanelOpen(false); }}
+                    onShowGallery={() => setShowGallery(true)}
+                    onUpdateStory={(updates) => { if (activeStoryId) updateStory.mutate({ id: activeStoryId, ...updates }); }}
+                    onEditCharacter={setEditingCharacter}
+                    onEditLorebook={(lb) => { setEditingLorebook(lb); setShowLorebookModal(true); }}
+                    onEditLocation={(loc) => { setEditingLocation(loc); setShowLocationModal(true); }}
+                    onOpenRevisions={activeChapterId ? () => setRevisionsOpen(true) : undefined}
+                    onSnapshotChapter={activeChapterId ? handleSaveRevision : undefined}
+                    isSnapshotting={createRevision.isPending}
+                />
+            </InspectorShell>
 
             <LorebookModal
                 isOpen={showLorebookModal}

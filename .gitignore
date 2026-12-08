@@ -87,6 +87,7 @@ test.sh
 ss.png
 Tavern-Cards/
 ss2.png
+/shots/
 
 # OpenChamber session artifacts (screenshots, state, scratchpad)
 # These are conversation/session scratch files, not source code.

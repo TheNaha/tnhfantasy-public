@@ -30,6 +30,15 @@ import { useEscapeKey } from '../../hooks/useEscapeKey';
  * assistive tech resolves arbitrarily. The components that genuinely lack the
  * role need it on their panel; adding it to the shared backdrop is the wrong
  * layer and breaks the ones that are already right.
+ * The layout sidebar sits at z-40 on mobile so dialogs always win.
+ *
+ * Z-ladder (the one stacking contract — never invent a z value ad hoc):
+ *   in-flow content panes  — no z (static)
+ *   inspector sheet        — z-40 (InspectorShell mobile sheet/backdrop)
+ *   dialogs (default)      — z-50 (pass className="z-50 …")
+ *   nested/gallery sheets  — z-[60]
+ *   import preview/report  — z-[95]
+ *   avatar viewer/confirm  — z-[100]
  */
 export function ModalOverlay({
     isOpen = true,

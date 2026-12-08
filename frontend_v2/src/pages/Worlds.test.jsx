@@ -277,12 +277,29 @@ describe('Worlds page', () => {
         // No membership fields. A world used to be created with four id lists
         // and then drifted from them, because the members' own `world_id`
         // columns were the ownership of record and this was a second copy.
-        // The calendar is vocabulary only (day noun, phase labels, era).
+        // The calendar is the resolved tick shape (day noun, era, day
+        // geometry, phase bands) seeded by the strip editor's defaults.
         await waitFor(() => {
             expect(mockApi.post).toHaveBeenCalledWith('/api/v2/worlds', {
                 name: 'New Age',
                 description: 'A test realm',
-                calendar: { day_noun: 'Day', phases: [], era_name: null },
+                calendar: {
+                    day_noun: 'Day',
+                    era_name: null,
+                    epoch_year: 1,
+                    epoch_day_index: 0,
+                    days_per_year: 360,
+                    hours_per_day: 24,
+                    minutes_per_hour: 60,
+                    phases: [
+                        { name: 'Dawn', start_tick: 0 },
+                        { name: 'Morning', start_tick: 240 },
+                        { name: 'Midday', start_tick: 480 },
+                        { name: 'Afternoon', start_tick: 720 },
+                        { name: 'Evening', start_tick: 960 },
+                        { name: 'Night', start_tick: 1200 },
+                    ],
+                },
             });
         });
         expect(mockToast.success).toHaveBeenCalledWith('World created');

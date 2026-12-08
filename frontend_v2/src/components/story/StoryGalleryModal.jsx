@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ImageIcon, X } from 'lucide-react';
 import SceneGallery from '../SceneGallery';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
+import ModalOverlay from '../common/ModalOverlay';
 
 export default React.memo(function StoryGalleryModal({ isOpen, storyTitle, images, imagesError, onRetryImages, collectionsList, collectionsError, onRetryCollections, onSaveToCollection, onClose }) {
     // Escape dismisses, matching every other dialog expectation.
@@ -14,14 +15,8 @@ export default React.memo(function StoryGalleryModal({ isOpen, storyTitle, image
     return (
         <AnimatePresence>
             {isOpen && (
-                <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
-                    onClick={onClose}
-                >
-                    <motion.div
+        <ModalOverlay isOpen={isOpen} onClose={onClose} className="z-50">
+            <motion.div
                         initial={{ scale: 0.95, opacity: 0 }}
                         animate={{ scale: 1, opacity: 1 }}
                         exit={{ scale: 0.95, opacity: 0 }}
@@ -72,7 +67,7 @@ export default React.memo(function StoryGalleryModal({ isOpen, storyTitle, image
                             />
                         </div>
                     </motion.div>
-                </motion.div>
+                </ModalOverlay>
             )}
         </AnimatePresence>
     );

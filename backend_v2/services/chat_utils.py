@@ -106,6 +106,12 @@ _ROLL_MODIFIER_PATTERN = re.compile(r"^(.*?)\s*([+-])\s*(\d{1,4})$")
 _FIXED_MACROS = ("char", "user", "persona", "original", "time", "date")
 
 
+# Every macro name the expander understands (see substitute_tavern_vars).
+# Exported so UI-side scanners (macro chips) classify tokens against the
+# same list instead of a hand-kept copy that drifts.
+KNOWN_MACROS = frozenset(_FIXED_MACROS) | {"random", "pick", "roll", "newline"}
+
+
 def _split_macro(raw: str) -> tuple[str, list[str]]:
     """Split a macro body into ``(name, args)``.
 

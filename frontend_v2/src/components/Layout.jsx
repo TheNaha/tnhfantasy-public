@@ -403,7 +403,7 @@ export default function Layout({ children }) {
 
             {/* Sidebar */}
             <div id="mobile-sidebar" className={clsx(
-                "fixed inset-y-0 left-0 z-50 bg-[#0B0E14]/95 backdrop-blur-xl border-r border-white/5 flex flex-col transition-all duration-300 lg:static lg:translate-x-0 shadow-2xl shadow-black/50",
+                "fixed inset-y-0 left-0 z-40 bg-[#0B0E14]/95 backdrop-blur-xl border-r border-white/5 flex flex-col transition-all duration-300 lg:static lg:translate-x-0 shadow-2xl shadow-black/50",
                 isMobileMenuOpen ? "translate-x-0" : "-translate-x-full",
                 isSidebarCollapsed ? "w-64 lg:w-16" : "w-64"
             )}>

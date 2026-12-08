@@ -122,7 +122,7 @@ export const useRunWorldTick = () => {
         onSuccess: (_, variables) => {
             if (variables.activeChatId) {
                 queryClient.invalidateQueries({ queryKey: CHAT_DETAIL_KEY(variables.activeChatId) });
-                queryClient.invalidateQueries({ queryKey: ['world_vault', 'chats', variables.activeChatId, 'timeline'] });
+                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, variables.activeChatId, 'timeline') });
             }
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS) });
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });

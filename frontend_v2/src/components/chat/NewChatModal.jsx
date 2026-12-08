@@ -1,9 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
-import { X, Check } from 'lucide-react';
+import { X, Check, Globe, Users, User, BookOpen, MapPin } from 'lucide-react';
 import ModalOverlay from '../common/ModalOverlay';
 import { QueryErrorState } from '../common/QueryState';
+import ClockDial from './WorldClock';
 import { bucketWorldId, partitionByWorld, worldBadge } from '../workspace/worldScope';
+import { formatWorldClock, resolveCalendar, tickOfPhase } from '../../utils/worldClock';
 
 const CUSTOM_PERSONA = '__custom__';
 const CUSTOM_LOCATION = '__custom__';
@@ -19,6 +21,12 @@ const CUSTOM_LOCATION = '__custom__';
 // that the fetch failed. Without them, step 3's "No lorebooks yet" was
 // rendered by a 503 on GET /api/v2/lorebooks, next to a wizard that claims you
 // can add one later from the World page.
+//
+// `existingTimelines` (optional) is this character+world's already-lived
+// timelines for the Step-1 spine strip: [{chat_id, name, start_day,
+// start_tick, start_phase, head_summary?, commits?}]. `onResumeChat`
+// (optional) navigates instead of creating when a strip entry is picked.
+// Both default off — callers without chat data render the plain flow.
 function NewChatModal({
     characters,
     lorebooks,
@@ -31,6 +39,8 @@ function NewChatModal({
     onRetryLorebooks,
     initialWorldId = null,
     initialCharacterId = null,
+    existingTimelines = [],
+    onResumeChat = null,
 }) {
     const [selectedCharacter, setSelectedCharacter] = useState(null);
     const [selectedLorebooks, setSelectedLorebooks] = useState([]);
@@ -45,9 +55,12 @@ function NewChatModal({
     const [step, setStep] = useState(0);
     const [startDay, setStartDay] = useState(1);
     const [startPhase, setStartPhase] = useState('');
+    const [startTick, setStartTick] = useState(null);
+    const [timelineChoice, setTimelineChoice] = useState('__new__');
     const selectedWorld = worlds.find(w => w.id === worldId) || null;
-    const worldPhases = Array.isArray(selectedWorld?.calendar?.phases) ? selectedWorld.calendar.phases.filter(Boolean) : [];
-    const worldDayNoun = selectedWorld?.calendar?.day_noun || 'Day';
+    const worldCal = useMemo(() => resolveCalendar(selectedWorld), [selectedWorld]);
+    const worldDayNoun = worldCal.day_noun;
+    const effectiveTick = startTick != null ? startTick : tickOfPhase(worldCal, startPhase || undefined);
 
     const selectedLocation = locations.find(l => l.id === locationChoice) || null;
     const bucketId = bucketWorldId(worlds);
@@ -92,20 +105,29 @@ function NewChatModal({
     useEffect(() => {
         if (selectedCharacter) {
             setChatName(`Chat with ${selectedCharacter.name}`);
-            
-            // Basic heuristic to suggest time/location
+
+            // Basic heuristic to suggest time/location (kept from the text
+            // wizard; the dial now renders whatever it suggests).
             const scenario = selectedCharacter.scenario || '';
-            
+
             if (selectedCharacter.default_time) {
                 setStoryTime(selectedCharacter.default_time);
+                setStartPhase('');
+                setStartTick(null);
             } else if (scenario.toLowerCase().includes('night') || scenario.toLowerCase().includes('evening')) {
                 setStoryTime('Night');
+                setStartPhase('');
+                setStartTick(tickOfPhase(worldCal, 'Night'));
             } else if (scenario.toLowerCase().includes('morning') || scenario.toLowerCase().includes('day')) {
                 setStoryTime('Morning');
+                setStartPhase('');
+                setStartTick(tickOfPhase(worldCal, 'Morning'));
             } else {
                 setStoryTime('');
+                setStartPhase('');
+                setStartTick(null);
             }
-            
+
             if (selectedCharacter.default_location) {
                 setLocationChoice(CUSTOM_LOCATION);
                 setCustomLocation(selectedCharacter.default_location);
@@ -128,9 +150,14 @@ function NewChatModal({
         } else {
             setChatName('New Chat');
             setStoryTime('');
+            setStartPhase('');
+            setStartTick(null);
             setLocationChoice('');
             setCustomLocation('');
         }
+        // worldCal is read for its bands; re-running on calendar change would
+        // clobber a dial the user already scrubbed.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedCharacter]);
 
     const toggleLorebook = (id) => {
@@ -161,6 +188,10 @@ function NewChatModal({
 
     const handleCreate = async () => {
         if (isCreating) return;
+        if (timelineChoice !== '__new__' && onResumeChat) {
+            onResumeChat(timelineChoice);
+            return;
+        }
         setIsCreating(true);
         try {
             await onCreate({
@@ -175,11 +206,29 @@ function NewChatModal({
                 selectedLorebooks,
                 startDay: startDay || 1,
                 startPhase: startPhase.trim() || null,
+                startTick: startTick != null ? startTick : null,
             });
         } finally {
             setIsCreating(false);
         }
     };
+
+    const accentFor = (name) => {
+        let hash = 0;
+        for (let i = 0; i < (name || '').length; i += 1) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+        return ['#22d3ee', '#f59e0b', '#34d399', '#f472b6', '#a78bfa', '#fb923c'][hash % 6];
+    };
+
+    const steps = [
+        { label: 'World', icon: Globe },
+        { label: 'Cast & scene', icon: Users },
+        { label: 'Persona', icon: User },
+        { label: 'Context', icon: BookOpen },
+    ];
+
+    const visibleTimelines = (existingTimelines || []).filter(
+        (t) => t && t.chat_id && (!t.world_id || !scopeWorldId || t.world_id === scopeWorldId),
+    );
 
     return (
         // The backdrop never closed the wizard, so keep
@@ -193,7 +242,7 @@ function NewChatModal({
                 initial={{ scale: 0.95, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 exit={{ scale: 0.95, opacity: 0 }}
-                className="w-full max-w-lg bg-gray-900 border border-white/10 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+                className="w-full max-w-2xl bg-gray-900 border border-white/10 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
             >
                 <div className="flex items-center justify-between px-6 py-4 border-b border-white/5 shrink-0">
                     <h3 id="new-chat-title" className="font-bold text-gray-100">Create New Chat</h3>
@@ -201,13 +250,15 @@ function NewChatModal({
                         <X size={18} />
                     </button>
                 </div>
-                
+
                 <div className="flex items-center gap-2 border-b border-white/5 px-6 py-3 text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
-                    {['World', 'Cast & scene', 'Persona', 'Context'].map((label, index) => (
+                    {steps.map(({ label, icon: Icon }, index) => (
                         <div key={label} className="flex flex-1 items-center gap-2 last:flex-none">
-                            <span className={`flex h-6 w-6 items-center justify-center rounded-full text-xs ${index <= step ? 'bg-cyan-500 text-slate-950' : 'bg-white/10 text-slate-500'}`}>{index + 1}</span>
+                            <span className={`flex h-6 w-6 items-center justify-center rounded-full text-xs ${index <= step ? 'bg-cyan-500 text-slate-950' : 'bg-white/10 text-slate-500'}`}>
+                                <Icon size={13} />
+                            </span>
                             <span className={index === step ? 'text-cyan-300' : 'hidden sm:inline'}>{label}</span>
-                            {index < 3 && <span className="h-px flex-1 bg-white/10" />}
+                            {index < steps.length - 1 && <span className="h-px flex-1 bg-white/10" />}
                         </div>
                     ))}
                 </div>
@@ -218,9 +269,33 @@ function NewChatModal({
                             <div className="space-y-2">
                                 <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">World</label>
                                 {worlds.length > 0 ? (
-                                    <select aria-label="World" data-testid="new-chat-world-select" value={worldId} onChange={(e) => setWorldId(e.target.value)} className="w-full bg-gray-800/50 border border-white/10 rounded-xl px-4 py-3 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 appearance-none">{worlds.map(w => <option key={w.id} value={w.id}>{w.name}{w.is_shared_bucket ? ' (shared)' : ''}</option>)}</select>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="World" data-testid="new-chat-world-select">
+                                        {worlds.map((w) => {
+                                            const cal = resolveCalendar(w);
+                                            const active = w.id === worldId;
+                                            return (
+                                                <button
+                                                    key={w.id}
+                                                    type="button"
+                                                    role="radio"
+                                                    aria-checked={active}
+                                                    onClick={() => { setWorldId(w.id); setStartTick(null); setStartPhase(''); }}
+                                                    className={`text-left rounded-xl border p-3 transition-colors ${active ? 'border-cyan-400/60 bg-cyan-500/10 ring-1 ring-cyan-400/40' : 'border-white/10 bg-gray-800/40 hover:bg-gray-800/70'}`}
+                                                >
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="inline-block w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: accentFor(w.name) }} />
+                                                        <span className="text-sm font-semibold text-gray-100 truncate">{w.name}</span>
+                                                        {active && <Check size={14} className="ml-auto text-cyan-300 shrink-0" />}
+                                                    </div>
+                                                    <div className="mt-1 text-2xs text-gray-400">
+                                                        {w.is_shared_bucket ? 'Freeform / shared — no world of its own' : (cal.era_name ? `${cal.era_name} · ${cal.hours_per_day}h days` : `${cal.hours_per_day}h days · ${cal.phases.length} phases`)}
+                                                    </div>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
                                 ) : (
-                                    <select aria-label="World" data-testid="new-chat-world-select" value="" disabled className="w-full bg-gray-800/50 border border-white/10 rounded-xl px-4 py-3 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 appearance-none"><option value="">Freeform / shared</option></select>
+                                    <div className="rounded-xl border border-white/10 bg-gray-800/40 px-4 py-3 text-sm text-gray-300" data-testid="new-chat-world-select">Freeform / shared</div>
                                 )}
                                 <p className="text-xs text-slate-500">
                                     Every chat lives in a world. Picking one scopes the cast, scene and context you
@@ -231,19 +306,24 @@ function NewChatModal({
                             </div>
                             <div className="space-y-2">
                                 <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Begins</label>
-                                <div className="flex items-center gap-3">
-                                    <span className="text-sm text-slate-400">{worldDayNoun}</span>
-                                    <input type="number" min="1" aria-label="Start day" value={startDay} onChange={(e) => setStartDay(Math.max(1, Number(e.target.value) || 1))} className="w-20 bg-gray-800/50 border border-white/10 rounded-xl px-3 py-3 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-cyan-500/50" />
-                                    {worldPhases.length > 0 ? (
-                                        <select aria-label="Start phase" value={startPhase} onChange={(e) => setStartPhase(e.target.value)} className="flex-1 bg-gray-800/50 border border-white/10 rounded-xl px-4 py-3 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 appearance-none">
-                                            <option value="">Evening (default)</option>
-                                            {worldPhases.map((phase) => <option key={phase} value={phase}>{phase}</option>)}
-                                        </select>
-                                    ) : (
-                                        <input type="text" aria-label="Start phase" value={startPhase} onChange={(e) => setStartPhase(e.target.value)} placeholder="Evening (default)" className="flex-1 bg-gray-800/50 border border-white/10 rounded-xl px-4 py-3 text-sm text-gray-200 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/50" />
-                                    )}
+                                <div className="flex items-start gap-4">
+                                    <ClockDial
+                                        cal={worldCal}
+                                        tick={effectiveTick}
+                                        onChange={(next) => { setStartTick(next); setStartPhase(''); }}
+                                        size={132}
+                                    />
+                                    <div className="flex-1 space-y-3 pt-1">
+                                        <div className="flex items-center gap-3">
+                                            <span className="text-sm text-slate-400">{worldDayNoun}</span>
+                                            <input type="number" min="1" aria-label="Start day" value={startDay} onChange={(e) => setStartDay(Math.max(1, Number(e.target.value) || 1))} className="w-20 bg-gray-800/50 border border-white/10 rounded-xl px-3 py-3 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-cyan-500/50" />
+                                        </div>
+                                        <div className="text-xs text-slate-400" data-testid="new-chat-clock-preview">
+                                            {formatWorldClock(worldCal, startDay || 1, effectiveTick, startPhase || undefined)}
+                                        </div>
+                                        <p className="text-xs text-slate-500">When this life in the world begins. Scrub the dial — the phase words are this world's own, and the clock ticks from exactly here.</p>
+                                    </div>
                                 </div>
-                                <p className="text-xs text-slate-500">When this life in the world begins. The clock ticks from here; the phase words are this world's own.</p>
                             </div>
                         </>
                     )}
@@ -256,32 +336,143 @@ function NewChatModal({
                             </div>
                             <div className="space-y-2">
                                 <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Character (Optional)</label>
-                                <select value={selectedCharacter?.id || ''} onChange={(e) => setSelectedCharacter(characters.find(c => c.id === e.target.value) || null)} className="w-full bg-gray-800/50 border border-white/10 rounded-xl px-4 py-3 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 appearance-none">
-                                    <option value="">No Character</option>
-                                    {charParts.mine.length > 0 && <optgroup label="This world">{charParts.mine.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>}
-                                    {charParts.shared.length > 0 && <optgroup label="Shared">{charParts.shared.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>}
-                                    {charParts.foreign.length > 0 && <optgroup label="Other worlds">{charParts.foreign.map(c => <option key={c.id} value={c.id} disabled>{c.name} — {worldBadge(c, worlds, bucketId)} · crossover needed</option>)}</optgroup>}
-                                </select>
+                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Character" data-testid="new-chat-character-select">
+                                    <button
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={!selectedCharacter}
+                                        onClick={() => setSelectedCharacter(null)}
+                                        className={`rounded-xl border p-2.5 text-left text-sm transition-colors ${!selectedCharacter ? 'border-cyan-400/60 bg-cyan-500/10 text-cyan-100' : 'border-white/10 bg-gray-800/40 text-gray-300 hover:bg-gray-800/70'}`}
+                                    >
+                                        No character
+                                    </button>
+                                    {[...charParts.mine, ...charParts.shared].map((c) => {
+                                        const active = selectedCharacter?.id === c.id;
+                                        return (
+                                            <button
+                                                key={c.id}
+                                                type="button"
+                                                role="radio"
+                                                aria-checked={active}
+                                                onClick={() => setSelectedCharacter(c)}
+                                                className={`rounded-xl border p-2.5 text-left transition-colors ${active ? 'border-cyan-400/60 bg-cyan-500/10 ring-1 ring-cyan-400/40' : 'border-white/10 bg-gray-800/40 hover:bg-gray-800/70'}`}
+                                            >
+                                                <span className="flex items-center gap-2">
+                                                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/10 text-xs font-bold text-gray-200" style={{ boxShadow: `inset 0 0 0 2px ${accentFor(c.name)}` }}>
+                                                        {(c.name || '?').slice(0, 1).toUpperCase()}
+                                                    </span>
+                                                    <span className="min-w-0">
+                                                        <span className="block truncate text-sm font-medium text-gray-100">{c.name}</span>
+                                                        <span className="block truncate text-2xs text-gray-400">{c.default_location || c.default_time || 'No default scene'}</span>
+                                                    </span>
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                    {charParts.foreign.map((c) => (
+                                        <div key={c.id} className="rounded-xl border border-white/5 bg-gray-800/10 p-2.5 text-sm text-gray-600 cursor-not-allowed">
+                                            <span className="block truncate">{c.name}</span>
+                                            <span className="block text-2xs">{worldBadge(c, worlds, bucketId)} · crossover needed</span>
+                                        </div>
+                                    ))}
+                                </div>
                             </div>
-                            <div className="space-y-2">
-                                <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Time</label>
-                                <input type="text" value={storyTime} onChange={(e) => setStoryTime(e.target.value)} className="w-full bg-gray-800/50 border border-white/10 rounded-xl px-4 py-3 text-sm text-gray-200" placeholder="e.g. Day" />
-                            </div>
+                            {selectedCharacter && visibleTimelines.length > 0 && (
+                                <div className="space-y-2" data-testid="new-chat-timeline-strip">
+                                    <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Your timelines with {selectedCharacter.name}</label>
+                                    <div className="space-y-1.5" role="radiogroup" aria-label="Timeline">
+                                        <button
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={timelineChoice === '__new__'}
+                                            onClick={() => setTimelineChoice('__new__')}
+                                            className={`w-full text-left rounded-xl border px-3 py-2 text-sm transition-colors ${timelineChoice === '__new__' ? 'border-cyan-400/60 bg-cyan-500/10 text-cyan-100' : 'border-white/10 bg-gray-800/40 text-gray-300 hover:bg-gray-800/70'}`}
+                                        >
+                                            Begin a new timeline
+                                        </button>
+                                        {visibleTimelines.map((t) => {
+                                            const tCal = resolveCalendar(worlds.find((w) => w.id === (t.world_id || scopeWorldId)) || null);
+                                            const active = timelineChoice === t.chat_id;
+                                            const dots = Math.max(1, Math.min(12, t.commit_count || 3));
+                                            return (
+                                                <button
+                                                    key={t.chat_id}
+                                                    type="button"
+                                                    role="radio"
+                                                    aria-checked={active}
+                                                    onClick={() => setTimelineChoice(t.chat_id)}
+                                                    className={`w-full text-left rounded-xl border px-3 py-2 transition-colors ${active ? 'border-cyan-400/60 bg-cyan-500/10' : 'border-white/10 bg-gray-800/40 hover:bg-gray-800/70'}`}
+                                                >
+                                                    <span className="flex items-center gap-2">
+                                                        <span className="flex items-center gap-1 shrink-0" aria-hidden="true">
+                                                            {Array.from({ length: dots }, (_, i) => (
+                                                                <span key={i} className={`block w-2 h-2 rounded-full ${i === dots - 1 ? 'bg-cyan-300' : 'bg-gray-500'}`} />
+                                                            ))}
+                                                        </span>
+                                                        <span className="min-w-0">
+                                                            <span className="block truncate text-sm font-medium text-gray-100">{t.name || 'Untitled timeline'}</span>
+                                                            <span className="block truncate text-2xs text-gray-400">
+                                                                {formatWorldClock(tCal, t.start_day || 1, t.start_tick ?? null, t.start_phase)} · {t.head_summary || 'continue this timeline'}
+                                                            </span>
+                                                        </span>
+                                                        {active && <Check size={14} className="ml-auto text-cyan-300 shrink-0" />}
+                                                    </span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                    <p className="text-xs text-slate-500">Continuing jumps straight into that chat — no new timeline is minted.</p>
+                                </div>
+                            )}
                             <div className="space-y-2">
                                 <label htmlFor="new-chat-location" className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Location (Optional)</label>
-                                <select
-                                    id="new-chat-location"
-                                    data-testid="new-chat-location-select"
-                                    value={locationChoice}
-                                    onChange={(e) => setLocationChoice(e.target.value)}
-                                    className="w-full bg-gray-800/50 border border-white/10 rounded-xl px-4 py-3 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 appearance-none"
-                                >
-                                    <option value="">No location</option>
-                                    {locParts.mine.length > 0 && <optgroup label="This world">{locParts.mine.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</optgroup>}
-                                    {locParts.shared.length > 0 && <optgroup label="Shared">{locParts.shared.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</optgroup>}
-                                    {locParts.foreign.length > 0 && <optgroup label="Other worlds">{locParts.foreign.map(l => <option key={l.id} value={l.id} disabled>{l.name} — {worldBadge(l, worlds, bucketId)} · crossover needed</option>)}</optgroup>}
-                                    <option value={CUSTOM_LOCATION}>Custom / free text…</option>
-                                </select>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Location" data-testid="new-chat-location-select">
+                                    <button
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={locationChoice === ''}
+                                        onClick={() => setLocationChoice('')}
+                                        className={`rounded-xl border p-2.5 text-left text-sm transition-colors ${locationChoice === '' ? 'border-cyan-400/60 bg-cyan-500/10 text-cyan-100' : 'border-white/10 bg-gray-800/40 text-gray-300 hover:bg-gray-800/70'}`}
+                                    >
+                                        No location
+                                    </button>
+                                    {[...locParts.mine, ...locParts.shared].map((l) => {
+                                        const active = locationChoice === l.id;
+                                        return (
+                                            <button
+                                                key={l.id}
+                                                type="button"
+                                                role="radio"
+                                                aria-checked={active}
+                                                onClick={() => setLocationChoice(l.id)}
+                                                className={`rounded-xl border p-2.5 text-left transition-colors ${active ? 'border-cyan-400/60 bg-cyan-500/10 ring-1 ring-cyan-400/40' : 'border-white/10 bg-gray-800/40 hover:bg-gray-800/70'}`}
+                                            >
+                                                <span className="flex items-center gap-2 text-sm font-medium text-gray-100">
+                                                    <MapPin size={13} className="text-cyan-300 shrink-0" />
+                                                    <span className="truncate">{l.name}</span>
+                                                </span>
+                                                {(l.description || l.atmosphere) && (
+                                                    <span className="block truncate text-2xs text-gray-400 mt-0.5">{l.description || l.atmosphere}</span>
+                                                )}
+                                            </button>
+                                        );
+                                    })}
+                                    <button
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={locationChoice === CUSTOM_LOCATION}
+                                        onClick={() => setLocationChoice(CUSTOM_LOCATION)}
+                                        className={`rounded-xl border p-2.5 text-left text-sm transition-colors ${locationChoice === CUSTOM_LOCATION ? 'border-cyan-400/60 bg-cyan-500/10 text-cyan-100' : 'border-white/10 bg-gray-800/40 text-gray-300 hover:bg-gray-800/70'}`}
+                                    >
+                                        Custom / free text…
+                                    </button>
+                                    {locParts.foreign.map((l) => (
+                                        <div key={l.id} className="rounded-xl border border-white/5 bg-gray-800/10 p-2.5 text-sm text-gray-600 cursor-not-allowed">
+                                            <span className="block truncate">{l.name}</span>
+                                            <span className="block text-2xs">{worldBadge(l, worlds, bucketId)} · crossover needed</span>
+                                        </div>
+                                    ))}
+                                </div>
                                 {locationChoice === CUSTOM_LOCATION && (
                                     <input
                                         type="text"
@@ -303,18 +494,53 @@ function NewChatModal({
                     {step === 2 && (
                         <>
                             <div className="space-y-2">
-                                <label htmlFor="new-chat-persona" className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Your Persona (Optional)</label>
-                                <select
-                                    id="new-chat-persona"
-                                    data-testid="new-chat-persona-select"
-                                    value={personaChoice}
-                                    onChange={(e) => setPersonaChoice(e.target.value)}
-                                    className="w-full bg-gray-800/50 border border-white/10 rounded-xl px-4 py-3 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 appearance-none"
-                                >
-                                    <option value="">No persona — you are the default user</option>
-                                    {personas.map(p => <option key={p.id} value={p.id}>{p.name}{p.world_id && bucketId && p.world_id !== bucketId && p.world_id !== scopeWorldId ? ` — ${worldBadge(p, worlds, bucketId)}` : ''}</option>)}
-                                    <option value={CUSTOM_PERSONA}>Custom name…</option>
-                                </select>
+                                <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Your Persona (Optional)</label>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Persona" data-testid="new-chat-persona-select">
+                                    <button
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={personaChoice === ''}
+                                        onClick={() => setPersonaChoice('')}
+                                        className={`rounded-xl border p-2.5 text-left text-sm transition-colors ${personaChoice === '' ? 'border-cyan-400/60 bg-cyan-500/10 text-cyan-100' : 'border-white/10 bg-gray-800/40 text-gray-300 hover:bg-gray-800/70'}`}
+                                    >
+                                        No persona — you are the default user
+                                    </button>
+                                    {personas.map((p) => {
+                                        const active = personaChoice === p.id;
+                                        const foreign = p.world_id && bucketId && p.world_id !== bucketId && p.world_id !== scopeWorldId;
+                                        return (
+                                            <button
+                                                key={p.id}
+                                                type="button"
+                                                role="radio"
+                                                aria-checked={active}
+                                                onClick={() => setPersonaChoice(p.id)}
+                                                className={`rounded-xl border p-2.5 text-left transition-colors ${active ? 'border-cyan-400/60 bg-cyan-500/10 ring-1 ring-cyan-400/40' : 'border-white/10 bg-gray-800/40 hover:bg-gray-800/70'}`}
+                                            >
+                                                <span className="flex items-center gap-2">
+                                                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/10 text-xs font-bold text-gray-200">
+                                                        {(p.name || '?').slice(0, 1).toUpperCase()}
+                                                    </span>
+                                                    <span className="min-w-0">
+                                                        <span className="block truncate text-sm font-medium text-gray-100">{p.name}{foreign ? ` — ${worldBadge(p, worlds, bucketId)}` : ''}</span>
+                                                        {Array.isArray(p.skills) && p.skills.length > 0 && (
+                                                            <span className="block truncate text-2xs text-gray-400">{p.skills.slice(0, 3).join(' · ')}</span>
+                                                        )}
+                                                    </span>
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                    <button
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={personaChoice === CUSTOM_PERSONA}
+                                        onClick={() => setPersonaChoice(CUSTOM_PERSONA)}
+                                        className={`rounded-xl border p-2.5 text-left text-sm transition-colors ${personaChoice === CUSTOM_PERSONA ? 'border-cyan-400/60 bg-cyan-500/10 text-cyan-100' : 'border-white/10 bg-gray-800/40 text-gray-300 hover:bg-gray-800/70'}`}
+                                    >
+                                        Custom name…
+                                    </button>
+                                </div>
                                 {personaChoice === CUSTOM_PERSONA && (
                                     <input
                                         type="text"
@@ -348,13 +574,30 @@ function NewChatModal({
                                 <div className="space-y-2">
                                     <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Context Lorebooks (Optional)</label>
                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                        {[...bookParts.mine, ...bookParts.shared].map(lb => { const isActive = selectedLorebooks.includes(lb.id); return <button type="button" key={lb.id} onClick={() => toggleLorebook(lb.id)} className={`text-left flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors border ${isActive ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30' : 'bg-gray-800/30 text-gray-400 hover:bg-white/5 border-transparent'}`}>{isActive ? <Check size={14} className="text-cyan-400 shrink-0" /> : <div className="w-3.5 h-3.5 rounded border border-gray-600 shrink-0" />}<span className="truncate">{lb.name}</span></button>; })}
-                                        {bookParts.foreign.map(lb => <button type="button" key={lb.id} disabled className="text-left flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors border border-white/5 bg-gray-800/10 text-gray-600 cursor-not-allowed"><div className="w-3.5 h-3.5 rounded border border-gray-700 shrink-0" /><span className="truncate">{lb.name} — {worldBadge(lb, worlds, bucketId)} · crossover needed</span></button>)}
+                                        {[...bookParts.mine, ...bookParts.shared].map(lb => { const isActive = selectedLorebooks.includes(lb.id); return (
+                                            <button
+                                                key={lb.id}
+                                                type="button"
+                                                aria-pressed={isActive}
+                                                onClick={() => toggleLorebook(lb.id)}
+                                                className={`text-left rounded-xl border p-2.5 transition-colors ${isActive ? 'border-cyan-400/60 bg-cyan-500/10 ring-1 ring-cyan-400/40' : 'border-white/10 bg-gray-800/40 hover:bg-gray-800/70'}`}
+                                            >
+                                                <span className="flex items-center gap-2">
+                                                    {isActive ? <Check size={14} className="text-cyan-400 shrink-0" /> : <div className="w-3.5 h-3.5 rounded border border-gray-600 shrink-0" />}
+                                                    <span className="truncate text-sm font-medium text-gray-100">{lb.name}</span>
+                                                    {typeof lb.entry_count === 'number' && (
+                                                        <span className="ml-auto shrink-0 rounded-full bg-white/10 px-1.5 py-0.5 text-2xs text-gray-300">{lb.entry_count} entries</span>
+                                                    )}
+                                                </span>
+                                                {lb.description && <span className="block truncate text-2xs text-gray-400 mt-0.5">{lb.description}</span>}
+                                            </button>
+                                        ); })}
+                                        {bookParts.foreign.map(lb => <div key={lb.id} className="rounded-xl border border-white/5 bg-gray-800/10 p-2.5 text-sm text-gray-600 cursor-not-allowed"><span className="block truncate">{lb.name} — {worldBadge(lb, worlds, bucketId)} · crossover needed</span></div>)}
                                     </div>
                                 </div>
                             ) : <p className="text-sm text-slate-400">No lorebooks yet. You can add one later from the World page.</p>}
-                            <div className="rounded-xl border border-white/10 bg-white/5 p-4 text-sm text-slate-300"><p className="font-medium text-white">{chatName || 'New Chat'}</p><p className="mt-1 text-xs text-slate-400">{selectedCharacter ? `Playing with ${selectedCharacter.name}` : 'No character selected'}{effectiveStoryLocation ? ` · ${effectiveStoryLocation}` : ''}</p>
-                            {(!selectedCharacter || !effectiveStoryLocation) && (
+                            <div className="rounded-xl border border-white/10 bg-white/5 p-4 text-sm text-slate-300"><p className="font-medium text-white">{chatName || 'New Chat'}</p><p className="mt-1 text-xs text-slate-400">{timelineChoice !== '__new__' ? 'Continuing an existing timeline' : selectedCharacter ? `Playing with ${selectedCharacter.name}` : 'No character selected'}{effectiveStoryLocation ? ` · ${effectiveStoryLocation}` : ''} · {formatWorldClock(worldCal, startDay || 1, effectiveTick, startPhase || undefined)}</p>
+                            {(!selectedCharacter || !effectiveStoryLocation) && timelineChoice === '__new__' && (
                                 <p className="mt-2 text-xs text-amber-300/90" data-testid="new-chat-ingredient-advisory">
                                     Still missing: {[!selectedCharacter && 'cast', !effectiveStoryLocation && 'location'].filter(Boolean).join(', ')} — you can add them anytime from Context.
                                 </p>
@@ -366,7 +609,7 @@ function NewChatModal({
 
                 <div className="p-4 border-t border-white/5 bg-gray-900/60 shrink-0 flex items-center justify-between gap-3">
                     <button type="button" onClick={step === 0 ? onClose : () => setStep((value) => value - 1)} className="px-4 py-2 text-sm font-medium text-gray-400 hover:text-white transition-colors">{step === 0 ? 'Cancel' : 'Back'}</button>
-                    {step < 3 ? <button type="button" onClick={() => setStep((value) => value + 1)} className="px-5 py-2 text-sm font-medium bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-xl transition-all shadow-lg">Continue</button> : <button type="button" onClick={handleCreate} disabled={isCreating} className="px-5 py-2 text-sm font-medium bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-xl transition-all shadow-lg disabled:opacity-50">{isCreating ? 'Creating…' : 'Create chat'}</button>}
+                    {step < 3 ? <button type="button" onClick={() => setStep((value) => value + 1)} className="px-5 py-2 text-sm font-medium bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-xl transition-all shadow-lg">Continue</button> : <button type="button" onClick={handleCreate} disabled={isCreating} className="px-5 py-2 text-sm font-medium bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-xl transition-all shadow-lg disabled:opacity-50">{isCreating ? 'Creating…' : timelineChoice !== '__new__' ? 'Continue timeline' : 'Create chat'}</button>}
                 </div>
             </motion.div>
         </ModalOverlay>

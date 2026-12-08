@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Sparkles, Loader2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
+import ModalOverlay from '../common/ModalOverlay';
 
 export default function ParseStoryModal({ isOpen, onClose, onComplete }) {
     useEscapeKey(onClose, !!isOpen);
@@ -20,19 +21,12 @@ export default function ParseStoryModal({ isOpen, onClose, onComplete }) {
     return (
         <AnimatePresence>
             {isOpen && (
-                <>
-                    <motion.div
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        onClick={onClose}
-                        className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50"
-                    />
+                <ModalOverlay isOpen={isOpen} onClose={onClose} className="z-50">
                     <motion.div
                         initial={{ opacity: 0, scale: 0.95 }}
                         animate={{ opacity: 1, scale: 1 }}
                         exit={{ opacity: 0, scale: 0.95 }}
-                        className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-2xl bg-gray-900 border border-gray-700/60 rounded-2xl shadow-2xl z-50 overflow-hidden flex flex-col max-h-[85vh]"
+                        className="w-full max-w-2xl bg-gray-900 border border-gray-700/60 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
                     >
                         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-800 shrink-0">
                             <h2 className="text-xl font-semibold text-white flex items-center gap-2">
@@ -82,7 +76,7 @@ export default function ParseStoryModal({ isOpen, onClose, onComplete }) {
                             </button>
                         </div>
                     </motion.div>
-                </>
+                </ModalOverlay>
             )}
         </AnimatePresence>
     );

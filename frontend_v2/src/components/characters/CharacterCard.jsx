@@ -1,7 +1,7 @@
 import { motion } from 'framer-motion';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Copy, Edit3, ExternalLink, GripVertical, Loader2, MessageSquare, Smile, Trash2, User } from 'lucide-react';
+import { Copy, Edit3, ExternalLink, Globe2, GripVertical, Loader2, MessageSquare, Smile, Trash2, User } from 'lucide-react';
 
 import SceneGallery, { SceneCount } from '../SceneGallery';
 import { getAvatarUrl } from '../../hooks/useWorldVault';
@@ -60,6 +60,7 @@ export default function CharacterCard({
     onOpen,
     actions,
     drag,
+    worldName,
 }) {
     const imageCount = collection?.image_count || 0;
     const images = collection?.images || [];
@@ -230,6 +231,14 @@ export default function CharacterCard({
             {(character.card_spec || character.card_metadata) && (
                 <div className="mt-3">
                     <CharacterCardSpecBadge character={character} />
+                </div>
+            )}
+
+            {worldName && (
+                <div className="mt-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-white/5 border border-white/10 px-2 py-0.5 text-2xs text-gray-400" data-testid="character-world-badge">
+                        <Globe2 size={10} className="text-cyan-300" /> {worldName}
+                    </span>
                 </div>
             )}
 

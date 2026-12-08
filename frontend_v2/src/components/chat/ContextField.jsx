@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import clsx from 'clsx';
 import { Edit2, Lock, Unlock } from 'lucide-react';
+import MacroText from '../common/MacroText';
+import MacroTextarea from '../common/MacroTextarea';
 
 /**
  * One labelled value with click-to-edit. `inline` drops the panel chrome and
@@ -20,6 +22,7 @@ function ContextField({
     fieldLabel,
     locked = false,
     onToggleLock,
+    macroCtx,
 }) {
     const [editing, setEditing] = useState(false);
     const [localValue, setLocalValue] = useState(value || '');
@@ -40,6 +43,21 @@ function ContextField({
     const body = (
         <>
             {editing ? (
+                macroCtx ? (
+                    <div>
+                        <MacroTextarea
+                            value={localValue}
+                            onChange={setLocalValue}
+                            ctx={macroCtx}
+                            rows={2}
+                            ariaLabel={fieldLabel || label}
+                        />
+                        <div className="flex gap-1 mt-1">
+                            <button type="button" onMouseDown={(e) => { e.preventDefault(); commit(); }} className="text-2xs px-2 py-0.5 rounded bg-blue-500/20 text-blue-200">Done</button>
+                            <button type="button" onMouseDown={(e) => { e.preventDefault(); setLocalValue(value || ''); setEditing(false); }} className="text-2xs px-2 py-0.5 rounded bg-white/5 text-gray-300">Cancel</button>
+                        </div>
+                    </div>
+                ) : (
                 <input
                     ref={inputRef}
                     type="text"
@@ -55,6 +73,7 @@ function ContextField({
                     }}
                     className="w-full bg-gray-950/50 border border-blue-500/50 rounded-lg px-3 py-1.5 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500/50"
                 />
+                )
             ) : (
                 <div
                     onClick={() => { setEditing(true); setTimeout(() => inputRef.current?.focus(), 0); }}
@@ -62,7 +81,7 @@ function ContextField({
                     title={value || placeholder}
                 >
                     <span className={clsx("text-sm truncate", value ? "text-gray-200" : "text-gray-500 italic")}>
-                        {value || placeholder}
+                        {macroCtx && value ? <MacroText text={value} ctx={macroCtx} /> : (value || placeholder)}
                     </span>
                     <Edit2 size={12} className="shrink-0 text-gray-500 opacity-0 group-hover:opacity-100 transition-opacity" />
                 </div>

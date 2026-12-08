@@ -12,10 +12,12 @@ import {
     useWorldCrossovers,
     useDeleteCrossover,
 } from '../hooks/useWorlds';
-import { useEscapeKey } from '../hooks/useEscapeKey';
 import EmptyState from '../components/EmptyState';
 import { useConfirmation } from '../store/confirmationStore';
 import RoleplayPageShell from '../components/RoleplayPageShell';
+import CalendarStripEditor from '../components/chat/CalendarStripEditor';
+import { resolveCalendar } from '../utils/worldClock';
+import ModalOverlay from '../components/common/ModalOverlay';
 
 const FORM_FIELDS = [
     { key: 'name', label: 'Name', type: 'text', required: true, placeholder: 'World name' },
@@ -31,6 +33,7 @@ const DEFAULT_FORM = {
     calendar_day_noun: '',
     calendar_phases: '',
     calendar_era_name: '',
+    calendar: null,
 };
 
 export default function Worlds() {
@@ -62,7 +65,7 @@ export default function Worlds() {
     }, [worlds, searchQuery]);
 
     const resetForm = () => {
-        setForm(DEFAULT_FORM);
+        setForm({ ...DEFAULT_FORM, calendar: resolveCalendar(null) });
         setEditingWorld(null);
         setShowForm(false);
     };
@@ -81,9 +84,14 @@ export default function Worlds() {
                 name: form.name.trim(),
                 description: form.description,
                 calendar: {
-                    day_noun: form.calendar_day_noun.trim() || 'Day',
-                    phases: form.calendar_phases.split(',').map((p) => p.trim()).filter(Boolean),
-                    era_name: form.calendar_era_name.trim() || null,
+                    day_noun: form.calendar_day_noun.trim() || form.calendar?.day_noun || 'Day',
+                    era_name: form.calendar_era_name.trim() || form.calendar?.era_name || null,
+                    epoch_year: form.calendar?.epoch_year ?? 1,
+                    epoch_day_index: form.calendar?.epoch_day_index ?? 0,
+                    days_per_year: form.calendar?.days_per_year ?? 360,
+                    hours_per_day: form.calendar?.hours_per_day ?? 24,
+                    minutes_per_hour: form.calendar?.minutes_per_hour ?? 60,
+                    phases: form.calendar?.phases || [],
                 },
             };
             if (editingWorld) {
@@ -105,8 +113,9 @@ export default function Worlds() {
             name: world.name || '',
             description: world.description || '',
             calendar_day_noun: world.calendar?.day_noun || '',
-            calendar_phases: Array.isArray(world.calendar?.phases) ? world.calendar.phases.join(', ') : '',
+            calendar_phases: '',
             calendar_era_name: world.calendar?.era_name || '',
+            calendar: resolveCalendar(world),
         });
         setShowForm(true);
     };
@@ -248,10 +257,12 @@ export default function Worlds() {
 }
 
 function WorldCard({ world, onEdit, onDelete, onOpen }) {
+    const cal = resolveCalendar(world);
     return (
         <motion.div
             layout
-            className="p-5 rounded-xl border border-white/10 bg-gray-800/40 hover:bg-gray-800/60 hover:border-white/20 transition-all group"
+            onClick={() => onOpen(world)}
+            className="p-5 rounded-xl border border-white/10 bg-gray-800/40 hover:bg-gray-800/60 hover:border-white/20 transition-all group cursor-pointer"
         >
             <div className="flex items-start justify-between mb-3">
                 <div className="flex items-center gap-3 min-w-0">
@@ -280,13 +291,13 @@ function WorldCard({ world, onEdit, onDelete, onOpen }) {
                     rather than tidy the layout. Visible on phones, hover-revealed
                     on desktop. */}
                 <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
-                    <button onClick={() => onOpen(world)} className="p-1 text-gray-400 hover:text-blue-400 rounded" title="Open">
+                    <button onClick={(e) => { e.stopPropagation(); onOpen(world); }} className="p-1 text-gray-400 hover:text-blue-400 rounded" title="Open">
                         <ChevronRight size={12} />
                     </button>
-                    <button onClick={() => onEdit(world)} className="p-1 text-gray-400 hover:text-white rounded" title="Edit">
+                    <button onClick={(e) => { e.stopPropagation(); onEdit(world); }} className="p-1 text-gray-400 hover:text-white rounded" title="Edit">
                         <Edit3 size={12} />
                     </button>
-                    <button onClick={() => onDelete(world)} className="p-1 text-gray-400 hover:text-red-400 rounded" title="Delete">
+                    <button onClick={(e) => { e.stopPropagation(); onDelete(world); }} className="p-1 text-gray-400 hover:text-red-400 rounded" title="Delete">
                         <Trash2 size={12} />
                     </button>
                 </div>
@@ -305,21 +316,20 @@ function WorldCard({ world, onEdit, onDelete, onOpen }) {
                     <span className="flex items-center gap-1"><MapPin size={12} /> {world.counts.Location}</span>
                 )}
             </div>
+            <div className="mt-2 flex items-center gap-1.5 text-2xs text-slate-400" data-testid="world-calendar-ribbon">
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-cyan-400/70" />
+                {cal.era_name ? `${cal.era_name} · ` : ''}
+                {cal.hours_per_day}h days · {cal.phases.length} phases
+                {cal.days_per_year ? ` · ${cal.days_per_year}-day years` : ''}
+            </div>
         </motion.div>
     );
 }
 
 function WorldFormModal({ world, form, setForm, onSave, onClose, isSubmitting }) {
-    useEscapeKey(onClose, true);
-
+    // ModalOverlay owns Escape + backdrop click.
     return (
-        <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4"
-            onClick={(e) => e.target === e.currentTarget && onClose()}
-        >
+        <ModalOverlay onClose={onClose} className="z-50 bg-black/60 backdrop-blur-sm">
             <motion.div
                 role="dialog"
                 aria-modal="true"
@@ -328,7 +338,6 @@ function WorldFormModal({ world, form, setForm, onSave, onClose, isSubmitting })
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95, y: 10 }}
                 className="bg-gray-900 border border-white/10 rounded-2xl p-6 w-full max-w-lg shadow-2xl max-h-[80vh] overflow-y-auto"
-                onClick={(e) => e.stopPropagation()}
             >
                 <div className="flex items-center justify-between mb-4">
                     <h2 className="text-lg font-semibold text-white">
@@ -338,7 +347,7 @@ function WorldFormModal({ world, form, setForm, onSave, onClose, isSubmitting })
                         <X size={20} />
                     </button>
                 </div>
-                {FORM_FIELDS.map(field => (
+                {FORM_FIELDS.filter((field) => field.key !== 'calendar_phases').map(field => (
                     <div key={field.key}>
                         <label htmlFor={`world-field-${field.key}`} className="block text-sm font-medium text-gray-300 mb-1">{field.label}{field.required && '*'}</label>
                         {field.type === 'textarea' ? (
@@ -362,6 +371,13 @@ function WorldFormModal({ world, form, setForm, onSave, onClose, isSubmitting })
                         )}
                     </div>
                 ))}
+                <div className="mt-3">
+                    <div className="block text-sm font-medium text-gray-300 mb-1">Calendar &amp; day shape</div>
+                    <CalendarStripEditor
+                        value={form.calendar}
+                        onChange={(calendar) => setForm((f) => ({ ...f, calendar }))}
+                    />
+                </div>
                 <div className="flex gap-2 justify-end mt-4">
                     <button onClick={onClose} className="px-4 py-2 text-gray-400 hover:text-white transition-colors">
                         Cancel
@@ -375,23 +391,16 @@ function WorldFormModal({ world, form, setForm, onSave, onClose, isSubmitting })
                     </button>
                 </div>
             </motion.div>
-        </motion.div>
+        </ModalOverlay>
     );
 }
 
 function WorldDashboardModal({ worldId, onClose, onNavigate }) {
     const { data, isLoading, isError } = useWorldDashboard(worldId);
 
-    useEscapeKey(onClose, true);
-
+    // ModalOverlay owns Escape + backdrop click.
     return (
-        <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4"
-            onClick={onClose}
-        >
+        <ModalOverlay onClose={onClose} className="z-50 bg-black/60 backdrop-blur-sm">
             <motion.div
                 role="dialog"
                 aria-modal="true"
@@ -400,7 +409,6 @@ function WorldDashboardModal({ worldId, onClose, onNavigate }) {
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.95, y: 10 }}
                 className="bg-gray-900 border border-white/10 rounded-2xl p-6 w-full max-w-2xl shadow-2xl max-h-[80vh] overflow-y-auto"
-                onClick={(e) => e.stopPropagation()}
             >
                 <div className="flex items-center justify-between mb-4">
                     <h2 className="text-lg font-semibold text-white">{data?.world?.name || 'World Dashboard'}</h2>
@@ -468,7 +476,7 @@ function WorldDashboardModal({ worldId, onClose, onNavigate }) {
                     </div>
                 )}
             </motion.div>
-        </motion.div>
+        </ModalOverlay>
     );
 }
 

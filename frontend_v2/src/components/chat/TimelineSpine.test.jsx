@@ -62,8 +62,8 @@ describe('TimelineSpine', () => {
         expect(screen.getByTestId('timeline-commit-2')).toBeTruthy();
         const head = screen.getByTestId('timeline-commit-3');
         expect(head.getAttribute('data-head')).toBe('true');
-        expect(screen.getByText(/Bell 2 · Dawn · Harbor/)).toBeTruthy();
-        expect(screen.getByText(/Begins Bell 1 · Evening · Market/)).toBeTruthy();
+        expect(screen.getByText(/Bell 2 · 00:00 · Dawn · Harbor/)).toBeTruthy();
+        expect(screen.getByText(/Begins Bell 1 · 16:00 · Evening · Market/)).toBeTruthy();
     });
 
     it('lists forks as links to their chats', () => {

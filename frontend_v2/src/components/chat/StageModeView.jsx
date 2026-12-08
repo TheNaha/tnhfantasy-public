@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { getAvatarUrl } from '../../hooks/useWorldVault';
 import { assetUrl } from '../../utils/assetUrl';
-
+import ModalOverlay from '../common/ModalOverlay';
 export default function StageModeView({
     isOpen,
     onClose,
@@ -89,12 +89,12 @@ export default function StageModeView({
     if (!isOpen) return null;
 
     return (
-        <AnimatePresence>
+        <ModalOverlay isOpen={isOpen} onClose={onClose} centered={false} closeOnBackdrop={false} className="z-50">
             <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                className="fixed inset-0 z-50 flex flex-col bg-black select-none overflow-hidden font-sans"
+                className="absolute inset-0 z-50 flex flex-col bg-black select-none overflow-hidden font-sans"
             >
                 {/* Background Art / Scenery */}
                 <div className="absolute inset-0 z-0">
@@ -280,6 +280,6 @@ export default function StageModeView({
                     </div>
                 </div>
             </motion.div>
-        </AnimatePresence>
+        </ModalOverlay>
     );
 }

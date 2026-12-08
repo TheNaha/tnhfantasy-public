@@ -4,6 +4,7 @@ import { History, Loader2, RotateCcw, X, Camera } from 'lucide-react';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { QueryErrorState } from '../common/QueryState';
 import { parseGalleryDate } from '../../utils/dateTime';
+import ModalOverlay from '../common/ModalOverlay';
 
 const SOURCE_META = {
     manual: { label: 'Manual save', className: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
@@ -52,20 +53,14 @@ export default function ChapterRevisionsModal({
     return (
         <AnimatePresence>
             {isOpen && (
-                <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-                    onClick={isRestoring ? undefined : onClose}
-                    data-testid="revisions-modal"
-                >
-                    <motion.div
+        <ModalOverlay isOpen={isOpen} onClose={isRestoring ? undefined : onClose} className="z-50">
+            <motion.div
                         initial={{ scale: 0.95, opacity: 0 }}
                         animate={{ scale: 1, opacity: 1 }}
                         exit={{ scale: 0.95, opacity: 0 }}
                         className="bg-gray-900 border border-white/10 rounded-2xl p-6 w-full max-w-xl shadow-2xl max-h-[80vh] flex flex-col"
                         onClick={e => e.stopPropagation()}
+                        data-testid="revisions-modal"
                     >
                         <h3 className="text-lg font-semibold text-gray-100 flex items-center gap-2 mb-1">
                             <History size={18} className="text-sky-400" />
@@ -145,7 +140,7 @@ export default function ChapterRevisionsModal({
                             </button>
                         </div>
                     </motion.div>
-                </motion.div>
+                </ModalOverlay>
             )}
         </AnimatePresence>
     );

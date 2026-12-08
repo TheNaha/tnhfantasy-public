@@ -65,6 +65,7 @@ export function ChatWorkspaceProvider({ children }) {
 
     const [mobileTab, setMobileTab] = useState('chat'); // 'chats', 'chat', 'context', 'timeline'
     const [timelineVisible, setTimelineVisible] = useState(false);
+    const [inspectorTab, setInspectorTab] = useState('state'); // 'state' | 'timeline'
     const [chatsCollapsed, setChatsCollapsed] = useState(() => {
         try { return localStorage.getItem('cw.chatsCollapsed') === '1'; } catch { return false; }
     });
@@ -814,7 +815,7 @@ export function ChatWorkspaceProvider({ children }) {
         if (createChatMutation.isPending) return;
         setShowNewChatModal(false);
         setNewChatPreseed(null);
-        const { chatName, characterId, personaName, personaId, worldId, storyTime, locationId, storyLocation, selectedLorebooks: newSelectedLorebooks, startDay, startPhase } = config;
+        const { chatName, characterId, personaName, personaId, worldId, storyTime, locationId, storyLocation, selectedLorebooks: newSelectedLorebooks, startDay, startPhase, startTick } = config;
 
         const character = characterId ? characters.find(c => c.id === characterId) : null;
         const hasMultipleGreetings = character && (character.alternate_greetings?.length > 0);
@@ -840,6 +841,7 @@ export function ChatWorkspaceProvider({ children }) {
         // into the chat's Timeline at creation; omitted → Day 1 / seeded phase.
         if (startDay) payload.start_day = startDay;
         if (startPhase) payload.start_phase = startPhase;
+        if (startTick != null) payload.start_tick = startTick;
         // World is mandatory: the wizard always resolves one (bucket when
         // nothing was picked); only omit when even the bucket is unknown
         // locally, and let the backend bucket it. Never send an empty string.
@@ -1416,7 +1418,7 @@ export function ChatWorkspaceProvider({ children }) {
         systemPromptData,
         targetCharacterId,
         textareaRef,
-        timelineVisible,
+        timelineVisible, inspectorTab, setInspectorTab,
         titlePollCancelledRef,
         triggerAutoTitle,
         turnDirective,
@@ -1484,7 +1486,7 @@ export function ChatWorkspaceProvider({ children }) {
         showScenesModal, startRename, suggestJobId,
         suggestJobIdRef, suggestReplyMutation, suggestSafetyTimerRef,
         selectChat, swipeMessageMutation, systemPromptData, targetCharacterId,
-        textareaRef, timelineVisible, titlePollCancelledRef,
+        textareaRef, timelineVisible, inspectorTab, setInspectorTab, titlePollCancelledRef,
         triggerAutoTitle, turnDirective, setTurnDirective, updateChatMutation, urlChatId, voices, worlds
     ]);
 

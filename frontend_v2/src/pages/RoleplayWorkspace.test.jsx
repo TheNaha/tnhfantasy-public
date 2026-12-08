@@ -35,7 +35,6 @@ vi.mock('../hooks/useWorldVaultSearch', () => ({
 }));
 
 // The wizard pulls in provider and model-directory queries of its own; it is
-// covered by OnboardingWizard.test.jsx, so here it is only a marker. Its
 // dismissal path persists the setup flag, exactly as the real one does.
 vi.mock('../components/onboarding/OnboardingWizard', async () => {
     const { markSetupComplete } = await import('../utils/setupComplete');
@@ -67,13 +66,15 @@ describe('RoleplayWorkspace', () => {
         );
     }
 
-    it('offers simple entry points and recent sessions', () => {
+    it('offers simple entry points and recent sessions', async () => {
         renderWorkspace();
 
-        expect(screen.getByRole('heading', { name: /your next scene starts here/i })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: /start a chat/i })).toBeInTheDocument();
+        // The newest session (the story, Jan 2) is the resume hero; the chat
+        // appears in the recent strip and its world card.
+        expect(screen.getByRole('button', { name: /Continue — A Small Beginning/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /New chat/i })).toBeInTheDocument();
         expect(screen.getByText('The First Meeting')).toBeInTheDocument();
-        expect(screen.getByText('A Small Beginning')).toBeInTheDocument();
+        expect(await screen.findByText(/Emberfall/)).toBeInTheDocument();
     });
 
     // The CountCard read `0` forever because it counted a 404. This asserts the
@@ -84,10 +85,9 @@ describe('RoleplayWorkspace', () => {
 
         await waitFor(() => expect(mockApi.get).toHaveBeenCalledWith('/api/v2/worlds', expect.objectContaining({ signal: expect.anything() })));
 
-        // Scoped to the "Your world" count grid: the same word appears on the
-        // beginner shortcut card and in the expert-tools disclosure.
-        const countGrid = document.querySelector('[aria-labelledby="roleplay-world-heading"]');
-        const card = within(countGrid).getByRole('button', { name: /Worlds/ });
+        // Scoped to the stats strip: the count proves the route, not a 404.
+        const strip = screen.getByRole('region', { name: /vault counts/i });
+        const card = within(strip).getByRole('button', { name: /Worlds/ });
 
         await waitFor(() => expect(card).toHaveTextContent('1'));
         expect(card).toHaveTextContent('Worlds');
@@ -128,7 +128,7 @@ describe('RoleplayWorkspace', () => {
     it('sends the world shortcut to the live /worlds route, not the retired /campaigns', () => {
         renderWorkspace();
 
-        const shortcut = screen.getByRole('button', { name: /open worlds/i });
+        const shortcut = screen.getByRole('button', { name: /open world/i });
         expect(shortcut).toBeInTheDocument();
         // And nothing on the front door still points at the retired URL.
         expect(document.body.innerHTML).not.toContain('/campaigns');

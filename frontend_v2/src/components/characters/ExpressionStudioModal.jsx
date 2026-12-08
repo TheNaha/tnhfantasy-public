@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 // localStorage API origin is ignored by a relative fetch, and only the client
 // applies the 30s timeout.
 import { api } from '../../api';
+import ModalOverlay from '../common/ModalOverlay';
 
 const DEFAULT_EMOTIONS = [
     { id: 'neutral', label: 'Neutral 😐' },
@@ -66,7 +67,7 @@ export default function ExpressionStudioModal({ character, isOpen, onClose }) {
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+        <ModalOverlay onClose={onClose} className="z-50 bg-black/80 backdrop-blur-md">
             <div className="relative w-full max-w-xl bg-gray-900 border border-white/10 rounded-2xl shadow-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
                 <div className="flex items-center justify-between border-b border-white/10 pb-4">
                     <h3 className="text-lg font-bold text-white flex items-center gap-2">
@@ -178,6 +179,6 @@ export default function ExpressionStudioModal({ character, isOpen, onClose }) {
                     </button>
                 </div>
             </div>
-        </div>
+        </ModalOverlay>
     );
 }

@@ -16,6 +16,7 @@ import { useWorlds } from '../../hooks/useWorlds';
 import { useConfirmation } from '../../store/confirmationStore';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
+import ModalOverlay from '../common/ModalOverlay';
 
 export function LorebookModal({ isOpen, onClose, lorebook }) {
     // Escape dismisses, matching every other dialog expectation.
@@ -147,16 +148,11 @@ export function LorebookModal({ isOpen, onClose, lorebook }) {
         }
     };
 
+    if (!isOpen) return null;
+
     return (
-        <AnimatePresence>
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6">
-                <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    className="absolute inset-0 bg-black/60 backdrop-blur-sm"
-                    onClick={onClose}
-                />
+        <ModalOverlay isOpen={isOpen} onClose={onClose} className="z-50">
+            <AnimatePresence>
                 <motion.div
                     initial={{ opacity: 0, scale: 0.95, y: 20 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -269,7 +265,7 @@ export function LorebookModal({ isOpen, onClose, lorebook }) {
                                                 <div key={entry.id} className="flex items-start justify-between gap-2 p-2.5 bg-black/30 border border-gray-800 rounded-lg">
                                                     <div className="min-w-0 flex-1">
                                                         {entry.keys?.length > 0 && (
-                                                            <div className="text-[11px] font-semibold text-indigo-400 truncate">
+                                                            <div className="text-2xs font-semibold text-indigo-400 truncate">
                                                                 {entry.keys.join(', ')}
                                                             </div>
                                                         )}
@@ -342,7 +338,7 @@ export function LorebookModal({ isOpen, onClose, lorebook }) {
                         </div>
                     </div>
                 </motion.div>
-            </div>
-        </AnimatePresence>
+            </AnimatePresence>
+        </ModalOverlay>
     );
 }

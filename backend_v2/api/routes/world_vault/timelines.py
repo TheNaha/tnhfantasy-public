@@ -42,8 +42,7 @@ def _timeline_payload(session: Session, timeline: Timeline) -> dict:
     tip = commits[-1] if commits else None
     forks = session.exec(select(Timeline).where(Timeline.forked_from_timeline_id == timeline.id)).all()
     world = session.get(World, timeline.world_id) if timeline.world_id else None
-    calendar = world.calendar if world is not None and isinstance(world.calendar, dict) else {}
-    day_noun = calendar.get("day_noun") or "Day"
+    cal = timeline_service.resolve_calendar(world)
     return {
         "timeline": {
             "id": timeline.id,
@@ -60,7 +59,16 @@ def _timeline_payload(session: Session, timeline: Timeline) -> dict:
             "start_phase": timeline.start_phase,
             "start_location_id": timeline.start_location_id,
             "start_location_label": timeline.start_location_label,
-            "day_noun": day_noun,
+            "start_tick": timeline.start_tick,
+            "day_noun": cal["day_noun"],
+            "era_name": cal["era_name"],
+            "epoch_year": cal["epoch_year"],
+            "epoch_day_index": cal["epoch_day_index"],
+            "days_per_year": cal["days_per_year"],
+            "hours_per_day": cal["hours_per_day"],
+            "minutes_per_hour": cal["minutes_per_hour"],
+            "ticks_per_day": cal["ticks_per_day"],
+            "phases": cal["phases"],
         },
         "commits": [
             {
@@ -72,6 +80,7 @@ def _timeline_payload(session: Session, timeline: Timeline) -> dict:
                 "beat_id": c.beat_id,
                 "clock_day": c.clock_day,
                 "clock_phase": c.clock_phase,
+                "clock_tick": c.clock_tick,
                 "clock_location_id": c.clock_location_id,
                 "clock_location_label": c.clock_location_label,
                 "summary": c.summary,

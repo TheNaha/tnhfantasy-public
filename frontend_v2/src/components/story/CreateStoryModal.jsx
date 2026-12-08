@@ -3,6 +3,7 @@ import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { bucketWorldId, groupScenarios, partitionByWorld, worldBadge } from '../workspace/worldScope';
 import { useCreateCharacter } from '../../hooks/useCharacters';
 import { QueryErrorState } from '../common/QueryState';
+import ModalOverlay from '../common/ModalOverlay';
 /**
  * World-first story creation.
  *
@@ -99,14 +100,11 @@ export default React.memo(function CreateStoryModal({ title, onTitleChange, onCo
     );
 
     return (
-        <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="create-story-title"
-            onClick={onClose}
-        >
+        <ModalOverlay onClose={onClose} className="z-50">
             <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="create-story-title"
                 className="glass-panel p-6 rounded-2xl border border-white/10 w-full max-w-md mx-4 space-y-4 max-h-[85vh] overflow-y-auto custom-scrollbar"
                 onClick={(e) => e.stopPropagation()}
             >
@@ -212,6 +210,6 @@ export default React.memo(function CreateStoryModal({ title, onTitleChange, onCo
                     )}
                 </div>
             </div>
-        </div>
+        </ModalOverlay>
     );
 });

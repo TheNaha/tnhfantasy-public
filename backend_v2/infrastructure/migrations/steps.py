@@ -2029,6 +2029,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Add scenarios.character_id + scenarios.is_primary; backfill is_primary from variant_index 0 within each group_id batch.",
             apply_fn=_migration_127_scenario_primary_owner,
         ),
+        MigrationStep(
+            version="128_tick_clock",
+            description="Tick clock: timelines.start_tick + timeline_commits.clock_tick; world calendars normalized to phase bands with numeric day shape; snapshot world_clock gains tick.",
+            apply_fn=_migration_128_tick_clock,
+        ),
     ]
 
 
@@ -7012,4 +7017,156 @@ def _migration_127_scenario_primary_owner(conn) -> bool:
     )
     if result.rowcount:
         applied = True
+    return applied
+
+
+def _migration_128_tick_clock(conn) -> bool:
+    """Add tick columns and migrate calendars/snapshots to tick time.
+
+    worlds.calendar gains numeric day-shape keys and phase BANDS
+    ([{"name","start_tick"}]); legacy string phases spread evenly.
+    timelines.start_tick / timeline_commits.clock_tick backfill from the
+    phase each row already carries. Chat/Story state_snapshot.world_clock
+    dicts gain `tick` (band start of their time_of_day); `time_of_day`
+    itself is kept for one release as derived read-compat.
+    """
+    import json as _json
+
+    inspector = inspect(conn)
+    tables = set(inspector.get_table_names())
+    if not {"worlds", "timelines", "timeline_commits"} <= tables:
+        return False
+    applied = False
+
+    if "start_tick" not in _get_table_columns(conn, "timelines"):
+        conn.execute(text("ALTER TABLE timelines ADD COLUMN start_tick INTEGER NOT NULL DEFAULT 0"))
+        applied = True
+    if "clock_tick" not in _get_table_columns(conn, "timeline_commits"):
+        conn.execute(text("ALTER TABLE timeline_commits ADD COLUMN clock_tick INTEGER DEFAULT NULL"))
+        applied = True
+
+    def _bands_for(cal: dict) -> tuple[dict, list[dict]]:
+        """Normalized calendar + bands for one raw calendar JSON dict."""
+        cal = cal if isinstance(cal, dict) else {}
+
+        def _pos(key, default, lo, hi):
+            try:
+                value = int(cal.get(key))
+            except (TypeError, ValueError):
+                return default
+            return value if lo <= value <= hi else default
+
+        hours = _pos("hours_per_day", 24, 1, 72)
+        minutes = _pos("minutes_per_hour", 60, 1, 240)
+        ticks = hours * minutes
+        normalized = dict(cal)
+        normalized.setdefault("epoch_year", 1)
+        normalized.setdefault("epoch_day_index", 0)
+        normalized["days_per_year"] = _pos("days_per_year", 360, 1, 3660)
+        normalized["hours_per_day"] = hours
+        normalized["minutes_per_hour"] = minutes
+        raw = cal.get("phases")
+        bands: list[dict] = []
+        seen: set[str] = set()
+        if isinstance(raw, list):
+            band_index = 0
+            for entry in raw:
+                if isinstance(entry, str):
+                    name = entry.strip()
+                    start = (band_index * ticks) // max(1, len(raw))
+                    band_index += 1
+                elif isinstance(entry, dict):
+                    name = entry.get("name")
+                    if not isinstance(name, str):
+                        continue
+                    name = name.strip()
+                    try:
+                        start = int(entry.get("start_tick"))
+                    except (TypeError, ValueError):
+                        continue
+                    start = max(0, min(start, ticks - 1))
+                else:
+                    continue
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                bands.append({"name": name, "start_tick": start})
+        if not bands:
+            defaults = ["Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"]
+            bands = [{"name": name, "start_tick": (i * ticks) // len(defaults)} for i, name in enumerate(defaults)]
+        bands.sort(key=lambda b: b["start_tick"])
+        normalized["phases"] = bands
+        return normalized, bands
+
+    def _band_start(bands: list[dict], phase) -> int:
+        if isinstance(phase, str):
+            for band in bands:
+                if band["name"] == phase.strip():
+                    return band["start_tick"]
+        return bands[0]["start_tick"] if bands else 0
+
+    # worlds: normalize calendar JSON in place; remember bands per world.
+    bands_by_world: dict[str, list[dict]] = {}
+    world_rows = conn.execute(text("SELECT id, calendar FROM worlds")).fetchall()
+    for world_id, raw_calendar in world_rows:
+        try:
+            cal = _json.loads(raw_calendar) if isinstance(raw_calendar, str) else raw_calendar
+        except (TypeError, ValueError):
+            cal = {}
+        if not isinstance(cal, dict):
+            cal = {}
+        normalized, bands = _bands_for(cal)
+        bands_by_world[str(world_id)] = bands
+        conn.execute(
+            text("UPDATE worlds SET calendar = :cal WHERE id = :wid"),
+            {"cal": _json.dumps(normalized), "wid": world_id},
+        )
+        applied = True
+
+    # timelines/commits: backfill ticks from the phase each row carries.
+    timeline_rows = conn.execute(text("SELECT id, world_id, start_phase FROM timelines")).fetchall()
+    for timeline_id, world_id, start_phase in timeline_rows:
+        bands = bands_by_world.get(str(world_id)) or _bands_for({})[1]
+        conn.execute(
+            text("UPDATE timelines SET start_tick = :tick WHERE id = :tid"),
+            {"tick": _band_start(bands, start_phase), "tid": timeline_id},
+        )
+    commit_rows = conn.execute(
+        text(
+            "SELECT c.id, c.clock_phase, t.world_id FROM timeline_commits c "
+            "JOIN timelines t ON t.id = c.timeline_id WHERE c.clock_tick IS NULL"
+        )
+    ).fetchall()
+    for commit_id, clock_phase, world_id in commit_rows:
+        bands = bands_by_world.get(str(world_id)) or _bands_for({})[1]
+        conn.execute(
+            text("UPDATE timeline_commits SET clock_tick = :tick WHERE id = :cid"),
+            {"tick": _band_start(bands, clock_phase), "cid": commit_id},
+        )
+
+    # snapshots: world_clock dicts gain `tick` (band start of time_of_day).
+    # Stories carry no state_snapshot column (their state lives in commit
+    # payloads), so the rewrite is chats-only, guarded by column presence.
+    for table in ("chats",):
+        if table not in tables or "state_snapshot" not in _get_table_columns(conn, table):
+            continue
+        rows = conn.execute(text(f"SELECT id, world_id, state_snapshot FROM {table}")).fetchall()
+        for row_id, world_id, raw_snap in rows:
+            try:
+                snap = _json.loads(raw_snap) if isinstance(raw_snap, str) else raw_snap
+            except (TypeError, ValueError):
+                snap = None
+            if not isinstance(snap, dict):
+                continue
+            clock = snap.get("world_clock")
+            if not isinstance(clock, dict) or "day" not in clock or "tick" in clock:
+                continue
+            bands = bands_by_world.get(str(world_id)) or _bands_for({})[1]
+            clock["tick"] = _band_start(bands, clock.get("time_of_day"))
+            snap["world_clock"] = clock
+            conn.execute(
+                text(f"UPDATE {table} SET state_snapshot = :snap WHERE id = :rid"),
+                {"snap": _json.dumps(snap), "rid": row_id},
+            )
+            applied = True
     return applied

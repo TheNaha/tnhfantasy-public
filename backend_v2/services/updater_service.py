@@ -70,6 +70,28 @@ def _snap_seed_time_label(world_id: str, time_label: str) -> str:
         return time_label
 
 
+def _seed_clock_tick(world_id: str | None, time_label: str) -> int | None:
+    """Band-start tick for a seeded phase label under its world's calendar.
+
+    Same short-lived-session rationale as `_snap_seed_time_label`; returns
+    None when no world resolves (the caller then falls back to the default
+    calendar), so a missing world never breaks seeding.
+    """
+    if not world_id:
+        return None
+    try:
+        from services.timeline_service import resolve_calendar, tick_of_phase
+        from infrastructure.database import SessionLocal
+
+        with SessionLocal() as _session:
+            world = _session.get(World, world_id)
+            if world is None:
+                return None
+            return tick_of_phase(resolve_calendar(world), time_label)
+    except Exception:
+        return None
+
+
 def coerce_int(value: Any, default: int) -> int:
     """`int(value)` for values that came out of stored JSON, never raising.
 
@@ -296,6 +318,7 @@ def seed_initial_state_snapshot(
     additional_characters: Optional[List[Character]] = None,
     existing_snapshot: Optional[Dict[str, Any]] = None,
     start_day: Optional[int] = None,
+    start_tick: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Build a rich Turn-0 Statekeeper snapshot from character/scenario metadata & opening prose."""
     snap: Dict[str, Any] = dict(existing_snapshot or {})
@@ -480,13 +503,27 @@ def seed_initial_state_snapshot(
         # the day the timeline begins on; turn commits later read this day,
         # so hardcoding 1 made a Day-7 timeline's first turns record Day 1.
         seed_day = start_day if isinstance(start_day, int) and start_day >= 1 else 1
+        # Tick is authoritative; the phase label is derived compat. An
+        # explicit start_tick wins; otherwise the seeded phase's band
+        # start under the character's world calendar, else the default
+        # calendar's band start for that label.
+        seed_tick = start_tick if isinstance(start_tick, int) and start_tick >= 0 else None
+        if seed_tick is None:
+            seed_tick = _seed_clock_tick(_seed_world_id, time_label)
+        if seed_tick is None:
+            from services.timeline_service import resolve_calendar as _resolve_cal
+            from services.timeline_service import tick_of_phase as _tick_of
+
+            seed_tick = _tick_of(_resolve_cal(None), time_label)
         snap["world_clock"] = {
             "day": seed_day,
+            "tick": seed_tick,
             "time_of_day": time_label,
             "location": loc_label,
             "chronology_log": [
                 {
                     "day": seed_day,
+                    "tick": seed_tick,
                     "time": time_label,
                     "location": loc_label,
                     "event": f"Scene begins with {getattr(character, 'name', 'the cast')} at {loc_label}.",
@@ -1173,9 +1210,24 @@ def _apply_updater_result(
     if day_delta > 0:
         cur_day += day_delta
     clock["day"] = max(1, cur_day)
+    from services.timeline_service import phase_at_tick as _phase_at_tick
+    from services.timeline_service import resolve_calendar as _resolve_clock_cal
     from services.timeline_service import snap_phase as _snap_clock_phase
+    from services.timeline_service import tick_of_phase as _tick_of_clock_phase
 
-    clock["time_of_day"] = _snap_clock_phase(_clock_world, chat.story_time or clock.get("time_of_day") or "Day 1")
+    _clock_cal = _resolve_clock_cal(_clock_world)
+    _delta_tick = deltas.get("clock_tick")
+    if isinstance(_delta_tick, int) and 0 <= _delta_tick < _clock_cal["ticks_per_day"]:
+        # Tick is authoritative when the delta carries one; the phase label
+        # on the chat and in the snapshot is derived from it.
+        clock["tick"] = _delta_tick
+        clock["time_of_day"] = _phase_at_tick(_clock_cal, _delta_tick)
+        if chat.story_time != clock["time_of_day"]:
+            chat.story_time = clock["time_of_day"]
+            world_updates["time"] = clock["time_of_day"]
+    else:
+        clock["time_of_day"] = _snap_clock_phase(_clock_world, chat.story_time or clock.get("time_of_day") or "Day 1")
+        clock["tick"] = _tick_of_clock_phase(_clock_cal, clock["time_of_day"])
     clock["location"] = chat.story_location or clock.get("location") or "Scene"
 
     chronology_log: List[Dict[str, Any]] = coerce_dict_list(clock.get("chronology_log"))
@@ -1184,6 +1236,7 @@ def _apply_updater_result(
         chronology_log.append(
             {
                 "day": clock["day"],
+                "tick": clock.get("tick"),
                 "time": clock["time_of_day"],
                 "location": clock["location"],
                 "event": chrono_event.strip(),
@@ -1195,6 +1248,7 @@ def _apply_updater_result(
         chronology_log.append(
             {
                 "day": clock["day"],
+                "tick": clock.get("tick"),
                 "time": clock["time_of_day"],
                 "location": clock["location"],
                 "event": str(summary_ev).strip(),
@@ -1559,6 +1613,7 @@ def _apply_updater_result(
                     snapshot_after=copy.deepcopy(snapshot),
                     clock_day=clock.get("day") if isinstance(clock.get("day"), int) else None,
                     clock_phase=clock.get("time_of_day"),
+                    clock_tick=clock.get("tick") if isinstance(clock.get("tick"), int) else None,
                     clock_location_id=chat.location_id,
                     clock_location_label=clock.get("location") or chat.story_location,
                     summary=snapshot.get("scene_summary"),
@@ -1588,6 +1643,7 @@ def _apply_updater_result(
                             snapshot_after=copy.deepcopy(snapshot),
                             clock_day=clock.get("day") if isinstance(clock.get("day"), int) else None,
                             clock_phase=_cross_phase,
+                            clock_tick=clock.get("tick") if isinstance(clock.get("tick"), int) else None,
                             clock_location_id=chat.location_id,
                             clock_location_label=clock.get("location") or chat.story_location,
                             summary=f"Phase crossing: {_cross_phase}",

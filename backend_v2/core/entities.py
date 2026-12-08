@@ -2047,14 +2047,28 @@ class World(SQLModel, table=True):
     # every member resolves here instead of a null world. Exactly one row may
     # carry this; it cannot be deleted.
     is_shared_bucket: bool = Field(default=False, index=True)
-    # Per-world calendar labels: {"day_noun": str, "phases": [str, ...], "era_name": str|None}.
-    # Arbitrary vocabulary only — no date engine. Timelines record start_day/start_phase
-    # against this world's labels; the defaults below are the long-standing seed vocabulary.
+    # Per-world calendar: day noun, era/epoch, day shape (hours × minutes),
+    # and phase bands ([{"name", "start_tick"}]) tiling the day. Timelines
+    # record start_day/start_tick against it; phases are derived labels.
+    # Resolution/normalization lives in services/timeline_service.py
+    # (`resolve_calendar`) — legacy string-phase shapes are accepted there.
     calendar: dict[str, Any] = Field(
         default_factory=lambda: {
             "day_noun": "Day",
-            "phases": ["Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"],
             "era_name": None,
+            "epoch_year": 1,
+            "epoch_day_index": 0,
+            "days_per_year": 360,
+            "hours_per_day": 24,
+            "minutes_per_hour": 60,
+            "phases": [
+                {"name": "Dawn", "start_tick": 0},
+                {"name": "Morning", "start_tick": 240},
+                {"name": "Midday", "start_tick": 480},
+                {"name": "Afternoon", "start_tick": 720},
+                {"name": "Evening", "start_tick": 960},
+                {"name": "Night", "start_tick": 1200},
+            ],
         },
         sa_column=Column(JSONColumn),
     )
@@ -2095,6 +2109,9 @@ class Timeline(SQLModel, table=True):
     head_commit_id: str | None = Field(default=None, foreign_key="timeline_commits.id", index=True)
     start_day: int = Field(default=1)
     start_phase: str = Field(default="Evening")
+    # Minute-of-day under the world's tick calendar (Step 1 of the UI
+    # overhaul); `start_phase` is derived from it for display compat.
+    start_tick: int = Field(default=0)
     start_location_id: str | None = Field(default=None, foreign_key="locations.id", index=True)
     start_location_label: str = Field(default="Starting Scene")
     status: str = Field(default="active", index=True)  # "active" | "archived"
@@ -2135,6 +2152,7 @@ class TimelineCommit(SQLModel, table=True):
     snapshot_after: dict | None = Field(default=None, sa_column=Column(JSONColumn))
     clock_day: int | None = Field(default=None)
     clock_phase: str | None = Field(default=None)
+    clock_tick: int | None = Field(default=None)
     clock_location_id: str | None = Field(default=None, foreign_key="locations.id", index=True)
     clock_location_label: str | None = Field(default=None)
     summary: str | None = Field(default=None, sa_column=Column(Text))

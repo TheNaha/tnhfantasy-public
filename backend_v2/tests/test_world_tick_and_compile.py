@@ -166,13 +166,13 @@ class TestRunWorldTick:
         # (The old hard-coded Night -> Morning rewrite is gone.)
         assert clock["time_of_day"] == "Night"
         assert len(clock["chronology_log"]) >= 1
-        assert refreshed.story_time == "Day 4, Night"
+        assert refreshed.story_time == "Day 4 · 20:00 · Night"
         # Off-screen movement lives in the snapshot, never on the shared
         # Character row (which would leak across sibling timelines).
         assert session.get(Character, character.id).default_location is None
         assert "Aria" in refreshed.state_snapshot.get("npc_whereabouts", {})
         assert result["timeline_commit_id"] is not None
-        assert result["clock"] == {"day": 4, "phase": "Night"}
+        assert result["clock"] == {"day": 4, "tick": 1200, "phase": "Night"}
         tick_commit = session.get(TimelineCommit, result["timeline_commit_id"])
         assert tick_commit is not None
         assert tick_commit.kind == "world_tick"

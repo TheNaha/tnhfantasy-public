@@ -27,6 +27,7 @@ import StageModeView from '../components/chat/StageModeView';
 import { ChatWorkspaceProvider, useChatWorkspace } from '../contexts/ChatWorkspaceContext';
 import { useLocations } from '../hooks/useLocations';
 import ModalOverlay from '../components/common/ModalOverlay';
+import InspectorShell from '../components/common/InspectorShell';
 
 export default function ChatWorkspace() {
     return (
@@ -85,8 +86,8 @@ function ChatWorkspaceLayout() {
         greetingModal = null, setGreetingModal = () => {}, hasCreatedChatRef = { current: false },
         showScenesModal = false, setShowScenesModal = () => {}, sceneTab = 'chat', setSceneTab = () => {}, chatImages = [],
         chatCollection = null, handleSaveImageToCollection = () => {}, collectionsList = [],
-        avatarModalSrc = null, setAvatarModalSrc = () => {}, contextCollapsed = false,
-        timelineVisible = false, selectChat = () => {},
+        avatarModalSrc = null, setAvatarModalSrc = () => {}, contextCollapsed = false, setContextCollapsed = () => {},
+        timelineVisible = false, selectChat = () => {}, inspectorTab = 'state', setInspectorTab = () => {},
         queryErrors = {},
     } = context || {};
 
@@ -218,62 +219,27 @@ function ChatWorkspaceLayout() {
                     <ChatInputContainer {...context} />
                 </div>
                 
-                <div className={clsx(
-                    "flex-col shrink-0 border-l border-white/5 bg-gray-900 lg:bg-gray-900/70 flex-1 lg:flex-none overflow-hidden min-w-0",
-                    "w-full",
-                    contextCollapsed ? "lg:w-0 lg:border-l-0" : "lg:w-88 xl:w-96",
-                    mobileTab === 'context' ? "flex" : "hidden lg:flex"
-                )}>
-                    <div className="h-12 lg:h-16 border-b border-white/5 flex items-center justify-between px-4 shrink-0 bg-gray-900/60 backdrop-blur-md">
-                        <h3 className="font-semibold text-gray-200 flex items-center gap-2 text-sm">
-                            <Settings size={14} className="text-gray-400" />
-                            Context & Settings
-                        </h3>
-                        <button
-                            onClick={() => setMobileTab('chat')}
-                            aria-label="Close context panel"
-                            className="lg:hidden p-2 -mr-2 text-gray-400 hover:text-white rounded-xl hover:bg-white/10"
-                        >
-                            <X size={18} />
-                        </button>
-                    </div>
-                    <div className="flex-1 overflow-y-auto custom-scrollbar relative bg-gray-900/40">
-                        {activeChatId ? (
+                <InspectorShell
+                    open={!contextCollapsed || timelineVisible || mobileTab === 'context'}
+                    onClose={() => { setMobileTab('chat'); setTimelineVisible(false); setContextCollapsed(true); }}
+                    title="Context & Settings"
+                    tabs={[
+                        { id: 'state', label: 'State', icon: Settings },
+                        { id: 'timeline', label: 'Timeline', icon: GitBranch },
+                    ]}
+                    activeTab={timelineVisible ? 'timeline' : inspectorTab}
+                    onTabChange={(id) => { setInspectorTab(id); setTimelineVisible(id === 'timeline'); }}
+                >
+                    {{
+                        state: activeChatId ? (
                             <ChatContextPanel activeChatId={activeChatId} />
                         ) : (
                             <div className="p-6 text-center text-sm text-gray-500">
                                 Select a chat to view context
                             </div>
-                        )}
-                    </div>
-                </div>
-            </div>
-
-            {/* === TIMELINE PANEL (Overlay on desktop) === */}
-            <AnimatePresence>
-                {timelineVisible && (
-                    <motion.div
-                        initial={{ x: 360, opacity: 0 }}
-                        animate={{ x: 0, opacity: 1 }}
-                        exit={{ x: 360, opacity: 0 }}
-                        transition={{ duration: 0.3, ease: 'easeInOut' }}
-                        className="fixed lg:absolute inset-y-0 right-0 z-40 w-80 bg-gray-900 border-l border-white/10 overflow-hidden flex flex-col"
-                    >
-                        <div className="h-14 border-b border-white/5 flex items-center justify-between px-4 shrink-0 bg-gray-900/60 backdrop-blur-md">
-                            <h3 className="font-semibold text-gray-200 flex items-center gap-2 text-sm">
-                                <GitBranch size={14} className="text-gray-400" />
-                                Timeline
-                            </h3>
-                            <button
-                                onClick={() => setTimelineVisible(false)}
-                                className="p-2 text-gray-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors"
-                                title="Close timeline"
-                            >
-                                <X size={16} />
-                            </button>
-                        </div>
-                        <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
-                            {activeChatId && (
+                        ),
+                        timeline: activeChatId ? (
+                            <div className="p-4">
                                 <TimelineSpine
                                     kind="chat"
                                     ownerId={activeChatId}
@@ -284,11 +250,16 @@ function ChatWorkspaceLayout() {
                                         }
                                     }}
                                 />
-                            )}
-                        </div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
+                            </div>
+                        ) : (
+                            <div className="p-6 text-center text-sm text-gray-500">
+                                Select a chat to view its timeline
+                            </div>
+                        ),
+                    }}
+                </InspectorShell>
+            </div>
+
 
             <AnimatePresence>
                 {showNewChatModal && (

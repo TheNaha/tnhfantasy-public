@@ -2,6 +2,7 @@ import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Loader2, PenLine, Expand, ScrollText, Check, X } from 'lucide-react';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
+import ModalOverlay from '../common/ModalOverlay';
 
 const ACTION_META = {
     rewrite: { label: 'Rewrite Selection', icon: PenLine, hint: 'Rewrites the selected passage. The result replaces your selection when applied.', accent: 'text-indigo-400', button: 'bg-indigo-600 hover:bg-indigo-500' },
@@ -33,14 +34,8 @@ export default function StoryActionModal({
     return (
         <AnimatePresence>
             {isOpen && (
-                <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-                    onClick={isRunning ? undefined : onClose}
-                >
-                    <motion.div
+        <ModalOverlay isOpen={isOpen} onClose={isRunning ? undefined : onClose} className="z-50">
+            <motion.div
                         role="dialog"
                         aria-modal="true"
                         initial={{ scale: 0.95, opacity: 0 }}
@@ -113,7 +108,7 @@ export default function StoryActionModal({
                             </button>
                         )}
                     </motion.div>
-                </motion.div>
+                </ModalOverlay>
             )}
         </AnimatePresence>
     );

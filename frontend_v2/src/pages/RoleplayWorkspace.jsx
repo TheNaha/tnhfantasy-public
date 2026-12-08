@@ -11,7 +11,9 @@ import {
     PenLine,
     ScrollText,
     Sparkles,
+    Upload,
     Users,
+    Wand2,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useChats } from '../hooks/useChats';
@@ -21,9 +23,12 @@ import { useWorldVaultDashboard } from '../hooks/useWorldVaultSearch';
 import { useProvidersHealth } from '../hooks/useLLMProviderStatus';
 import OnboardingWizard from '../components/onboarding/OnboardingWizard';
 import { QueryErrorState } from '../components/common/QueryState';
+import RoleplayPageShell from '../components/RoleplayPageShell';
 import { parseGalleryDate } from '../utils/dateTime';
-import { EXPERT_TOOLS } from '../constants/navigation';
+import { formatWorldClock, resolveCalendar } from '../utils/worldClock';
+import { bucketWorldId } from '../components/workspace/worldScope';
 import { isSetupComplete, markSetupComplete } from '../utils/setupComplete';
+import { EXPERT_TOOLS } from '../constants/navigation';
 
 const asList = (value) => Array.isArray(value) ? value : (value?.chats || value?.stories || value?.worlds || []);
 
@@ -38,6 +43,12 @@ const formatUpdated = (value) => {
     return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 };
 
+const worldAccent = (name) => {
+    let hash = 0;
+    for (let i = 0; i < (name || '').length; i += 1) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+    return ['#22d3ee', '#f59e0b', '#34d399', '#f472b6', '#a78bfa', '#fb923c'][hash % 6];
+};
+
 export default function RoleplayWorkspace() {
     const navigate = useNavigate();
     const [showExpertTools, setShowExpertTools] = useState(false);
@@ -47,7 +58,7 @@ export default function RoleplayWorkspace() {
     // wizard's own X and Skip both call markSetupComplete() before onClose(),
     // so dismissing it persists and it does not reappear on the next visit.
     const [showOnboarding, setShowOnboarding] = useState(() => !isSetupComplete());
-    const chatsQuery = useChats({ limit: 8 });
+    const chatsQuery = useChats({ limit: 24 });
     const storiesQuery = useStories();
     const worldsQuery = useWorlds();
     const vaultQuery = useWorldVaultDashboard();
@@ -86,321 +97,438 @@ export default function RoleplayWorkspace() {
     const stories = asList(storyData);
     const worlds = asList(worldData);
     const isLoading = chatsLoading || storiesLoading;
+    const bucketId = bucketWorldId(worlds);
 
     const sessions = useMemo(() => {
         return [
             ...chats.map((item) => ({ ...item, kind: 'chat', to: `/chat/${item.id}`, icon: MessageSquare, color: 'text-purple-300' })),
             ...stories.map((item) => ({ ...item, kind: 'story', to: `/story/${item.id}`, icon: BookOpen, color: 'text-amber-300' })),
         ]
-            .sort((a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0))
-            .slice(0, 6);
+            .sort((a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0));
     }, [chats, stories]);
+
+    const heroSession = sessions[0] || null;
+    const recentSessions = sessions.slice(1, 7);
+
+    // World-first grouping: every world gets a card; its latest session (chat
+    // or story) supplies the ribbon clock. The bucket sorts last.
+    const worldCards = useMemo(() => {
+        const byWorld = new Map();
+        for (const s of sessions) {
+            const wid = s.world_id || bucketId || '__none__';
+            if (!byWorld.has(wid)) byWorld.set(wid, []);
+            byWorld.get(wid).push(s);
+        }
+        const cards = worlds.map((w) => {
+            const members = byWorld.get(w.id) || [];
+            return { world: w, sessions: members, latest: members[0] || null };
+        });
+        // Sessions whose world row didn't load still deserve a strip.
+        for (const [wid, members] of byWorld) {
+            if (!worlds.some((w) => w.id === wid)) {
+                cards.push({ world: { id: wid, name: wid === bucketId ? 'Freeform / shared' : 'Unknown world' }, sessions: members, latest: members[0] || null });
+            }
+        }
+        return cards.sort((a, b) => {
+            const aBucket = a.world.is_shared_bucket || a.world.id === bucketId;
+            const bBucket = b.world.is_shared_bucket || b.world.id === bucketId;
+            if (aBucket !== bBucket) return aBucket ? 1 : -1;
+            const at = new Date(a.latest?.updated_at || a.latest?.created_at || 0);
+            const bt = new Date(b.latest?.updated_at || b.latest?.created_at || 0);
+            return bt - at;
+        });
+    }, [worlds, sessions, bucketId]);
+
+    const memberCounts = useMemo(() => {
+        const map = new Map();
+        for (const s of sessions) {
+            const wid = s.world_id || bucketId || '__none__';
+            map.set(wid, (map.get(wid) || 0) + 1);
+        }
+        return map;
+    }, [sessions, bucketId]);
 
     const counts = vault?.counts || {};
 
+    const clockLabelFor = (session) => {
+        if (!session) return null;
+        const world = worlds.find((w) => w.id === (session.world_id || bucketId));
+        const cal = resolveCalendar(world || null);
+        const wc = session.state_snapshot?.world_clock;
+        if (wc && typeof wc === 'object' && (wc.day != null || wc.tick != null || wc.time_of_day)) {
+            return formatWorldClock(cal, wc.day || 1, wc.tick ?? null, wc.time_of_day);
+        }
+        return null;
+    };
+
+    const resumeInWorld = (card) => {
+        if (card.latest) {
+            navigate(card.latest.kind === 'chat' ? `/chat/${card.latest.id}` : `/story/${card.latest.id}`);
+            return;
+        }
+        navigate('/chat', { state: { newChat: true, worldId: card.world.id } });
+    };
+
     return (
-        <div className="max-w-7xl mx-auto px-4 py-8 sm:px-6 lg:px-8 space-y-8">
-            <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-purple-950/40 via-slate-950/60 to-cyan-950/30 p-6 sm:p-10">
-                <div className="absolute -right-16 -top-24 h-64 w-64 rounded-full bg-cyan-500/10 blur-3xl" />
-                <div className="relative max-w-3xl">
-                    <div className="mb-4 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300">
-                        <Compass size={15} aria-hidden="true" />
-                        Roleplay workspace
-                    </div>
-                    <h1 className="text-3xl font-bold text-white sm:text-5xl">Your next scene starts here.</h1>
-                    <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-300 sm:text-base">
-                        Start with a simple conversation or a story. Add more world detail only when you need it.
-                    </p>
-                    <div className="mt-7 flex flex-col gap-3 sm:flex-row">
-                        <button
-                            type="button"
-                            onClick={() => navigate('/chat?new=1')}
-                            className="inline-flex items-center justify-center gap-2 rounded-xl bg-cyan-500 px-5 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
-                        >
-                            <PenLine size={17} aria-hidden="true" />
-                            Start a chat
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => navigate('/story')}
-                            className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-5 py-3 text-sm font-semibold text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
-                        >
-                            <BookOpen size={17} aria-hidden="true" />
-                            Write a story
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => navigate('/worlds')}
-                            className="inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-medium text-slate-300 transition hover:text-white"
-                        >
-                            Open your worlds <ArrowRight size={16} aria-hidden="true" />
-                        </button>
-                    </div>
-                </div>
-            </section>
-
-            {healthAllDown && (
-                <section
-                    role="status"
-                    className="flex flex-col gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 sm:flex-row sm:items-center sm:justify-between"
-                >
-                    <div className="min-w-0">
-                        <p className="text-sm font-semibold text-amber-200">
-                            No LLM provider is responding.
-                        </p>
-                        <p className="mt-1 text-xs text-amber-100/70">
-                            Every registered provider failed its health check, so chats and stories cannot
-                            be generated right now.
-                        </p>
-                    </div>
-                    <button
-                        type="button"
-                        onClick={() => navigate('/llm-studio')}
-                        className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-2 text-sm font-semibold text-amber-100 transition hover:bg-amber-400/20"
+        <RoleplayPageShell
+            title="Roleplay"
+            description="Your worlds, their timelines, and the scenes still unfolding in them."
+            icon={Compass}
+            maxWidth="max-w-7xl"
+        >
+            <div className="space-y-8">
+                {/* Resume hero — the most recent session, one click back in. */}
+                {!isLoading && !sessionsError && heroSession && (
+                    <section
+                        aria-label="Continue where you left off"
+                        className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-purple-950/40 via-slate-950/60 to-cyan-950/30 p-6 sm:p-8"
                     >
-                        <Cpu size={15} aria-hidden="true" />
-                        Open LLM Studio
-                    </button>
-                </section>
-            )}
-
-            <section aria-labelledby="roleplay-start-heading">
-                <div className="mb-4 flex items-end justify-between gap-4">
-                    <div>
-                        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">Beginner shortcuts</p>
-                        <h2 id="roleplay-start-heading" className="mt-1 text-xl font-semibold text-white">Choose a way to play</h2>
-                    </div>
-                    <button
-                        type="button"
-                        onClick={() => navigate('/scenarios')}
-                        className="hidden items-center gap-1 py-1 text-sm text-cyan-300 hover:text-cyan-200 sm:flex"
-                    >
-                        Browse scenarios <ArrowRight size={15} aria-hidden="true" />
-                    </button>
-                </div>
-                <div className="grid gap-4 md:grid-cols-3">
-                    <ShortcutCard
-                        icon={MessageSquare}
-                        title="Chat"
-                        description="Chat with a character in a controlled scene."
-                        actionLabel="New chat"
-                        onClick={() => navigate('/chat?new=1')}
-                        color="text-purple-300"
-                    />
-                    <ShortcutCard
-                        icon={BookOpen}
-                        title="Build a story"
-                        description="Draft chapters, continue scenes, and add illustrations."
-                        actionLabel="Open stories"
-                        onClick={() => navigate('/story')}
-                        color="text-amber-300"
-                    />
-                    <ShortcutCard
-                        icon={Globe2}
-                        title="Shape a world"
-                        description="Group characters, locations, chats, and stories together."
-                        actionLabel="Open worlds"
-                        onClick={() => navigate('/worlds')}
-                        color="text-cyan-300"
-                    />
-                </div>
-            </section>
-
-            <section aria-labelledby="roleplay-recent-heading">
-                <div className="mb-4 flex items-center justify-between gap-4">
-                    <div>
-                        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">Pick up where you left off</p>
-                        <h2 id="roleplay-recent-heading" className="mt-1 text-xl font-semibold text-white">Recent sessions</h2>
-                    </div>
-                    {sessions.length > 0 && (
-                        <button type="button" onClick={() => navigate('/chat')} className="py-1 text-sm text-slate-400 hover:text-white">
-                            View all <ArrowRight size={14} className="inline" aria-hidden="true" />
-                        </button>
-                    )}
-                </div>
-                {isLoading ? (
-                    <div className="grid gap-3 md:grid-cols-2">
-                        {[1, 2, 3, 4].map((item) => <div key={item} className="h-24 animate-pulse rounded-2xl border border-white/10 bg-white/5" />)}
-                    </div>
-                ) : sessionsError ? (
-                    <QueryErrorState noun="sessions" onRetry={retryAll} className="border-slate-500/30 bg-slate-500/10" />
-                ) : sessions.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-white/15 bg-white/5 p-6 text-center">
-                        <Sparkles className="mx-auto text-cyan-300" size={24} />
-                        <p className="mt-3 font-medium text-white">Your next session will appear here.</p>
-                        <p className="mt-1 text-sm text-slate-400">Start with a chat or a story—no setup required.</p>
-                    </div>
-                ) : (
-                    <div className="grid gap-3 md:grid-cols-2">
-                        {sessions.map((session) => {
-                            const Icon = session.icon;
-                            return (
-                                <button
-                                    key={`${session.kind}-${session.id}`}
-                                    type="button"
-                                    onClick={() => navigate(session.to)}
-                                    className="group flex items-center gap-4 rounded-2xl border border-white/10 bg-white/5 p-4 text-left transition hover:border-white/25 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
-                                >
-                                    <span className={clsx('flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/5', session.color)}>
-                                        <Icon size={20} aria-hidden="true" />
-                                    </span>
-                                    <span className="min-w-0 flex-1">
-                                        <span className="block truncate font-medium text-white">{session.name || session.title || 'Untitled session'}</span>
-                                        <span className="mt-1 flex items-center gap-2 text-xs capitalize text-slate-500">
-                                            <span>{session.kind}</span>
-                                            <span>·</span>
-                                            <span>{formatUpdated(session.updated_at || session.created_at)}</span>
-                                        </span>
-                                    </span>
-                                    <ArrowRight size={16} className="text-slate-600 transition group-hover:translate-x-1 group-hover:text-cyan-300" aria-hidden="true" />
-                                </button>
-                            );
-                        })}
-                    </div>
-                )}
-            </section>
-
-            <section aria-labelledby="roleplay-world-heading">
-                <div className="mb-4 flex items-end justify-between gap-4">
-                    <div>
-                        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">Build as much world as you need</p>
-                        <h2 id="roleplay-world-heading" className="mt-1 text-xl font-semibold text-white">Your world</h2>
-                    </div>
-                    <button type="button" onClick={() => navigate('/world-vault')} className="py-1 text-sm text-cyan-300 hover:text-cyan-200">
-                        Search everything <ArrowRight size={14} className="inline" aria-hidden="true" />
-                    </button>
-                </div>
-                {worldError ? (
-                    <QueryErrorState
-                        noun="world"
-                        error={vaultQuery.error || worldsQuery.error}
-                        onRetry={retryAll}
-                        className="border-slate-500/30 bg-slate-500/10"
-                    />
-                ) : (
-                    <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
-                        <CountCard label="Characters" value={counts.characters || 0} icon={Users} onClick={() => navigate('/characters')} />
-                        <CountCard label="Chats" value={counts.chats || 0} icon={MessageSquare} onClick={() => navigate('/chat')} />
-                        <CountCard label="Stories" value={counts.stories || 0} icon={BookOpen} onClick={() => navigate('/story')} />
-                        <CountCard label="Lorebooks" value={counts.lorebooks || 0} icon={ScrollText} onClick={() => navigate('/lorebooks')} />
-                        <CountCard label="Locations" value={counts.locations || 0} icon={MapPin} onClick={() => navigate('/locations')} />
-                        <CountCard label="Worlds" value={worlds.length} icon={Globe2} onClick={() => navigate('/worlds')} />
-                    </div>
-                )}
-                {healthTotal > 0 && (
-                    <button
-                        type="button"
-                        onClick={() => navigate('/llm-studio')}
-                        className={clsx(
-                            'mt-3 flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition',
-                            healthAllDown
-                                ? 'border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/15'
-                                : 'border-white/10 bg-white/5 hover:bg-white/10'
-                        )}
-                    >
-                        <span className="flex min-w-0 items-center gap-3">
-                            <Cpu
-                                size={16}
-                                className={healthAllDown ? 'text-amber-300' : 'text-violet-300'}
-                                aria-hidden="true"
-                            />
-                            <span className="min-w-0">
-                                <span className="block text-sm font-medium text-white">Model providers</span>
-                                <span className="block truncate text-xs text-slate-500">
-                                    {healthHealthy} of {healthTotal} responding
-                                </span>
-                            </span>
-                        </span>
-                        <ArrowRight size={16} className="shrink-0 text-slate-600" aria-hidden="true" />
-                    </button>
-                )}
-            </section>
-
-            <section aria-labelledby="roleplay-expert-heading" className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 sm:p-5">
-                <button
-                    type="button"
-                    onClick={() => setShowExpertTools((open) => !open)}
-                    aria-expanded={showExpertTools}
-                    className="flex w-full items-center justify-between text-left"
-                >
-                    <span>
-                        <span className="block text-sm font-semibold text-white">Expert tools</span>
-                        <span className="mt-1 block text-xs text-slate-500">Advanced entity management and world-building tools</span>
-                    </span>
-                    <span className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-400">{showExpertTools ? 'Hide' : 'Show'}</span>
-                </button>
-                {showExpertTools && (
-                    <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        {EXPERT_TOOLS.map(({ to, label, description, icon: Icon, color }) => (
+                        <div className="absolute -right-16 -top-24 h-64 w-64 rounded-full bg-cyan-500/10 blur-3xl" />
+                        <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center">
+                            <div className="min-w-0 flex-1">
+                                <div className="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300">
+                                    Continue · {heroSession.kind}
+                                    {clockLabelFor(heroSession) && (
+                                        <span className="normal-case tracking-normal text-slate-400">· {clockLabelFor(heroSession)}</span>
+                                    )}
+                                </div>
+                                <h2 className="truncate text-2xl font-bold text-white sm:text-3xl">
+                                    {heroSession.name || heroSession.title || 'Untitled session'}
+                                </h2>
+                                <p className="mt-1 text-sm text-slate-400">
+                                    Last touched {formatUpdated(heroSession.updated_at || heroSession.created_at)}
+                                </p>
+                            </div>
                             <button
-                                key={to}
                                 type="button"
-                                onClick={() => navigate(to)}
-                                className="group flex items-center gap-3 rounded-xl border border-white/5 bg-white/5 p-3 text-left transition hover:border-white/20 hover:bg-white/10"
+                                onClick={() => navigate(heroSession.to)}
+                                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-cyan-500 px-5 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                             >
-                                <Icon size={17} className={color} aria-hidden="true" />
-                                <span className="min-w-0 flex-1">
-                                    <span className="block text-sm font-medium text-white">{label}</span>
-                                    <span className="block truncate text-xs text-slate-500">{description}</span>
-                                </span>
-                                <ArrowRight size={14} className="text-slate-600 group-hover:text-cyan-300" aria-hidden="true" />
+                                <MessageSquare size={17} aria-hidden="true" />
+                                Continue — {heroSession.name || heroSession.title || 'session'}
                             </button>
-                        ))}
-                    </div>
+                        </div>
+                    </section>
                 )}
-            </section>
-            {/* Gated on `!anyError` as well as on the flag: the wizard is the
-                "you have nothing yet" flow, so showing it over a failed fetch
-                tells a returning user their work does not exist. */}
-            {showOnboarding && !anyError && (
-                <OnboardingWizard
-                    onClose={() => {
-                        markSetupComplete();
-                        setShowOnboarding(false);
-                    }}
-                />
-            )}
-        </div>
+
+                {isLoading && (
+                    <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-purple-950/40 via-slate-950/60 to-cyan-950/30 p-6 sm:p-10" aria-label="Loading">
+                        <div className="h-8 w-2/3 animate-pulse rounded-lg bg-white/10" />
+                        <div className="mt-3 h-4 w-1/2 animate-pulse rounded bg-white/5" />
+                    </section>
+                )}
+
+                {sessionsError && (
+                    <QueryErrorState noun="sessions" onRetry={retryAll} className="border-slate-500/30 bg-slate-500/10" />
+                )}
+
+                {!isLoading && !sessionsError && !heroSession && (
+                    <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-purple-950/40 via-slate-950/60 to-cyan-950/30 p-6 sm:p-10">
+                        <div className="absolute -right-16 -top-24 h-64 w-64 rounded-full bg-cyan-500/10 blur-3xl" />
+                        <div className="relative max-w-3xl">
+                            <div className="mb-4 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300">
+                                <Compass size={15} aria-hidden="true" />
+                                Roleplay workspace
+                            </div>
+                            <h2 className="text-3xl font-bold text-white sm:text-5xl">Your next scene starts here.</h2>
+                            <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-300 sm:text-base">
+                                Pick a world below, import a character card, or start freeform — detail only when you need it.
+                            </p>
+                        </div>
+                    </section>
+                )}
+
+                {healthAllDown && (
+                    <section
+                        role="status"
+                        className="flex flex-col gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                        <div className="min-w-0">
+                            <p className="text-sm font-semibold text-amber-200">
+                                No LLM provider is responding.
+                            </p>
+                            <p className="mt-1 text-xs text-amber-100/70">
+                                Every registered provider failed its health check, so chats and stories cannot
+                                be generated right now.
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => navigate('/llm-studio')}
+                            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-2 text-sm font-semibold text-amber-100 transition hover:bg-amber-400/20"
+                        >
+                            <Cpu size={15} aria-hidden="true" />
+                            Open LLM Studio
+                        </button>
+                    </section>
+                )}
+
+                {/* Quick actions — one row, replacing three duplicated shortcut rows. */}
+                <section aria-label="Quick actions" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                    <QuickAction icon={PenLine} label="New chat" onClick={() => navigate('/chat?new=1')} primary />
+                    <QuickAction icon={BookOpen} label="New story" onClick={() => navigate('/story')} />
+                    <QuickAction
+                        icon={Upload}
+                        label="Import a card"
+                        onClick={() => navigate('/characters', { state: { importCard: true } })}
+                    />
+                    <QuickAction icon={Wand2} label="World Architect" onClick={() => navigate('/world-architect')} />
+                </section>
+
+                {/* Worlds — the primary objects. */}
+                <section aria-labelledby="roleplay-worlds-heading">
+                    <div className="mb-4 flex items-end justify-between gap-4">
+                        <div>
+                            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">Every universe you keep</p>
+                            <h2 id="roleplay-worlds-heading" className="mt-1 text-xl font-semibold text-white">Worlds</h2>
+                        </div>
+                        <div className="flex items-center gap-3">
+                            <button type="button" onClick={() => navigate('/scenarios')} className="hidden py-1 text-sm text-slate-400 hover:text-white sm:block">
+                                Scenarios
+                            </button>
+                            <button type="button" onClick={() => navigate('/world-vault')} className="py-1 text-sm text-cyan-300 hover:text-cyan-200">
+                                Search everything <ArrowRight size={14} className="inline" aria-hidden="true" />
+                            </button>
+                        </div>
+                    </div>
+                    {worldError ? (
+                        <QueryErrorState
+                            noun="world"
+                            error={vaultQuery.error || worldsQuery.error}
+                            onRetry={retryAll}
+                            className="border-slate-500/30 bg-slate-500/10"
+                        />
+                    ) : worldCards.length === 0 ? (
+                        <div className="rounded-2xl border border-dashed border-white/15 bg-white/5 p-6 text-center">
+                            <Sparkles className="mx-auto text-cyan-300" size={24} />
+                            <p className="mt-3 font-medium text-white">No worlds yet.</p>
+                            <p className="mt-1 text-sm text-slate-400">Create one from the Worlds page, or import a card — it mints its world for you.</p>
+                        </div>
+                    ) : (
+                        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                            {worldCards.map((card) => {
+                                const w = card.world;
+                                const cal = resolveCalendar(w);
+                                const isBucket = w.is_shared_bucket || w.id === bucketId;
+                                const accent = worldAccent(w.name);
+                                const clock = clockLabelFor(card.latest);
+                                return (
+                                    <article
+                                        key={w.id}
+                                        className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 transition hover:border-white/20"
+                                        data-testid={`landing-world-${w.id}`}
+                                    >
+                                        <div className="flex items-start gap-2">
+                                            <span className="mt-1 inline-block h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: accent }} />
+                                            <div className="min-w-0 flex-1">
+                                                <h3 className="truncate text-base font-semibold text-white">
+                                                    {w.name || 'Untitled world'}
+                                                    {isBucket && <span className="ml-2 text-2xs font-medium uppercase tracking-wider text-slate-500">shared</span>}
+                                                </h3>
+                                                <p className="truncate text-xs text-slate-400">
+                                                    {cal.era_name ? `${cal.era_name} · ` : ''}{cal.hours_per_day}h days · {cal.phases.length} phases
+                                                    {typeof memberCounts.get(w.id) === 'number' && ` · ${memberCounts.get(w.id)} sessions`}
+                                                </p>
+                                            </div>
+                                        </div>
+                                        {card.latest ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => navigate(card.latest.to)}
+                                                className="group mt-3 w-full rounded-xl border border-white/5 bg-black/20 px-3 py-2 text-left transition hover:bg-black/30"
+                                            >
+                                                <span className="flex items-center gap-2">
+                                                    <span className="flex items-center gap-1" aria-hidden="true">
+                                                        {Array.from({ length: Math.max(2, Math.min(10, card.sessions.length + 2)) }, (_, i) => (
+                                                            <span key={i} className={`block w-1.5 h-1.5 rounded-full ${i >= card.sessions.length + 1 ? 'bg-cyan-300' : 'bg-gray-500'}`} />
+                                                        ))}
+                                                    </span>
+                                                    <span className="min-w-0 flex-1">
+                                                        <span className="block truncate text-sm font-medium text-gray-100">
+                                                            {card.latest.name || card.latest.title || 'Latest session'}
+                                                        </span>
+                                                        <span className="block truncate text-2xs text-slate-500">
+                                                            {clock || formatUpdated(card.latest.updated_at || card.latest.created_at)}
+                                                        </span>
+                                                    </span>
+                                                    <ArrowRight size={14} className="shrink-0 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-cyan-300" aria-hidden="true" />
+                                                </span>
+                                            </button>
+                                        ) : (
+                                            <p className="mt-3 rounded-xl border border-dashed border-white/10 px-3 py-2 text-xs text-slate-500">
+                                                Nothing lived here yet.
+                                            </p>
+                                        )}
+                                        <div className="mt-3 flex flex-wrap gap-1.5">
+                                            <button
+                                                type="button"
+                                                onClick={() => resumeInWorld(card)}
+                                                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 border border-cyan-400/30 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
+                                            >
+                                                <MessageSquare size={13} aria-hidden="true" />
+                                                {card.latest ? 'Resume' : 'Start a chat'}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => navigate('/worlds')}
+                                                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10"
+                                            >
+                                                <Globe2 size={13} aria-hidden="true" />
+                                                Open world
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => navigate('/story', { state: { newStory: true, worldId: w.id } })}
+                                                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10"
+                                            >
+                                                <BookOpen size={13} aria-hidden="true" />
+                                                New story
+                                            </button>
+                                        </div>
+                                    </article>
+                                );
+                            })}
+                        </div>
+                    )}
+                </section>
+
+                {/* Recent sessions (hero already shows the newest). */}
+                {recentSessions.length > 0 && (
+                    <section aria-labelledby="roleplay-recent-heading">
+                        <div className="mb-4 flex items-center justify-between gap-4">
+                            <div>
+                                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">Still unfolding</p>
+                                <h2 id="roleplay-recent-heading" className="mt-1 text-xl font-semibold text-white">Recent sessions</h2>
+                            </div>
+                            <button type="button" onClick={() => navigate('/chat')} className="py-1 text-sm text-slate-400 hover:text-white">
+                                View all <ArrowRight size={14} className="inline" aria-hidden="true" />
+                            </button>
+                        </div>
+                        <div className="grid gap-3 md:grid-cols-2">
+                            {recentSessions.map((session) => {
+                                const Icon = session.icon;
+                                const clock = clockLabelFor(session);
+                                return (
+                                    <button
+                                        key={`${session.kind}-${session.id}`}
+                                        type="button"
+                                        onClick={() => navigate(session.to)}
+                                        className="group flex items-center gap-4 rounded-2xl border border-white/10 bg-white/5 p-4 text-left transition hover:border-white/25 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                                    >
+                                        <span className={clsx('flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/5', session.color)}>
+                                            <Icon size={20} aria-hidden="true" />
+                                        </span>
+                                        <span className="min-w-0 flex-1">
+                                            <span className="block truncate font-medium text-white">{session.name || session.title || 'Untitled session'}</span>
+                                            <span className="mt-1 flex items-center gap-2 text-xs capitalize text-slate-500">
+                                                <span>{session.kind}</span>
+                                                <span>·</span>
+                                                <span>{clock || formatUpdated(session.updated_at || session.created_at)}</span>
+                                            </span>
+                                        </span>
+                                        <ArrowRight size={16} className="text-slate-600 transition group-hover:translate-x-1 group-hover:text-cyan-300" aria-hidden="true" />
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </section>
+                )}
+
+                {/* Slim stats strip (counts; no longer a card grid). */}
+                {!worldError && (
+                    <section aria-label="Vault counts" className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm text-slate-400">
+                        <Stat icon={Users} label="Characters" value={counts.characters || 0} onClick={() => navigate('/characters')} />
+                        <Stat icon={MessageSquare} label="Chats" value={counts.chats || 0} onClick={() => navigate('/chat')} />
+                        <Stat icon={BookOpen} label="Stories" value={counts.stories || 0} onClick={() => navigate('/story')} />
+                        <Stat icon={ScrollText} label="Lorebooks" value={counts.lorebooks || 0} onClick={() => navigate('/lorebooks')} />
+                        <Stat icon={MapPin} label="Locations" value={counts.locations || 0} onClick={() => navigate('/locations')} />
+                        <Stat icon={Globe2} label="Worlds" value={worlds.length} onClick={() => navigate('/worlds')} />
+                        {healthTotal > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => navigate('/llm-studio')}
+                                className="ml-auto inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white"
+                            >
+                                <Cpu size={13} className={healthAllDown ? 'text-amber-300' : 'text-violet-300'} aria-hidden="true" />
+                                {healthHealthy} of {healthTotal} providers responding
+                            </button>
+                        )}
+                    </section>
+                )}
+
+                <section aria-labelledby="roleplay-expert-heading" className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 sm:p-5">
+                    <button
+                        type="button"
+                        onClick={() => setShowExpertTools((open) => !open)}
+                        aria-expanded={showExpertTools}
+                        className="flex w-full items-center justify-between text-left"
+                    >
+                        <span>
+                            <span className="block text-sm font-semibold text-white">Expert tools</span>
+                            <span className="mt-1 block text-xs text-slate-500">Advanced entity management and world-building tools</span>
+                        </span>
+                        <span className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-400">{showExpertTools ? 'Hide' : 'Show'}</span>
+                    </button>
+                    {showExpertTools && (
+                        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            {EXPERT_TOOLS.map(({ to, label, description, icon: Icon, color }) => (
+                                <button
+                                    key={to}
+                                    type="button"
+                                    onClick={() => navigate(to)}
+                                    className="group flex items-center gap-3 rounded-xl border border-white/5 bg-white/5 p-3 text-left transition hover:border-white/20 hover:bg-white/10"
+                                >
+                                    <Icon size={17} className={color} aria-hidden="true" />
+                                    <span className="min-w-0 flex-1">
+                                        <span className="block text-sm font-medium text-white">{label}</span>
+                                        <span className="block truncate text-xs text-slate-500">{description}</span>
+                                    </span>
+                                    <ArrowRight size={14} className="text-slate-600 group-hover:text-cyan-300" aria-hidden="true" />
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                </section>
+                {/* Gated on `!anyError` as well as on the flag: the wizard is the
+                    "you have nothing yet" flow, so showing it over a failed fetch
+                    tells a returning user their work does not exist. */}
+                {showOnboarding && !anyError && (
+                    <OnboardingWizard
+                        onClose={() => {
+                            markSetupComplete();
+                            setShowOnboarding(false);
+                        }}
+                    />
+                )}
+            </div>
+        </RoleplayPageShell>
     );
 }
 
-function ShortcutCard({ icon: Icon, title, description, actionLabel, onClick, color }) {
+function QuickAction({ icon: Icon, label, onClick, primary = false }) {
     return (
         <button
             type="button"
             onClick={onClick}
-            className="group flex flex-col items-start rounded-2xl border border-white/10 bg-white/5 p-5 text-left transition hover:-translate-y-0.5 hover:border-white/25 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+            className={clsx(
+                'inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300',
+                primary
+                    ? 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
+                    : 'border border-white/15 bg-white/5 text-white hover:bg-white/10',
+            )}
         >
-            <Icon size={23} className={color} aria-hidden="true" />
-            <span className="mt-4 text-base font-semibold text-white">{title}</span>
-            <span className="mt-1 min-h-10 text-sm leading-5 text-slate-400">{description}</span>
-            <span className="mt-4 flex items-center gap-1 text-sm font-medium text-cyan-300">
-                {actionLabel} <ArrowRight size={14} className="transition group-hover:translate-x-1" aria-hidden="true" />
-            </span>
+            <Icon size={16} aria-hidden="true" />
+            {label}
         </button>
     );
 }
 
-function CountCard({ label, value, icon: Icon, onClick }) {
-    const empty = Number(value) === 0;
+function Stat({ icon: Icon, label, value, onClick }) {
     return (
-        <button type="button" onClick={onClick} className={`flex flex-col items-center gap-2 rounded-xl border p-4 text-center transition ${empty
-            ? 'border-amber-500/30 bg-amber-500/5 hover:border-amber-500/50 hover:bg-amber-500/10'
-            : 'border-white/10 bg-white/5 hover:border-white/25 hover:bg-white/10'}`}>
-            <Icon size={18} className={`${empty ? 'text-amber-400' : 'text-cyan-300'}`} aria-hidden="true" />
-            <span>
-                {empty ? (
-                    <>
-                        <span className="block text-sm font-semibold text-amber-300">No {label} yet</span>
-                        <span className="block text-xs text-amber-200/80 uppercase tracking-wider">Create {label}</span>
-                    </>
-                ) : (
-                    <>
-                        <span className="block text-lg font-semibold text-white">{value}</span>
-                        <span className="block text-xs text-slate-500">{label}</span>
-                    </>
-                )}
-            </span>
+        <button type="button" onClick={onClick} className="inline-flex items-center gap-1.5 hover:text-white">
+            <Icon size={14} className="text-cyan-300" aria-hidden="true" />
+            <span className="font-semibold text-gray-100">{value}</span>
+            <span>{label}</span>
         </button>
     );
 }
