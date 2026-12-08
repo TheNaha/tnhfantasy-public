@@ -141,6 +141,7 @@ def _chain_fixtures(monkeypatch, assistant_tool_calls, allowed_tools=None):
         samplers=None,
         story_id=None,
         chapter_id=None,
+        session=None,
     ):
         wf = {"messages": messages, "type": type_, "model": model}
         if samplers:
