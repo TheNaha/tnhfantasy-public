@@ -54,8 +54,10 @@ def test_put_persists_role_targets_and_get_surfaces_rp(client, session):
     assert resp.status_code == 200, resp.text
 
     targets = llm_config.get_role_targets(session)
-    assert targets["rp"] == {"model_id": "rp-1", "provider_id": "llm-pins"}
-    assert targets["util"] == {"model_id": "util-1", "provider_id": "llm-pins"}
+    # Normalized shape includes the (empty) fallback chain — fallbacks are
+    # first-class on a role target, so the pin is the full current shape.
+    assert targets["rp"] == {"model_id": "rp-1", "provider_id": "llm-pins", "fallbacks": []}
+    assert targets["util"] == {"model_id": "util-1", "provider_id": "llm-pins", "fallbacks": []}
     # Provider config is untouched now (pins live in role_targets, not there).
     session.refresh(provider)
     assert provider.config == {"unrelated": "keep-me"}

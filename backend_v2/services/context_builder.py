@@ -2052,8 +2052,11 @@ def chat_context_kwargs(chat, *, characters=None, session=None, **overrides) -> 
         "story_time": getattr(chat, "story_time", None),
         "story_location": getattr(chat, "story_location", None),
         "location_id": chat_location_id,
-        "world_name": world.name if world is not None else None,
-        "world_description": world.description if world is not None else None,
+        # The bucket is storage scaffolding ("members with no world of
+        # their own live here"), not a setting: its name/description must
+        # never reach the prompt. Its *content* still contributes below.
+        "world_name": world.name if (world is not None and not world.is_shared_bucket) else None,
+        "world_description": world.description if (world is not None and not world.is_shared_bucket) else None,
         "system_prompt_override": getattr(chat, "system_prompt_override", None),
         "append_system_prompt": getattr(chat, "append_system_prompt", None),
         # The agent variant overlay Laya selected for this turn. It has no
@@ -2136,8 +2139,10 @@ def story_context_kwargs(
     world_name = None
     world_description = None
     if world is not None:
-        world_name = world.name
-        world_description = world.description
+        # Bucket scaffolding suppression — see chat_context_kwargs.
+        if not world.is_shared_bucket:
+            world_name = world.name
+            world_description = world.description
         from core.entities import Lorebook as _Lorebook, Location as _Location
         from services.world_ownership import members_of as _members_of
         from services.world_ownership import world_scenario as _world_scenario

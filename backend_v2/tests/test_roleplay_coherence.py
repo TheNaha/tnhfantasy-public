@@ -87,8 +87,12 @@ class TestWorldReachesThePrompt:
         session.add(theirs)
         session.commit()
         chat = _seed(
-            session, _cls=Chat, name="c", chat_type="chat",
-            world_id=world.id, active_lorebook_ids=[mine.id],
+            session,
+            _cls=Chat,
+            name="c",
+            chat_type="chat",
+            world_id=world.id,
+            active_lorebook_ids=[mine.id],
         )
 
         merged = chat_context_kwargs(chat, session=session)["lorebook_ids"]
@@ -227,7 +231,13 @@ class TestWorldMembershipIsWritable:
         The old `detach_world` nulled `Chat.world_id` and `Story.world_id` and
         left Character, Lorebook, Location, Scenario and VoiceModel pointing at
         a world that no longer existed.
+
+        `world_id` is NOT NULL since migration 122, so detach-to-null is no
+        longer legal: members land in the shared bucket (the explicit home
+        for worldless content) instead of pointing at a deleted row.
         """
+        from services.world_ownership import shared_bucket
+
         world = client.post("/api/v2/worlds", json={"name": "W"}).json()
         world_id = world["id"]
         char = _seed(session, _cls=Character, name="Aria")
@@ -248,13 +258,11 @@ class TestWorldMembershipIsWritable:
         assert len(before["voices"]) == 1
 
         assert client.delete(f"/api/v2/worlds/{world['id']}").status_code == 200
-        session.refresh(char)
-        session.refresh(loc)
-        session.refresh(lorebook)
-        session.refresh(scenario)
-        session.refresh(voice)
+        bucket_id = shared_bucket(session).id
+        assert bucket_id != world_id
         for entity in (char, loc, lorebook, scenario, voice):
-            assert entity.world_id is None
+            session.refresh(entity)
+            assert entity.world_id == bucket_id, entity
 
 
 # ---------------------------------------------------------------------------
@@ -280,8 +288,12 @@ class TestCharacterLorebooks:
 
         char = _seed(session, name="Ada", description="d", lorebook_ids=[char_book.id])
         chat = _seed(
-            session, _cls=Chat, name="c", chat_type="chat",
-            character_id=char.id, active_lorebook_ids=[mine.id],
+            session,
+            _cls=Chat,
+            name="c",
+            chat_type="chat",
+            character_id=char.id,
+            active_lorebook_ids=[mine.id],
         )
         merged = chat_context_kwargs(chat, characters=[char], session=session)["lorebook_ids"]
         assert merged == [mine.id, char_book.id]
@@ -305,23 +317,17 @@ class TestCharacterLorebooks:
         book = _seed(session, _cls=Lorebook, name="L", description="d")
         char = _seed(session, name="Ada", description="d")
 
-        assert client.patch(
-            f"/api/v2/characters/{char.id}", json={"lorebook_ids": [book.id]}
-        ).status_code == 200
+        assert client.patch(f"/api/v2/characters/{char.id}", json={"lorebook_ids": [book.id]}).status_code == 200
         session.expire_all()
         assert session.get(Character, char.id).lorebook_ids == [book.id]
 
-        assert client.put(
-            f"/api/v2/characters/{char.id}", json={"lorebook_ids": []}
-        ).status_code == 200
+        assert client.put(f"/api/v2/characters/{char.id}", json={"lorebook_ids": []}).status_code == 200
         session.expire_all()
         assert session.get(Character, char.id).lorebook_ids == []
 
     def test_an_unknown_lorebook_is_a_404(self, client, session):
         char = _seed(session, name="Ada", description="d")
-        assert client.patch(
-            f"/api/v2/characters/{char.id}", json={"lorebook_ids": ["nope"]}
-        ).status_code == 404
+        assert client.patch(f"/api/v2/characters/{char.id}", json={"lorebook_ids": ["nope"]}).status_code == 404
 
     def test_deleting_a_lorebook_scrubs_the_character_link(self, client, session):
         book = _seed(session, _cls=Lorebook, name="L", description="d")
@@ -350,9 +356,7 @@ class TestNoDuplicateInjection:
         """The dedupe must not empty the block that exists for stories."""
         other = _seed(session, name="Bo", description="A SECOND DESCRIPTION")
 
-        sections = build_system_prompt_sections(
-            session, story_character_ids=[other.id], character_id=None
-        )
+        sections = build_system_prompt_sections(session, story_character_ids=[other.id], character_id=None)
         prompt = "\n\n".join(s["content"] for s in sections)
         assert "A SECOND DESCRIPTION" in prompt
 
@@ -377,9 +381,7 @@ class TestNothingSilentlyDropped:
         """`{{user}}` in a scenario reached the model as literal braces: the
         substitution loop ran before this section was even built, and its
         allowlist did not include it."""
-        scenario = _seed(
-            session, _cls=Scenario, name="S", prompt_template="{{user}} meets {{char}} at the pier."
-        )
+        scenario = _seed(session, _cls=Scenario, name="S", prompt_template="{{user}} meets {{char}} at the pier.")
         char = _seed(session, name="Ada", description="d")
         sections = build_system_prompt_sections(
             session,
@@ -394,8 +396,11 @@ class TestNothingSilentlyDropped:
     def test_a_lorebook_entry_gets_its_macros_expanded_too(self, session):
         char = _seed(session, name="Ada", description="d")
         sections = build_system_prompt_sections(
-            session, characters=[char], persona_name="Rin",
-            lorebook_ids=[], world_description="{{char}} rules {{user}}'s pier",
+            session,
+            characters=[char],
+            persona_name="Rin",
+            lorebook_ids=[],
+            world_description="{{char}} rules {{user}}'s pier",
         )
         block = next(s for s in sections if s["key"] == "world")
         assert "{{char}}" not in block["content"]
@@ -442,15 +447,9 @@ class TestNothingSilentlyDropped:
         """The global setting is range-checked 1024-32768; the per-chat override
         bypassed it, and the value is a paid prompt size."""
         chat = _seed(session, _cls=Chat, name="c", chat_type="chat")
-        assert client.patch(
-            f"/api/v2/chats/{chat.id}", json={"max_context_tokens": 10**7}
-        ).status_code == 400
-        assert client.patch(
-            f"/api/v2/chats/{chat.id}", json={"max_context_tokens": 16}
-        ).status_code == 400
-        assert client.patch(
-            f"/api/v2/chats/{chat.id}", json={"max_context_tokens": 8192}
-        ).status_code == 200
+        assert client.patch(f"/api/v2/chats/{chat.id}", json={"max_context_tokens": 10**7}).status_code == 400
+        assert client.patch(f"/api/v2/chats/{chat.id}", json={"max_context_tokens": 16}).status_code == 400
+        assert client.patch(f"/api/v2/chats/{chat.id}", json={"max_context_tokens": 8192}).status_code == 200
 
 
 class TestLorebookQueryKeysOnTheLatestTurn:
@@ -499,6 +498,7 @@ class TestStoryContinuation:
 
         def _fake(session_arg, workspace, entity, messages=None, sections_only=False, **overrides):
             from services.context_builder import story_context_kwargs
+
             captured["messages"] = [m["content"] for m in (messages or [])]
             kwargs = story_context_kwargs(entity, session=session_arg, **overrides)
             captured.update(kwargs)
@@ -507,33 +507,38 @@ class TestStoryContinuation:
         with patch("services.context_builder.build_context", _fake):
             import asyncio
 
-            asyncio.run(
-                stories_module._enqueue_story_continuation(
-                    session=session, story=story, chapter=chapter
-                )
-            )
+            asyncio.run(stories_module._enqueue_story_continuation(session=session, story=story, chapter=chapter))
         return captured
 
     def test_the_premise_reaches_the_continuation(self, session):
         story = _seed(
-            session, _cls=Story, title="S",
+            session,
+            _cls=Story,
+            title="S",
             description="A lighthouse keeper who cannot leave.",
         )
         chapter = _seed(
-            session, _cls=StoryChapter, story_id=story.id, title="One",
-            content="text", chapter_number=1,
+            session,
+            _cls=StoryChapter,
+            story_id=story.id,
+            title="One",
+            content="text",
+            chapter_number=1,
         )
         captured = self._build(session, story, chapter)
         assert "lighthouse keeper" in captured["system_prompt_override"]
 
     def test_earlier_chapters_reach_the_continuation(self, session):
         story = _seed(session, _cls=Story, title="S", description="d")
-        _seed(session, _cls=StoryChapter, story_id=story.id, title="One",
-              content="CHAPTER ONE MARKER", chapter_number=1)
-        _seed(session, _cls=StoryChapter, story_id=story.id, title="Two",
-              content="CHAPTER TWO MARKER", chapter_number=2)
-        third = _seed(session, _cls=StoryChapter, story_id=story.id, title="Three",
-                      content="current text", chapter_number=3)
+        _seed(
+            session, _cls=StoryChapter, story_id=story.id, title="One", content="CHAPTER ONE MARKER", chapter_number=1
+        )
+        _seed(
+            session, _cls=StoryChapter, story_id=story.id, title="Two", content="CHAPTER TWO MARKER", chapter_number=2
+        )
+        third = _seed(
+            session, _cls=StoryChapter, story_id=story.id, title="Three", content="current text", chapter_number=3
+        )
 
         captured = self._build(session, story, third)
         joined = " ".join(captured["messages"])
@@ -548,26 +553,36 @@ class TestStoryContinuation:
 
         story = _seed(session, _cls=Story, title="S", description="d")
         for n in range(PRIOR_CHAPTER_LIMIT + 3):
-            _seed(session, _cls=StoryChapter, story_id=story.id, title=f"C{n}",
-                  content=f"MARKER {n}", chapter_number=n + 1)
-        last = _seed(session, _cls=StoryChapter, story_id=story.id, title="last",
-                     content="current", chapter_number=PRIOR_CHAPTER_LIMIT + 4)
+            _seed(
+                session,
+                _cls=StoryChapter,
+                story_id=story.id,
+                title=f"C{n}",
+                content=f"MARKER {n}",
+                chapter_number=n + 1,
+            )
+        last = _seed(
+            session,
+            _cls=StoryChapter,
+            story_id=story.id,
+            title="last",
+            content="current",
+            chapter_number=PRIOR_CHAPTER_LIMIT + 4,
+        )
 
         captured = self._build(session, story, last)
         assert len(captured["messages"]) - 1 <= PRIOR_CHAPTER_LIMIT
 
     def test_the_chat_formatting_block_is_not_injected_into_prose(self, session):
         story = _seed(session, _cls=Story, title="S", description="d")
-        chapter = _seed(session, _cls=StoryChapter, story_id=story.id, title="One",
-                        content="t", chapter_number=1)
+        chapter = _seed(session, _cls=StoryChapter, story_id=story.id, title="One", content="t", chapter_number=1)
         captured = self._build(session, story, chapter)
         assert captured["include_roleplay_default"] is False
 
     def test_the_storys_world_contributes(self, session):
         world = _seed(session, _cls=World, name="Drowned Bell", description="A WORLD DESCRIPTION")
         story = _seed(session, _cls=Story, title="S", description="d", world_id=world.id)
-        chapter = _seed(session, _cls=StoryChapter, story_id=story.id, title="One",
-                        content="t", chapter_number=1)
+        chapter = _seed(session, _cls=StoryChapter, story_id=story.id, title="One", content="t", chapter_number=1)
         captured = self._build(session, story, chapter)
         assert captured["world_name"] == "Drowned Bell"
         assert "A WORLD DESCRIPTION" in captured["world_description"]
@@ -575,10 +590,8 @@ class TestStoryContinuation:
     def test_the_storys_own_lorebooks_still_come_first(self, session):
         mine = _seed(session, _cls=Lorebook, name="Mine")
         world = _seed(session, _cls=World, name="W", description="d", lorebook_ids=["other"])
-        story = _seed(session, _cls=Story, title="S", description="d",
-                      world_id=world.id, lorebook_ids=[mine.id])
-        chapter = _seed(session, _cls=StoryChapter, story_id=story.id, title="One",
-                        content="t", chapter_number=1)
+        story = _seed(session, _cls=Story, title="S", description="d", world_id=world.id, lorebook_ids=[mine.id])
+        chapter = _seed(session, _cls=StoryChapter, story_id=story.id, title="One", content="t", chapter_number=1)
         captured = self._build(session, story, chapter)
         assert captured["lorebook_ids"][0] == mine.id
 
@@ -603,8 +616,18 @@ class TestTimelineScope:
         ada = _seed(session, name="Ada", description="d")
         bo = _seed(session, name="Bo", description="d")
         chat = _seed(session, _cls=Chat, name="group", chat_type="chat", character_id=ada.id)
-        _seed(session, _cls=Message, name="bo", chat_id=chat.id, role="char", content="BO SAID THIS", character_id=bo.id)
-        _seed(session, _cls=Message, name="ada", chat_id=chat.id, role="char", content="ADA SAID THIS", character_id=ada.id)
+        _seed(
+            session, _cls=Message, name="bo", chat_id=chat.id, role="char", content="BO SAID THIS", character_id=bo.id
+        )
+        _seed(
+            session,
+            _cls=Message,
+            name="ada",
+            chat_id=chat.id,
+            role="char",
+            content="ADA SAID THIS",
+            character_id=ada.id,
+        )
         session.commit()
 
         body = client.get(f"/api/v2/timeline?character_id={bo.id}&types=message").json()
