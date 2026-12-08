@@ -1,3 +1,4 @@
+import copy
 import asyncio
 import difflib
 import os
@@ -40,6 +41,7 @@ from core.entities import (
     StoryBeatRole,
     StoryChapter,
     StoryChapterRevision,
+    World,
 )
 from core.exceptions import NotFoundError, ValidationError
 from core.pipeline_limits import MAX_AGENTIC_OVERRIDE
@@ -389,6 +391,8 @@ def create_story(
     session.add(default_chapter)
     session.commit()
     session.refresh(story)
+    _timeline_service.validate_phase(session.get(World, effective_world_id), None)
+
     return story
 
 
@@ -3446,6 +3450,19 @@ def start_chat_from_story(
     session.commit()
     session.refresh(chat)
 
+    try:
+        _story_snap, _story_src = _ts.snapshot_at(session, _head) if _head else (None, None)
+        _lived_in = _story_snap.get("state_snapshot") if isinstance(_story_snap, dict) else None
+        if isinstance(_lived_in, dict):
+            chat.state_snapshot = copy.deepcopy(_lived_in)
+            _wc_in = _lived_in.get("world_clock") if isinstance(_lived_in.get("world_clock"), dict) else {}
+            if not chat.story_time and isinstance(_wc_in.get("time_of_day"), str) and _wc_in["time_of_day"]:
+                chat.story_time = _ts.snap_phase(session.get(World, story.world_id), _wc_in["time_of_day"])
+            if not chat.story_location and isinstance(_wc_in.get("location"), str) and _wc_in["location"]:
+                chat.story_location = _wc_in["location"]
+            session.add(chat)
+    except Exception as _inherit_exc:
+        logger.warning("story_to_chat_snapshot_inherit_failed", story_id=story.id, error=str(_inherit_exc))
     # If chapter content exists, add an introductory system scene beat to seed roleplay
     if chapter and chapter.content and chapter.content.strip():
         excerpt = chapter.content.strip()

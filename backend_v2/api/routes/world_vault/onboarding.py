@@ -145,6 +145,7 @@ class CompileStoryRequest(BaseModel):
 class WorldTickRequest(BaseModel):
     time_advance_label: str = "+1 Day"
     active_chat_id: Optional[str] = None
+    timeline_id: Optional[str] = None
 
 
 class ReverseVisionRequest(BaseModel):
@@ -542,6 +543,7 @@ async def world_tick_endpoint(
         world_id=world_id,
         time_advance_label=req.time_advance_label,
         active_chat_id=req.active_chat_id,
+        timeline_id=req.timeline_id,
     )
 
 

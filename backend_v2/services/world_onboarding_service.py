@@ -26,6 +26,7 @@ import io
 import json
 import os
 import re
+import copy as _copy_module
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -55,6 +56,7 @@ from core.entities import (
     StoryChapter,
     World,
     WorldEdge,
+    Timeline,
 )
 from core.exceptions import NotFoundError, ValidationError
 from infrastructure.logging import get_logger
@@ -3162,6 +3164,27 @@ def _compile_persist(session: Session, prims: dict, llm_parsed, title: Optional[
     session.commit()
     session.refresh(chapter)
 
+    try:
+        import copy as _copy
+
+        _story_tl = _ts3.timeline_for_story(session, story)
+        _genesis = _ts3.head_commit(session, _story_tl) if _story_tl else None
+        _chat_snap, _chat_src = _ts3.snapshot_at(session, _head) if _head else (None, None)
+        _lived: dict | None = None
+        if isinstance(_chat_snap, dict) and isinstance(_chat_snap.get("state_snapshot"), dict):
+            _lived = _copy.deepcopy(_chat_snap["state_snapshot"])
+        elif isinstance(getattr(chat, "state_snapshot", None), dict):
+            _lived = _copy.deepcopy(chat.state_snapshot)
+        if _genesis is not None and _lived is not None:
+            _genesis.snapshot_after = {
+                "memory": story.memory,
+                "chapter_id": chapter.id,
+                "beat_id": None,
+                "state_snapshot": _lived,
+            }
+            session.add(_genesis)
+    except Exception as _stamp_exc:
+        logger.warning("story_genesis_snapshot_stamp_failed", story_id=story.id, error=str(_stamp_exc))
     return {
         "story_id": story.id,
         "title": story.title,
@@ -3218,6 +3241,7 @@ def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str
         "char_names": char_names,
         "loc_names": loc_names,
         "tick_prompt": tick_prompt,
+        "phases": __import__("services.timeline_service", fromlist=["calendar_phases"]).calendar_phases(world),
         "user_content": (
             f"World: {world.name} — {(world.description or '')[:400]}\n"
             f"Time Advance: {time_advance_label}\n"
@@ -3227,12 +3251,24 @@ def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str
     }
 
 
-def _world_tick_persist(session: Session, prims: dict, llm_parsed, engine_used, time_advance_label, active_chat_id):
-    """Sync post-phase of run_world_tick (runs via run_db)."""
+def _world_tick_persist(
+    session: Session, prims: dict, llm_parsed, engine_used, time_advance_label, active_chat_id, timeline_id=None
+):
+    """Sync post-phase of run_world_tick (runs via run_db).
+
+    The tick advances the target chat's clock through its world's calendar,
+    records off-screen NPC whereabouts in the snapshot (never on shared
+    Character rows, which would leak across sibling timelines), and appends
+    a sealed `world_tick` commit so the advancement is forkable/rewindable.
+    `timeline_id` wins over `active_chat_id`: the chat is resolved from the
+    timeline's owner.
+    """
+    from services import timeline_service as _ts
+
     world = prims["world"]
-    characters = prims["characters"]
     char_names = prims["char_names"]
     loc_names = prims["loc_names"]
+    phases = prims.get("phases") or _ts.calendar_phases(world)
 
     events: List[Dict[str, Any]] = []
     if llm_parsed and isinstance(llm_parsed.get("events"), list):
@@ -3259,44 +3295,67 @@ def _world_tick_persist(session: Session, prims: dict, llm_parsed, engine_used, 
                 }
             )
 
-    # Rotate character default_location to reflect off-screen movement
-    for idx, c in enumerate(characters[:3]):
-        if idx < len(events):
-            c.default_location = events[idx]["location"]
-            session.add(c)
+    resolved_timeline_id = timeline_id
+    chat: Optional[Chat] = None
+    if resolved_timeline_id:
+        _tl_row = session.get(Timeline, resolved_timeline_id)
+        if _tl_row is not None and _tl_row.chat_id:
+            chat = session.get(Chat, _tl_row.chat_id)
+    elif active_chat_id:
+        chat = session.get(Chat, active_chat_id)
 
     updated_snapshot: Optional[Dict[str, Any]] = None
-    if active_chat_id:
-        chat = session.get(Chat, active_chat_id)
-        if chat:
-            snap = snapshot_copy(chat.state_snapshot)
-            wc = coerce_dict(snap.get("world_clock"))
-            day = coerce_int(wc.get("day"), 1)
-            if "day" in time_advance_label.lower():
-                day += 1
-            new_tod = (
-                str(llm_parsed.get("new_time_of_day")).strip()
-                if llm_parsed and llm_parsed.get("new_time_of_day")
-                else ("Morning" if wc.get("time_of_day") == "Night" else "Night")
+    tick_clock: Optional[Dict[str, Any]] = None
+    tick_commit_id: Optional[str] = None
+    if chat:
+        snap = snapshot_copy(chat.state_snapshot)
+        wc = coerce_dict(snap.get("world_clock"))
+        cur_day = coerce_int(wc.get("day"), 1)
+        cur_phase = wc.get("time_of_day") if isinstance(wc.get("time_of_day"), str) else ""
+        _steps = len(phases) if "day" in time_advance_label.lower() else 1
+        day, new_tod = _ts.advance_clock(world, day=cur_day, phase=cur_phase, steps=_steps)
+        log = coerce_dict_list(wc.get("chronology_log"))
+        for ev in events[:2]:
+            log.append(
+                {
+                    "day": day,
+                    "time": new_tod,
+                    "location": ev["location"],
+                    "event": f"[Living World Tick] {ev['event']}",
+                }
             )
-            log = coerce_dict_list(wc.get("chronology_log"))
-            for ev in events[:2]:
-                log.append(
-                    {
-                        "day": day,
-                        "time": new_tod,
-                        "location": ev["location"],
-                        "event": f"[Living World Tick] {ev['event']}",
-                    }
-                )
-            wc["day"] = day
-            wc["time_of_day"] = new_tod
-            wc["chronology_log"] = log[-30:]
-            snap["world_clock"] = wc
-            chat.story_time = f"Day {day}, {new_tod}"
-            chat.state_snapshot = snap
-            session.add(chat)
-            updated_snapshot = snap
+        wc["day"] = day
+        wc["time_of_day"] = new_tod
+        wc["chronology_log"] = log[-30:]
+        snap["world_clock"] = wc
+        _whereabouts = snap.get("npc_whereabouts")
+        if not isinstance(_whereabouts, dict):
+            _whereabouts = {}
+        for ev in events:
+            _whereabouts[ev["actor"]] = {"location": ev["location"], "day": day, "phase": new_tod}
+        snap["npc_whereabouts"] = _whereabouts
+        chat.story_time = _ts.format_clock(world, day, new_tod)
+        chat.state_snapshot = snap
+        session.add(chat)
+        updated_snapshot = snap
+        tick_clock = {"day": day, "phase": new_tod}
+
+        _target_tl = session.get(Timeline, resolved_timeline_id) if resolved_timeline_id else None
+        if _target_tl is None:
+            _target_tl = _ts.timeline_for_chat(session, chat)
+        if _target_tl is not None:
+            _tick_commit = _ts.append_commit(
+                session,
+                _target_tl,
+                kind="world_tick",
+                snapshot_after=_copy_module.deepcopy(snap),
+                clock_day=day,
+                clock_phase=new_tod,
+                clock_location_label=(events[0]["location"] if events else chat.story_location),
+                summary="; ".join(ev["event"] for ev in events[:2]),
+                sealed=True,
+            )
+            tick_commit_id = _tick_commit.id
 
     session.commit()
     return {
@@ -3306,6 +3365,8 @@ def _world_tick_persist(session: Session, prims: dict, llm_parsed, engine_used, 
         "events": events,
         "engine_used": engine_used,
         "state_snapshot": updated_snapshot,
+        "timeline_commit_id": tick_commit_id,
+        "clock": tick_clock,
     }
 
 
@@ -3315,6 +3376,7 @@ async def run_world_tick(
     world_id: str,
     time_advance_label: str = "+1 Day",
     active_chat_id: Optional[str] = None,
+    timeline_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Simulate off-screen NPC autonomy and living-world events across `world_id`."""
     from infrastructure.db_executor import run_db
@@ -3335,6 +3397,7 @@ async def run_world_tick(
         engine_used,
         time_advance_label,
         active_chat_id,
+        timeline_id,
     )
 
 

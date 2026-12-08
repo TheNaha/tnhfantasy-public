@@ -973,6 +973,7 @@ derived from `app.openapi()`, so it cannot name a route that does not exist.
 ### Worlds
 
 - `GET`, `POST` `/api/v2/worlds`
+- `POST` `/api/v2/worlds/crossovers/timeline`
 - `GET`, `PUT`, `DELETE` `/api/v2/worlds/{world_id}`
 - `GET` `/api/v2/worlds/{world_id}/dashboard`
 

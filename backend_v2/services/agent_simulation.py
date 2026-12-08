@@ -190,6 +190,26 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
                 extra = characters_by_id.get(cid)
                 if extra and extra not in characters:
                     characters.append(extra)
+            # One living-world tick per eligible idle chat, BEFORE the reply
+            # context is built, so the idle reply reads the post-tick clock
+            # and whereabouts. Failure-isolated: a tick failure never blocks
+            # the idle reply job below.
+            try:
+                from services.world_onboarding_service import run_world_tick
+
+                await run_world_tick(
+                    session,
+                    world_id=chat.world_id,
+                    time_advance_label="+1 Phase",
+                    active_chat_id=chat.id,
+                )
+                session.refresh(chat)
+            except Exception as _tick_exc:
+                logger.warning("idle_sim_world_tick_failed", chat_id=chat.id, error=str(_tick_exc))
+                try:
+                    session.rollback()
+                except Exception:
+                    pass
 
             from services.context_builder import chat_context_kwargs
 

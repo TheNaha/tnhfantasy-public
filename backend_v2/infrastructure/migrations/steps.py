@@ -1994,6 +1994,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Add characters.tags so SillyTavern data.tags are searchable in the vault instead of living only in the card residual blob. Backfills from card_metadata.data.tags where present.",
             apply_fn=_migration_120_character_tags,
         ),
+        MigrationStep(
+            version="124_normalize_timeline_clocks",
+            description="Normalize Timeline/TimelineCommit clocks and chat world_clock phases to each world's calendar labels (unknown phase -> world's first phase); ensure every world has a calendar.",
+            apply_fn=_migration_124_normalize_timeline_clocks,
+        ),
     ]
 
 
@@ -6032,3 +6037,133 @@ def _migration_120_character_tags(conn) -> bool:
     if updated:
         logger.info("migration_tags_backfilled", count=updated)
     return True
+
+
+def _bare_phase(value) -> str:
+    """Bare phase label from a stored clock string ("Day 1 · Evening" -> "Evening")."""
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip()
+    for sep in (",", "·"):
+        if sep in cleaned:
+            cleaned = cleaned.rsplit(sep, 1)[-1].strip()
+    return cleaned
+
+
+def _migration_124_normalize_timeline_clocks(conn) -> bool:
+    """Normalize legacy Timeline/TimelineCommit clocks to each world's calendar.
+
+    World.calendar is labels-only JSON; older rows may carry free-text phases
+    ("Day 3", "noon") in timelines.start_phase, timeline_commits.clock_phase,
+    and chats.state_snapshot.world_clock.time_of_day. Unknown phases become the
+    world's first phase; missing calendars become the default vocabulary.
+    """
+    inspector = inspect(conn)
+    tables = inspector.get_table_names()
+    if not all(t in tables for t in ("worlds", "timelines", "timeline_commits", "chats")):
+        return False
+    default_calendar = {
+        "day_noun": "Day",
+        "phases": ["Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"],
+        "era_name": None,
+    }
+    default_phases = list(default_calendar["phases"])
+    applied = False
+    world_phases: dict[str, list[str]] = {}
+
+    def _load_calendar(raw) -> dict | None:
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, str) and raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except (TypeError, ValueError):
+                return None
+            return parsed if isinstance(parsed, dict) else None
+        return None
+
+    world_rows = conn.execute(text("SELECT id, calendar FROM worlds")).fetchall()
+    for world_id, raw_calendar in world_rows:
+        calendar = _load_calendar(raw_calendar)
+        phases = []
+        if calendar is not None:
+            raw_phases = calendar.get("phases")
+            if isinstance(raw_phases, (list, tuple)):
+                phases = [p for p in raw_phases if isinstance(p, str) and p.strip()]
+        if not phases:
+            conn.execute(
+                text("UPDATE worlds SET calendar = :cal WHERE id = :id"),
+                {"cal": json.dumps(default_calendar), "id": world_id},
+            )
+            applied = True
+            phases = list(default_phases)
+        world_phases[world_id] = phases
+
+    def _phases_for(world_id) -> list[str]:
+        return world_phases.get(world_id) or default_phases
+
+    timeline_rows = conn.execute(
+        text("SELECT id, world_id, start_day, start_phase, start_location_label FROM timelines")
+    ).fetchall()
+    for timeline_id, world_id, start_day, start_phase, start_location_label in timeline_rows:
+        phases = _phases_for(world_id)
+        bare = _bare_phase(start_phase)
+        new_phase = bare if bare in phases else phases[0]
+        new_day = start_day if isinstance(start_day, int) and start_day >= 1 else 1
+        new_label = (
+            start_location_label if isinstance(start_location_label, str) and start_location_label else "Starting Scene"
+        )
+        if new_phase != start_phase or new_day != start_day or new_label != start_location_label:
+            conn.execute(
+                text(
+                    "UPDATE timelines SET start_day = :day, start_phase = :phase, "
+                    "start_location_label = :label WHERE id = :id"
+                ),
+                {"day": new_day, "phase": new_phase, "label": new_label, "id": timeline_id},
+            )
+            applied = True
+
+    commit_rows = conn.execute(
+        text(
+            "SELECT c.id, c.clock_day, c.clock_phase, t.world_id FROM timeline_commits c "
+            "JOIN timelines t ON t.id = c.timeline_id"
+        )
+    ).fetchall()
+    for commit_id, clock_day, clock_phase, world_id in commit_rows:
+        phases = _phases_for(world_id)
+        new_day = clock_day if clock_day is None or (isinstance(clock_day, int) and clock_day >= 1) else 1
+        new_phase = clock_phase
+        if clock_phase is not None:
+            bare = _bare_phase(clock_phase)
+            new_phase = bare if bare in phases else phases[0]
+        if new_day != clock_day or new_phase != clock_phase:
+            conn.execute(
+                text("UPDATE timeline_commits SET clock_day = :day, clock_phase = :phase WHERE id = :id"),
+                {"day": new_day, "phase": new_phase, "id": commit_id},
+            )
+            applied = True
+
+    chat_rows = conn.execute(text("SELECT id, world_id, state_snapshot FROM chats")).fetchall()
+    for chat_id, world_id, raw_snapshot in chat_rows:
+        snapshot = raw_snapshot
+        if isinstance(snapshot, str) and snapshot.strip():
+            try:
+                snapshot = json.loads(snapshot)
+            except (TypeError, ValueError):
+                continue
+        if not isinstance(snapshot, dict):
+            continue
+        clock = snapshot.get("world_clock")
+        if not isinstance(clock, dict):
+            continue
+        phases = _phases_for(world_id)
+        bare = _bare_phase(clock.get("time_of_day"))
+        if bare in phases:
+            continue
+        clock["time_of_day"] = phases[0]
+        conn.execute(
+            text("UPDATE chats SET state_snapshot = :snap WHERE id = :id"),
+            {"snap": json.dumps(snapshot), "id": chat_id},
+        )
+        applied = True
+    return applied

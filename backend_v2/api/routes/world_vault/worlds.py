@@ -1,3 +1,7 @@
+import copy
+from datetime import datetime, timezone
+
+from pydantic import field_validator
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, model_validator
 
@@ -34,6 +38,25 @@ class WorldUpdate(BaseModel):
         # `commit()` as an IntegrityError (500).
         reject_explicit_null(self, ("name",))
         return self
+
+
+def _validate_tick_phases(calendar: dict | None) -> None:
+    """Every `calendar.tick_phases` entry must be one of the calendar's phases."""
+    if not isinstance(calendar, dict):
+        return
+    raw = calendar.get("tick_phases")
+    if raw is None:
+        return
+    phases = calendar.get("phases")
+    if not isinstance(phases, (list, tuple)) or not phases:
+        phases = ["Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"]
+    if not isinstance(raw, (list, tuple)):
+        raise ValidationError("calendar.tick_phases must be a list of phase labels")
+    for entry in raw:
+        if entry not in phases:
+            raise ValidationError(
+                f"calendar.tick_phases entry {entry!r} is not in this world's calendar phases {list(phases)!r}"
+            )
 
 
 @router.get("")
@@ -93,6 +116,7 @@ def create_world(world_in: WorldCreate, session: Session = Depends(get_session),
     and `PUT` could overwrite `chat_ids`/`story_ids` without touching the FKs
     that own them.
     """
+    _validate_tick_phases(world_in.calendar)
     world = World(
         name=world_in.name,
         description=world_in.description,
@@ -108,6 +132,7 @@ def update_world(world_id: str, update_data: WorldUpdate, session: Session = Dep
     member's own route through `link_to_world`. Editing it from the world side
     is what let the old index and the FKs disagree.
     """
+    _validate_tick_phases(update_data.calendar)
     world = get_or_404(world_repo.get(world_id), "World", world_id)
     return apply_update(session, world, update_data)
 
@@ -155,3 +180,167 @@ def get_world_dashboard(world_id: str, session: Session = Depends(get_session), 
         "scenarios": [{"id": s.id, "name": s.name} for s in scenarios],
         "voices": [{"id": v.id, "name": v.name} for v in voices],
     }
+
+def _latest_world_lived_snapshot(session: Session, world_id: str) -> dict:
+    """Latest sealed commit snapshot's lived state in a world, or `{}`.
+
+    Walks the world's sealed commits newest-first and returns the first
+    `state_snapshot` dict found (chat commits carry it directly; story
+    commits carry it nested). Deterministic genesis input for crossovers:
+    no LLM merge call — the Statekeeper reconciles narratively on turn 1.
+    """
+    commits = session.exec(
+        select(TimelineCommit)
+        .join(Timeline, TimelineCommit.timeline_id == Timeline.id)
+        .where(Timeline.world_id == world_id, TimelineCommit.sealed_at.is_not(None))
+        .order_by(TimelineCommit.created_at.desc())
+    ).all()
+    for commit in commits:
+        snap = commit.snapshot_after
+        if not isinstance(snap, dict):
+            continue
+        lived = snap.get("state_snapshot")
+        if isinstance(lived, dict):
+            return copy.deepcopy(lived)
+        if "world_clock" in snap:
+            return copy.deepcopy(snap)
+    return {}
+
+
+class CrossoverTimelineCreate(BaseModel):
+    source_world_id: str
+    target_world_id: str
+    name: str
+    kind: str = "chat"
+
+    @field_validator("kind")
+    @classmethod
+    def _check_kind(cls, value: str) -> str:
+        if value not in ("chat", "story"):
+            raise ValidationError("kind must be 'chat' or 'story'")
+        return value
+
+    @model_validator(mode="after")
+    def _check_distinct_worlds(self):
+        if self.source_world_id == self.target_world_id:
+            raise ValidationError("source_world_id and target_world_id must differ")
+        return self
+
+
+@router.post("/crossovers/timeline")
+def create_crossover_timeline(
+    payload: CrossoverTimelineCreate,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
+    """Mint a crossover world + timeline seeded from two parent worlds.
+
+    Requires an existing crossover grant between the parents (either
+    direction). The new world inherits the source world's calendar; its
+    genesis snapshot is the deterministic merge of both parents' latest
+    lived snapshots (source wins on conflicts, source clock wins).
+    """
+    from services.world_ownership import CROSSOVER_RELATION, crossover_grant, link_to_world
+
+    source = get_or_404(world_repo.get(payload.source_world_id), "World", payload.source_world_id)
+    target = get_or_404(world_repo.get(payload.target_world_id), "World", payload.target_world_id)
+    if (
+        crossover_grant(session, source.id, target.id) is None
+        and crossover_grant(session, target.id, source.id) is None
+    ):
+        raise ValidationError("crossover grant required before creating a crossover timeline")
+
+    now = datetime.now(timezone.utc)
+    new_world = World(
+        name=payload.name,
+        description=f"Crossover of {source.name} and {target.name}",
+        calendar=copy.deepcopy(source.calendar) if source.calendar else None,
+    )
+    new_world = persist_new(session, new_world)
+
+    owner_chat = None
+    owner_story = None
+    if payload.kind == "chat":
+        owner_chat = Chat(name=payload.name, created_at=now, updated_at=now)
+        link_to_world(session, owner_chat, new_world.id)
+    else:
+        owner_story = Story(title=payload.name, created_at=now, updated_at=now)
+        link_to_world(session, owner_story, new_world.id)
+    owner = owner_chat or owner_story
+    session.add(owner)
+    session.commit()
+    session.refresh(owner)
+    session.refresh(new_world)
+
+    source_snap = _latest_world_lived_snapshot(session, source.id)
+    target_snap = _latest_world_lived_snapshot(session, target.id)
+    merged: dict = {}
+    merged.update(target_snap)
+    merged.update(source_snap)
+    if isinstance(source_snap.get("world_clock"), dict):
+        merged["world_clock"] = copy.deepcopy(source_snap["world_clock"])
+    elif isinstance(target_snap.get("world_clock"), dict):
+        merged["world_clock"] = copy.deepcopy(target_snap["world_clock"])
+    merged["crossover_of"] = [source.id, target.id]
+
+    from services import timeline_service as _ts
+
+    timeline = _ts.create_timeline(
+        session,
+        world_id=new_world.id,
+        kind=payload.kind,
+        name=payload.name,
+        chat_id=owner_chat.id if owner_chat else None,
+        story_id=owner_story.id if owner_story else None,
+    )
+    try:
+        genesis = _ts.head_commit(session, timeline)
+        if genesis is not None:
+            if owner_chat is not None:
+                genesis.snapshot_after = merged
+            else:
+                genesis.snapshot_after = {
+                    "memory": None,
+                    "chapter_id": None,
+                    "beat_id": None,
+                    "state_snapshot": merged,
+                }
+            session.add(genesis)
+            if owner_chat is not None:
+                owner_chat.state_snapshot = copy.deepcopy(merged)
+                session.add(owner_chat)
+    except Exception as _stamp_exc:
+        from infrastructure.logging import get_logger
+
+        get_logger("worlds").warning("crossover_genesis_stamp_failed", name=payload.name, error=str(_stamp_exc))
+
+    for _parent_id, _parent_name in ((source.id, source.name), (target.id, target.name)):
+        _existing = session.exec(
+            select(WorldEdge).where(
+                WorldEdge.source_entity_type == "world",
+                WorldEdge.source_entity_id == new_world.id,
+                WorldEdge.target_entity_type == "world",
+                WorldEdge.target_entity_id == _parent_id,
+                WorldEdge.relation_type == CROSSOVER_RELATION,
+            )
+        ).first()
+        if _existing is None:
+            session.add(
+                WorldEdge(
+                    source_entity_type="world",
+                    source_entity_id=new_world.id,
+                    target_entity_type="world",
+                    target_entity_id=_parent_id,
+                    relation_type=CROSSOVER_RELATION,
+                    label=f"Crossover genesis from {_parent_name}",
+                )
+            )
+    session.commit()
+    session.refresh(timeline)
+    return {
+        "world_id": new_world.id,
+        "timeline_id": timeline.id,
+        "chat_id": owner_chat.id if owner_chat else None,
+        "story_id": owner_story.id if owner_story else None,
+    }
+

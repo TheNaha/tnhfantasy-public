@@ -1,3 +1,4 @@
+import copy
 import asyncio
 import json
 import os
@@ -40,6 +41,7 @@ from core.entities import (
     Story,
     StoryChapter,
     VoiceModel,
+    World,
 )
 from core.exceptions import ComfyError, NotFoundError, ValidationError
 from core.pipeline_limits import (
@@ -912,6 +914,10 @@ def create_chat(
     session.commit()
     session.refresh(chat)
 
+    _timeline_service.validate_phase(
+        session.get(World, effective_world_id),
+        req.start_phase or story_time or _seeded_clock.get("time_of_day"),
+    )
     # If a character is assigned, inject their first_mes as the opening message
     if chat.character_id:
         character = character_repo.get(chat.character_id)
@@ -3366,6 +3372,25 @@ def export_chat_to_story(
     session.commit()
     session.refresh(story)
 
+    try:
+        _story_tl = _ts.timeline_for_story(session, story)
+        _genesis = _ts.head_commit(session, _story_tl) if _story_tl else None
+        _chat_snap, _chat_src = _ts.snapshot_at(session, _head) if _head else (None, None)
+        _lived: dict | None = None
+        if isinstance(_chat_snap, dict) and isinstance(_chat_snap.get("state_snapshot"), dict):
+            _lived = copy.deepcopy(_chat_snap["state_snapshot"])
+        elif isinstance(getattr(chat, "state_snapshot", None), dict):
+            _lived = copy.deepcopy(chat.state_snapshot)
+        if _genesis is not None and _lived is not None:
+            _genesis.snapshot_after = {
+                "memory": story.memory,
+                "chapter_id": chapter.id,
+                "beat_id": None,
+                "state_snapshot": _lived,
+            }
+            session.add(_genesis)
+    except Exception as _stamp_exc:
+        logger.warning("story_genesis_snapshot_stamp_failed", story_id=story.id, error=str(_stamp_exc))
     return {
         "story_id": story.id,
         "title": story.title,

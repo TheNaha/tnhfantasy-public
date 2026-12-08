@@ -24,6 +24,7 @@ from core.entities import (
     MessageRole,
     Story,
     StoryChapter,
+    TimelineCommit,
     World,
 )
 
@@ -50,6 +51,11 @@ def _seed_chat(session, with_image: bool = False):
     session.add(chat)
     session.commit()
     session.refresh(chat)
+    from services import timeline_service as _ts
+
+    _ts.create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name=chat.name)
+    session.commit()
+    session.refresh(chat)
 
     session.add(
         Message(
@@ -74,9 +80,7 @@ def _seed_chat(session, with_image: bool = False):
 
 class TestCompileChatToStory:
     @pytest.mark.asyncio
-    async def test_creates_a_story_with_one_chapter_and_the_turns_as_beats(
-        self, session, monkeypatch
-    ):
+    async def test_creates_a_story_with_one_chapter_and_the_turns_as_beats(self, session, monkeypatch):
         from services import world_onboarding_service as svc
 
         async def _no_llm(*_args, **_kwargs):
@@ -158,11 +162,22 @@ class TestRunWorldTick:
         refreshed = session.get(Chat, chat.id)
         clock = refreshed.state_snapshot["world_clock"]
         assert clock["day"] == 4
-        assert clock["time_of_day"] == "Morning"
+        # "+1 Day" advances a full calendar cycle: same phase, next day.
+        # (The old hard-coded Night -> Morning rewrite is gone.)
+        assert clock["time_of_day"] == "Night"
         assert len(clock["chronology_log"]) >= 1
-        assert refreshed.story_time == "Day 4, Morning"
-        # Off-screen movement is written onto the member row.
-        assert session.get(Character, character.id).default_location is not None
+        assert refreshed.story_time == "Day 4, Night"
+        # Off-screen movement lives in the snapshot, never on the shared
+        # Character row (which would leak across sibling timelines).
+        assert session.get(Character, character.id).default_location is None
+        assert "Aria" in refreshed.state_snapshot.get("npc_whereabouts", {})
+        assert result["timeline_commit_id"] is not None
+        assert result["clock"] == {"day": 4, "phase": "Night"}
+        tick_commit = session.get(TimelineCommit, result["timeline_commit_id"])
+        assert tick_commit is not None
+        assert tick_commit.kind == "world_tick"
+        assert tick_commit.sealed_at is not None
+        assert tick_commit.snapshot_after["world_clock"]["day"] == 4
 
     @pytest.mark.asyncio
     async def test_unknown_world_is_a_404(self, session):

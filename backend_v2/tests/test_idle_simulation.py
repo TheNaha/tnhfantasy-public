@@ -76,11 +76,16 @@ def _install_tick_mocks(monkeypatch, session, context_result=("", [])):
     monkeypatch.setattr(jq.queue_manager, "enqueue", AsyncMock())
 
     import config as app_config
+
     original_config = app_config.get_config
-    monkeypatch.setattr(app_config, "get_config", lambda: {
-        **original_config(),
-        "ai": {**original_config().get("ai", {}), "idleSimEnabled": True},
-    })
+    monkeypatch.setattr(
+        app_config,
+        "get_config",
+        lambda: {
+            **original_config(),
+            "ai": {**original_config().get("ai", {}), "idleSimEnabled": True},
+        },
+    )
 
     return jq.queue_manager.enqueue
 
@@ -90,7 +95,8 @@ async def test_tick_spawns_job_for_dormant_chat(session, monkeypatch, chat_with_
     chat = chat_with_character
 
     enqueue = _install_tick_mocks(
-        monkeypatch, session,
+        monkeypatch,
+        session,
         context_result=("You are Lyra.", [{"role": "user", "content": "hi"}]),
     )
 
@@ -107,6 +113,32 @@ async def test_tick_spawns_job_for_dormant_chat(session, monkeypatch, chat_with_
     assert job.metadata_.get("chat_id") == chat.id
     assert job.metadata_.get("source") == "idle_simulation"
     assert job.metadata_.get("idle_simulation") is True
+
+
+@pytest.mark.asyncio
+async def test_tick_runs_world_tick_before_idle_reply(session, monkeypatch, chat_with_character):
+    chat = chat_with_character
+    _install_tick_mocks(
+        monkeypatch,
+        session,
+        context_result=("You are Lyra.", [{"role": "user", "content": "hi"}]),
+    )
+    from services import world_onboarding_service as onboarding_svc
+
+    calls: list[dict] = []
+
+    async def _spy_world_tick(session_arg, **kwargs):
+        calls.append(kwargs)
+        return {"timeline_commit_id": "spy-commit"}
+
+    monkeypatch.setattr(onboarding_svc, "run_world_tick", _spy_world_tick)
+
+    spawned = await agent_simulation.run_idle_simulation_tick()
+
+    assert spawned == 1
+    assert len(calls) == 1
+    assert calls[0]["active_chat_id"] == chat.id
+    assert calls[0]["time_advance_label"] == "+1 Phase"
 
 
 @pytest.mark.asyncio
@@ -148,12 +180,14 @@ async def test_tick_skips_chat_with_inflight_job(session, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tick_skips_non_standard_chat_types(session, monkeypatch):
-    session.add(Chat(
-        name="Campaign",
-        chat_type="campaign",
-        idle_sim_enabled=True,
-        updated_at=datetime.now(timezone.utc) - timedelta(hours=4),
-    ))
+    session.add(
+        Chat(
+            name="Campaign",
+            chat_type="campaign",
+            idle_sim_enabled=True,
+            updated_at=datetime.now(timezone.utc) - timedelta(hours=4),
+        )
+    )
     session.commit()
 
     enqueue = _install_tick_mocks(monkeypatch, session)

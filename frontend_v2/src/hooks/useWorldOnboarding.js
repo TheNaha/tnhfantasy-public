@@ -113,20 +113,40 @@ export const useCompileChatToStory = () => {
 export const useRunWorldTick = () => {
     const queryClient = useQueryClient();
     return useMutation({
-        mutationFn: ({ worldId, timeAdvanceLabel = '+1 Day', activeChatId = null }) =>
+        mutationFn: ({ worldId, timeAdvanceLabel = '+1 Day', activeChatId = null, timelineId = null }) =>
             api.post(`/api/v2/world-vault/onboarding/world-tick/${worldId}`, {
                 time_advance_label: timeAdvanceLabel,
                 active_chat_id: activeChatId,
+                timeline_id: timelineId,
             }),
         onSuccess: (_, variables) => {
             if (variables.activeChatId) {
                 queryClient.invalidateQueries({ queryKey: CHAT_DETAIL_KEY(variables.activeChatId) });
+                queryClient.invalidateQueries({ queryKey: ['world_vault', 'chats', variables.activeChatId, 'timeline'] });
             }
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS) });
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
             invalidateVaultAggregates(queryClient);
         },
         onError: (error) => reportError('run world tick', error),
+    });
+};
+
+export const useCreateCrossoverTimeline = () => {
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: ({ sourceWorldId, targetWorldId, name, kind = 'chat' }) =>
+            api.post('/api/v2/worlds/crossovers/timeline', {
+                source_world_id: sourceWorldId,
+                target_world_id: targetWorldId,
+                name,
+                kind,
+            }),
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS) });
+            invalidateVaultAggregates(queryClient);
+        },
+        onError: (error) => reportError('create crossover timeline', error),
     });
 };
 

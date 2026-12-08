@@ -4,7 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
     Sparkles, Upload, FileText, Globe2, Users, MapPin, BookOpen, Shield, Clock,
     Check, Plus, ArrowRight, Loader2, Eye, Wand2, Layers, Compass, Shirt, User,
-    Lock, Unlock, Tag, Heart, Trash2, RotateCcw, MessageSquare
+    Lock, Unlock, Tag, Heart, Trash2, RotateCcw, MessageSquare, GitBranch
 } from 'lucide-react';
 import {
     useCharacters,
@@ -16,6 +16,7 @@ import {
     useCrossoverPreview,
     useCommitWorldBlueprint,
     useRunWorldTick,
+    useCreateCrossoverTimeline,
     useExtractScenarios,
     useExtractVisualTags,
     useExtractStatekeeper,
@@ -68,6 +69,8 @@ export default function WorldArchitect() {
     const crossoverPreviewMut = useCrossoverPreview();
     const commitBlueprintMut = useCommitWorldBlueprint();
     const runWorldTickMut = useRunWorldTick();
+    const createCrossoverTimelineMut = useCreateCrossoverTimeline();
+    const [crossoverSourceWorldId, setCrossoverSourceWorldId] = useState('');
 
     const extractScenariosMut = useExtractScenarios();
     const extractVisualTagsMut = useExtractVisualTags();
@@ -1493,6 +1496,41 @@ export default function WorldArchitect() {
                                     <Clock size={13} /> Simulate Destination World Tick (+1 Day)
                                 </button>
                             )}
+                            {targetWorldId && crossoverSourceWorldId && targetWorldId !== crossoverSourceWorldId && (
+                                <button
+                                    type="button"
+                                    onClick={async () => {
+                                        try {
+                                            const res = await createCrossoverTimelineMut.mutateAsync({
+                                                sourceWorldId: crossoverSourceWorldId,
+                                                targetWorldId: targetWorldId,
+                                                name: `${worlds.find((w) => w.id === crossoverSourceWorldId)?.name || 'Source'} × ${worlds.find((w) => w.id === targetWorldId)?.name || 'Target'} — Crossover`,
+                                                kind: 'chat',
+                                            });
+                                            if (res?.chat_id) navigate(`/chat/${res.chat_id}`);
+                                        } catch {
+                                            // reportError already surfaced it.
+                                        }
+                                    }}
+                                    disabled={createCrossoverTimelineMut.isPending}
+                                    className="px-3 py-2 rounded-xl bg-fuchsia-500/15 hover:bg-fuchsia-500/25 border border-fuchsia-500/30 text-fuchsia-300 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                                >
+                                    <GitBranch size={13} /> New crossover timeline
+                                </button>
+                            )}
+                            <select
+                                value={crossoverSourceWorldId}
+                                onChange={(e) => setCrossoverSourceWorldId(e.target.value)}
+                                aria-label="Crossover source world"
+                                className="px-3 py-2 rounded-xl bg-black/30 border border-white/10 text-xs text-gray-300"
+                            >
+                                <option value="">— Crossover source world —</option>
+                                {worlds.map((w) => (
+                                    <option key={w.id} value={w.id}>
+                                        {w.name}
+                                    </option>
+                                ))}
+                            </select>
                             <div className="flex items-center gap-2 ml-auto">
                                 <button
                                     type="button"

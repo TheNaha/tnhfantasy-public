@@ -50,6 +50,25 @@ from services.memory_extraction import create_memories_from_extraction
 logger = get_logger("updater_service")
 
 
+def _snap_seed_time_label(world_id: str, time_label: str) -> str:
+    """Snap a seeded phase to its world's calendar, via a fresh session.
+
+    `seed_initial_state_snapshot` is session-free by design (pure dict
+    builder called from routes that own the session); opening one short-
+    lived session here keeps that signature while still reading the real
+    `World.calendar` row for the snap.
+    """
+    try:
+        from services.timeline_service import snap_phase
+        from infrastructure.database import SessionLocal
+
+        with SessionLocal() as _session:
+            world = _session.get(World, world_id)
+            return snap_phase(world, time_label) if world is not None else time_label
+    except Exception:
+        return time_label
+
+
 def coerce_int(value: Any, default: int) -> int:
     """`int(value)` for values that came out of stored JSON, never raising.
 
@@ -446,7 +465,13 @@ def seed_initial_state_snapshot(
     loc_label = (
         story_location or (getattr(character, "default_location", None) if character else None) or "Starting Scene"
     )
+    # The seeded clock's phase is snapped against the character's world
+    # calendar when the card names one; with no world (or no calendar) the
+    # stored label passes through and `create_timeline` validation owns it.
+    _seed_world_id = getattr(character, "world_id", None) if character else None
     time_label = story_time or (getattr(character, "default_time", None) if character else None) or "Day 1 · Evening"
+    if _seed_world_id:
+        time_label = _snap_seed_time_label(_seed_world_id, time_label)
     if not isinstance(snap.get("world_clock"), dict):
         snap["world_clock"] = {
             "day": 1,
@@ -1032,8 +1057,11 @@ def _apply_updater_result(
                 world_updates["location_id"] = matched_loc.id
 
     new_time = deltas.get("story_time")
+    _clock_world = session.get(World, chat.world_id) if chat.world_id else None
     if isinstance(new_time, str) and new_time.strip() and new_time.strip().lower() != "null":
-        time_clean = new_time.strip()
+        from services.timeline_service import snap_phase as _snap_time_phase
+
+        time_clean = _snap_time_phase(_clock_world, new_time.strip())
         if time_clean != chat.story_time:
             chat.story_time = time_clean
             world_updates["time"] = time_clean
@@ -1049,7 +1077,9 @@ def _apply_updater_result(
     if day_delta > 0:
         cur_day += day_delta
     clock["day"] = max(1, cur_day)
-    clock["time_of_day"] = chat.story_time or clock.get("time_of_day") or "Day 1"
+    from services.timeline_service import snap_phase as _snap_clock_phase
+
+    clock["time_of_day"] = _snap_clock_phase(_clock_world, chat.story_time or clock.get("time_of_day") or "Day 1")
     clock["location"] = chat.story_location or clock.get("location") or "Scene"
 
     chronology_log: List[Dict[str, Any]] = coerce_dict_list(clock.get("chronology_log"))
@@ -1404,6 +1434,42 @@ def _apply_updater_result(
     session.add(chat)
     session.commit()
 
+                _prev_phase = head.clock_phase
+                # Phase crossings: when the sealed turn lands the clock on a
+                # configured tick phase it did not start the turn on, append a
+                # sealed world_tick commit marking the crossing. This is sync
+                # DB work in the turn path, so no LLM tick generation runs
+                # here; events are produced lazily by the next manual/idle
+                # tick. The commit makes the crossing a visible, rewindable
+                # timeline fact.
+                try:
+                    _world_row = session.get(World, chat.world_id) if chat.world_id else None
+                    _cross_phase = clock.get("time_of_day") if isinstance(clock.get("time_of_day"), str) else None
+                    if (
+                        _world_row is not None
+                        and _cross_phase
+                        and _cross_phase in timeline_service.tick_phases_for(_world_row)
+                        and _prev_phase != _cross_phase
+                    ):
+                        timeline_service.append_commit(
+                            session,
+                            timeline,
+                            kind="world_tick",
+                            snapshot_after=copy.deepcopy(snapshot),
+                            clock_day=clock.get("day") if isinstance(clock.get("day"), int) else None,
+                            clock_phase=_cross_phase,
+                            clock_location_id=chat.location_id,
+                            clock_location_label=clock.get("location") or chat.story_location,
+                            summary=f"Phase crossing: {_cross_phase}",
+                            sealed=True,
+                        )
+                        session.commit()
+                except Exception as _cross_exc:
+                    try:
+                        session.rollback()
+                    except Exception:
+                        pass
+                    logger.warning("phase_crossing_tick_failed", chat_id=chat_id, error=str(_cross_exc))
     return {
         "applied": True,
         "chat_id": chat_id,
