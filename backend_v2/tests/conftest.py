@@ -49,20 +49,61 @@ def _isolate_config_file(tmp_path_factory):
     import shutil
 
     import config as cfg
+    import copy as _copy
+
+    # `load_config` merges with `DEFAULT_CONFIG.copy()` (shallow), so a
+    # test writing through `get_config()` mutates the shared nested
+    # defaults and every later test in the worker sees it (prompt-parity
+    # and settings-exposure failures). Snapshot and restore per test.
+    _defaults_snapshot = _copy.deepcopy(cfg.DEFAULT_CONFIG)
 
     original_path = cfg._config_path
     target = tmp_path_factory.mktemp("config") / "config.json"
+
     try:
         shutil.copyfile(original_path, target)
-    except OSError:
-        target.write_text(
-            json.dumps(cfg.DEFAULT_CONFIG, indent=2), encoding="utf-8"
-        )
+        # Deployment residue must not leak either: an operator file from
+        # before a section-removal sweep still carries the retired
+        # sections (worker/model_sync/...), and shape-asserting tests
+        # then fail only on the developer's machine. Keep the operator's
+        # values for known sections; drop top-level keys the current
+        # DEFAULT_CONFIG does not define.
+        with open(target, encoding="utf-8") as f:
+            copied = json.load(f)
+        if isinstance(copied, dict):
+            known = set(cfg.DEFAULT_CONFIG)
+            pruned = {k: v for k, v in copied.items() if k in known}
+            if len(pruned) != len(copied):
+                with open(target, "w", encoding="utf-8") as f:
+                    json.dump(pruned, f, indent=2)
+    except (OSError, ValueError):
+        target.write_text(json.dumps(cfg.DEFAULT_CONFIG, indent=2), encoding="utf-8")
     cfg._config_path = str(target)
+    # `get_config()` serves the module-global merge, loaded once at import —
+    # rewiring the path alone leaves the operator's sections in every
+    # response. Reload so the whole process sees the pruned copy.
+    cfg.load_config(str(target))
+    # Same leak class for the LLM control plane: `llm_config._CONFIG_PATH` is
+    # a module constant resolved from DATA_DIR at import, so role targets from
+    # the operator's live /data/llm_config.json bled into every test session
+    # (story-continuation tests failed in the running container but passed
+    # in CI-without-/data). Point it at a per-test absent file: no role
+    # targets, resolutions fall through to pins / registry defaults exactly
+    # as they do with no deployment config.
+    import services.llm_config as llm_cfg
+
+    original_llm_path = llm_cfg._CONFIG_PATH
+    llm_cfg._CONFIG_PATH = str(target.parent / "llm_config.json")
+    llm_cfg._invalidate_cache()
     try:
         yield str(target)
     finally:
+        cfg.DEFAULT_CONFIG.clear()
+        cfg.DEFAULT_CONFIG.update(_defaults_snapshot)
         cfg._config_path = original_path
+        cfg.load_config(original_path)
+        llm_cfg._CONFIG_PATH = original_llm_path
+        llm_cfg._invalidate_cache()
 
 
 @pytest.fixture(name="engine")
@@ -96,9 +137,7 @@ def engine_fixture():
         import hashlib
 
         for name, constructor in (("md5", hashlib.md5), ("sha256", hashlib.sha256)):
-            dbapi_connection.create_function(
-                name, 1, lambda value, c=constructor: c(value.encode("utf-8")).hexdigest()
-            )
+            dbapi_connection.create_function(name, 1, lambda value, c=constructor: c(value.encode("utf-8")).hexdigest())
 
     SQLModel.metadata.create_all(engine)
     return engine
@@ -132,6 +171,7 @@ def _redirect_sync_sessions(engine):
     So this rebinds the name in every already-imported module, not just on the
     two modules that define it.
     """
+
     def get_session_sync_override():
         return Session(engine)
 
@@ -155,10 +195,8 @@ def _redirect_sync_sessions(engine):
     # env has POSTGRES_HOST set). Tests override the engine to in-memory
     # SQLite, so Postgres claim behaviour must not leak into SQLite tests.
     from services.job_queue import queue_manager
-    _qm_original = {
-        name: pool._use_db_claims
-        for name, pool in queue_manager.pools.items()
-    }
+
+    _qm_original = {name: pool._use_db_claims for name, pool in queue_manager.pools.items()}
     _use_db_claims_now = engine.dialect.name == "postgresql"
     for pool in queue_manager.pools.values():
         pool._use_db_claims = _use_db_claims_now
@@ -302,12 +340,8 @@ def _stub_embedding_service(monkeypatch):
     def _zero_embeddings(self, texts):
         return [[0.0] * 384 for _ in texts]
 
-    monkeypatch.setattr(
-        embedding_module.EmbeddingService, "generate_embedding", _zero_embedding
-    )
-    monkeypatch.setattr(
-        embedding_module.EmbeddingService, "generate_embeddings", _zero_embeddings
-    )
+    monkeypatch.setattr(embedding_module.EmbeddingService, "generate_embedding", _zero_embedding)
+    monkeypatch.setattr(embedding_module.EmbeddingService, "generate_embeddings", _zero_embeddings)
     yield
 
 
@@ -338,6 +372,7 @@ def _reset_service_caches():
 @pytest.fixture(name="client")
 def client_fixture(session: Session, engine):
     """Create test client with overridden database session."""
+
     def get_session_override():
         return session
 
@@ -363,8 +398,11 @@ def tts_capable(session):
     from core.entities import Provider
 
     provider = Provider(
-        id="tts-provider", type="modal", worker_type="image",
-        capabilities=["image", "tts"], enabled=True,
+        id="tts-provider",
+        type="modal",
+        worker_type="image",
+        capabilities=["image", "tts"],
+        enabled=True,
     )
     session.add(provider)
     session.commit()
@@ -387,12 +425,7 @@ def sample_job_data(sample_workflow):
     """Sample job creation data."""
     return {
         "workflow": sample_workflow,
-        "metadata": {
-            "prompt": "a beautiful landscape",
-            "seed": 12345,
-            "width": 512,
-            "height": 512
-        }
+        "metadata": {"prompt": "a beautiful landscape", "seed": 12345, "width": 512, "height": 512},
     }
 
 
@@ -405,7 +438,7 @@ def sample_provider_data():
         "enabled": True,
         "priority": 1,
         "credentials": {"token_id": "tok_123", "token_secret": "secret_456"},
-        "config": {"app_name": "test-app"}
+        "config": {"app_name": "test-app"},
     }
 
 
@@ -417,7 +450,7 @@ def sample_model_data():
         "directory": "checkpoints",
         "url": "https://example.com/model.safetensors",
         "source": "custom",
-        "metadata": {"size": 1000000}
+        "metadata": {"size": 1000000},
     }
 
 
@@ -450,14 +483,12 @@ def sample_model_v2_data():
                             "scannedAt": "2023-01-01T00:00:00.000Z",
                             "hashes": {"AutoV2": "1234567890"},
                             "downloadUrl": "https://civitai.com/api/download/models/67890",
-                            "primary": True
+                            "primary": True,
                         }
                     ],
-                    "images": []
+                    "images": [],
                 }
-            ]
+            ],
         },
-        "selected_versions": [
-            {"version_id": 67890, "is_default": True}
-        ]
+        "selected_versions": [{"version_id": 67890, "is_default": True}],
     }
