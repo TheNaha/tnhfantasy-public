@@ -96,6 +96,7 @@ class TestListChatsByCharacter:
 
 # ── DELETE message ───────────────────────────────────────────────────────────
 
+
 class TestDeleteMessage:
     def test_delete_message(self, client, session):
         chat = _seed_chat(session)
@@ -120,6 +121,7 @@ class TestDeleteMessage:
 
 # ── PATCH message (edit) ─────────────────────────────────────────────────────
 
+
 class TestEditMessage:
     def test_edit_message(self, client, session):
         chat = _seed_chat(session)
@@ -143,6 +145,7 @@ class TestEditMessage:
 
 
 # ── PATCH message/pin ────────────────────────────────────────────────────────
+
 
 class TestPinMessage:
     def test_pin_message(self, client, session):
@@ -169,6 +172,7 @@ class TestPinMessage:
 
 
 # ── POST message/swipe ───────────────────────────────────────────────────────
+
 
 class TestSwipeMessage:
     def _seed_alternates(self, session, chat) -> Message:
@@ -250,6 +254,7 @@ class TestSwipeMessage:
 
 # ── POST chat/rollback ────────────────────────────────────────────────────────
 
+
 class TestRollbackChat:
     def test_rollback(self, client, session):
         chat = _seed_chat(session)
@@ -271,7 +276,7 @@ class TestRollbackChat:
         assert resp.status_code == 200
         body = resp.json()
         assert body["deleted"] == 2  # m2 and m3 removed
-        assert body["kept"] == 1     # m1 kept
+        assert body["kept"] == 1  # m1 kept
         assert session.get(Message, m1.id) is not None
         assert session.get(Message, m2.id) is None
         assert session.get(Message, m3.id) is None
@@ -293,12 +298,20 @@ class TestRollbackChat:
 
         # An alternate branch forked from m1, with its own reply.
         b1 = Message(
-            role=MessageRole.USER, content="Hello", chat_id=chat.id,
-            branch_id="branch-alt", branch_name="alt", created_at=t0,
+            role=MessageRole.USER,
+            content="Hello",
+            chat_id=chat.id,
+            branch_id="branch-alt",
+            branch_name="alt",
+            created_at=t0,
         )
         b2 = Message(
-            role=MessageRole.CHAR, content="Different reply", chat_id=chat.id,
-            branch_id="branch-alt", branch_name="alt", created_at=t0 + timedelta(minutes=1),
+            role=MessageRole.CHAR,
+            content="Different reply",
+            chat_id=chat.id,
+            branch_id="branch-alt",
+            branch_name="alt",
+            created_at=t0 + timedelta(minutes=1),
         )
         session.add(b1)
         session.add(b2)
@@ -321,6 +334,7 @@ class TestRollbackChat:
 
 # ── POST chat/scene ──────────────────────────────────────────────────────────
 
+
 class TestGenerateScene:
     def test_scene_queues_llm_job(self, client, session, monkeypatch):
         char = Character(name="Aria", checkpoint="aria_ckpt.safetensors")
@@ -332,6 +346,7 @@ class TestGenerateScene:
         _add_message(session, chat, MessageRole.CHAR, "I'm ready!")
 
         from services.model_availability_service import ModelAvailabilityService
+
         monkeypatch.setattr(
             ModelAvailabilityService, "resolve_checkpoint", lambda self, preferred=None: "aria_ckpt.safetensors"
         )
@@ -369,6 +384,7 @@ class TestGenerateScene:
 
 # ── POST chat/impersonate ────────────────────────────────────────────────────
 
+
 class TestImpersonate:
     """Regression coverage for the Batch 1.1 fix: impersonate must not
     NameError, must queue an LLM job (task_type 'llm'), and must tag the
@@ -400,10 +416,11 @@ class TestImpersonate:
         assert job.task_type == "llm"
         assert job.metadata_["is_impersonation"] is True
         assert job.metadata_["hint"] == "ask about the storm"
-        # The roleplay voice prompt must reference the human (persona) and the char name
+        # The roleplay voice prompt must reference the human (persona) and the char name.
+        # Wording is the current `chat_impersonate` block (living-world prompts pass).
         system = job.workflow["messages"][0]["content"]
         assert "Aria" in system
-        assert "human participant" in system
+        assert "living inside this world" in system
 
     def test_impersonate_without_hint(self, client, session, monkeypatch):
         _, chat = self._seed(session)
@@ -424,6 +441,7 @@ class TestImpersonate:
 
 # ── POST chat/messages/{id}/narrate ──────────────────────────────────────────
 
+
 class TestNarrateMessage:
     def _seed(self, session):
         char = Character(name="Aria")
@@ -434,9 +452,7 @@ class TestNarrateMessage:
         msg = _add_message(session, chat, MessageRole.CHAR, "Hello, adventurer.")
         return chat, msg
 
-    def test_idempotency_key_collapses_a_double_submit(
-        self, client, session, monkeypatch, tts_capable
-    ):
+    def test_idempotency_key_collapses_a_double_submit(self, client, session, monkeypatch, tts_capable):
         """The narrator has no client-side guard, so a double click is two jobs.
 
         `_handle_chat_tts` writes the same `audio_path` onto the same message, so
@@ -467,9 +483,7 @@ class TestNarrateMessage:
         jobs = session.exec(select(Job).where(Job.task_type == "tts")).all()
         assert len(jobs) == 1
 
-    def test_a_different_idempotency_key_is_a_second_job(
-        self, client, session, monkeypatch, tts_capable
-    ):
+    def test_a_different_idempotency_key_is_a_second_job(self, client, session, monkeypatch, tts_capable):
         """The key must scope to the key, not swallow every narration."""
         chat, msg = self._seed(session)
         enqueue = AsyncMock(return_value=True)
@@ -488,9 +502,7 @@ class TestNarrateMessage:
 
         assert enqueue.await_count == 2
 
-    def test_no_key_means_no_dedup(
-        self, client, session, monkeypatch, tts_capable
-    ):
+    def test_no_key_means_no_dedup(self, client, session, monkeypatch, tts_capable):
         """Opt-in, same as `POST /{chat_id}/messages`.
 
         A default-on guard would collapse every deliberate re-narration a user
@@ -501,15 +513,14 @@ class TestNarrateMessage:
         monkeypatch.setattr("services.job_queue.queue_manager.enqueue", enqueue)
 
         for _ in range(2):
-            resp = client.post(
-                f"/api/v2/chats/{chat.id}/messages/{msg.id}/narrate", json={}
-            )
+            resp = client.post(f"/api/v2/chats/{chat.id}/messages/{msg.id}/narrate", json={})
             assert resp.status_code == 200, resp.text
 
         assert enqueue.await_count == 2
 
     def test_narrate_with_voice_override(self, client, session, monkeypatch, tts_capable):
         from core.entities import VoiceModel
+
         voice = VoiceModel(name="Midnight", voice_profile="midnight_voice", language="en")
         session.add(voice)
         session.commit()
@@ -577,14 +588,13 @@ class TestNarrateMessage:
         session.add(msg)
         session.commit()
 
-        resp = client.post(
-            f"/api/v2/chats/{chat.id}/messages/{msg.id}/narrate", json={}
-        )
+        resp = client.post(f"/api/v2/chats/{chat.id}/messages/{msg.id}/narrate", json={})
         assert resp.status_code == 400
         assert "no content" in resp.text.lower()
 
     def test_narrate_chat_override_fallback(self, client, session, monkeypatch, tts_capable):
         from core.entities import VoiceModel
+
         voice = VoiceModel(name="Echo", voice_profile="echo_calm", language="en")
         session.add(voice)
         session.commit()
@@ -601,14 +611,12 @@ class TestNarrateMessage:
         assert resp.status_code == 200, resp.text
         job = session.get(Job, resp.json()["job_id"])
         assert job.metadata_["voice_profile"] == "echo_calm"
-        speak = next(
-            n for n in job.workflow["prompt"].values()
-            if n["class_type"] == "QwenTTSSpeak"
-        )
+        speak = next(n for n in job.workflow["prompt"].values() if n["class_type"] == "QwenTTSSpeak")
         assert speak["inputs"]["voice"] == "echo_calm"
 
 
 # ── list_chat_jobs ───────────────────────────────────────────────────────────
+
 
 class TestListChatJobs:
     def test_lists_jobs_for_chat(self, client, session):
@@ -647,6 +655,7 @@ class TestListChatJobs:
 
 
 # ── Message search ──────────────────────────────────────────────────────────
+
 
 class TestMessageSearch:
     def test_search_messages_by_content(self, client, session):
@@ -689,6 +698,7 @@ class TestMessageSearch:
 
 # ── POST chat/messages with narration disabled ───────────────────────────────
 
+
 class TestNarrationDisabledDoesNotOrphanTheMessage:
     """The 500 that also left the user's message behind.
 
@@ -726,9 +736,7 @@ class TestNarrationDisabledDoesNotOrphanTheMessage:
             json={"role": "user", "content": "The door creaks open.", "narrate": True},
         )
 
-        stored = session.exec(
-            select(Message).where(Message.chat_id == chat.id)
-        ).all()
+        stored = session.exec(select(Message).where(Message.chat_id == chat.id)).all()
         assert stored == [], f"the refused message was persisted anyway: {[m.content for m in stored]}"
 
     def test_a_message_without_narration_still_works(self, client, session):
@@ -773,18 +781,20 @@ class TestContextTraceOnAReply:
 
         import services.world_integration_service as wis
 
-        asyncio.run(wis._handle_chat_reply({
-            "id": job.id,
-            "metadata": job.metadata_ or {},
-            "outputs": [{"role": "assistant", "content": "The door opens."}],
-        }))
+        asyncio.run(
+            wis._handle_chat_reply(
+                {
+                    "id": job.id,
+                    "metadata": job.metadata_ or {},
+                    "outputs": [{"role": "assistant", "content": "The door opens."}],
+                }
+            )
+        )
 
         # Same session the routes write through, which is what the client
         # fixture overrides.
         reply = session.exec(
-            select(Message)
-            .where(Message.chat_id == chat.id)
-            .order_by(Message.created_at.desc())
+            select(Message).where(Message.chat_id == chat.id).order_by(Message.created_at.desc())
         ).all()[0]
         stamped = reply.message_metadata.get("context_trace")
         assert stamped and stamped["v"] == 1
