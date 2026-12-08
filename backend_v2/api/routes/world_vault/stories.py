@@ -36,6 +36,7 @@ from core.entities import (
     Lorebook,
     Message,
     MessageRole,
+    Persona,
     Story,
     Scenario,
     StoryBeat,
@@ -383,7 +384,14 @@ def _validate_story_ingredients(session, req, effective_world_id: str) -> None:
 
 
 def _gate_story_attachments(
-    session, effective_world_id: str, *, character_ids=None, lorebook_ids=None, location_ids=None, scenario_id=None
+    session,
+    effective_world_id: str,
+    *,
+    character_ids=None,
+    lorebook_ids=None,
+    location_ids=None,
+    scenario_id=None,
+    persona_id=None,
 ) -> None:
     """World-compatibility gate for every entity a story attaches."""
     for _cid in character_ids or []:
@@ -402,6 +410,10 @@ def _gate_story_attachments(
         _scen = session.get(Scenario, scenario_id)
         if _scen is not None:
             assert_world_compatible(session, _scen, effective_world_id, kind="Scenario")
+    if persona_id:
+        _persona = session.get(Persona, persona_id)
+        if _persona is not None:
+            assert_world_compatible(session, _persona, effective_world_id, kind="Persona")
 
 
 @router.post("", response_model=Story)
@@ -427,6 +439,7 @@ def create_story(
         lorebook_ids=req.lorebook_ids,
         location_ids=req.location_ids,
         scenario_id=req.scenario_id,
+        persona_id=getattr(req, "persona_id", None),
     )
     story = Story(
         title=req.title,
@@ -1072,7 +1085,8 @@ def update_story(
         _story_effective_world = resolve_world_or_bucket(session, _requested)
         _story_world_changing = _story_effective_world != story.world_id
     if _story_effective_world and (
-        _story_world_changing or {"character_ids", "lorebook_ids", "location_ids", "scenario_id"} & set(update_data)
+        _story_world_changing
+        or {"character_ids", "lorebook_ids", "location_ids", "scenario_id", "persona_id"} & set(update_data)
     ):
         _gate_story_attachments(
             session,
@@ -1081,6 +1095,7 @@ def update_story(
             lorebook_ids=update_data.get("lorebook_ids", story.lorebook_ids),
             location_ids=update_data.get("location_ids", story.location_ids),
             scenario_id=update_data.get("scenario_id", story.scenario_id),
+            persona_id=update_data.get("persona_id", story.persona_id),
         )
 
     for key, value in update_data.items():
@@ -1096,6 +1111,13 @@ def update_story(
         # Mandatory world: explicit null/empty lands in the shared bucket.
         requested_world_id = resolve_world_or_bucket(session, requested_world_id)
         link_to_world(session, story, requested_world_id)
+        # Keep the timeline's world mirror in step (same rule as chats).
+        from services import timeline_service as _ts
+
+        _tl = _ts.timeline_for_story(session, story)
+        if _tl is not None and _tl.world_id != requested_world_id:
+            _tl.world_id = requested_world_id
+            session.add(_tl)
 
     story.updated_at = datetime.now(timezone.utc)
     session.add(story)
@@ -3593,6 +3615,19 @@ def start_chat_from_story(
     char_ids = story.character_ids or []
     primary_char_id = char_ids[0] if char_ids else None
     additional_char_ids = char_ids[1:] if len(char_ids) > 1 else []
+
+    # Re-gate the copied references against the story's world: a grant
+    # revoked (or an ingredient re-homed) since the story was written must
+    # not silently ride into the new chat.
+    _gate_story_attachments(
+        session,
+        story.world_id,
+        character_ids=char_ids,
+        lorebook_ids=story.lorebook_ids,
+        location_ids=story.location_ids,
+        scenario_id=story.scenario_id,
+        persona_id=story.persona_id,
+    )
 
     # Resolve active chapter
     chapter = None

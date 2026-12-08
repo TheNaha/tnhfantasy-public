@@ -24,7 +24,7 @@ from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.logging import get_logger
 from infrastructure.repositories.character_repo import CharacterRepository
 from services.character_portability import not_portable_features, portable_summary
-from services.world_ownership import require_world, resolve_world_or_bucket
+from services.world_ownership import is_shared_bucket_world, link_to_world, require_world, resolve_world_or_bucket
 from core.workflow_builder import DEFAULT_CHECKPOINT
 from core.character_bundle import (
     APP_EXTENSION_KEY,
@@ -45,6 +45,7 @@ from core.character_cards import (
     parse_card_file,
     preserved_but_inert,
     strip_png_text_chunks,
+    normalize_tags,
     take_expression_assets,
 )
 from core.entities import (
@@ -59,6 +60,7 @@ from core.entities import (
     MessageRole,
     VoiceModel,
     World,
+    Scenario,
 )
 from core.exceptions import NotFoundError, ValidationError
 from core.upload_validation import (
@@ -374,6 +376,12 @@ def list_characters(
 def create_character(payload: CharacterCreateRequest, session: Session = Depends(get_session)):
     require_world(session, payload.world_id)
     payload.world_id = resolve_world_or_bucket(session, payload.world_id)
+    if payload.lorebook_ids:
+        payload.lorebook_ids = _resolve_lorebook_ids(session, payload.lorebook_ids, scope_world_id=payload.world_id)
+    if payload.tags:
+        payload.tags = normalize_tags(payload.tags)
+    if payload.visual_tags:
+        payload.visual_tags = normalize_tags(payload.visual_tags)
     character = Character(**payload.model_dump())
 
     def _create_gallery(s, char):
@@ -403,6 +411,7 @@ def _clone_lorebook(session: Session, lorebook_id: str, character_name: str) -> 
     clone = Lorebook(
         name=f"{source.name} (Copy)" if source.name == character_name else source.name,
         description=source.description,
+        world_id=source.world_id,
     )
     session.add(clone)
     session.commit()
@@ -415,17 +424,21 @@ def _clone_lorebook(session: Session, lorebook_id: str, character_name: str) -> 
     return clone.id
 
 
-def _create_embedded_lorebook(session: Session, character_book: dict | None) -> str | None:
+def _create_embedded_lorebook(session: Session, character_book: dict | None, world_id: str | None = None) -> str | None:
     """Materialize an embedded `character_book` as a Lorebook, returning its id.
 
     The card keeps the original book verbatim in `card_metadata`, so this is a
     functional copy: dropping it later loses nothing from the card itself.
+    `world_id` homes the book in the card's world (cohesion: a card's book
+    lives where the card lives); callers that clone pass the source world.
     """
     mapped = lorebook_from_character_book(character_book)
     if not mapped:
         return None
 
     book_kwargs, entry_kwargs = mapped
+    if world_id:
+        book_kwargs["world_id"] = world_id
     lorebook = Lorebook(**book_kwargs)
     session.add(lorebook)
     session.commit()
@@ -433,8 +446,101 @@ def _create_embedded_lorebook(session: Session, character_book: dict | None) -> 
 
     for entry_kwargs_row in entry_kwargs:
         session.add(LorebookEntry(lorebook_id=lorebook.id, **entry_kwargs_row))
-    session.commit()
     return lorebook.id
+
+
+def _resolve_import_world(session: Session, character: Character, card_name: str | None) -> str:
+    """The World a card import homes its character in (one card = one world).
+
+    - An already-homed character keeps its world (re-import merges there).
+    - A bucket orphan (pre-cohesion import) adopts into a fresh world named
+      for the card on its first re-import.
+    - A new character gets a world named for the card; an existing
+      non-bucket world of the same name is reused (character packs share
+      one universe instead of minting a world per file).
+    """
+    current = getattr(character, "world_id", None)
+    if current and not is_shared_bucket_world(session, current):
+        return current
+    name = (card_name or getattr(character, "name", None) or "Imported World").strip() or "Imported World"
+    existing_world = session.exec(select(World).where(World.name == name, World.is_shared_bucket.is_(False))).first()
+    if existing_world is not None:
+        return existing_world.id
+    world = World(name=name)
+    session.add(world)
+    session.flush()
+    return world.id
+
+
+def _sync_card_scenario_group(session: Session, character: Character, world_id: str) -> None:
+    """(Re)create the character's greeting Scenario group inside its world.
+
+    Greetings become selectable variants (variant 0 = first_mes, marked
+    primary) instead of an unselectable JSON list. Re-import replaces the
+    previous group (tracked in the card extension, so it survives export)
+    with rows built from the current card — in place by variant order, so
+    chats FK'd to a variant keep pointing at the same logical variant.
+    """
+    from services.world_onboarding_service import _build_scenarios_from_greetings
+
+    blueprints = _build_scenarios_from_greetings(
+        character.name or "Character",
+        character.scenario or "",
+        character.first_mes or "",
+        list(character.alternate_greetings or []),
+        character.default_location or "",
+        character.default_time or "",
+    )
+    if not blueprints:
+        return
+    meta = dict(character.card_metadata or {})
+    ext = dict((meta.get("data") or {}).get("extensions") or {})
+    app_ext = dict(ext.get(APP_EXTENSION_KEY) or {})
+    group_id = str(app_ext.get("scenario_group_id") or "").strip()
+    stale = []
+    if group_id:
+        stale = list(
+            session.exec(select(Scenario).where(Scenario.group_id == group_id, Scenario.world_id == world_id)).all()
+        )
+    if not group_id:
+        import uuid as _uuid
+
+        group_id = str(_uuid.uuid4())
+        app_ext["scenario_group_id"] = group_id
+        app_ext.setdefault("character_id", character.id)
+        ext[APP_EXTENSION_KEY] = app_ext
+        data = dict(meta.get("data") or {})
+        data["extensions"] = ext
+        meta["data"] = data
+        character.card_metadata = meta
+    by_variant = {s.variant_index: s for s in stale}
+    for idx, bp in enumerate(blueprints):
+        row = by_variant.get(idx)
+        if row is None:
+            row = Scenario(
+                name=str(bp["title"])[:120],
+                description=str(bp.get("description") or "") or None,
+                prompt_template=str(bp.get("first_mes") or bp.get("description") or bp["title"]),
+                world_id=world_id,
+                group_id=group_id,
+                variant_index=idx,
+                character_id=character.id,
+                is_primary=idx == 0,
+            )
+            session.add(row)
+        else:
+            row.name = str(bp["title"])[:120]
+            row.description = str(bp.get("description") or "") or None
+            row.prompt_template = str(bp.get("first_mes") or bp.get("description") or bp["title"])
+            row.character_id = character.id
+            row.is_primary = idx == 0
+            session.add(row)
+    # Variants the new card no longer has are removed; chats FK'd to them
+    # keep a dangling scenario_id, which resolution already tolerates.
+    for idx, row in by_variant.items():
+        if idx >= len(blueprints):
+            session.delete(row)
+    session.flush()
 
 
 def _write_expression_images(session: Session, character: Character, assets: list[dict[str, str]]) -> dict[str, str]:
@@ -606,21 +712,28 @@ def _restore_bundle(session: Session, character: Character, bundle: dict) -> Non
         if written:
             character.expressions = written
 
-    # The world and its locations.
+    # The world and its locations. The character already has an import world
+    # by now (resolved before bundle restore), so the bundle's locations
+    # merge INTO it. The bundle's own world row is adopted only when the
+    # character somehow has no world yet.
     world_payload = bundle.get("world")
-    if world_payload and not character.world_id:
+    if world_payload:
         world_data = world_payload.get("world") or {}
-        world_id = str(world_data.get("id") or "").strip()
-        if world_id:
-            world = session.get(World, world_id)
-            if world is None:
-                world = World(
-                    id=world_id,
-                    name=str(world_data.get("name") or "Imported World"),
-                    description=world_data.get("description"),
+        bundle_world_id = str(world_data.get("id") or "").strip()
+        target_world_id = character.world_id
+        if bundle_world_id and not target_world_id:
+            if session.get(World, bundle_world_id) is None:
+                session.add(
+                    World(
+                        id=bundle_world_id,
+                        name=str(world_data.get("name") or "Imported World"),
+                        description=world_data.get("description"),
+                    )
                 )
-                session.add(world)
                 session.flush()
+            target_world_id = bundle_world_id
+            link_to_world(session, character, target_world_id)
+        if target_world_id:
             for location_data in world_payload.get("locations") or []:
                 location_id = str(location_data.get("id") or "").strip()
                 if not location_id or session.get(Location, location_id) is not None:
@@ -630,16 +743,10 @@ def _restore_bundle(session: Session, character: Character, bundle: dict) -> Non
                         id=location_id,
                         name=str(location_data.get("name") or "Imported Location"),
                         description=location_data.get("description"),
-                        world_id=world.id,
+                        world_id=target_world_id,
                     )
                 )
             session.flush()
-            # Through the one sanctioned writer: `world_id` is written in
-            # exactly one place, so a member cannot end up linked to a world
-            # that does not count it.
-            from services.world_ownership import link_to_world
-
-            link_to_world(session, character, world.id)
 
     # The vault's lorebook library.
     lorebook_ids: list[str] = list(character.lorebook_ids or [])
@@ -653,6 +760,7 @@ def _restore_bundle(session: Session, character: Character, bundle: dict) -> Non
                 id=book_id,
                 name=str(book.get("name") or "Imported Lorebook"),
                 description=book.get("description"),
+                world_id=character.world_id,
             )
         )
         session.flush()
@@ -692,6 +800,7 @@ def _restore_bundle(session: Session, character: Character, bundle: dict) -> Non
                 id=chat_id,
                 name=str(message.get("chat_name") or "Imported Chat"),
                 character_id=character.id,
+                world_id=character.world_id,
             )
             session.add(chat)
             session.flush()
@@ -919,18 +1028,26 @@ def _import_parsed_card(session: Session, parsed: dict) -> dict:
         character.created_at = datetime.now(timezone.utc)
         character.updated_at = character.created_at
 
-    # A card can name a voice model. If this vault does not have it, the
-    # INSERT failed the foreign key and the WHOLE import was lost to a 500.
-    #
-    # The value is dropped instead, and reported, because a card from another
-    # vault is a normal thing to import and "the voice model it referenced is
-    # not here" is a fact about the card, not a reason to refuse it.
+    # One card = one world. The import homes the character (and, below, its
+    # embedded lorebook, inferred location, and greeting scenarios) in a real
+    # World instead of the shared bucket:
+    # - re-import: the character's current world wins; a bucket orphan minted
+    #   by a pre-cohesion import adopts into a fresh world on first re-import;
+    # - new card: a world named for the card (an existing non-bucket world of
+    #   the same name is reused, so a character pack shares one universe).
+    # Drop a dangling voice-model reference BEFORE anything flushes: the
+    # world resolution below flushes, and a card naming a missing voice
+    # model would take the whole import down on the FK (the check itself
+    # only reads the pending attribute, so ordering is free).
     dropped_voice_model = None
     if character.voice_model_id:
         exists = session.get(VoiceModel, character.voice_model_id)
         if exists is None:
             dropped_voice_model = character.voice_model_id
             character.voice_model_id = None
+
+    import_world_id = _resolve_import_world(session, character, char_data.get("name") or character.name)
+    link_to_world(session, character, import_world_id)
 
     # Deterministic enrichment for fields a vanilla ST card cannot carry.
     # Fills only EMPTY fields, never overwrites card-supplied values: visual
@@ -974,9 +1091,26 @@ def _import_parsed_card(session: Session, parsed: dict) -> dict:
         logger.warning("character_card_import_write_failed", error=str(exc))
         raise ValidationError(f"The card could not be imported: {exc}") from exc
 
-    lorebook_id = _create_embedded_lorebook(session, character_book)
+    lorebook_id = _create_embedded_lorebook(session, character_book, world_id=import_world_id)
     if lorebook_id:
         character.embedded_lorebook_id = lorebook_id
+        session.add(character)
+        session.commit()
+
+    # The inferred default location becomes a real Location row in the
+    # card's world (name-matched within the world), so the world page and
+    # graph can show the place the card opens in. Character linkage stays
+    # name-based (`default_location` text); the row is the world's record.
+    if character.default_location:
+        _loc_name = character.default_location.strip()
+        _existing_loc = session.exec(
+            select(Location).where(Location.world_id == import_world_id, Location.name == _loc_name)
+        ).first()
+        if _existing_loc is None:
+            session.add(Location(name=_loc_name[:120], world_id=import_world_id))
+            session.commit()
+    _sync_card_scenario_group(session, character, import_world_id)
+    session.commit()
 
     # Save avatar from card image (JSON cards carry no image)
     if avatar_bytes:
@@ -1106,26 +1240,38 @@ def update_character(
         character,
         character_update,
         world=True,
-        transforms={"lorebook_ids": lambda ids: _resolve_lorebook_ids(session, ids)},
+        transforms={
+            "lorebook_ids": lambda ids: _resolve_lorebook_ids(session, ids, scope_world_id=character.world_id),
+            "tags": lambda v: normalize_tags(v),
+            "visual_tags": lambda v: normalize_tags(v),
+        },
     )
     return _character_to_dict(character)
 
 
-def _resolve_lorebook_ids(session: Session, lorebook_ids: list[str]) -> list[str]:
+def _resolve_lorebook_ids(session: Session, lorebook_ids: list[str], scope_world_id: str | None = None) -> list[str]:
     """Dedupe and verify a character's lorebook links.
 
     An id that does not resolve is a 404 rather than a stored one: these are
     read on every prompt build now, so a dangling id would become a per-turn
-    lookup that silently finds nothing.
+    lookup that silently finds nothing. A resolvable book from a foreign
+    world is refused (`assert_world_compatible`): a character may only carry
+    its own world's books (or bucket books, or grant-covered ones) — before
+    this gate the same book was legal on the character and illegal in its
+    chat, which read as the gate being arbitrary.
     """
     from core.entities import Lorebook
+    from services.world_ownership import assert_world_compatible
 
     resolved: list[str] = []
     for lorebook_id in lorebook_ids:
         if not lorebook_id or lorebook_id in resolved:
             continue
-        if session.get(Lorebook, lorebook_id) is None:
+        book = session.get(Lorebook, lorebook_id)
+        if book is None:
             raise NotFoundError("Lorebook", lorebook_id)
+        if scope_world_id:
+            assert_world_compatible(session, book, scope_world_id, kind="Lorebook")
         resolved.append(lorebook_id)
     return resolved
 
@@ -1158,7 +1304,11 @@ def patch_character(
         character_update,
         world=True,
         strip_none=True,
-        transforms={"lorebook_ids": lambda ids: _resolve_lorebook_ids(session, ids)},
+        transforms={
+            "lorebook_ids": lambda ids: _resolve_lorebook_ids(session, ids, scope_world_id=character.world_id),
+            "tags": lambda v: normalize_tags(v),
+            "visual_tags": lambda v: normalize_tags(v),
+        },
     )
     return _character_to_dict(character)
 

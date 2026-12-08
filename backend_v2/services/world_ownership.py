@@ -40,6 +40,7 @@ from core.entities import (
     Story,
     VoiceModel,
     World,
+    Timeline,
     WorldEdge,
 )
 from core.exceptions import NotFoundError, ValidationError
@@ -56,6 +57,10 @@ MEMBER_TABLES: tuple[tuple[type, str], ...] = (
     (VoiceModel, "VoiceModel"),
     (Story, "Story"),
     (Chat, "Chat"),
+    # Timeline after its hosts: chat_id/story_id are plain indexed columns
+    # (no FK), so detach order cannot cycle, and a deleted world's
+    # timelines re-home with their chats/stories instead of dangling.
+    (Timeline, "Timeline"),
     (Persona, "Persona"),
 )
 
@@ -189,6 +194,9 @@ def apply_world_id(session: Session, entity, update_data: dict) -> None:
     if "world_id" not in update_data:
         return
     world_id = resolve_world_or_bucket(session, update_data.get("world_id"))
+    if world_id != getattr(entity, "world_id", None):
+        _kind = type(entity).__name__
+        assert_no_ungranted_references(session, entity, world_id, kind=_kind)
     link_to_world(session, entity, world_id)
 
 
@@ -196,15 +204,21 @@ def world_scenario(session: Session, world_id: str) -> Scenario | None:
     """The world's fallback scenario, or None.
 
     A world's scenarios are `Scenario.world_id == world_id` — a set with no
-    stored order, unlike the array this replaces which had one. Ordering by
-    `created_at, id` makes the pick deterministic, which is what the array's
-    order was doing implicitly: two scenarios in one world must not swap
-    depending on which row the planner visits first.
+    stored order, unlike the array this replaces which had one. Ordering is
+    primary-first (`is_primary`), then variant order, then recency/id: a
+    greeting group's canonical opening must win over its variants, which
+    happen to share one batch timestamp (the old `(created_at, id)` order
+    made that pick a UUID coin flip).
     """
     rows = session.exec(select(Scenario).where(Scenario.world_id == world_id)).all()
     ordered = sorted(
         rows,
-        key=lambda s: (s.created_at or datetime.min, s.id),
+        key=lambda s: (
+            0 if getattr(s, "is_primary", False) else 1,
+            s.variant_index or 0,
+            s.created_at or datetime.min,
+            s.id,
+        ),
     )
     return ordered[0] if ordered else None
 
@@ -230,19 +244,102 @@ def crossover_grant(session: Session, source_world_id: str, target_world_id: str
     ).first()
 
 
+def ensure_crossover_grant(
+    session: Session, source_world_id: str, target_world_id: str, *, note: str | None = None
+) -> WorldEdge:
+    """Create the directional crossover grant if missing; return it either way.
+
+    Idempotent per ordered pair (unique index backs it). This is the one
+    minting path: the dedicated endpoints, the World Architect auto-grant,
+    and the onboarding crossover commit all consent through here, so a grant
+    row can never be forged around existence checks (the generic graph-edge
+    endpoint refuses world→world crossover rows — see `graph_edges.py`).
+    """
+    existing = crossover_grant(session, source_world_id, target_world_id)
+    if existing is not None:
+        return existing
+    source = session.get(World, source_world_id)
+    label = note or (f"Crossover from {source.name}" if source is not None else "Crossover")
+    edge = WorldEdge(
+        source_entity_type="world",
+        source_entity_id=source_world_id,
+        target_entity_type="world",
+        target_entity_id=target_world_id,
+        relation_type=CROSSOVER_RELATION,
+        label=label,
+    )
+    session.add(edge)
+    session.flush()
+    return edge
+
+
+def assert_no_ungranted_references(session: Session, entity, new_world_id: str, *, kind: str) -> None:
+    """Refuse re-homing `entity` while ungranted hosts still reference it.
+
+    The reverse gate: `assert_world_compatible` guards attaching an entity
+    to a host; this guards moving the entity away. Scans chats/stories (the
+    hosts that persist references) for rows in other worlds pointing at
+    `entity` where no grant new_world → host_world exists. Raises naming the
+    blocking hosts; the move is the user's explicit decision to make after
+    granting or detaching, never a silent breakage.
+    """
+    from core.entities import Chat as _Chat
+    from core.entities import Story as _Story
+
+    entity_id = entity.id
+    blockers: list[str] = []
+
+    def _blocked(host_world_id: str | None, host_label: str) -> bool:
+        if not host_world_id or host_world_id == new_world_id:
+            return False
+        if is_shared_bucket_world(session, new_world_id):
+            return False
+        return crossover_grant(session, new_world_id, host_world_id) is None
+
+    for chat in session.exec(select(_Chat)).all():
+        refs = (
+            chat.character_id == entity_id
+            or entity_id in (chat.additional_character_ids or [])
+            or chat.location_id == entity_id
+            or chat.scenario_id == entity_id
+            or chat.persona_id == entity_id
+            or entity_id in (chat.active_lorebook_ids or [])
+        )
+        if refs and _blocked(chat.world_id, "chat"):
+            blockers.append(f"chat '{chat.name or chat.id}'")
+    for story in session.exec(select(_Story)).all():
+        refs = (
+            entity_id in (story.character_ids or [])
+            or entity_id in (story.location_ids or [])
+            or story.scenario_id == entity_id
+            or story.persona_id == entity_id
+            or entity_id in (story.lorebook_ids or [])
+        )
+        if refs and _blocked(story.world_id, "story"):
+            blockers.append(f"story '{story.title or story.id}'")
+    if blockers:
+        shown = ", ".join(blockers[:3]) + ("…" if len(blockers) > 3 else "")
+        raise ValidationError(
+            f"Cannot move {kind} '{getattr(entity, 'name', None) or entity_id}' to another world: "
+            f"still referenced by {shown} without a crossover grant. Grant the crossover or detach first."
+        )
+
+
 def assert_world_compatible(session: Session, entity, world_id: str | None, *, kind: str) -> None:
     """Gate one attachment: `entity` may be used inside `world_id`'s scope.
 
-    Passes silently when the entity is in the same world, in the shared
-    bucket (compatible with everything), or covered by a crossover grant from
-    its world into this one. Raises `ValidationError` naming the owning world
-    otherwise — a foreign assignment must be an explicit grant, never a
-    silent cross-world leak.
+    Passes silently when the entity is in the same world, when the ENTITY is
+    in the shared bucket (deliberately worldless content usable anywhere), or
+    covered by a crossover grant from its world into this one. Raises
+    `ValidationError` naming the owning world otherwise. The bucket as a
+    *scope* is not a passport: a bucket-scoped chat holding real-world
+    content needs a grant into the bucket like any other world (existing
+    rows keep reading; the gate fires on the next attach/PATCH).
     """
     entity_world_id = getattr(entity, "world_id", None)
     if not entity_world_id or not world_id or entity_world_id == world_id:
         return
-    if is_shared_bucket_world(session, entity_world_id) or is_shared_bucket_world(session, world_id):
+    if is_shared_bucket_world(session, entity_world_id):
         return
     if crossover_grant(session, entity_world_id, world_id) is not None:
         return

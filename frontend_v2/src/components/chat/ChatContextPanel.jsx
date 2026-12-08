@@ -1226,7 +1226,7 @@ function DirectorStatekeeperSection({ chat, onSave }) {
 
     const handleFieldSave = (key, val) => {
         const payload = (key === 'relationship_status' || key === 'relationship')
-            ? { relationship_status: val, relationship: val }
+            ? { relationship_status: val }
             : { [key]: val };
         updateSnapshot.mutate({
             chatId: chat.id,

@@ -882,6 +882,8 @@ def create_chat(
     )
     if scenario:
         assert_world_compatible(session, scenario, effective_world_id, kind="Scenario")
+    if persona:
+        assert_world_compatible(session, persona, effective_world_id, kind="Persona")
     if character:
         assert_world_compatible(session, character, effective_world_id, kind="Character")
 
@@ -941,6 +943,7 @@ def create_chat(
         max_agentic_images=req.max_agentic_images,
         idle_sim_enabled=req.idle_sim_enabled,
         persona_id=req.persona_id,
+        scenario_id=req.scenario_id,
         director_enabled=req.director_enabled,
         director_mode=req.director_mode or "steered",
         # Both columns are NOT NULL, so an unset value takes the entity's own
@@ -1235,6 +1238,12 @@ def update_chat(
                 _voice = session.get(_VoiceModel, _voice_id)
                 if _voice:
                     _to_gate.append((_voice, "Voice"))
+        if _world_changing or "persona_id" in update_fields:
+            _persona_id = update_fields.get("persona_id", chat.persona_id)
+            if _persona_id:
+                _persona = session.get(Persona, _persona_id)
+                if _persona:
+                    _to_gate.append((_persona, "Persona"))
         if _world_changing or "character_id" in update_fields or "additional_character_ids" in update_fields:
             _char_ids = []
             _primary = update_fields.get("character_id", chat.character_id)
@@ -1297,6 +1306,15 @@ def update_chat(
         setattr(chat, key, value)
     if requested_world_id is not _WORLD_ID_UNSET:
         link_to_world(session, chat, requested_world_id)
+        # Keep the timeline's world mirror in step: timeline surfaces read
+        # Timeline.world_id, so a host move that skipped it left the spine
+        # rendering against the old world's calendar.
+        from services import timeline_service as _ts
+
+        _tl = _ts.timeline_for_chat(session, chat)
+        if _tl is not None and _tl.world_id != requested_world_id:
+            _tl.world_id = requested_world_id
+            session.add(_tl)
     chat.updated_at = datetime.now(timezone.utc)
     session.add(chat)
     session.commit()
@@ -1381,6 +1399,15 @@ def _add_message_prep_sync(
         # write the message into a thread no read path can reach and the reply it
         # triggers would never be shown. Refuse instead of orphaning it.
         raise NotFoundError("Message branch", request.branch_id)
+
+    # Send-time lorebook override: same border as persisted attachments.
+    # An unknown id is a 404 (checked, not silently skipped) and a foreign
+    # book without a grant is refused before anything is persisted.
+    for _book_id in request.lorebook_ids or []:
+        _book = session.get(Lorebook, _book_id)
+        if _book is None:
+            raise NotFoundError("Lorebook", _book_id)
+        assert_world_compatible(session, _book, chat.world_id, kind="Lorebook")
 
     if request.image_path:
         output_root = os.path.realpath(settings.output_dir)
@@ -3494,6 +3521,30 @@ def export_chat_to_story(
 
     lore_ids = list(chat.active_lorebook_ids or [])
     loc_ids = [chat.location_id] if chat.location_id else []
+
+    # Re-gate the copied references against the chat's world (same rule as
+    # story→chat): revocation or a re-home since the chat was written must
+    # not silently ride into the new story.
+    for _cid in char_ids:
+        _member = session.get(Character, _cid)
+        if _member is not None:
+            assert_world_compatible(session, _member, chat.world_id, kind="Character")
+    for _bid in lore_ids:
+        _book = session.get(Lorebook, _bid)
+        if _book is not None:
+            assert_world_compatible(session, _book, chat.world_id, kind="Lorebook")
+    for _lid in loc_ids:
+        _loc = session.get(Location, _lid)
+        if _loc is not None:
+            assert_world_compatible(session, _loc, chat.world_id, kind="Location")
+    if chat.scenario_id:
+        _scen = session.get(Scenario, chat.scenario_id)
+        if _scen is not None:
+            assert_world_compatible(session, _scen, chat.world_id, kind="Scenario")
+    if chat.persona_id:
+        _persona = session.get(Persona, chat.persona_id)
+        if _persona is not None:
+            assert_world_compatible(session, _persona, chat.world_id, kind="Persona")
 
     story_title = chat.name or f"Story of {char_name}"
     story = Story(

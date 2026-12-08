@@ -38,6 +38,7 @@ import config as app_config
 from core.character_cards import (
     CardParseError,
     lorebook_from_character_book,
+    normalize_tags,
     parse_card_file,
 )
 from core.entities import (
@@ -1071,6 +1072,7 @@ async def _synthesize_card_blueprint(
                 "creator_notes": char_data.get("creator_notes") or "",
                 "suggested_persona": persona_bp["description"],
                 "visual_tags": visual_tags,
+                "tags": char_data.get("tags") or [],
                 "default_location": default_location,
                 "default_time": default_time,
                 "character_skills": char_skills,
@@ -2540,6 +2542,8 @@ def commit_world_blueprint(
                 character.alternate_greetings = list(char_bp.get("alternate_greetings") or [])
             if char_bp.get("visual_tags"):
                 character.visual_tags = [str(t).strip() for t in char_bp["visual_tags"] if str(t).strip()]
+            if char_bp.get("tags"):
+                character.tags = normalize_tags(char_bp.get("tags"))
             character.default_location = char_bp.get("default_location") or character.default_location
             character.default_time = char_bp.get("default_time") or character.default_time
             character.suggested_persona = char_bp.get("suggested_persona") or character.suggested_persona
@@ -2573,6 +2577,7 @@ def commit_world_blueprint(
                 creator_notes=char_bp.get("creator_notes") or None,
                 suggested_persona=char_bp.get("suggested_persona") or None,
                 visual_tags=coerce_string_list(char_bp.get("visual_tags")),
+                tags=normalize_tags(char_bp.get("tags")),
                 default_location=char_bp.get("default_location") or None,
                 default_time=char_bp.get("default_time") or None,
                 lorebook_ids=[created_lorebook_id] if created_lorebook_id else [],
@@ -2664,6 +2669,8 @@ def commit_world_blueprint(
             world_id=world.id,
             group_id=_scenario_group_id,
             variant_index=_scenario_variant_index,
+            character_id=primary_character.id if primary_character else None,
+            is_primary=bool(scen_bp.get("is_primary")) or _scenario_variant_index == 0,
             created_at=now,
             updated_at=now,
         )
@@ -2674,6 +2681,15 @@ def commit_world_blueprint(
         created_scenario_ids.append(scen.id)
         if primary_scenario is None or scen_bp.get("is_primary"):
             primary_scenario = scen
+    # Exactly one primary per group: the blueprint's flagged row wins; the
+    # variant-0 default above only stands when nothing was flagged.
+    if primary_scenario is not None:
+        for _sid in created_scenario_ids:
+            _row = session.get(Scenario, _sid)
+            if _row is not None and _row.id != primary_scenario.id and _row.is_primary:
+                _row.is_primary = False
+                session.add(_row)
+        session.commit()
 
     # 6. WorldEdge graph links
     if primary_character:

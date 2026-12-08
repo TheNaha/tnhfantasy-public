@@ -321,6 +321,29 @@ def _as_str_list(value: Any) -> list[str]:
     return []
 
 
+def normalize_tags(value: Any) -> list[str]:
+    """One spelling per tag: strip, drop empties, dedupe case-insensitively.
+
+    Character tags had three writers with three normalizations (card parse
+    kept case/dupes, the API kept everything, the Architect dropped tags
+    entirely), so the same tag existed as "Fantasy", "fantasy" and
+    " fantasy ". Vocabulary stays free-form by decision; spelling is now
+    canonical at every write.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in _as_str_list(value):
+        tag = item.strip()
+        if not tag:
+            continue
+        key = tag.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(tag)
+    return out
+
+
 def _group_greetings(data: dict) -> list[str]:
     """Collect group greetings, tolerating singular/plural/group-only spellings.
 
@@ -445,7 +468,7 @@ def parse_card_payload(payload: dict, *, spec_hint: str | None = None) -> dict:
         "append_system_prompt": _as_text(data.get("post_history_instructions")),
         "suggested_persona": (_as_text(data.get("suggested_persona")) or _as_text(extensions.get("suggested_persona"))),
         "visual_tags": visual_tags,
-        "tags": _as_str_list(data.get("tags")),
+        "tags": normalize_tags(data.get("tags")),
         "alternate_greetings": alternate_greetings,
         "group_greetings": _group_greetings(data),
         "card_spec": card_spec,

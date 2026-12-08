@@ -4,6 +4,7 @@ entities. Complements the derived FK-based edges in `world_hub.get_relationships
 stored edges let users express relationships the static schema cannot
 (e.g. "character A is enemy of character B").
 """
+
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select, func
@@ -66,12 +67,7 @@ def list_graph_edges(
 ):
     """List stored graph edges, newest first."""
     total = session.exec(select(func.count()).select_from(WorldEdge)).one()
-    rows = session.exec(
-        select(WorldEdge)
-        .order_by(WorldEdge.created_at.desc())
-        .limit(limit)
-        .offset(offset)
-    ).all()
+    rows = session.exec(select(WorldEdge).order_by(WorldEdge.created_at.desc()).limit(limit).offset(offset)).all()
     return {
         "edges": [_edge_to_read(r) for r in rows],
         "total": total,
@@ -94,6 +90,29 @@ def create_graph_edge(
             "An edge cannot connect an entity to itself",
             field="target_entity_id",
         )
+
+    # Crossover grants are consent rows minted only by the dedicated
+    # endpoints (which check the worlds exist and record direction/label).
+    # A free-form world→world "crossover" edge here would forge exactly the
+    # row `crossover_grant` trusts, so refuse it at this door.
+    if (
+        payload.relation_type == "crossover"
+        and payload.source_entity_type == "world"
+        and payload.target_entity_type == "world"
+    ):
+        raise ValidationError(
+            "Crossover grants are created from the Worlds endpoints, not as free-form graph edges",
+            field="relation_type",
+        )
+    if payload.source_entity_type == "world" or payload.target_entity_type == "world":
+        from core.entities import World as _World
+
+        for entity_type, entity_id in (
+            (payload.source_entity_type, payload.source_entity_id),
+            (payload.target_entity_type, payload.target_entity_id),
+        ):
+            if entity_type == "world" and session.get(_World, entity_id) is None:
+                raise ValidationError(f"World '{entity_id}' does not exist", field="target_entity_id")
 
     existing = session.exec(
         select(WorldEdge).where(

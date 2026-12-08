@@ -2024,6 +2024,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Modernize built-in agent prompt templates to the living-world doctrine (present-tense narrator, consequential replies, compositional image prompts). Compare-and-swap: only rows still holding the migration-102/104 seed text are updated; user-edited templates are never overwritten.",
             apply_fn=_migration_126_modernize_agent_prompts,
         ),
+        MigrationStep(
+            version="127_scenario_primary_owner",
+            description="Add scenarios.character_id + scenarios.is_primary; backfill is_primary from variant_index 0 within each group_id batch.",
+            apply_fn=_migration_127_scenario_primary_owner,
+        ),
     ]
 
 
@@ -3097,11 +3102,13 @@ def _migration_049_seed_starter_pack(conn) -> bool:
         if not exists:
             now = datetime.now(timezone.utc).isoformat()
             _scen_cols = {col["name"] for col in inspector.get_columns("scenarios")}
+            _primary_col = ", is_primary" if "is_primary" in _scen_cols else ""
+            _primary_val = ", 1" if "is_primary" in _scen_cols else ""
             if seed_world_id is not None and "world_id" in _scen_cols:
                 conn.execute(
-                    text("""
-                        INSERT INTO scenarios (id, name, description, prompt_template, world_id, variant_index, created_at, updated_at)
-                        VALUES (:id, :name, :description, :prompt_template, :world_id, 0, :created_at, :updated_at)
+                    text(f"""
+                        INSERT INTO scenarios (id, name, description, prompt_template, world_id, variant_index{_primary_col}, created_at, updated_at)
+                        VALUES (:id, :name, :description, :prompt_template, :world_id, 0{_primary_val}, :created_at, :updated_at)
                     """),
                     {
                         "id": "demo-sword-sorcery",
@@ -3121,9 +3128,9 @@ def _migration_049_seed_starter_pack(conn) -> bool:
                 )
             else:
                 conn.execute(
-                    text("""
-                        INSERT INTO scenarios (id, name, description, prompt_template, created_at, updated_at)
-                        VALUES (:id, :name, :description, :prompt_template, :created_at, :updated_at)
+                    text(f"""
+                        INSERT INTO scenarios (id, name, description, prompt_template{_primary_col}, created_at, updated_at)
+                        VALUES (:id, :name, :description, :prompt_template{_primary_val}, :created_at, :updated_at)
                     """),
                     {
                         "id": "demo-sword-sorcery",
@@ -6966,4 +6973,43 @@ def _migration_126_modernize_agent_prompts(conn) -> bool:
         )
         if result.rowcount:
             applied = True
+    return applied
+
+
+def _migration_127_scenario_primary_owner(conn) -> bool:
+    """Add scenarios.character_id + is_primary; backfill the primary flag.
+
+    Groups minted by the Architect commit are one batch per group_id with
+    variant_index 0 = the canonical opening (`first_mes`). Backfill marks
+    exactly that row per group. Singleton rows (group_id NULL, hand-made)
+    keep is_primary false: they are their own scenario, and
+    `world_scenario` ordering falls through to them by recency as before.
+    `character_id` stays null for historical batches (the blueprint rows
+    never recorded their character); new imports stamp it.
+    """
+    inspector = inspect(conn)
+    if "scenarios" not in inspector.get_table_names():
+        return False
+    applied = False
+    columns = _get_table_columns(conn, "scenarios")
+    if "character_id" not in columns:
+        conn.execute(text("ALTER TABLE scenarios ADD COLUMN character_id VARCHAR DEFAULT NULL"))
+        applied = True
+    if "is_primary" not in columns:
+        # DEFAULT FALSE unconditionally: SQLite accepts it too, and the
+        # static boolean-default scan over this file requires one spelling.
+        conn.execute(text("ALTER TABLE scenarios ADD COLUMN is_primary BOOLEAN NOT NULL DEFAULT FALSE"))
+        applied = True
+    result = conn.execute(
+        text(
+            "UPDATE scenarios SET is_primary = :true_val "
+            "WHERE group_id IS NOT NULL AND variant_index = 0 AND is_primary IS DISTINCT FROM :true_val"
+            if conn.dialect.name == "postgresql"
+            else "UPDATE scenarios SET is_primary = 1 "
+            "WHERE group_id IS NOT NULL AND variant_index = 0 AND is_primary != 1"
+        ),
+        {"true_val": True} if conn.dialect.name == "postgresql" else {},
+    )
+    if result.rowcount:
+        applied = True
     return applied

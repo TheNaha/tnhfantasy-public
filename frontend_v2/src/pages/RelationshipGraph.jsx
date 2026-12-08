@@ -14,6 +14,7 @@ const NODE_COLORS = {
     voice: '#ef4444',
     location: '#06b6d4',
     scenario: '#ec4899',
+    world: '#f97316',
 };
 
 const NODE_ICONS = {
@@ -24,6 +25,7 @@ const NODE_ICONS = {
     voice: Volume2,
     location: MapPin,
     scenario: Sparkles,
+    world: Globe,
 };
 
 const NODE_LABELS = {
@@ -34,6 +36,7 @@ const NODE_LABELS = {
     voice: 'Voices',
     location: 'Locations',
     scenario: 'Scenarios',
+    world: 'Worlds',
 };
 
 const SVG_WIDTH = 900;
@@ -343,6 +346,7 @@ export default function RelationshipGraph() {
         voice: '/voices',
         location: '/locations',
         scenario: '/scenarios',
+        world: '/worlds',
     }), []);
 
     const handleNodeNavigate = useCallback((node, openPage = false) => {
@@ -489,6 +493,15 @@ export default function RelationshipGraph() {
         for (const [nodeId, info] of scenarioGroupLabel.entries()) {
             addNode(nodeId, info.count > 1 ? `${info.name} (+${info.count - 1} variants)` : info.name, 'scenario');
         }
+
+        // World membership: universes as nodes, members dashed to their
+        // home world, so "what belongs to this world" reads at a glance.
+        data.world_memberships?.forEach(({ world_id, world_name, entity_type, entity_id }) => {
+            if (!world_id || !entity_id) return;
+            addNode(world_id, world_name || 'World', 'world');
+            addNode(entity_id, entity_id, entity_type);
+            addEdge(world_id, entity_id, 'world-membership');
+        });
 
         // Stored (explicit) edges complement derived FK-based edges. A stored
         // edge with the same source+target+relation replaces its derived twin.

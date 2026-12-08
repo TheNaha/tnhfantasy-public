@@ -1616,6 +1616,12 @@ class Scenario(SQLModel, table=True):
     # groups have no row of their own; the rows and their FKs stay intact.
     group_id: str | None = Field(default=None, index=True)
     variant_index: int = Field(default=0)
+    # The card character whose greetings minted this group (null for
+    # hand-made world scenarios). The queryable owner of a greeting group.
+    character_id: str | None = Field(default=None, foreign_key="characters.id", index=True)
+    # The group's canonical opening (variant 0). `world_scenario` prefers it
+    # over the created_at/id coin flip the batch timestamps used to force.
+    is_primary: bool = Field(default=False, index=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 

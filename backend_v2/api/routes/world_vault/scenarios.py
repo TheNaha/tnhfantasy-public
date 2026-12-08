@@ -12,7 +12,7 @@ from api.routes.world_vault.list_pagination import (
 from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.scenario_repo import ScenarioRepository
-from services.world_ownership import require_world, resolve_world_or_bucket
+from services.world_ownership import assert_world_compatible, require_world, resolve_world_or_bucket
 from core.entities import Scenario, Chat, Story
 from core.exceptions import NotFoundError
 
@@ -33,6 +33,7 @@ class ScenarioCreate(BaseModel):
     # member, not in an array on the `worlds` row — see `services/
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
+    is_primary: bool = False
 
 
 class ScenarioUpdate(BaseModel):
@@ -58,6 +59,9 @@ class ScenarioUpdate(BaseModel):
     # member, not in an array on the `worlds` row — see `services/
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
+    # Mark this row its group's canonical opening; setting it clears the
+    # flag on every sibling in the same group (see the update route).
+    is_primary: bool | None = None
 
     @model_validator(mode="after")
     def _reject_null_required(self):
@@ -87,6 +91,21 @@ def list_scenarios(
     return list(scenarios)
 
 
+def _clear_group_primaries(session: Session, scenario: Scenario) -> None:
+    """Unmark every other primary in `scenario`'s group (one canonical opening)."""
+    if not scenario.group_id:
+        return
+    from sqlmodel import select
+
+    for sibling in session.exec(
+        select(Scenario).where(
+            Scenario.group_id == scenario.group_id, Scenario.id != scenario.id, Scenario.is_primary.is_(True)
+        )
+    ).all():
+        sibling.is_primary = False
+        session.add(sibling)
+
+
 @router.post("", response_model=Scenario)
 def create_scenario(
     payload: ScenarioCreate,
@@ -96,6 +115,8 @@ def create_scenario(
     require_world(session, payload.world_id)
     payload.world_id = resolve_world_or_bucket(session, payload.world_id)
     scenario = Scenario(**payload.model_dump())
+    if scenario.is_primary and scenario.group_id:
+        _clear_group_primaries(session, scenario)
     return persist_new(session, scenario)
 
 
@@ -116,12 +137,14 @@ def update_scenario(
     scenario_repo: ScenarioRepository = Depends(get_scenario_repo),
 ):
     scenario = get_or_404(scenario_repo.get(scenario_id), "Scenario", scenario_id)
+    if update_data.is_primary:
+        _clear_group_primaries(session, scenario)
     return apply_update(
         session,
         scenario,
         update_data,
         world=True,
-        allowed={"name", "description", "prompt_template", "default_checkpoint", "default_voice_profile"},
+        allowed={"name", "description", "prompt_template", "default_checkpoint", "default_voice_profile", "is_primary"},
     )
 
 
@@ -178,6 +201,9 @@ def apply_scenario(
         chat = session.get(Chat, req.target_id)
         if not chat:
             raise NotFoundError("Chat", req.target_id)
+        # Same border as every other attachment: a foreign scenario's text
+        # must not land in this chat's prompt without a crossover grant.
+        assert_world_compatible(session, scenario, chat.world_id, kind="Scenario")
         # `append_system_prompt`, NOT `system_prompt_override`.
         #
         # The override *replaces* everything character-related:
@@ -206,6 +232,7 @@ def apply_scenario(
         story = session.get(Story, req.target_id)
         if not story:
             raise NotFoundError("Story", req.target_id)
+        assert_world_compatible(session, scenario, story.world_id, kind="Scenario")
         story.scenario_id = scenario_id
         session.add(story)
         session.commit()

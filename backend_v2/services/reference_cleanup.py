@@ -153,6 +153,12 @@ def scrub_entity_references(session: Session, kind: str, entity_id: str) -> None
         _detach_from_world(session, Character, entity_id)
         _drop_graph_node(session, entity_id)
         _drop_edges_for_entity(session, entity_id)
+        # Scenario.character_id (the card's greeting group owner) is an FK:
+        # deleting the character must detach its group rows first or the
+        # delete dies on the constraint. The rows stay as world scenarios:
+        # they are the world's openings, not the character's private rows.
+        for scen in session.exec(select(Scenario).where(Scenario.character_id == entity_id)).all():
+            scen.character_id = None
     elif kind == "lorebook":
         _scrub_stories(session, "lorebook_ids", entity_id)
         _scrub_chats(session, "active_lorebook_ids", entity_id)

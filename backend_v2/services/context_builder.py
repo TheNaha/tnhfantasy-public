@@ -1936,6 +1936,38 @@ def _world_contribution(session, world) -> tuple[list[str], list[str], str | Non
     return world_lorebook_ids, world_location_ids, world_scenario_text
 
 
+def _filter_granted_lorebooks(session, lorebook_ids, scope_world_id):
+    """Drop foreign books with no crossover grant into the scope world.
+
+    The read-time half of the border: write-time gates refuse NEW attaches,
+    but a grant revoked (or an ingredient re-homed) after the fact must stop
+    injecting bytes into prompts without blanking the chat/story that
+    references it. Same-world and bucket-ENTITY books pass (bucket books are
+    deliberately worldless); dangling ids pass through untouched (the
+    retrieval layer already tolerates them). Drops are logged, never silent.
+    """
+    if session is None or not lorebook_ids or not scope_world_id:
+        return lorebook_ids
+    from core.entities import Lorebook
+    from services.world_ownership import crossover_grant, is_shared_bucket_world
+
+    kept = []
+    for book_id in lorebook_ids:
+        book = session.get(Lorebook, book_id)
+        if book is None:
+            kept.append(book_id)
+            continue
+        bw = getattr(book, "world_id", None)
+        if not bw or bw == scope_world_id or is_shared_bucket_world(session, bw):
+            kept.append(book_id)
+            continue
+        if crossover_grant(session, bw, scope_world_id) is not None:
+            kept.append(book_id)
+            continue
+        logger.info("lorebook_dropped_no_grant", lorebook_id=book_id, book_world_id=bw, scope_world_id=scope_world_id)
+    return kept
+
+
 def chat_context_kwargs(chat, *, characters=None, session=None, **overrides) -> dict[str, Any]:
     """Build common kwargs for build_chat_context_async
     from a Chat entity.
@@ -1988,6 +2020,7 @@ def chat_context_kwargs(chat, *, characters=None, session=None, **overrides) -> 
         world_lorebook_ids, world_location_ids, world_scenario = _world_contribution(session, world)
 
     merged_lorebook_ids = _merge_ordered(lorebook_ids, world_lorebook_ids)
+    merged_lorebook_ids = _filter_granted_lorebooks(session, merged_lorebook_ids, getattr(chat, "world_id", None))
 
     chat_location_id = getattr(chat, "location_id", None)
     location_ids = _merge_ordered([chat_location_id] if chat_location_id else None, world_location_ids)
@@ -2149,6 +2182,7 @@ def story_context_kwargs(
             _character_lorebook_ids(story_characters, include_embedded=True),
         )
     lorebook_ids = _merge_ordered(lorebook_ids, world_lorebook_ids)
+    lorebook_ids = _filter_granted_lorebooks(session, lorebook_ids, getattr(story, "world_id", None))
 
     # Locations: story's own + world's, merged in order.
     location_ids = list(story.location_ids or []) or None

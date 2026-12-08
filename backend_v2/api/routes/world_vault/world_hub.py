@@ -386,6 +386,37 @@ def get_relationships(
 
     # Stored (explicit) edges — complements the derived FK-based edges above.
     stored_edges = session.exec(select(WorldEdge).order_by(WorldEdge.created_at.desc()).limit(200)).all()
+    # World membership: one row per member FK, so the graph can draw worlds
+    # as nodes and "what belongs to this universe" is visible without
+    # spelunking per-entity pages. Windowed like its siblings.
+    _membership_models = (
+        (Character, "character"),
+        (Chat, "chat"),
+        (Story, "story"),
+        (Lorebook, "lorebook"),
+        (Location, "location"),
+        (Scenario, "scenario"),
+        (VoiceModel, "voice"),
+    )
+    _world_rows = session.exec(select(World.id, World.name).order_by(World.created_at.desc(), World.id)).all()
+    _world_name_by_id = {wid: wname for wid, wname in _world_rows}
+    world_memberships = []
+    for _model, _etype in _membership_models:
+        for _eid, _wid in session.exec(
+            select(_model.id, _model.world_id)
+            .where(_model.world_id.is_not(None))
+            .order_by(_model.id)
+            .limit(limit)
+            .offset(offset)
+        ).all():
+            world_memberships.append(
+                {
+                    "world_id": _wid,
+                    "world_name": _world_name_by_id.get(_wid),
+                    "entity_type": _etype,
+                    "entity_id": _eid,
+                }
+            )
 
     return {
         "character_chats": char_chat_links,
@@ -398,6 +429,7 @@ def get_relationships(
         "story_locations": story_location_links,
         "chat_locations": chat_location_links,
         "story_scenarios": story_scenario_links,
+        "world_memberships": world_memberships,
         "chat_scenarios": chat_scenario_links,
         "stored_edges": [
             {

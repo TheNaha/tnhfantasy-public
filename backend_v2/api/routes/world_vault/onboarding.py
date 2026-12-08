@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session
 
 from api.deps import get_session
-from core.entities import Chat, Character, Message, MessageKind, MessageRole, Scenario, World
+from core.entities import Chat, Character, Location, Message, MessageKind, MessageRole, Scenario, World
 from core.exceptions import NotFoundError, ValidationError
 from core.upload_validation import (
     MAX_CARD_SIZE_MB,
@@ -432,6 +432,29 @@ def _commit_crossover_chat_sync(
 
     scen_data = preview.get("scenario") or {}
     loc_data = preview.get("target_location") or {}
+
+    # Consent at the border: every traveler (and the target location) is
+    # foreign content entering the target world. Mint the directional grant
+    # (idempotent) and then run the shared gate, exactly like a manual
+    # attach — this path used to build the chat with no check at all.
+    from services.world_ownership import assert_world_compatible, ensure_crossover_grant
+
+    for _cid in [primary_cid, *additional_cids]:
+        _char = session.get(Character, _cid)
+        if _char is None:
+            raise NotFoundError("Character", _cid)
+        if _char.world_id and _char.world_id != target_world.id:
+            ensure_crossover_grant(session, _char.world_id, target_world.id, note="Crossover timeline genesis")
+        assert_world_compatible(session, _char, target_world.id, kind="Character")
+    _loc_id = loc_data.get("id")
+    if _loc_id:
+        _loc = session.get(Location, _loc_id)
+        if _loc is not None:
+            if _loc.world_id and _loc.world_id != target_world.id:
+                ensure_crossover_grant(session, _loc.world_id, target_world.id, note="Crossover timeline genesis")
+            assert_world_compatible(session, _loc, target_world.id, kind="Location")
+    session.commit()
+
     scen_name = str(scen_data.get("title") or f"Crossover: {primary_char.name} in {target_world.name}")[:120]
     scen_desc = str(scen_data.get("description") or "")
     scenario = Scenario(
