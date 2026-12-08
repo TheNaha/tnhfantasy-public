@@ -26,7 +26,23 @@ def _new_chat(client) -> str:
 
 
 def _new_story(client) -> str:
-    response = client.post("/api/v2/stories", json={"title": "budget"})
+    # Story create requires a minimal cast+scene; seed one of each per call
+    # (each test gets a fresh DB, so no cross-test cache is safe).
+    char_id = client.post("/api/v2/characters", json={"name": "Cast"}).json()["id"]
+    loc_id = client.post("/api/v2/locations", json={"name": "Stage"}).json()["id"]
+    scen_id = client.post(
+        "/api/v2/scenarios",
+        json={"name": "Scene", "prompt_template": "A test scenario."},
+    ).json()["id"]
+    response = client.post(
+        "/api/v2/stories",
+        json={
+            "title": "budget",
+            "character_ids": [char_id],
+            "location_ids": [loc_id],
+            "scenario_ids": [scen_id],
+        },
+    )
     assert response.status_code == 200, response.text
     return response.json()["id"]
 

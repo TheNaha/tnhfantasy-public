@@ -216,9 +216,11 @@ def _spy(monkeypatch, target: str, sink: list, *, is_async: bool = False):
         sink.append((args, kwargs))
 
     if is_async:
+
         async def _record(*args, **kwargs):
             _bind(args, kwargs)
     else:
+
         def _record(*args, **kwargs):
             _bind(args, kwargs)
 
@@ -418,9 +420,7 @@ async def test_shutdown_stops_everything_startup_started(boot):
         await asyncio.sleep(0)
 
     for topic in EVENT_BUS_TOPICS:
-        assert event_bus.subscriber_count(topic) == baseline[topic], (
-            f"topic {topic!r} kept a subscriber after shutdown"
-        )
+        assert event_bus.subscriber_count(topic) == baseline[topic], f"topic {topic!r} kept a subscriber after shutdown"
 
 
 async def test_scheduler_registers_jobs_without_running_the_slow_ones(boot):
@@ -438,9 +438,7 @@ async def test_scheduler_registers_jobs_without_running_the_slow_ones(boot):
 
     jobs = await _run_boot(_snapshot)
 
-    assert set(jobs) == set(EXPECTED_SCHEDULED_JOBS), (
-        f"unexpected scheduler contents: {sorted(jobs)}"
-    )
+    assert set(jobs) == set(EXPECTED_SCHEDULED_JOBS), f"unexpected scheduler contents: {sorted(jobs)}"
     for job_id, interval in EXPECTED_SCHEDULED_JOBS.items():
         assert jobs[job_id][0] == interval
 
@@ -551,10 +549,15 @@ async def test_app_serves_requests_after_boot(client, boot):
     # 302 -> 303 (operations 390 -> 391) for `/api/jobs/stats/costs`
     # (2026-12-06: whole-table per-provider cost aggregation for the
     # cost dashboard, which previously reduced a clamped page).
-    assert len(spec["paths"]) == 303, (
-        "route count changed; if routes were added deliberately, bump this"
-    )
-    assert sum(len(ops) for ops in spec["paths"].values()) == 391
+    # 303 -> 313 (operations 391 -> 403): the timelines foundation and its
+    # follow-ups landed without bumping this pin. Added: chat/story
+    # timeline reads, timeline rewind, story branches, world crossovers
+    # (list/create/delete), the decisions pipeline + role-targets +
+    # model-capabilities LLM control plane, per-provider model listing.
+    # Removed: `/api/v2/llm/catalog/active` (dead surface from the
+    # model-picker unification, 7e773d28-era).
+    assert len(spec["paths"]) == 313, "route count changed; if routes were added deliberately, bump this"
+    assert sum(len(ops) for ops in spec["paths"].values()) == 403
     assert "/api/ready" in spec["paths"]
     assert not any(path.startswith("/socket.io") for path in spec["paths"])
 

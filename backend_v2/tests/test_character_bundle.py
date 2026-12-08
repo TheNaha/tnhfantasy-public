@@ -84,15 +84,11 @@ class TestBundleExport:
 
     def test_the_sections_are_opt_in(self, client):
         char = _seed_character(client)
-        plain = _manifest(
-            client.get(f"/api/v2/characters/{char['id']}/export?format=bundle").content
-        )
+        plain = _manifest(client.get(f"/api/v2/characters/{char['id']}/export?format=bundle").content)
         assert plain["sections"] == []
 
         with_world = _manifest(
-            client.get(
-                f"/api/v2/characters/{char['id']}/export?format=bundle&include=world,chat"
-            ).content
+            client.get(f"/api/v2/characters/{char['id']}/export?format=bundle&include=world,chat").content
         )
         assert sorted(with_world["sections"]) == ["chat", "world"]
 
@@ -108,9 +104,7 @@ class TestBundleExport:
         session.add(row)
         session.commit()
 
-        resp = client.get(
-            f"/api/v2/characters/{char['id']}/export?format=bundle&include=expressions"
-        )
+        resp = client.get(f"/api/v2/characters/{char['id']}/export?format=bundle&include=expressions")
         members = _members(resp.content)
         assert "expressions/happy.png" in members
         assert members["expressions/happy.png"][:4] == b"\x89PNG"
@@ -125,9 +119,7 @@ class TestBundleExport:
         session.add(row)
         session.commit()
 
-        resp = client.get(
-            f"/api/v2/characters/{char['id']}/export?format=bundle&include=world"
-        )
+        resp = client.get(f"/api/v2/characters/{char['id']}/export?format=bundle&include=world")
         members = _members(resp.content)
         assert "world.json" in members
         payload = json.loads(members["world.json"])
@@ -216,9 +208,7 @@ class TestBundleImport:
         session.add(row)
         session.commit()
 
-        bundle = client.get(
-            f"/api/v2/characters/{char['id']}/export?format=bundle&include=expressions"
-        ).content
+        bundle = client.get(f"/api/v2/characters/{char['id']}/export?format=bundle&include=expressions").content
         resp = client.post(
             "/api/v2/characters/import",
             files={"file": ("ilse.tnhzip", bundle, "application/zip")},
@@ -237,11 +227,12 @@ class TestBundleImport:
         session.add(row)
         session.commit()
 
-        bundle = client.get(
-            f"/api/v2/characters/{char['id']}/export?format=bundle&include=world"
-        ).content
-        # Remove the world, so the import has to recreate it.
-        row.world_id = None
+        bundle = client.get(f"/api/v2/characters/{char['id']}/export?format=bundle&include=world").content
+        # Remove the world, so the import has to recreate it. Membership is
+        # mandatory (NOT NULL), so "detached" means the shared bucket.
+        from services.world_ownership import shared_bucket
+
+        row.world_id = shared_bucket(session).id
         session.add(row)
         session.commit()
         session.delete(world)

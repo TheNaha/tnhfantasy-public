@@ -714,14 +714,23 @@ def _restore_bundle(session: Session, character: Character, bundle: dict) -> Non
 
     # The world and its locations. The character already has an import world
     # by now (resolved before bundle restore), so the bundle's locations
-    # merge INTO it. The bundle's own world row is adopted only when the
-    # character somehow has no world yet.
+    # merge INTO it. The bundle's own world row is adopted when the
+    # character has no *real* world yet: under mandatory membership that is
+    # the shared bucket, or the sole-member world the import just minted
+    # for this character (a pack-shared world has other members and wins).
     world_payload = bundle.get("world")
     if world_payload:
         world_data = world_payload.get("world") or {}
         bundle_world_id = str(world_data.get("id") or "").strip()
         target_world_id = character.world_id
-        if bundle_world_id and not target_world_id:
+        _sole_member = False
+        if target_world_id and target_world_id != bundle_world_id:
+            from services.world_ownership import members_of
+
+            _sole_member = [c.id for c in members_of(session, target_world_id, Character)] == [character.id]
+        if bundle_world_id and (
+            not target_world_id or is_shared_bucket_world(session, target_world_id) or _sole_member
+        ):
             if session.get(World, bundle_world_id) is None:
                 session.add(
                     World(
