@@ -92,8 +92,14 @@ code. Know which is which:
 | A `null` prompt in job metadata renders as `""` instead of 500ing the queue route | `tests/test_jobs_extended.py` |
 | A keyless local LLM endpoint is probed, and a keyless public one is unhealthy | `tests/test_in_process_engines.py`, `tests/test_llm_engine_direct_parity.py` |
 | An LLM result normalizes `finish_reason` and `usage` instead of counting SSE chunks | `tests/test_llm_engine_direct_parity.py` |
-| LLM role resolution honours the precedence (override > pin > role target > registry primary > fail), chains collapse for pins/targets, and dispatch trusts the stamped model | `tests/test_llm_config_resolution.py`, `tests/test_llm_workflow.py`, `tests/test_llm_router.py` |
+| LLM role resolution honours the precedence (override > pin > role target > registry primary > fail), ordered fallback targets are stamped and dispatch trusts them | `tests/test_llm_config_resolution.py`, `tests/test_llm_workflow.py`, `tests/test_llm_router.py`, `tests/test_job_submission_service.py` |
 | Role targets round-trip through `PUT /llm/role-targets` (incl. the legacy-key migration seed and the `disabled` sentinel), the per-provider models route never invents a placeholder, and routing exposes per-role context budgets | `tests/test_llm_default_provider_pins.py`, `tests/test_llm_provider_models.py`, `tests/test_llm_effective_config.py` |
+| The capability registry never gates on unknown (`None` ≠ `False`), user rows win over provider refresh, and provider-less (pin/override) lookups still find the serving provider's row | `tests/test_model_capabilities.py`, `tests/test_llm_effective_config.py` |
+| The Director pipeline normalizes (≤12 steps, local-Laya floor), walks in order under its deadline, and fails closed / falls to the heuristic per `on_exhausted` | `tests/test_decision_pipeline.py`, `frontend_v2/src/components/llm/DecisionPipelineEditor.test.jsx` |
+| Story prose/beat drift rebases to the visible prose, beatless prose seeds as a narrator beat, and an empty `story_continue` completion fails the job | `tests/test_story_prose_authorship.py` |
+| Chat create/PATCH promotes the first roster entry to primary, failed sends leave no orphan message, and triage is time-bounded | `tests/test_world_vault_routes.py` |
+| A silent active job is reaped as `stalled` (600s `updated_at` silence), distinct from runtime-cap expiry | `tests/test_job_diagnostics.py` |
+| A timed-out provider probe degrades to a fallback status card, never a frozen list | `tests/test_provider_status_service.py` |
 | Job elapsed times ignore client clock skew (server `Date`-header anchor, resync threshold, local-clock fallback) | `frontend_v2/src/api/clientClock.test.js` |
 
 Everything else — the prose in `docs/`, `AGENTS.md`, the READMEs — is **not**

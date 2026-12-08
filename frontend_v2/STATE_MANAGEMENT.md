@@ -189,7 +189,13 @@ Use the shared invalidators rather than a guessed key:
   page (`useModelDirectories.js`: 500 per request, walking to `total`, ceiling 40
   pages) — one 500-row page used to cut a larger directory off silently — and
   `ModelRepositoryV2._directory_order` appends an `id` tiebreaker so that paging
-  over a non-unique sort cannot repeat or skip a row.
+  over a non-unique sort cannot repeat or skip a row. Directory *errors*
+  propagate the same way: `useModelDirectories` returns `errorsByKey`
+  (per-request-key error), the generator layout forwards
+  `errorsByKey.checkpoints` as the picker's `modelsError`, and `ModelSelector`
+  renders the error state only when the list is empty — so a background
+  directory failure never nukes a populated picker, and an empty picker
+  never masquerades a failed query as "No models found".
 - Gallery writes go through `invalidateGalleryAggregates(queryClient)`
   (`src/hooks/useGallery.js`), which stales the per-day rail
   (`['gallery','dates']`, one-hour `staleTime` and no refetch-on-focus),
@@ -310,11 +316,17 @@ not add `exact: true` to a key that is meant to reach the preview —
   defaults back.
 - **LLM routing keys** (`hooks/useLLMProviderStatus.js`): `LLM_ROUTING_KEY`
   (`['llm','routing']`), `LLM_DEFAULT_KEY`, `LLM_CATALOG_KEY`,
-  `LLM_RUNTIME_DEFAULTS_KEY`, and `LLM_PROVIDER_MODELS_KEY(id)`. The only
-  routing write, `useSetRoleTarget`, invalidates routing + default +
-  catalog on success; an `ai.*` save invalidates `LLM_RUNTIME_DEFAULTS_KEY`
-  (derived from the block just written) so the context panels stop
-  presenting pre-save values as the backend's resolved defaults.
+  `LLM_RUNTIME_DEFAULTS_KEY`, and `LLM_PROVIDER_MODELS_KEY(id)`. The routing
+  writes, `useSetRoleTarget` (invalidates routing + default + catalog) and
+  `useSetDecisionPipeline`, run on success; an `ai.*` save invalidates
+  `LLM_RUNTIME_DEFAULTS_KEY` (derived from the block just written) so the
+  context panels stop presenting pre-save values as the backend's resolved
+  defaults. `useRuntimeDefaults` derives a client-side `degraded: true`
+  (with frozen fallback values) when the query errors and has settled — the
+  server sends no such flag — and re-throws aborts instead. The realtime
+  reconnect/refocus refresh (`useJobsRealtime.refreshServerState`) also
+  invalidates `LLM_ROUTING_KEY` + `LLM_RUNTIME_DEFAULTS_KEY` and the
+  provider page keys, mounted-only.
 
 ### useStore.js
 

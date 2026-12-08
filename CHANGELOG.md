@@ -4,6 +4,72 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-08
+
+Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-08.md`.
+No source, config or test files were changed — documentation only (plus the
+gitignored audit record, force-added). Baseline is HEAD `16adb6c8`, which
+includes the 2026-12-07 dogfood reliability pass (`451c56a2`: persisted
+model-capability registry, ordered fallback targets, stored Director
+pipeline, job watchdogs, story prose/beat integrity), the roleplay
+illustration synthesis (`9dd5e6d8`) and the character-card fidelity pass
+(`16adb6c8`). The cherry-picked 2026-12-07 documentation pass was
+re-verified against this HEAD; committed HEAD only, from a clean worktree —
+the main checkout's uncommitted crossover WIP is not documented here.
+
+### Fixed
+- **`ai.maxContextTokens` range corrected to 1024–2000000** in
+  `docs/config.md` (was 1024–32768), matching `config.py` validation, the
+  per-chat `max_context_tokens` bound and the LLM Studio input.
+- **`docs/backend.md` budgeting section rewritten around
+  `effective_limits`** (entity > provider explicit > known capability
+  window > global > 4096 for context; entity > provider > model cap >
+  registry role sampler — registry models only — > global > kind default
+  for output) and gains a "Model capability registry" subsection: `None`
+  means unknown and never gates, hand-entered `user` rows win over provider
+  refresh, and the provider-less (pin/override) lookup order that fixes
+  pinned-model budgets (`story_continue`).
+- **Ordered fallback targets replace the "collapses to exactly `[model]`"
+  prose** in `docs/backend.md` and `docs/api.md`: entity pins carry
+  `(model, provider, ordered fallbacks)`; submission trusts a stamped
+  provider over role re-resolution, validates known capabilities
+  (known-`False` → 400, unknown → debug log only) and sanitizes the
+  fallback list. Cross-provider advancement (`stream_reset`) documented in
+  `docs/backend.md` and `docs/events.md`.
+- **Director prose now describes the stored pipeline**
+  (`GET`/`PUT /llm/decision-pipeline`, six step kinds, deadline,
+  `on_exhausted` as data) in `docs/backend.md` and
+  `docs/provider-architecture.md`; the heuristic stamps
+  `engine_used="heuristic"`, not `"disabled"`.
+- **API contracts corrected/added** (`docs/api.md`): runtime-defaults base
+  keys are raw nullable globals with model-aware `effective_*` keys (no
+  server `degraded` flag); per-provider models carry capability fields and
+  serve cached rows on listing failure; decision-pipeline and
+  model-capabilities bullets; chats gain world inheritance, primary
+  promotion, `director_mode` column and the bounded-triage/no-orphan send
+  behaviour; illustrate's prompt-less path synthesises via the
+  scene-prompt LLM job with a duplicate-in-flight 400; stories gain
+  pin/fallback fields and the prose-wins drift-rebase beats rules; export
+  regrouped (`v3`/`default` pin canonical V3).
+- **Card fidelity documented** (`docs/sillytavern-compatibility.md`): the
+  `tags` column (migration 120), deterministic empty-field enrichment, the
+  world-bible `looks_like_world` flag, greetings spellings, narration-only
+  `mes_example` survival and the inert-field split
+  (`insertion_order` behaves differently; `position`/`priority`/`use_regex`/
+  `group` ignored; `id` export-only).
+- **Frontend surfaces documented** (`docs/frontend.md`,
+  `STATE_MANAGEMENT.md`): `DecisionPipelineEditor`/
+  `FallbackTargetsEditor`, the client-side runtime-defaults `degraded`
+  derivation, provider-loading split and sidebar pill states,
+  reconnect invalidation of provider/LLM keys, `errorsByKey` picker
+  propagation, the stall-watchdog arming on POST-seeded placeholders,
+  Instrument Sans fonts, and the `/stories` + `/world` redirects.
+
+### Flagged (code, not fixed)
+- Backend suite is red at HEAD: **14 failed / 4,660 passed / 7 skipped** —
+  all stale tests against the dogfood/card changes (see the audit §7 for
+  the per-test classification). No production defect found.
+
 ## [Unreleased] — 2026-12-07
 
 Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-07.md`.

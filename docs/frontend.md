@@ -34,7 +34,7 @@ tool, not part of `bun run verify`.
   `package.json`); the old `motion` package is gone — `motion@14`'s react
   entry merely re-exported framer-motion, so upgrading the direct dep was
   the dedup.
-- **Self-hosted fonts:** `@fontsource-variable/{inter,fraunces,jetbrains-mono}`
+- **Self-hosted fonts:** `@fontsource-variable/{instrument-sans,fraunces,jetbrains-mono}`
   are imported in `main.jsx` before `index.css`, so the LAN deployment never
   blocks on a third-party font request. The `--font-sans/-serif/-mono/-display`
   tokens in `index.css` (`@theme`) derive Tailwind's `font-sans` / `font-serif`
@@ -81,8 +81,17 @@ React Query is used exclusively for fetching, caching, synchronising, and updati
 Provider server data follows a single path:
 
 1. `useProvidersPageData` fetches canonical provider records from `/api/v2/providers`.
+   Its `isLoading` reflects the providers query only; load-balancer loading
+   is exposed separately as `isLoadBalancerLoading` (currently no JSX
+   consumer — the sidebar pill deliberately does not wait for the
+   load-balancer query; Layout shows Checking providers… /
+   Providers unavailable / counts).
 2. The hook attaches one shared websocket subscription layer for provider, reconciliation, and model topics.
 3. `Layout` and the `Providers` page read from the same React Query cache instead of maintaining duplicate provider stores or duplicate websocket listeners.
+4. On websocket reconnect/refocus, `useJobsRealtime.refreshServerState`
+   invalidates the provider page keys plus `['llm','runtime-defaults']` and
+   `['llm','routing']` alongside jobs/statistics/gallery (mounted-only) —
+   see `STATE_MANAGEMENT.md`.
 
 This keeps provider badges, cards, and realtime updates in sync without parallel caching layers.
 
@@ -229,23 +238,32 @@ per-chat field calls a PATCH mutation; firing it per character would be a
 request storm that writes transient ids). It is used by the LLM Studio role
 cards (with a provider `<select>` and, for `decisions`, `same_as_util` /
 `disabled` extra options), the agent model override, `ChatContextPanel`
-(per-chat pin) and `StoryContextPanel` (per-story pin) — the chat/story
-captions say it plainly: the picker is a *model pin only*; the provider
-follows the role target. Suggestions come from
-`GET /llm/providers/{id}/models` (`useLLMProviderModels`, key
+(per-chat pin) and `StoryContextPanel` (per-story pin). The chat/story
+captions describe the common case — the picker is a *model pin*; the
+provider follows the role target unless the entity also carries a provider
+pin (`llm_provider_id`) — and `FallbackTargetsEditor.jsx` edits the ordered
+fallback list (≤5, provider + model each) next to both panels. Suggestions
+come from `GET /llm/providers/{id}/models` (`useLLMProviderModels`, key
 `LLM_PROVIDER_MODELS_KEY(id)`) for the chosen provider, falling back to the
-default provider's `/available-models`.
+default provider's `/available-models`; suggestion labels append a
+capability suffix (context window / output cap) when the registry knows
+the model (`capabilitySuffix`).
 
-`useSetRoleTarget` (`hooks/useLLMProviderStatus.js`) is the only editable
-routing write — `PUT /llm/role-targets`, empty `model_id` clears, and on
-success it invalidates `LLM_ROUTING_KEY`, `LLM_DEFAULT_KEY` and
-`LLM_CATALOG_KEY`. The Model Cluster tab's read-only
-`EffectiveRuntimePanel` renders what `GET /llm/routing` resolved (per-role
-model/source/provider/context budget/fallback count, the Director-mode
-label, and the runtime-default stats) so "what is actually running" has one
-answer; every value it shows is edited elsewhere (role targets in the cards
-above, sampling in the Runtime tab, `jobs.llm` timeouts in Settings →
-Backend).
+Routing has two editable writes: `useSetRoleTarget` (`PUT /llm/role-targets`,
+empty `model_id` clears; invalidates `LLM_ROUTING_KEY`, `LLM_DEFAULT_KEY`,
+`LLM_CATALOG_KEY`) and `useSetDecisionPipeline` (`PUT /llm/decision-pipeline`,
+backing `DecisionPipelineEditor.jsx` — step reorder/enable/timeout plus the
+on-exhaustion policy and overall deadline, in the LLM Studio decisions card).
+The Model Cluster tab's read-only `EffectiveRuntimePanel` renders what
+`GET /llm/routing` resolved (per-role model/source/provider/context budget,
+capability chips, fallback-chain summary, the Director-mode label, and the
+runtime-default stats) so "what is actually running" has one answer; every
+value it shows is edited elsewhere (role targets and the pipeline in the
+cards above, sampling in the Runtime tab, `jobs.llm` timeouts in Settings →
+Backend). Provider sampler keys persist only when the user actually touched
+them (`_explicit_sampler_keys` in the provider config; the backend's
+`provider_sampler_defaults` honours only marked keys, so untouched fields
+never masquerade as deliberate provider policy).
 
 `ai.*` has exactly one editor: LLM Studio → Inference & Runtime
 (`handleSaveAiSettings` writes all twelve `ai` leaves, mirrors them into
@@ -254,6 +272,29 @@ Backend).
 settle window keeps presenting pre-save values as "the backend's resolved
 defaults"). Settings → AI/LLM keeps the Studio links, the live cluster
 summary and System Prompt Blocks, and points at the Studio for the rest.
+
+Runtime-defaults errors are never fabricated into success: when
+`GET /llm/runtime-defaults` fails (and the query has settled),
+`useRuntimeDefaults` returns the frozen `LLM_RUNTIME_DEFAULTS_FALLBACK`
+values with `degraded: true` — a **client-side** derivation (the server
+sends no `degraded` key) — instead of resolving fabricated data as if it
+were the backend's resolved policy. LLM Studio surfaces "Runtime defaults
+unavailable — showing fallback" and disables the AI save while degraded.
+Abort/cancellation errors are re-thrown, not degraded.
+
+### Chat streaming watchdog
+
+The chat stall watchdog is per job, armed by `ChatWorkspaceContext` for
+send/regenerate/impersonate/swipe as soon as the POST-seeded streaming
+placeholder lands (`armStallTimer(job_id)`) — a seeded bubble with no
+timer is exactly the hung-turn this guards against. `useChatStreaming`
+clears it on the terminal `JOB_UPDATED` (and on unmount), and a
+`phase: "stream_reset"` progress frame (cross-provider LLM fallback)
+clears the partial bubble and re-arms it. Client timeouts: chat send
+120s (`useChats` message POST), Director evaluate 300s.
+`useUpdateChatStateSnapshot` is optimistic: `onMutate` shallow-merges
+into the cached chat detail (cancelling its refetch first), `onError`
+rolls back and toasts, `onSettled` invalidates detail + list.
 
 ## Voices
 

@@ -36,8 +36,8 @@ workflow they serve. It is not exhaustive and not a substitute for the code.
 |---|---|
 | Job lifecycle | `job_submission_service` (resolve models → build workflow → validate → create → enqueue, one entry point), `job_service` (job rows and status), `job_queue` (polling worker pool and claim loop), `job_runner` (`execute_job`: provider selection, retry/failover, cancellation), `job_processing` (per-task completion, including persisting a chat reply and running post-turn stages), `job_metadata` (slims client-supplied model records), `job_boot_metrics` (`boot_seconds` on the first provider event) |
 | Providers | `provider_service` (CRUD, credential encryption, worker-token minting), `provider_lifecycle_service` (setup/shutdown, reconcile triggers), `provider_status_service` (per-provider sync counters), `provider_reconciliation_service`, `provider_telemetry_service` (polling + per-provider status engine), `provider_runtime` (`in_process` vs `external_worker` target), `provider_client` (calls an engine, maps failures to `ProviderCallError`), `provider_deploy` (runs `scripts/deploy.sh` with DB credentials), `provider_probe`, `provider_utils` |
-| Models | `model_service`, `model_downloader` (component downloads through engines), `model_reconciliation` (provider listing vs model table), `model_civitai_sync` (CivitAI metadata), `model_preview_service` (preview cache/prefetch), `model_availability_service` (pre-flight model check + LB filter), `in_process_reconciliation` (scheduled sweep), `checkpoint_recommendations` (checkpoint metadata/recommendations for `GET /api/models` and `llm-config`), `external_model_service` (CivitAI/HF lookups and tag rules) |
-| Chat & story pipeline | `chat_pipeline` (the stage manifest), `pipeline_runner` (walks it), `pipeline_stages` (stage executors), `context_builder` (lorebook injection, prompts, pruning), `llm_router` (rp/util role → model), `llm_config` (the role-target control plane: `resolve_llm_target` / `resolve_fallback_chain` / `can_provider_serve_model`), `decision_service` (the Director's cascade; Tier 4 fails closed), `decision_schema`, `laya_runner` + `laya_questions` (in-process Laya model), `agent_variants` (`variant:<slug>` overrides), `updater_service` (gated state deltas), `illustrator_service` (scene spec → image job), `image_submission`, `orchestrator_service`, `comic_exporter` |
+| Models | `model_service`, `model_downloader` (component downloads through engines), `model_reconciliation` (provider listing vs model table), `model_civitai_sync` (CivitAI metadata), `model_preview_service` (preview cache/prefetch), `model_availability_service` (pre-flight model check + LB filter), `in_process_reconciliation` (scheduled sweep), `checkpoint_recommendations` (checkpoint metadata/recommendations for `GET /api/models` and `llm-config`), `external_model_service` (CivitAI/HF lookups and tag rules), `model_capabilities` (persisted per-model context/output/feature registry — see "Model capability registry" below) |
+| Chat & story pipeline | `chat_pipeline` (the stage manifest), `pipeline_runner` (walks it), `pipeline_stages` (stage executors), `context_builder` (lorebook injection, prompts, pruning), `llm_router` (rp/util role → model), `llm_config` (the role-target control plane: `resolve_llm_target` / `resolve_fallback_chain` / `can_provider_serve_model`), `decision_service` (the Director's stored pipeline; exhaustion fails closed), `decision_schema`, `laya_runner` + `laya_questions` (in-process Laya model), `agent_variants` (`variant:<slug>` overrides), `updater_service` (gated state deltas), `illustrator_service` (scene spec → image job), `image_submission`, `orchestrator_service`, `comic_exporter` |
 | World Vault & memory | `world_ownership` (membership in both directions), `world_integration_service`, `world_onboarding_service`, `world_discovery`, `memory_extraction`, `rag_pipeline`, `embedding_service` (lazy sentence-transformers), `reference_cleanup` (scrub on delete), `character_portability` (card import/export boundaries), `agent_simulation` (opt-in idle simulation: autonomous character activity while the user is away) |
 | Assets, metadata, gallery | `asset_reconciler` (filesystem → `assets` rows, thumbnails, blurhash), `asset_metadata_index`, `image_processing`, `statistics_service`, `tag_service`, `session_detector` (groups near-simultaneous generations), `wildcard_service` (prompt wildcards) |
 | Cross-cutting | `credential_crypto` (provider credential encryption at rest; `COMFY_CREDENTIAL_SECRET`) |
@@ -97,6 +97,18 @@ way — `story_chapter_revisions.beats` was gone and every `SELECT` of
 only names a version and runs SQL unconditionally reproduces the original bug on
 a database it has already run against.
 
+Recent steps (the tail of the list — always confirm against
+`infrastructure/migrations/steps.py`, which is the single home for this
+inventory): `118_llm_model_capabilities_and_entity_targets` creates the
+`llm_model_capabilities` table (unique `(provider_key, model_id)`) and adds
+`llm_provider_id` (nullable) + `llm_fallback_targets` (JSON, default `[]`)
+to `chats` and `stories` — the ordered entity pin/fallback columns;
+`119_chat_director_mode` adds `chats.director_mode TEXT NOT NULL DEFAULT
+'steered'` (the field previously lived only inside `state_snapshot`, so the
+header Narrative-mode select's PATCH was silently dropped);
+`120_character_tags` adds `characters.tags` (JSON list) and backfills it
+from `card_metadata.data.tags`, skipping malformed blobs.
+
 ## Background tasks and lifecycle
 
 The lifespan (`api/main.py` → `api/lifecycle.py` `startup_application`) runs,
@@ -127,7 +139,12 @@ entry.
 **The CPU models warm at startup, off the request path.**
 `_warm_local_models` loads the embedding model and (when it is available) the
 Laya Director in a thread, so the first chat reply and the first lorebook query
-do not each pay a multi-second lazy load inside `asyncio.to_thread`. It is
+do not each pay a multi-second lazy load inside `asyncio.to_thread`. The
+Laya model warmed is the one the `decisions` role target actually resolves
+to (a fresh short-lived session via `get_session_sync`), not a hardcoded
+sibling — warming `laya_multilingual` while the target was `laya_english`
+left every first evaluate paying a fresh ~24s load inside the step's
+timeout budget. It is
 skipped under pytest (`PYTEST_CURRENT_TEST`) — the boot smoke test runs the real
 lifespan and would otherwise download weights mid-test — and can be turned off
 with `COMFY_WARM_LOCAL_MODELS=0` (default on). Failures log at `debug`
@@ -151,6 +168,24 @@ consecutive empty claims `JobQueue._worker` grows the wait in
 `_get_job_payload` along `_IDLE_BACKOFF_SECONDS` (1 → 2 → 4 → 5 s). The wait is
 interruptible — a real enqueue or cross-process NOTIFY wakes it immediately — so
 this slows only the idle poll cadence, never job pickup.
+
+**A worker bounds how long one dispatch may run.** The worker loop wraps
+`_processor(job_id, provider_id)` in `asyncio.wait_for` at the maximum
+per-task-type timeout among the task types it claims (`config.get_job_timeout`,
+default 3600 when unreadable — `worker_processor_timeout_unreadable` warning).
+On expiry it logs `worker_job_timeout` and proceeds to claim release; the
+`wait_for` cancels the processor coroutine. This is the worker's own bound,
+distinct from the provider dispatch timeouts inside `provider_client`.
+
+**The stale-job sweep has two rules.** `_stale_running_candidates` collects
+active-status rows that are past their per-task runtime cap **or** silent:
+`updated_at` unchanged for more than `JOB_INACTIVITY_TIMEOUT_SECONDS` (600s —
+every repository write bumps it, so a provider frozen on an open socket
+trips this while its runtime age is still far under the cap).
+`fail_stale_running_jobs` stamps `failure_kind: "stale"` for runtime-cap
+expiry and `"stalled"` (with `STALLED_JOB_ERROR`, "stalled: no progress for
+600s") for inactivity. `POST_PROCESSING` is excluded from **both** rules —
+it is writing outputs, and progress frames are not expected there.
 
 ## Event loop and async operations
 
@@ -249,50 +284,109 @@ A *retryable* `ProviderCallError` (weights not loaded, model id unknown to the
 endpoint) advances to the next model in `workflow["_llm_fallback_models"]` on
 the **same** provider instead of burning the provider-retry budget on a model
 that will fail the same way every time. The advance logs
-`llm_model_fallback_advanced`.
+`llm_model_fallback_advanced`. When the provider's own retry budget is spent
+(or the provider errors retryably, or times out), `job_runner` advances
+**across providers**: `next_fallback_action` returns the next entry of
+`workflow["_llm_fallback_targets"]` only when it names a *different*
+provider (same-provider advancement already happened inside
+`provider_client`; re-dispatching it here would double-bill the same engine).
+`_advance_cross_provider` stamps a `phase: "stream_reset"` progress event
+(the client clears the partial bubble and re-arms its stall timer), rewrites
+the workflow model and `llm_target_index`, and releases the failed provider;
+it logs `llm_model_fallback`.
 
 The model is resolved **once, at submission** — dispatch never re-resolves.
-`llm_workflow.build_llm_workflow(..., session=…)` takes the chain from
-`llm_config.resolve_fallback_chain`: registry-resolved jobs keep the
-registry chain (≤8, primary first, rotated to the resolved target), while
-every explicit pin or role target collapses it to exactly `[model]` — the
-control plane never silently substitutes a different model. With a session
-the builder stamps the concrete head as `workflow["model"]` (only when the
-caller passed no concrete model), plus `workflow["role"]` and metadata
-`llm_model` / `llm_role` / `llm_target_source` / `preferred_provider_id`.
-Session-less builds (tests, scripts) keep the router-only chain from
+`llm_config.resolve_llm_target` returns an ordered target list, not a single
+model: the primary plus its ordered `fallbacks` (each a
+`ResolvedLLMTarget` with source `fallback`), carried by
+`resolve_llm_targets`. Precedence is override > entity pin (a chat/story
+`(model, provider, ordered fallbacks)` triple — see migration 118 below) >
+chat/story `llm_model` pin > role target > registry primary > fail naming
+the role. `resolve_fallback_chain` keeps the registry chain (≤8, primary
+first, rotated to the resolved target) for registry-resolved jobs and
+returns the ordered targets for every explicit resolution — the control
+plane never substitutes a model nobody configured, but it does honour the
+configured fallback order. With a session the builder stamps the concrete
+head as `workflow["model"]` (only when the caller passed no concrete model),
+`workflow["role"]`, `workflow["_llm_fallback_targets"]`, and metadata
+`llm_model` / `llm_role` / `llm_target_source` / `llm_target_index` /
+`llm_fallback_targets` / `preferred_provider_id`. Session-less builds
+(tests, scripts) keep the router-only chain from
 `llm_router.models_for_kind(type_)[:8]`. `provider_client` then reads
 `workflow.get("model")` verbatim and hands it to the engine; placeholder
 values (`"default"`, role names, GGUF ids) from legacy or session-less jobs
 are remapped by the engine layer as a last resort only — the engine remap
-is not a resolution step. `JobSubmissionService` re-resolves the target at
-submit (`resolve_llm_target(workflow["type"])` outranks a caller's
-`preferred_provider_id`) and rejects an unregistered, disabled or
-unserving provider with 400 before a job row exists; at dispatch,
-`JobRunner` passes the stamped model as a hard same-model filter
-(`required_model_id`/`required_role`) into `LoadBalancer.get_next_provider`,
-so provider failover only ever moves between providers that can run that
-exact model, and exhaustion errors name the role and model.
+is not a resolution step. At submit, `JobSubmissionService` trusts a
+provider already stamped into the job metadata by the workflow builder (the
+entity pin is the control plane's decision for this job) and only falls back
+to resolving the role target when the workflow carries no provider of its
+own; either way it then rejects an unregistered, disabled or unserving
+provider with 400 before a job row exists, validates known model
+capabilities (a known-`False` requirement — tools, json_schema, vision —
+is a 400; an *unknown* capability only logs `llm_capability_unknown` at
+debug, never gates), and sanitizes the fallback list (targets whose
+provider is missing/disabled, cannot serve the model, or is
+capability-`False` for a needed feature are dropped with a warning).
+At dispatch, `JobRunner` passes the stamped model as a hard same-model
+filter (`required_model_id`/`required_role`) into
+`LoadBalancer.get_next_provider`, so provider failover only ever moves
+between providers that can run that exact model, and exhaustion errors
+name the role and model.
 
 ### Per-model context budgeting
 
-`context_builder.default_context_budget(kind, session=…)` sizes the window
-to the model the resolver actually picks: with a `session` it resolves via
-`llm_config.resolve_llm_target` and subtracts `CONTEXT_OUTPUT_HEADROOM`
-(2048) from that model's registry `ctx` (`max(ctx − 2048, 1024)`), so a
-per-role provider config naming a smaller-window model shrinks the budget
-instead of inheriting the router primary's. A resolved model absent from
-the registry (an arbitrary direct-provider id) has no known window here, so
-the safe default applies — `DEFAULT_MAX_TOKENS` (4096) — as it does when
-session resolution fails (`resolver_context_budget_failed` at debug) rather
-than sizing to a different model. Without a session, the router-primary
-read is preserved for session-less callers. `build_chat_context_with_sections`
-passes its session, so an unpinned chat context gets the resolved model's
-budget — unless the caller supplied one explicitly, which the two main
-paths still do: chat replies through `chat_utils.resolve_context_tokens`
-(per-chat `max_context_tokens` column → `ai.maxContextTokens` →
-`ai.max_context_tokens` → 4096) and story continuations through that
-helper's story delegate (no per-story column, so the global value).
+`context_builder.default_context_budget(kind, session=…)` delegates to
+`llm_config.effective_limits`, which answers context budget, output budget
+and sampler defaults together with a `sources` map saying where each came
+from. Precedence — context: entity override > provider explicit > the
+model's **known window** (persisted capability registry, below) > global
+`ai.maxContextTokens` > 4096, then clamped so at least 1024 prompt tokens
+remain below the window (`min(desired, max(window − max(output, 2048),
+1024))`). Output: entity > provider explicit > the model's published cap
+(both a default and a ceiling) > registry role sampler (**registry models
+only** — applying the rp finetune's 2048/temperature to an arbitrary direct
+id is exactly the bug this replaced) > global `ai.*` > kind default (2048
+for chat_reply/narrator, else 1024), clamped to the known cap. Sampler keys
+follow entity > provider explicit (`provider_sampler_defaults` honours only
+keys the user actually touched — `_explicit_sampler_keys`) > registry >
+global. Unknown capabilities never cap anything. With a session, a failed
+resolution returns `DEFAULT_MAX_TOKENS` (4096) rather than sizing to a
+different (router-primary) model (`resolver_context_budget_failed` at
+debug); session-less callers keep the router-primary read.
+`build_chat_context_with_sections` passes its session, and
+`chat_utils.resolve_context_tokens` takes the `effective_limits` path when
+given one (per-chat `max_context_tokens` still wins as the entity override),
+which covers both chat replies and story continuations.
+`chat_utils.history_row_limit(budget)` decides how deep history is loaded:
+200 rows at budgets ≤32768, else 5000 (`prune_context` remains the token
+enforcer).
+
+### Model capability registry
+
+`services/model_capabilities.py` normalises what providers publish about
+their models (OpenRouter's rich `/models`, a bare OpenAI-compat endpoint's
+bare ids, the embedded registry's own models) into one stored row per
+`(provider_key, model_id)` in `llm_model_capabilities` (migration 118):
+context window, max output, tool/vision/json-schema/streaming support,
+modalities, pricing. The rules that matter:
+
+- **`None` means unknown.** An unreported field stays `None` and must never
+  gate a request; only a known `False` may (see submission validation
+  above, and `build_provider_status_card`'s consumers).
+- **Hand-entered rows are authoritative.** `source="user"` rows (written by
+  `PUT /llm/model-capabilities`) fill gaps on provider refresh but are never
+  overwritten by it.
+- **Lookup order** (`get_model_capability`): provider row → provider-agnostic
+  `""` row → **model-only match under any provider** → registry synthesis.
+  The model-only branch exists because override/pin targets resolve with
+  `provider_id=None`, so their capability row — keyed under the serving
+  provider — was unreachable and limits fell back to 1024/32768 for pinned
+  models (every `story_continue` job). Registry syntheses are persisted on
+  lookup (flush-only, inside a savepoint) so later reads are cheap.
+  `seed_registry_capabilities` exists but has no production caller.
+- Rows are refreshed by live provider model listings
+  (`GET /llm/providers/{id}/models` upserts on a successful listing; a
+  failed listing serves the cached rows).
 
 TTS completion has no tolerant path, and no "empty is success" path either. If
 the generation succeeded but none of its audio artefacts could be retrieved,
@@ -345,20 +439,50 @@ Statekeeper is the single writer now: extraction runs only when the updater did
 returned nothing. A chat with the Director disabled therefore produces no
 episodic memory extraction at all.
 
-**The Director cascade fails closed.** `decision_service._evaluate` tries, in
-order: Tier 1 remote/Modal/Beam Laya (skipped entirely when the decisions
-target is `same_as_util`), Tier 2 the in-process `LayaRunner`, Tier 3 the
-util-JSON generative fallback on the resolved `tool_call` target — and then
-**raises `ServiceUnavailableError`** ("Director unavailable at stage …: all
-Laya tiers … failed for model …") instead of substituting heuristic routing.
-The keyword heuristic survives only as the explicit user choice: a
-`decisions` role target of `disabled` runs `heuristic_director_decision`
-with `engine_used="disabled"`, by design. Callers absorb the failure
-differently, and neither turns it into an HTTP error: the chats send handler
-catches it around `pipeline_runner.run_from("triage", …)`, logs
-`send_message_director_eval_skipped` at warning, and the turn proceeds
-Director-less (a degraded reply with no visible cause — check the log, not
-the response); post-turn, `_run_pipeline_stages_isolated` in
+**The Director runs a stored, ordered pipeline and fails closed.**
+`decision_service._evaluate` walks the cascade configured in
+`llm_config` (`GET`/`PUT /llm/decision-pipeline`; the natural default is
+synthesised from the legacy `decisions` target when nothing is stored).
+Step kinds are `remote_laya`, `modal_laya`, `beam_laya`, `local_laya`,
+`generative_json` (the util-JSON fallback on the resolved `tool_call`
+target) and `remote_decisions` (a remote agent's `/v1/decisions` endpoint,
+provider-required). The natural order for a Laya decisions model is
+remote/Modal/Beam Laya (15s each) → `generative_json` on util (30s) →
+`local_laya` last (timeout floored at 150s: warm inference on the full
+evaluate union set measures ~100s in the backend container, cold load
+24–45s). Normalisation caps the cascade at 12 steps, floors `local_laya`
+at 150s and every other step at 60s, and sorts `generative_json` first
+(it answers in ~8s where local Laya takes ~190s — keep local as the deep
+fallback, not the gate every evaluate waits on). Two legacy targets
+short-circuit the stored pipeline: `disabled` → no steps with
+`on_exhausted: "heuristic"` (the keyword heuristic *is* the chosen
+behaviour, `engine_used="heuristic"`), and `same_as_util` → a single
+`generative_json` step. Otherwise exhaustion policy is data
+(`on_exhausted: "fail"|"heuristic"`, default `"fail"`): on exhaustion the
+evaluator either runs `heuristic_director_decision` or **raises
+`ServiceUnavailableError`** ("Director unavailable at stage …: pipeline
+exhausted (…) for model …") instead of silently substituting heuristic
+routing. Every attempt is recorded (`pipeline_attempts`: kind, provider,
+model, ok, latency, error) and the whole cascade runs under a deadline
+(stored `deadline_seconds`, else 240s; a step that would start past the
+deadline ends the walk with `director_pipeline_deadline_reached`). A
+`model_override` rewrites only the Laya-kind steps' `model_id`. Callers
+absorb the failure differently, and neither turns it into an HTTP error:
+the chats send handler gives the synchronous triage a hard bound
+(`asyncio.wait_for(..., timeout=TRIAGE_TIMEOUT_SECONDS)` — 20s; the local-Laya
+tier runs on a worker thread that cannot be cancelled, so the bound limits
+how long the *request* waits, not how long the thread keeps evaluating),
+logs `triage_timeout` or `send_message_director_eval_skipped` at warning,
+and the turn proceeds Director-less (a degraded reply with no visible cause
+— check the log, not the response). The same handler degrades gracefully
+twice more before dispatch: actor resolution failure falls back to the
+character actor (`send_actor_resolve_failed`), and a context-build failure
+falls back to a minimal context. What it does **not** tolerate is a failed
+submission or a client disconnect: on `ComfyError`/generic submit failure
+or `asyncio.CancelledError`, the just-committed user message is deleted
+again (`_delete_message_sync`, cleanup failures logged) so a failed or
+abandoned send leaves no orphan message behind. Post-turn,
+`_run_pipeline_stages_isolated` in
 `job_processing` logs `post_turn_pipeline_stage_failed` per stage and the
 remaining stages still run. A failed *resolution* of the decisions target
 falls back to `"laya_multilingual"` with a warning
@@ -397,7 +521,14 @@ health dict under `details` (`details.runners`, `details.container_state`).
 engine's last health, and the frontend lifecycle badge reads
 `telemetry.lifecycle.state`, which is the *estimated* warm window, not the
 measured count. (`COMFY_MODAL_CONTAINER_STATS`, default `0`, is a separate older
-probe of an undocumented Modal REST endpoint; it is not this path.)
+probe of an undocumented Modal REST endpoint; it is not this path.) Status
+cards are bounded: each probe group (runtime+sync+reconciliation+deploy
+gather, storage lookup, serverless lifecycle read) times out after
+`PROVIDER_STATUS_TIMEOUT_SECONDS` (10s), and a whole record after 3× that —
+a hung probe degrades to `build_provider_status_card_fallback` ("Provider
+status timed out after 10s") so the providers list stays renderable; a
+lifecycle-only timeout degrades to `lifecycle=None` instead of a fallback
+card.
 
 A missing API key is not always a failure. `llm_engine._is_local_endpoint`
 treats loopback, any private address and `*.local` as local, so a keyless

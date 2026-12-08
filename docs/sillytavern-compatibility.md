@@ -44,9 +44,30 @@ secondary key as well as a primary one.
 
 ## What a card can and cannot carry
 
-**Can carry:** the prose fields, the greetings, `mes_example`, the card's own
-tags, the avatar, the generation settings and the scene defaults (through
+**Can carry:** the prose fields, the greetings (`group_greetings`,
+`group_greeting` and `group_only_greetings` are all accepted on import and
+exported back under `group_greetings`), `mes_example` (a wholly unlabelled
+`<START>` block survives as one assistant message; unlabelled lines inside
+a labelled block are still skipped), the card's own tags, the avatar, the
+generation settings and the scene defaults (through
 `data.extensions`), and the card's embedded lorebook.
+
+The card's `data.tags` is a mapped field, not residual: it lands in the
+character's own `tags` column (separate from `visual_tags`, migration
+`120_character_tags` backfills it from older imports' residual blob), is
+editable in the editor, and is written back on export. The Characters-page
+filter searches it; the backend unified vault search still matches
+characters on name/description only.
+
+A plain import also enriches, deterministically and only where the card
+left a field empty: `visual_tags` from appearance terms in the prose (the
+neutral `["character portrait"]` fallback is never written),
+`default_location` (plausibility-gated so a name fragment is not echoed
+back as a place) and `default_time`. Card values are never overwritten;
+the LLM/vision enrichment tiers remain World Architect's analyze/commit
+flow. A long, world-shaped description (a "world bible" packed into the
+character slot) is flagged in the import report (`looks_like_world`) with
+a World Architect callout — the import still succeeds as a character.
 
 **Cannot carry:** the expression image set, the voice model binding, world
 membership and its locations, the vault's lorebook library, the scene
@@ -80,8 +101,10 @@ does the writing, with the scope chosen.
 
 PNG exports contain both:
 
-- `chara`: V2-compatible payload.
-- `ccv3`: V3 payload with preserved metadata.
+- `chara`: V2-compatible payload (always written, for older clients).
+- `ccv3`: V3 payload with preserved metadata. The **default** and `v3`
+  formats pin it to the canonical V3 spec; the legacy `v2` format keeps
+  the character's own spec string in the chunk.
 
 JSON and CHARX exports are derived from the same preserved payload. A CHARX
 carries the avatar and the expression images as archive members.
@@ -107,10 +130,12 @@ is not a compatibility document:
 - SillyTavern's `regex_scripts`, `tavern_helper` and `depth_prompt`
   extensions are **preserved and re-exported, but not executed here**. They
   appear in the import report's "preserved but not executed" bucket.
-- A lorebook entry's `position` and `insertion_order` — preserved, but this
-  app has no per-entry prompt position. (`insertion_order` is deliberately
-  NOT written to the entry's `depth`: ST's is where in the prompt the entry
-  lands, and `depth` is a scan depth that activation never reads.)
-- Per-entry `priority` and `use_regex`.
+- A lorebook entry's `insertion_order` — preserved, but **behaves
+  differently** here: ST uses it to order entries within the prompt, while
+  this vault's `depth` is a scan depth, so `insertion_order` is
+  deliberately NOT written to `depth`. `position`, `priority`, `use_regex`
+  and `group` are preserved but **ignored** (no per-entry prompt position,
+  priority ranking, regex matching or groups here); `id` is preserved on
+  export only — this vault assigns its own entry ids.
 - Importing a chat as a chat. The bundle can carry the history; a card
   cannot.

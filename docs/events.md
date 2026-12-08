@@ -23,7 +23,7 @@ no frontend *subscriber*, or if a job payload breaks the shape it pins.
 |---|---|---|
 | `JOB_CREATED` | `job.created` | Job enqueued. |
 | `JOB_UPDATED` | `job.updated` | Job fields changed (status, progress, metadata). |
-| `JOB_PROGRESS` | `job.progress` | Incremental progress frame. |
+| `JOB_PROGRESS` | `job.progress` | Incremental progress frame. A `phase: "stream_reset"` frame on cross-provider LLM fallback clears partial streamed output on the client (see `docs/backend.md` → job fallback advancement). |
 | `JOB_COMPLETED` | `job.completed` | Terminal. Payload is the job's own representation; content-bearing (a paid generation's output). For an LLM job the result also carries `finish_reason`, `usage` (`prompt_tokens`/`completion_tokens`/`total_tokens`, `None` when the provider reported nothing) and `llm_trace`; `outputs[0]` repeats `finish_reason` and `usage`. |
 | `JOB_POST_PROCESSING` | `job.post_processing` | Post-processing (thumbnails/blurhash) underway. |
 | `JOB_FAILED` | `job.failed` | Terminal. |

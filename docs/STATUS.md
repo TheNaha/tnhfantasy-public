@@ -8,9 +8,12 @@ commit hashes here often do not resolve — treat them as labels).
 For the **current** state, in order:
 
 1. the newest maintenance audit — `docs/maintenance/audit-2026-12-06.md`;
-2. the newest documentation audit — `docs/.audit/docs-audit-2026-12-07.md`
-   (backend 4,621 passed / 7 failed / 7 skipped at HEAD `7e773d28` — the
-   failures are stale test doubles, §4.1 there; frontend 2,187 / 257 files);
+2. the newest documentation audit — `docs/.audit/docs-audit-2026-12-08.md`
+   (backend 4,660 passed / 14 failed / 7 skipped at HEAD `16adb6c8` — the
+   failures are stale tests against the 2026-12-07 dogfood/card changes;
+   frontend 2,195 / 258 files). The prior pass is
+   `docs/.audit/docs-audit-2026-12-07.md` (4,621 / 7 failed / 7 skipped at
+   `7e773d28`; frontend 2,187 / 257 files);
 3. the "Verified state" section below (2026-11-01 numbers, kept for provenance);
 4. `docs/api.md`'s generated block for the live route surface.
 
@@ -61,20 +64,24 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 ## Verified state
 
 This table records the 2026-11-01 measurement, kept for provenance. The current
-measurement is in `docs/.audit/docs-audit-2026-12-07.md` (which supersedes the
-`docs/.audit/docs-audit-2026-12-06.md` numbers for the working tree): on the host
-(the same suite, Python 3.14), at HEAD `7e773d28`, backend **4,621 passed, 7
-failed, 7 skipped** (4,635 collected, `pytest -q -n 2` in a clean worktree) —
-the 7 failures are stale test doubles from the 2026-12-06 control-plane
-series (orchestrator fake signature, removed `model_for_kind` patch target,
-un-bumped 303 route count), not production defects; see the 12-07 audit
-§4.1. That supersedes the 12-06 measurement of 4,588 passed / 7 skipped at
+measurement is in `docs/.audit/docs-audit-2026-12-08.md` (which supersedes the
+`docs/.audit/docs-audit-2026-12-07.md` numbers for the working tree): on the host
+(the same suite, Python 3.14), at HEAD `16adb6c8`, backend **4,660 passed, 14
+failed, 7 skipped** (4,681 collected, `pytest -q -n 2` in a clean worktree) —
+the 14 failures are stale tests against the 2026-12-07 dogfood/card changes
+(fake signature, removed `model_for_kind` patch target, un-bumped 303 route
+count, a `65536` payload now inside the 2,000,000 ceiling, budget/clamp
+figures superseded by `effective_limits`, beat counts changed by the
+prose-drift rebase), not production defects; see the 12-08 audit §4.1/§7.
+That supersedes the 12-07 measurement of 4,621 passed / 7 failed / 7 skipped
+at
+`7e773d28`, which in turn superseded the 12-06 measurement of 4,588 passed / 7 skipped at
 `0a657b82` (the maintenance audit §5 figure of 4,651 passed at that HEAD
 disagreed with HEAD's collection size and was flagged unreconciled in
 `docs/.audit/docs-audit-2026-12-06.md` §4.8). The container's env-gated skip
 count can differ by one, and five `tests/test_path_traversal.py` cases need a
 writable checkout because they create a directory next to the test file.
-Frontend **2,187 passed across 257 files** on the same clean tree.
+Frontend **2,195 passed across 258 files** on the same clean tree.
 
 | Suite | Count (2026-11-01) | Command |
 |---|---|---|

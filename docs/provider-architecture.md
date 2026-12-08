@@ -87,18 +87,24 @@ queue. But it does mean the Director's failures are not counted by the load
 balancer's health accounting, which is worth knowing when a Director
 decision is the thing that misbehaved.
 
-Its Tier 3 — the generative fallback, used when the cheaper Laya tiers cannot
-answer — resolves its (provider, model) pair through the control plane
-(`resolve_llm_target("tool_call", session)`) and then asks the load balancer
-(`get_next_provider(task_type="llm", track=False, preferred_provider_id=…,
-required_model_id=…)`) to break ties only among providers that can serve
-that exact model; the fallback row is the resolved target's provider, never
-the legacy default provider, and is gated by `can_provider_serve_model`.
-When every tier fails the cascade now **fails closed**
-(`ServiceUnavailableError`, Tier 4) rather than degrading to the keyword
-heuristic — that heuristic runs only when the `decisions` role target is
-explicitly `disabled`. See `docs/backend.md` → "The Director cascade fails
-closed".
+Its `generative_json` step — the generative fallback, used when the cheaper
+Laya tiers cannot answer — resolves its (provider, model) pair through the
+control plane (`resolve_llm_target("tool_call", session)`) and then asks
+the load balancer (`get_next_provider(task_type="llm", track=False,
+preferred_provider_id=…, required_model_id=…)`) to break ties only among
+providers that can serve that exact model; the fallback row is the resolved
+target's provider, never the legacy default provider, and is gated by
+`can_provider_serve_model`. The cascade itself is a stored, ordered
+pipeline (`GET`/`PUT /llm/decision-pipeline` in the LLM Config API): step
+kinds `remote_laya` / `modal_laya` / `beam_laya` / `local_laya` /
+`generative_json` / `remote_decisions`, up to 12 steps under an overall
+deadline, with the exhaustion policy (`fail` vs `heuristic`) as data.
+When the pipeline exhausts under `"fail"` the Director **fails closed**
+(`ServiceUnavailableError`) rather than degrading to the keyword
+heuristic — that heuristic runs only as the pipeline's configured
+exhaustion policy, which the natural default sets only for an explicitly
+`disabled` `decisions` target. See `docs/backend.md` → "The Director runs
+a stored, ordered pipeline and fails closed".
 
 The TTS and image paths each have their own load-balancer runtime state
 (`state_id=3` and `state_id=1`; LLM is `2`). They used to share one, which

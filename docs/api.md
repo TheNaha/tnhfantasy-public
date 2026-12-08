@@ -243,16 +243,23 @@ alternates) can straddle a page boundary and appear in more than one page;
 - `POST /api/generate/batch`: Submit multiple workflows in one request.
 
 Every LLM submission goes through `JobSubmissionService`
-(`services/job_submission_service.py`), which resolves the role target for
-the workflow's `type` once — the control plane outranks a caller-supplied
-`preferred_provider_id` — and stamps `llm_model` / `llm_role` /
-`llm_target_source` / `preferred_provider_id` into the job metadata. If the
-resolved provider is unregistered, disabled, or cannot serve the stamped
-`workflow["model"]` (`llm_config.can_provider_serve_model`: direct types
-serve any concrete id, registry workers serve declared/enabled models,
-placeholders pass everywhere), submission answers **400 `VALIDATION_ERROR`
-before any job row exists** — a misconfigured role target fails at submit,
-not at dispatch. Resolution itself failing is logged
+(`services/job_submission_service.py`). A provider already stamped into the
+job metadata by the workflow builder (the entity pin — the control plane's
+decision for this job) wins; only when the workflow carries no provider of
+its own does submission resolve the role target for the workflow's `type`
+once, stamping `llm_model` / `llm_role` / `llm_target_source` /
+`preferred_provider_id` into the job metadata. If the resolved provider is
+unregistered, disabled, or cannot serve the stamped `workflow["model"]`
+(`llm_config.can_provider_serve_model`: direct types serve any concrete
+id, registry workers serve declared/enabled models, placeholders pass
+everywhere), submission answers **400 `VALIDATION_ERROR` before any job
+row exists** — a misconfigured role target fails at submit, not at
+dispatch. Submission also validates the model's known capabilities
+(tools/json_schema/vision: a known `False` is a 400; an *unknown*
+capability only logs `llm_capability_unknown` at debug and never gates)
+and sanitizes the fallback list (targets whose provider is
+missing/disabled, cannot serve the model, or is capability-`False` for a
+needed feature are dropped). Resolution itself failing is logged
 (`llm_role_target_resolve_failed`) and the job proceeds unstamped; the
 load balancer's same-model filter is the backstop.
 - `POST /api/generate/interrogate`: Read the prompt/tags an image carries.
@@ -323,21 +330,45 @@ DB-backed gallery index (replaces the old in-memory `GalleryIndexer`). The asset
 ### Chats (`/api/v2/chats`) — Roleplay pillar
 
 - `GET /api/v2/chats` — List chats. Query: `workspace=roleplay` selects roleplay chats (`chat_type == workspace`); `character_id=<id>` selects the chats a character is in, as the primary character or as one of the additional cast.
-- `POST /api/v2/chats` — Create a chat. Body: `{character_id, title?, chat_type?}`; auto-creates a root message.
+- `POST /api/v2/chats` — Create a chat. Body: `{character_id, title?,
+  chat_type?, world_id?, llm_model?, llm_provider_id?, llm_fallback_targets?}`;
+  auto-creates a root message. When no `world_id` is requested the chat
+  inherits the **primary character's world**. When `character_id` is missing
+  but `additional_character_ids` is given, the first roster entry is
+  promoted to primary (and removed from the roster) — the same promotion
+  applies on PATCH whenever the primary is missing, including a
+  standalone clear of `character_id`. `director_mode` (`steered` | `wild` |
+  `manual`, default `steered`) is a real column, validated against that set
+  and mirrored into `state_snapshot`.
 - `GET /api/v2/chats/{chat_id}` — Fetch a chat + its character.
 - `PATCH /api/v2/chats/{chat_id}` — Update chat-level fields (title, chat type,
-  the per-chat budgets, and `scene_graph_enabled` / `scene_graph_budget` — whether the
+  the per-chat budgets, `llm_model` / `llm_provider_id` /
+  `llm_fallback_targets` (≤5, deduped by provider+model pair, each provider
+  validated — **400** otherwise), `director_mode`, and
+  `scene_graph_enabled` / `scene_graph_budget` — whether the
   Illustrator may author a scene's generation PARAMETERS as well as its prompt, and how
-  much scene authoring this chat may spend).
+  much scene authoring this chat may spend). Per-chat `max_context_tokens`
+  must be 1024–2000000 (**400** outside).
 - `DELETE /api/v2/chats/{chat_id}` — Delete a chat (cascades messages).
 - `GET /api/v2/chats/{chat_id}/messages` — All messages (DB-backed conversation; `metadata_` JSON + `tool_calls` columns).
-- `POST /api/v2/chats/{chat_id}/messages` — Append a user message; server-side context assembled by `context_builder` (backend-owned, per VISION #7) → enqueues an LLM task and returns the created message.
+- `POST /api/v2/chats/{chat_id}/messages` — Append a user message; server-side context assembled by `context_builder` (backend-owned, per VISION #7) → enqueues an LLM task and returns the created message. The synchronous Director triage is bounded at 20s (`TRIAGE_TIMEOUT_SECONDS`; timeout is logged at warning and the turn proceeds Director-less); actor-resolution or context-build failures likewise degrade to fallbacks with a warning. On submit failure or client disconnect the just-committed user message is deleted again, so a failed send leaves no orphan.
 - `DELETE /api/v2/chats/{chat_id}/messages/{message_id}` — Delete a message.
 - `GET /api/v2/chats/{chat_id}/system-prompt` — Resolved system prompt (character card + active lorebook context).
 - `POST /api/v2/chats/{chat_id}/impersonate` — Generate an assistant turn without a user message (`no_reply`).
 - `POST /api/v2/chats/{chat_id}/suggest` — Suggest a user reply (RAG over lorebooks).
 - `POST /api/v2/chats/{chat_id}/scene` — Generate the next scene/continuation.
-- `POST /api/v2/chats/{chat_id}/illustrate` — Illustrate the current turn (queues an image-generation task into the `roleplay` workspace).
+- `POST /api/v2/chats/{chat_id}/illustrate` — Illustrate the current turn.
+  Two paths, one response shape (`{job_id, status: "queued", message}`):
+  an explicit non-empty `image_prompt` goes straight to the image model
+  (`job_id` is the image job — raw reply prose is never fed to the image
+  model as a prompt); an omitted/empty prompt enqueues the scene-prompt
+  (Illustrator / `chat_scene_illustrate`) LLM job instead (`job_id` is the
+  LLM job; it synthesises a structured prompt and chains the image job at
+  completion). A second illustration for the same chat+branch while one is
+  in flight is refused **400** `VALIDATION_ERROR` ("An illustration is
+  already in progress for this chat"). Unknown chat is **404**; image
+  generation disabled for the chat, or (prompt-less path) no messages to
+  base a scene on, is **400**.
 - `GET /api/v2/chats/{chat_id}/images` — Gallery of images attached to this chat's messages.
 - `GET /api/v2/chats/{chat_id}/jobs` — List jobs tied to a chat.
 - `POST /api/v2/chats/{chat_id}/messages/{message_id}/narrate` — Narrate one
@@ -372,15 +403,15 @@ DB-backed gallery index (replaces the old in-memory `GalleryIndexer`). The asset
 - `POST /api/v2/stories/image-to-story` — Create a story from an uploaded image (multipart `image`, optional `prompt`, `title`, `genre`). The story and an **empty first chapter** are written before the LLM job is queued, and the response is `{job_id, story_id}`, so the page can open the story immediately and poll the job for the opening prose. The image is described with the multimodal turn (`[{type: text}, {type: image_url}]`, the same shape `world_onboarding_service` uses) when the provider supports vision, otherwise the `prompt` seeds it. `world_integration_service._handle_image_to_story` is the only writer of that chapter — do not write the opening anywhere else or it lands twice.
 - `POST /api/v2/stories/batch-generate` — Queue one LLM job that writes N (1–10, default 3) variant openings for a `premise` (≤2000 chars; `extra="forbid"`). Body: `{premise, count}`. It returns `{job_id, status, count, premise}` — the variants are split client-side from the job's reply (`BatchStory.jsx`), not returned by the route.
 - `GET /api/v2/stories/{story_id}` — Fetch a story.
-- `PUT /api/v2/stories/{story_id}` — Update a story: title, description, genre, world, `character_ids` / `lorebook_ids` / `location_ids`, scenario, `llm_model`, `memory`, persona triple (`persona_id` / `persona_name` / `persona_description`), sampling overrides (`temperature`, `top_p`, `max_output_tokens`, `frequency_penalty`, `presence_penalty`), per-story agentic budgets, `pov`, `word_count_goal`, `is_archived`. A field missing from `UpdateStoryRequest` or from the route's `allowed` set is silently dropped (200, no effect), so add new fields to both.
+- `PUT /api/v2/stories/{story_id}` — Update a story: title, description, genre, world, `character_ids` / `lorebook_ids` / `location_ids`, scenario, `llm_model`, `llm_provider_id`, `llm_fallback_targets` (≤5, deduped, validated — **400** otherwise), `memory`, persona triple (`persona_id` / `persona_name` / `persona_description`), sampling overrides (`temperature`, `top_p`, `max_output_tokens`, `frequency_penalty`, `presence_penalty`), per-story agentic budgets, `pov`, `word_count_goal`, `is_archived`. A field missing from `UpdateStoryRequest` or from the route's `allowed` set is silently dropped (200, no effect), so add new fields to both.
 - `DELETE /api/v2/stories/{story_id}` — Delete (cascades chapters + assets).
 - `GET /api/v2/stories/{story_id}/chapters` — List chapters (ordered).
 - `POST /api/v2/stories/{story_id}/chapters` — Create a chapter (server-side context assembled by `context_builder` → LLM task).
 - `GET /api/v2/stories/{story_id}/chapters/{chapter_id}` — Fetch a chapter.
 - `PUT /api/v2/stories/{story_id}/chapters/{chapter_id}` — Update a chapter.
 - `DELETE /api/v2/stories/{story_id}/chapters/{chapter_id}` — Delete a chapter, its revisions and its beats (the route deletes the beats itself; on a schema where `story_beats.chapter_id` carries a real foreign key the delete used to raise 500).
-- `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/continue` — Continue the story (enqueues LLM continuation; `metadata_["workspace"] == "story"`).
-- `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/beats` — Add a story beat.
+- `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/continue` — Continue the story (enqueues LLM continuation; `metadata_["workspace"] == "story"`). The prompt window is the last 50 chapters by token budget, plus a user-terminal cue appended when the last turn isn't the user's. An empty completion **fails the job** (retryable) instead of completing with no beat (`story_continue_empty_completion`); event-bus replay stays a no-op.
+- `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/beats` — Add a story beat. Beat rows and the chapter's visible prose can drift (a hand edit of `content`); the **visible prose always wins**: on drift the rows are rebuilt as one narrator beat (`_rebase_drifted_prose`, logged `chapter_prose_beats_drifted_rebased`) before the append, and beatless prose is seeded as a narrator beat (a user seed would render as a blockquote). Absorbing a non-foldable prose edit rebases the same way, and selecting a beat alternate is refused (no write) while drifted.
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/branch` — Branch the chapter from a message index (returns the new `StoryChapter`).
 - `GET /api/v2/stories/{story_id}/images` — Gallery of images across the story's chapters (workspace-scoped).
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/illustrate` — Generate a chapter illustration (queues an image-generation task).
@@ -406,7 +437,7 @@ pgvector-backed semantic knowledge entries (`LorebookEntry.embedding` is `Vector
 
 - `GET /api/v2/characters` — List characters.
 - `POST /api/v2/characters` — Create a character (character-card JSON).
-- `POST /api/v2/characters/import` — Import a character card (PNG, JSON, CHARX) or a TNHComy bundle. Re-importing a card this app exported UPDATES that character — the card carries the character's id in `data.extensions.tnhfantasy`, which SillyTavern preserves — instead of creating a second one.
+- `POST /api/v2/characters/import` — Import a character card (PNG, JSON, CHARX) or a TNHComy bundle. Re-importing a card this app exported UPDATES that character — the card carries the character's id in `data.extensions.tnhfantasy`, which SillyTavern preserves — instead of creating a second one. A plain import deterministically enriches only the fields the card left empty (`visual_tags` from appearance terms, `default_location`, `default_time`); card values are never overwritten, and the LLM/vision enrichment tiers stay World Architect-only. A long, world-shaped description is flagged (`looks_like_world: true` in the report, with a World Architect callout) — the import still succeeds as a character. `data.tags` maps to the character's own `tags` column (never `visual_tags`); see `docs/sillytavern-compatibility.md`.
 - `POST /api/v2/characters/import/analyze` — What importing this card would do: the fields it holds, whether it matches a character that already exists, and the scopes on offer. **Writes nothing.**
 - `POST /api/v2/characters/import/commit` — Import, with the scope and the match already chosen. Form: `scope` (`character` or `world`), `match_action` (`auto`, `update` or `create`).
 - `GET /api/v2/characters/{character_id}` — Fetch a character.
@@ -418,7 +449,7 @@ pgvector-backed semantic knowledge entries (`LorebookEntry.embedding` is `Vector
 - `GET /api/v2/characters/{character_id}/expressions` — The character's expression map `{emotion: image path}` plus `expressions_lora`.
 - `POST /api/v2/characters/{character_id}/expressions/generate` — **Expression Studio**: enqueue one image job per emotion (`emotions` defaults to `neutral, happy, angry, blushing, sad, serious`; optional `base_prompt`, `negative_prompt`, `checkpoint`, `lora`, `seed`). One seed is shared so the set looks like one character, and each job carries `source: character_expression_generate` plus the emotion in its metadata. Returns `{message, job_ids, emotions, seed}`. Each completed job is copied to `<character_avatar_dir>/<id>/expressions/<emotion>.png` and written into `Character.expressions` — the map the avatar strip and expression picker render — by the `character_expression` artefact handler. The old `POST`/`PUT`/`DELETE …/expressions` sub-routes are gone; generation and card import are the only writers.
 - `POST /api/v2/characters/{character_id}/clone` — Clone a character (returns `Character`).
-- `GET /api/v2/characters/{character_id}/export` — Export a character. `format`: `default`/`v2` (PNG), `v3` (PNG), `json`, `charx`, or `bundle` (the TNHComy bundle, which carries what a card cannot). `include` names the bundle's optional sections: `expressions`, `voice`, `generation`, `world`, `lorebooks`, `chat`.
+- `GET /api/v2/characters/{character_id}/export` — Export a character. `format`: `v3`/`default` (canonical V3 PNG — the `ccv3` chunk is pinned to `CARD_SPEC_V3`, the legacy `chara` chunk is still written), `v2` (legacy V2 PNG, `ccv3` carrying the character's own spec), `json`, `charx`, or `bundle` (the TNHComy bundle, which carries what a card cannot). `include` names the bundle's optional sections: `expressions`, `voice`, `generation`, `world`, `lorebooks`, `chat`.
 - `GET /api/v2/characters/{character_id}/export/preview` — What an export of this character can and cannot carry. The export is a PNG or an archive, so it has nowhere to say this; the export menu asks here first.
 
 ### Scenarios (`/api/v2/scenarios`)
@@ -436,32 +467,65 @@ The prefix is `/llm`, not `/llm-config`; this file used to document both, and th
 Routing is one control plane (`services/llm_config.py`): every LLM job kind
 resolves to a role — `rp`, `util` or `decisions` — and
 `resolve_llm_target(kind, session)` picks the (provider, model) pair with
-this precedence, highest first: explicit caller override > chat/story
-`llm_model` pin > the role's configured target (`role_targets` in
-`DATA_DIR/llm_config.json`, `{rp,util,decisions} → {provider_id?, model_id}`)
-> the registry primary for the role > fail loudly naming the role
-(503 `SERVICE_UNAVAILABLE`, `service: "llm:<role>"`). Explicit pins and
-targets honour arbitrary model ids verbatim — there is no registry/served
-gate on them. `disabled` is a legal model id only for `decisions` (the
-rules-only Director); `same_as_util` there means the util-JSON fallback
-tier. Engines only execute what submission stamped; a placeholder id
-(`default`, a role name) reaching an engine from a legacy or session-less
-job is remapped there as a last resort, not resolved.
+this precedence, highest first: explicit caller override > entity pin (a
+chat/story `(llm_model, llm_provider_id, llm_fallback_targets)` triple) >
+chat/story `llm_model` pin > the role's configured target (`role_targets` in
+`DATA_DIR/llm_config.json`, `{rp,util,decisions} → {provider_id?, model_id,
+fallbacks?}`) > the registry primary for the role > fail loudly naming
+the role (503 `SERVICE_UNAVAILABLE`, `service: "llm:<role>"`). A resolution
+is an **ordered target list**, not a single model: the primary plus its
+ordered `fallbacks` (`resolve_llm_targets`); registry-resolved jobs keep
+the registry chain (≤8, primary first, rotated to the resolved target).
+Explicit pins and targets honour arbitrary model ids verbatim — there is
+no registry/served gate on them. `disabled` is a legal model id only for
+`decisions` (the rules-only Director); `same_as_util` there means the
+util-JSON fallback tier. Engines only execute what submission stamped; a
+placeholder id (`default`, a role name) reaching an engine from a legacy
+or session-less job is remapped there as a last resort, not resolved.
+On the read side, a provider row's `default_rp_model` / `default_util_model`
+pins (plus `model` / `default_model` for direct types only) outrank the
+legacy `active_*` keys (`same_as_rp` / `same_as_util` resolve to the aliased
+model), and `active_decisions` outranks the provider pin so a rules-only
+Director stays rules-only; the first `role_targets` write migrates those
+legacy keys into `role_targets` and drops them.
 
 - `GET /api/v2/llm/routing` — The editable-routing read surface (LLM Studio):
-  per role, the resolved `{model_id, provider_id, source}`, the configured
-  target, the per-role `context_budget`, plus the registry fallback chains
-  and the kind→role table behind them. A role with nothing configured and
-  no registry primary reports `source: "unconfigured"` with the resolver's
-  error, instead of failing the whole payload.
+  per role, the resolved `{model_id, provider_id, source, fallbacks}`, the
+  configured target and its `fallbacks`, the per-role `context_budget`, the
+  capability row (minus `raw`/`pricing`) and the `effective` limits
+  `{context_budget, max_output_tokens, sources}`, plus the registry fallback
+  chains, the kind→role table behind them, and the top-level
+  `decision_pipeline`. A role with nothing configured and no registry
+  primary reports `source: "unconfigured"` with the resolver's error,
+  instead of failing the whole payload.
 - `PUT /api/v2/llm/role-targets` — Upsert one role's target
-  (`{role, model_id, provider_id?}`); an empty/null `model_id` clears it.
-  Free-text model ids are accepted verbatim. A named provider must exist,
-  be enabled and serve `llm`, otherwise **400** before anything is written;
-  the first write also migrates `llm_config.json` (legacy `provider_id` /
-  `model_id` / `active_*` keys are seeded into `role_targets` from the
-  effective legacy resolution, then dropped). Returns
-  `{status: "success", role_targets}`. This is the only routing write.
+  (`{role, model_id, provider_id?, fallbacks?}` — `fallbacks` is an ordered
+  list of `{model_id, provider_id?}`); an empty/null `model_id` clears it.
+  Free-text model ids are accepted verbatim. A named provider (including
+  each fallback's) must exist, be enabled and serve `llm`, otherwise **400**
+  before anything is written; the first write also migrates
+  `llm_config.json` (legacy `provider_id` / `model_id` / `active_*` keys
+  are seeded into `role_targets` from the effective legacy resolution,
+  then dropped). Returns `{status: "success", role_targets}`.
+- `GET`/`PUT /api/v2/llm/decision-pipeline` — The Director's ordered
+  cascade: `steps` (`{kind, provider_id, model_id, target, path, enabled,
+  timeout_seconds}`; kinds `remote_laya`, `modal_laya`, `beam_laya`,
+  `local_laya`, `generative_json`, `remote_decisions`), `on_exhausted`
+  (`fail` | `heuristic`) and `deadline_seconds`. With nothing stored, GET
+  synthesises the natural order from the `decisions` target (`disabled` →
+  no steps + heuristic; `same_as_util` → one `generative_json` step; else
+  remote/Modal/Beam Laya → generative JSON → local Laya). PUT validates
+  every step's provider (**400** for an unregistered/disabled/non-LLM one);
+  steps are capped at 12, `local_laya` timeouts floored at 150s.
+- `PUT`/`DELETE /api/v2/llm/model-capabilities` — Hand-entered model
+  capability overrides (`source: "user"` — authoritative over provider
+  refreshes, which fill gaps but never overwrite). PUT takes
+  `{provider_id?, model_id, context_window?, max_output_tokens?,
+  supports_tools?, supports_vision?, supports_json_schema?,
+  supports_streaming?, input_modalities?, output_modalities?}`;
+  `context_window`/`max_output_tokens` must be positive (**400**).
+  DELETE (`?provider_id=&model_id=`) removes one row (**404** when absent);
+  a later provider refresh may recreate it.
 - `GET /api/v2/llm/default-provider` — Read-only shim for the chat/story
   pickers: the configured `rp` target as `{provider_id, model_id,
   default_rp_model, default_util_model}` (the two pins are read off that
@@ -474,11 +538,16 @@ job is remapped there as a last resort, not resolved.
   where present, else registry primaries; legacy `active_*` keys are read
   only through `llm_config.get_role_targets`).
 - `GET /api/v2/llm/providers/{provider_id}/models` — The models one LLM
-  provider currently advertises (`[{id, name}]`), for the shared model
-  picker. Unlike `/available-models` it never invents a placeholder row:
-  no engine, no worker URL or a failed listing answers `[]` (logged
-  `llm_provider_models_failed`), and the picker still accepts free text.
-  An unknown or non-LLM provider is a 404.
+  provider currently advertises, for the shared model picker. Items carry
+  capability fields (`id`, `name`, `context_window`, `max_output_tokens`,
+  `supports_*`, modalities, `pricing`, `capability_source`,
+  `capability_fetched_at`) when the capability registry knows them. Unlike
+  `/available-models` it never invents a placeholder row: a live listing
+  refreshes the capability registry, a failed/empty listing serves the
+  cached rows, and `?refresh=false` answers from the registry only — with
+  nothing cached that is `[]` (logged `llm_provider_models_failed`), and
+  the picker still accepts free text. An unknown or non-LLM provider is a
+  404.
 - `GET /api/v2/llm/available-models` — Models exposed by the configured LLM provider. When the provider's model list cannot be fetched, the route returns a single `{"id": "default", "name": "<provider> (default)", "is_placeholder": true}` entry instead of pretending it is a real model; the pickers disable it while flagged.
 - `GET /api/v2/llm/providers` — Available LLM providers for chat/story narration.
 - `GET /api/v2/llm/providers/health` — Aggregate health of every LLM/hybrid provider, probed in parallel. Returns `{providers, healthy_count, total_count}`.
@@ -487,12 +556,20 @@ job is remapped there as a last resort, not resolved.
 - `GET /api/v2/llm/pipeline` — The roleplay chat pipeline manifest: the stages, their order, their executors and their limits. The numbers come from `core/pipeline_limits`, which the code also imports, so this cannot quote a limit the pipeline does not enforce.
 - `GET /api/v2/llm/director/gates` — The canonical Statekeeper gate registry: the categories, the gates, the fields each gate unlocks, and the activation threshold. The chat panel renders this rather than a hand-copied list.
 - `POST /api/v2/llm/decisions/evaluate` — Evaluate a Director decision against a supplied context.
-- `GET /api/v2/llm/runtime-defaults` — The effective global sampling/token
-  defaults the panels display (context budget, max output, temperature,
-  penalties, RAG cutoff, memory extraction, job timeouts/retries/stagger).
-  `max_context_tokens` here is the `ai.maxContextTokens` global (4096 when
-  unset), **not** the per-role resolved budgets on `GET /llm/routing` —
-  per-chat `max_context_tokens` and the role budgets still win over it.
+- `GET /api/v2/llm/runtime-defaults` — The sampling/token defaults the
+  panels display. The base keys (`max_context_tokens`, `max_output_tokens`,
+  `temperature`, `top_p`, penalties, RAG cutoff, memory extraction, job
+  timeouts/retries/stagger) are the raw global `ai.*` / `jobs.llm` config
+  values and may be **null** when unset — consumers fall back themselves.
+  The model-aware answers are the `effective_*` keys
+  (`effective_max_context_tokens`, `effective_max_output_tokens`,
+  `effective_temperature`, `effective_top_p`): the resolved `rp` model's
+  limits from `llm_config.effective_limits`. There is no server-side
+  `degraded` flag; the frontend derives one client-side when this query
+  errors (see `docs/frontend.md`). `max_context_tokens` (the global) stays
+  on purpose: the chat slider uses it as the inherit target when it PATCHes
+  a chat, and per-chat `max_context_tokens` / the role budgets still win
+  over it.
 
 ### Agents (`/api/v2/agents`)
 

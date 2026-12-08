@@ -139,7 +139,7 @@ by editing `config.json`.
 
 | Leaf | Type | Default | Range / rule | Purpose |
 |---|---|---|---|---|
-| `maxContextTokens` | int | `4096` | 1024–32768 | Global chat context budget. |
+| `maxContextTokens` | int | `4096` | 1024–2000000 | Global chat context budget. |
 | `temperature` | float | `0.8` | 0–2 | Default sampling temperature. |
 | `top_p` | float \| null | `null` | 0–1 | Nucleus sampling; `null` = engine default. |
 | `max_output_tokens` | int \| null | `null` | 1–131072 | Output cap; `null` = engine default. |
