@@ -376,15 +376,19 @@ class DirectorDecisionResult:
         data["questions_evaluated"] = self.questions_evaluated
         data["director_mode"] = self.director_mode
         data["user_directive"] = self.user_directive
+        # Telemetry string for the UI/state snapshot. The Director is
+        # routing-only: this text is recorded for display (who was chosen,
+        # what was read) and is never injected into the actor's prompt.
         base_instruction = (
-            f"Pacing: {self.pacing_directive} ({speed_labels.get(s_int, 'real-time')}) | "
-            f"Tension: {self.scene_tension}/5 ({tension_labels.get(t_int, 'normal')}) | "
-            f"Tone: {self.emotional_tone}"
+            f"Routed to: {self.next_speaker} | "
+            f"Pacing (read): {self.pacing_directive} ({speed_labels.get(s_int, 'real-time')}) | "
+            f"Tension (read): {self.scene_tension}/5 ({tension_labels.get(t_int, 'normal')}) | "
+            f"Tone (read): {self.emotional_tone}"
         )
         if self.user_directive:
             base_instruction = f"[Player Directive: {self.user_directive}] | " + base_instruction
         if self.fate_directive:
-            base_instruction += f" | Fate Check: {self.fate_outcome} ({self.fate_directive})"
+            base_instruction += f" | Fate Check (rolled, not steered): {self.fate_outcome} ({self.fate_directive})"
         if self.custom_directives:
             base_instruction += " | " + " | ".join(
                 d.get("directive", "") for d in self.custom_directives if d.get("directive")

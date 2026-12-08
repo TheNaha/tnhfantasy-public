@@ -8,15 +8,15 @@ from sqlmodel import Session, select
 
 from core.entities import Character, Chat, Message
 from infrastructure.logging import get_logger
-from infrastructure.repositories.message_repo import thread_scope
+from infrastructure.repositories.message_repo import resolve_effective_branch, thread_scope
 from services.model_availability_service import ModelAvailabilityService
 
 logger = get_logger("illustrator_service")
 
 FALLBACK_ILLUSTRATOR_PROMPT = (
-    "You are an expert anime and fantasy prompt artist. Given the current scene beat "
-    "and character appearances, formulate a high-quality descriptive visual prompt "
-    "capturing character appearance, outfit, composition, camera angle, and atmosphere."
+    "You are a visual director translating a scene beat into an image prompt. Choose the single most depictable moment. "
+    "Compose in order: subjects (appearance, attire, distinguishing features), action and pose mid-gesture, setting with time of day and weather, light and camera, medium and mood. "
+    "Write renderable descriptions (a woman in her forties, grey-streaked braid, oilskin coat, holding a lantern up against fog), not quality-word stuffing. Output ONLY the prompt text."
 )
 
 _RECENT_SCENE_MESSAGES = 6
@@ -173,7 +173,7 @@ def _load_session_messages(
     every branch's copies and asks it to illustrate a conversation that never
     happened.
     """
-    thread = thread_scope(branch_id)
+    thread = thread_scope(resolve_effective_branch(session, chat_id, branch_id))
     newest = list(
         session.exec(
             select(Message).where(Message.chat_id == chat_id, thread).order_by(Message.created_at.desc()).limit(limit)

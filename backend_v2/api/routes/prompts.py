@@ -38,7 +38,6 @@ router = APIRouter(prefix="/api/prompts", tags=["prompts"])
 from core.sql_search import MAX_SEARCH_LENGTH
 
 
-
 # Request/Response models
 class PromptCreate(BaseModel):
     name: str = ""
@@ -88,6 +87,7 @@ class PromptMagicRequest(BaseModel):
 # synchronously, and FastAPI only keeps that off the event loop when the whole
 # route body is sync.
 
+
 @router.get("")
 def list_prompts(
     q: str | None = Query(None, max_length=MAX_SEARCH_LENGTH, description="Search query for FTS5"),
@@ -95,7 +95,7 @@ def list_prompts(
     favorite: bool | None = Query(None, description="Filter favorites only"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
-    session: Session = Depends(get_session)
+    session: Session = Depends(get_session),
 ):
     """
     List prompts with optional search and filtering.
@@ -116,26 +116,23 @@ def list_prompts(
                 stmt = stmt.where(Prompt.category == category)
             if favorite is not None:
                 stmt = stmt.where(Prompt.favorite == favorite)
-            
+
             stmt = stmt.order_by(Prompt.updated_at.desc()).limit(limit).offset(offset)
             prompts = session.exec(stmt).all()
         else:
             # No search query - simple listing with filters
             stmt = select(Prompt)
-            
+
             if category:
                 stmt = stmt.where(Prompt.category == category)
             if favorite is not None:
                 stmt = stmt.where(Prompt.favorite == favorite)
-            
+
             stmt = stmt.order_by(Prompt.updated_at.desc()).limit(limit).offset(offset)
             prompts = session.exec(stmt).all()
-        
-        return {
-            "prompts": prompts,
-            "count": len(prompts)
-        }
-    
+
+        return {"prompts": prompts, "count": len(prompts)}
+
     except ComfyError:
         raise
     except Exception as e:
@@ -148,30 +145,26 @@ def get_categories(session: Session = Depends(get_session)):
     result = session.execute(text("SELECT DISTINCT category FROM prompts ORDER BY category"))
     categories = [row[0] for row in result]
     # Always include default categories
-    defaults = ['All', 'Portrait', 'Landscape', 'Anime', 'Abstract', 'Realistic', 'Custom']
+    defaults = ["All", "Portrait", "Landscape", "Anime", "Abstract", "Realistic", "Custom"]
     all_cats = list(set(defaults + categories))
     return {"categories": sorted(all_cats)}
 
 
 @router.get("/favorites")
-def get_favorites(
-    limit: int = Query(20, ge=1, le=100),
-    session: Session = Depends(get_session)
-):
+def get_favorites(limit: int = Query(20, ge=1, le=100), session: Session = Depends(get_session)):
     """Get favorite prompts."""
     from api.deps import get_prompt_repo
+
     repo = get_prompt_repo(session)
     prompts = repo.get_favorite_prompts(limit)
     return {"prompts": prompts}
 
 
 @router.get("/most-used")
-def get_most_used(
-    limit: int = Query(10, ge=1, le=50),
-    session: Session = Depends(get_session)
-):
+def get_most_used(limit: int = Query(10, ge=1, le=50), session: Session = Depends(get_session)):
     """Get most frequently used prompts."""
     from api.deps import get_prompt_repo
+
     repo = get_prompt_repo(session)
     prompts = repo.get_top_prompts(limit)
     return {"prompts": prompts}
@@ -181,13 +174,16 @@ def get_most_used(
 def export_prompts(session: Session = Depends(get_session)):
     """Export all prompts as JSON (for backup)."""
     from api.deps import get_prompt_repo
+
     repo = get_prompt_repo(session)
     prompts = repo.get_all_prompts()
     return {"prompts": prompts}
 
 
 @router.get("/{prompt_id}")
-def get_prompt(prompt_id: str, session: Session = Depends(get_session), prompt_repo: PromptRepository = Depends(get_prompt_repo)):
+def get_prompt(
+    prompt_id: str, session: Session = Depends(get_session), prompt_repo: PromptRepository = Depends(get_prompt_repo)
+):
     """Get a single prompt by ID."""
     prompt = prompt_repo.get(prompt_id)
     if not prompt:
@@ -206,7 +202,7 @@ def create_prompt(data: PromptCreate, session: Session = Depends(get_session)):
         description=data.description,
         tags=data.tags,
         favorite=data.favorite,
-        settings=data.settings
+        settings=data.settings,
     )
     session.add(prompt)
     session.commit()
@@ -215,17 +211,22 @@ def create_prompt(data: PromptCreate, session: Session = Depends(get_session)):
 
 
 @router.put("/{prompt_id}")
-def update_prompt(prompt_id: str, data: PromptUpdate, session: Session = Depends(get_session), prompt_repo: PromptRepository = Depends(get_prompt_repo)):
+def update_prompt(
+    prompt_id: str,
+    data: PromptUpdate,
+    session: Session = Depends(get_session),
+    prompt_repo: PromptRepository = Depends(get_prompt_repo),
+):
     """Update an existing prompt."""
     prompt = prompt_repo.get(prompt_id)
     if not prompt:
         raise NotFoundError("Resource", "Prompt not found")
-    
+
     # Update only provided fields
     update_data = data.model_dump(exclude_unset=True)
     for key, value in update_data.items():
         setattr(prompt, key, value)
-    
+
     prompt.updated_at = datetime.now(timezone.utc)
     session.add(prompt)
     session.commit()
@@ -234,19 +235,23 @@ def update_prompt(prompt_id: str, data: PromptUpdate, session: Session = Depends
 
 
 @router.delete("/{prompt_id}")
-def delete_prompt(prompt_id: str, session: Session = Depends(get_session), prompt_repo: PromptRepository = Depends(get_prompt_repo)):
+def delete_prompt(
+    prompt_id: str, session: Session = Depends(get_session), prompt_repo: PromptRepository = Depends(get_prompt_repo)
+):
     """Delete a prompt."""
     prompt = prompt_repo.get(prompt_id)
     if not prompt:
         raise NotFoundError("Resource", "Prompt not found")
     session.delete(prompt)
     session.commit()
-    
+
     return {"success": True, "message": f"Prompt {prompt_id} deleted"}
 
 
 @router.post("/{prompt_id}/use")
-def increment_usage(prompt_id: str, session: Session = Depends(get_session), prompt_repo: PromptRepository = Depends(get_prompt_repo)):
+def increment_usage(
+    prompt_id: str, session: Session = Depends(get_session), prompt_repo: PromptRepository = Depends(get_prompt_repo)
+):
     """Increment usage count for a prompt (called when prompt is used).
 
     The increment is a single UPDATE ... SET usage_count = usage_count + 1.
@@ -275,7 +280,7 @@ def import_prompts(data: PromptBulkImport, session: Session = Depends(get_sessio
     """Bulk import prompts (for migration from localStorage)."""
     require_batch_size(data.prompts, MAX_BATCH_ITEMS, field="prompts")
     imported = []
-    
+
     for prompt_data in data.prompts:
         prompt = Prompt(
             name=prompt_data.name,
@@ -285,24 +290,19 @@ def import_prompts(data: PromptBulkImport, session: Session = Depends(get_sessio
             description=prompt_data.description,
             tags=prompt_data.tags,
             favorite=prompt_data.favorite,
-            settings=prompt_data.settings
+            settings=prompt_data.settings,
         )
         session.add(prompt)
         imported.append(prompt)
-    
+
     session.commit()
-    
+
     # Refresh to get IDs
     for prompt in imported:
         session.refresh(prompt)
     session.commit()
-    
-    return {
-        "success": True,
-        "imported": len(imported),
-        "prompts": imported
-    }
 
+    return {"success": True, "imported": len(imported), "prompts": imported}
 
 
 @router.post("/magic")
@@ -327,21 +327,14 @@ async def magic_prompt(
     from config import get_system_prompt_blocks
 
     default_magic = (
-        "You are an expert AI image generation prompt engineer. "
-        "Your task is to take a simple user idea and expand it into a highly detailed, "
-        "comma-separated list of Danbooru-style tags and visual descriptions suitable for Stable Diffusion / ComfyUI. "
-        "Include lighting, camera angles, quality modifiers (masterpiece, best quality, ultra-detailed), "
-        "and specific subject details. "
-        "Return ONLY the expanded prompt text, nothing else. No conversational text."
+        "You are a prompt writer for image models. Expand the user's short idea into one descriptive, "
+        "comma-separated prompt a model can render: subjects and distinguishing features first, then action "
+        "and pose, then setting, then light and camera, then medium and mood. Write what things look like "
+        "rather than stacking quality words. Return ONLY the expanded prompt text, nothing else."
     )
     system_prompt = (get_system_prompt_blocks() or {}).get("magic_prompt") or default_magic
 
-    workflow = {
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": request.prompt}
-        ]
-    }
+    workflow = {"messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": request.prompt}]}
 
     async with get_session_context() as submit_session:
         job = await submit_llm_job(

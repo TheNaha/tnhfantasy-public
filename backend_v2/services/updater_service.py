@@ -517,7 +517,9 @@ def record_director_decision(
     # Laya only routes. Tone, mood, expression and pacing are NOT written here:
     # `emotional_tone`, `character_mood` and `character_expression` belong to the
     # Updater (mood / scene-tone gates) and pacing is per-turn routing telemetry
-    # carried in `last_director_decision` and the actor directive, never state.
+    # carried in `last_director_decision` only, never state and never injected
+    # into the actor's prompt (the fate fields below reach the actor only
+    # behind the user's explicit fate-check opt-in).
     if "fate" not in locked and "fate_check" not in locked:
         snapshot["is_risky_action_probability"] = decision.is_risky_action_probability
         snapshot["action_difficulty"] = decision.action_difficulty

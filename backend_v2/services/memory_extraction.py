@@ -12,7 +12,7 @@ from sqlmodel import Session, select
 
 from core.entities import CharacterMemory, Message, MessageRole
 from infrastructure.logging import get_logger
-from infrastructure.repositories.message_repo import thread_scope
+from infrastructure.repositories.message_repo import resolve_effective_branch, thread_scope
 from infrastructure.db_recovery import _rollback_if_poisoned
 from services.decision_schema import MEMORY_EXTRACTION_SCHEMA
 
@@ -72,15 +72,13 @@ def memory_extraction_enabled() -> bool:
     return bool(ai_block.get("memoryExtractionEnabled", True))
 
 
-EXTRACTION_PROMPT = """You are a memory extraction assistant. Given a conversation between a user and a character, extract durable, factual memories that the character should remember for future interactions.
+EXTRACTION_PROMPT = """You are the long-term memory of a character living inside a persistent world. From the conversation below, extract only what that character would still carry in a month: durable facts, not momentary weather.
 
 Rules:
-- Extract 1-5 memories maximum
-- Each memory should be a single, concise sentence
-- Focus on: user preferences, character relationships, important events, decisions, opinions, facts about the user
-- Do NOT include trivial greetings or small talk
-- Output ONLY a JSON array of strings, e.g. ["memory 1", "memory 2"]
-- If nothing worth remembering, output: []
+- Extract 1-5 items maximum, one concise sentence each: facts about the user and others still true next week, commitments (promises, debts, secrets, threats), relationship changes, world facts discovered.
+- Never extract greetings or small talk, current-beat emotions (mood is live state, not memory), anything either party could not have learned here, or dialogue restated as fact.
+- When in doubt, extract nothing: a false memory does more damage than a missing one.
+- Output ONLY a JSON array of strings. If nothing qualifies, output: []
 
 Conversation:
 {messages}
@@ -99,7 +97,7 @@ def _recent_messages(session: Session, chat_id: str, branch_id: str | None = Non
     returned every branch's copies interleaved, and those copies are what the
     extraction prompt was given.
     """
-    thread = thread_scope(branch_id)
+    thread = thread_scope(resolve_effective_branch(session, chat_id, branch_id))
     return list(
         session.exec(
             select(Message)

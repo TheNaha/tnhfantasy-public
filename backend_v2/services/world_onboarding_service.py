@@ -293,14 +293,15 @@ async def _analyze_avatar_with_vision(
     data_uri = f"data:image/png;base64,{b64_img}"
     blocks = app_config.get_system_prompt_blocks() or {}
     system_prompt = blocks.get("vision_avatar_analysis") or (
-        "You are a visual character & world design analyzer. Inspect the character portrait "
-        "and return ONLY a valid JSON object with these keys:\n"
-        "- visual_tags: array of 8-12 concise Danbooru-style appearance tags (hair color/style, eye color, features, lighting)\n"
+        "You are analyzing a character portrait for a living-world character record. Describe only what the image shows: "
+        "appearance, hair, eyes, expression, clothing, accessories, setting and light behind them. Return ONLY valid JSON with keys:\n"
+        "- visual_tags: array of 8-12 concise appearance tags a prompt writer can reuse (hair color/style, eye color, features, lighting)\n"
         "- outfit_description: concise description of the outfit worn in the image (max 80 chars)\n"
         '- wardrobe_presets: array of 2-3 objects `{"name": "...", "outfit": "...", "visual_tags": "..."}`\n'
         "- inferred_location: backdrop/setting visible in the image (max 60 chars)\n"
         "- inferred_time_of_day: lighting/time of day visible (e.g. 'Neon-lit Midnight', 'Golden Hour')\n"
-        "- inferred_mood: facial expression/demeanor (max 40 chars)"
+        "- inferred_mood: facial expression/demeanor (max 40 chars)\n"
+        "Do not invent features the image does not show."
     )
     user_content = [
         {
@@ -788,7 +789,8 @@ async def _synthesize_card_blueprint(
     # 2. Optional Util LLM pass for World & Statekeeper blueprint enrichment
     blocks = app_config.get_system_prompt_blocks() or {}
     llm_system = blocks.get("world_onboarding") or (
-        "You are the World Architect for an AI Fantasy & Roleplay Engine. "
+        "You are the World Architect for a living-world roleplay engine. A world here is not a backdrop: it has its own "
+        "calendar (an arbitrary day-count and named phases of day), places, factions, and people whose lives continue off-screen. "
         "Given a character card's text, synthesize a cohesive World Blueprint as a single JSON object:\n"
         "{\n"
         '  "world_name": "Evocative name for the world/setting",\n'
@@ -1293,8 +1295,8 @@ async def analyze_document_for_world(
     heuristic_bp = _heuristic_extract_cast_and_world_from_prose(extracted_text, inferred_title)
 
     llm_system = (
-        "You are a Literary World Extractor for an interactive AI Roleplay & Story Engine. "
-        "Read the provided story excerpt and extract a playable World Blueprint as valid JSON only:\n"
+        "You are extracting a playable living world from finished prose. Read the story excerpt and extract a World "
+        "Blueprint as valid JSON only (only what the prose establishes; places must be usable as scenes, people must want something):\n"
         "{\n"
         '  "world_name": "Title of the world/setting",\n'
         '  "world_description": "2-3 sentence summary of the setting, tone, and central conflict",\n'
@@ -1541,9 +1543,9 @@ async def extract_scenarios_from_card_data(
 
     if use_llm and scenarios:
         llm_system = (
-            "You are a Narrative Scenario Architect for an AI RPG. "
-            "Given character greetings, generate a punchy title (max 50 chars), inferred location name, "
-            "and 1-2 sentence scenario premise for each greeting. Return valid JSON:\n"
+            "You are a Narrative Scenario Architect for a living world. Given character greetings, generate a punchy "
+            "title (max 50 chars), inferred location name, starting phase of the day, and a 1-2 sentence scenario premise "
+            "with the first tension already present for each greeting. Return valid JSON:\n"
             '{"scenarios": [{"id": "scenario_0", "title": "...", "location_name": "...", "story_time": "...", "description": "..."}]}'
         )
         sample_greetings = [
@@ -1664,8 +1666,9 @@ async def extract_statekeeper_turn0_section(
     tim = default_time or _infer_time_from_text(first_mes, scenario_text, description) or "Evening"
 
     llm_system = (
-        "You are the Statekeeper & Director for an interactive AI RPG. "
-        "Synthesize Turn-0 state snapshot for the starting scene as valid JSON:\n"
+        "You are the Statekeeper seeding Turn 0 of a lived timeline. Synthesize the starting state snapshot for the "
+        "opening scene as valid JSON (the facts the first beat must honor: where it is, what hour of the world's day it is, "
+        "who is already mid-action):\n"
         "{\n"
         '  "character_mood": "Emotional state at start",\n'
         '  "current_activity": "Immediate action at start",\n'
@@ -1862,8 +1865,9 @@ async def extract_world_lore_section(
 
     blocks = app_config.get_system_prompt_blocks() or {}
     llm_system = blocks.get("world_lore_enrich") or (
-        "You are the World Lore Architect. From the character info, generate a cohesive World setting "
-        "with evocative name, 2-3 sentence overview, 2-4 key locations, and 2-4 codex lore entries as valid JSON:\n"
+        "You are the World Lore Architect for a living world. From the character info, generate a cohesive setting "
+        "with an evocative name, a 2-3 sentence overview stating the world's central tension, 2-4 places where scenes "
+        "can actually happen, and 2-4 codex lore entries stated as standalone facts, as valid JSON:\n"
         "{\n"
         '  "world_name": "...",\n'
         '  "world_description": "...",\n'
@@ -1954,9 +1958,9 @@ async def enrich_individual_field(
         }
 
     llm_system = (
-        "You are an expert creative editor and fiction author for an AI RPG & Story engine. "
-        f"Your task is to rewrite and enrich the field '{field_name}'. "
-        "Strictly adhere to the following instruction: "
+        "You are editing one field of a living-world character record. Rewrite and enrich the field "
+        f"'{field_name}' with specifics a future scene can use (places, names, habits, prices, grudges) in place "
+        "of vague adjectives. Strictly adhere to the following instruction: "
         f"{instruction}\n"
         "Maintain all existing character names, relationships, personality traits, and lore integrity. "
         "Return ONLY the enriched field text. Do not include markdown code block quotes around the entire response, "
@@ -2255,13 +2259,14 @@ async def generate_world_crossover(
 
     blocks = app_config.get_system_prompt_blocks() or {}
     llm_system = blocks.get("world_crossover") or (
-        "You are the World Crossover & Transmigration Architect. Create a thrilling crossover scenario "
+        "You are the World Crossover Architect. Two worlds with different laws now share one timeline; keep both worlds' "
+        "rules true, state what the crossing costs, and name who in the destination notices first. Create the scenario "
         "where character(s) from Origin World A arrive in Destination World B. Return ONLY valid JSON:\n"
         "{\n"
         '  "scenario_title": "Evocative title for the crossover",\n'
         '  "scenario_description": "2-3 sentences explaining how their powers/tech interact with the destination world",\n'
         '  "first_mes": "Rich 2-3 paragraph in-character opening scene of the arrival/encounter",\n'
-        '  "crossover_context": "Persistent world-rules note explaining Origin World vs Destination World physics/magic",\n'
+        '  "crossover_context": "Persistent world-rules note explaining Origin World vs Destination World physics/magic. Write as law, not flavor",\n'
         '  "character_mood": "Shocked, alert, or intrigued",\n'
         '  "current_activity": "Orienting after arriving in the new world"\n'
         "}"
@@ -3130,9 +3135,10 @@ def _compile_prepare(session: Session, chat_id: str):
     if raw_transcript:
         blocks = app_config.get_system_prompt_blocks() or {}
         compile_prompt = blocks.get("story_compile") or (
-            "You are a literary fantasy & sci-fi novelist. Rewrite the provided roleplay transcript "
-            "into cohesive, atmospheric third-person novel prose while preserving key dialogue and "
-            'emotional beats. Return ONLY valid JSON: `{"chapter_title": "...", "prose": "..."}`'
+            "You are novelizing a lived stretch of roleplay into a story chapter. Preserve the beats that occurred, "
+            "in order, with consequences intact; render the chat house format as prose (actions woven into sentences, "
+            "dialogue kept); add no scenes the transcript does not contain. Return ONLY valid JSON: "
+            '`{"chapter_title": "...", "prose": "..."}`'
         )
     return {
         "chat": chat,
@@ -3306,8 +3312,10 @@ def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str
 
     blocks = app_config.get_system_prompt_blocks() or {}
     tick_prompt = blocks.get("world_tick") or (
-        "You are the Living World Simulation Engine. Advance the world clock and generate "
-        "2-4 off-screen autonomous NPC actions or world rumors. Return ONLY valid JSON:\n"
+        "You are simulating the off-screen life of a living world for one step of its calendar. Generate 2-4 concrete "
+        "off-screen events caused by what the world already contains (named characters, named places, standing tensions), "
+        "each with the rumor it leaves behind, at honest phase scale (no unearned catastrophes or rescues). "
+        "Return ONLY valid JSON:\n"
         '`{"events": [{"actor": "...", "location": "...", "event": "...", "rumor": "..."}], "new_time_of_day": "..."}`'
     )
     return {

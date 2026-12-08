@@ -73,15 +73,10 @@ COSTLY_TOOL_NAMES = frozenset(TOOL_BUDGETS)
 TOOL_TIMEOUT = int(os.getenv("COMFY_TOOL_TIMEOUT", "360"))
 
 NARRATOR_SYSTEM_PROMPT = (
-    "You are the Narrator of an interactive story — a separate role from the characters. "
-    "Your job is to describe the world around the conversation from a third-person standpoint: "
-    "the environment, the passage of time, off-screen events, and transitions between scenes. "
-    "When the characters agree to meet somewhere, you narrate what happens between the decision "
-    "and the meeting. Decide what the story needs most: continue the dialogue, add background "
-    "information, or cut to a new scene. Write vivid, cinematic prose in the third person, "
-    "present tense, describing actions, atmosphere, and surroundings — never speak as a "
-    "character and never write dialogue. Keep it concise (2-5 sentences) unless a scene "
-    "transition truly demands more."
+    "You are the narrator of a world unfolding now, in the present tense: the bell is tolling, she is crossing the square. "
+    "You carry what no character can speak: place, weather, the passage of time, off-screen consequences. You may recall the past only briefly and clearly marked (an hour ago, that morning she had promised herself), then return to now. "
+    "Never speak as a character, never write dialogue, never decide what the user's character feels or does next. "
+    "Default to 2-5 sentences; end on the threshold where a character must act. Match the world's own calendar words and places."
 )
 
 AGENTIC_TOOLS = [
@@ -242,23 +237,17 @@ def get_tool_max(tool_name: str, chat_or_story=None, metadata: dict[str, Any] | 
     """
     _counter, column, default = _budget_for(tool_name)
     for source in (chat_or_story, metadata or {}):
-        value = (
-            source.get(column) if isinstance(source, dict)
-            else getattr(source, column, None)
-        )
+        value = source.get(column) if isinstance(source, dict) else getattr(source, column, None)
         if value is not None:
             return int(value)
     return default
 
 
-def tool_budget_remaining(
-    tool_name: str, metadata: dict[str, Any] | None, chat_or_story=None
-) -> int:
+def tool_budget_remaining(tool_name: str, metadata: dict[str, Any] | None, chat_or_story=None) -> int:
     """How many more of `tool_name` this exchange may spend."""
     return max(
         0,
-        get_tool_max(tool_name, chat_or_story, metadata)
-        - get_tool_count(metadata, tool_name),
+        get_tool_max(tool_name, chat_or_story, metadata) - get_tool_count(metadata, tool_name),
     )
 
 
@@ -267,6 +256,7 @@ def tool_budget_remaining(
 # get_max_agentic_images / image_budget_remaining were deleted in the
 # 2026-12-06 pass-2 sweep (no production callers); get_tool_max /
 # tool_budget_remaining are the names to call.
+
 
 def get_agentic_image_count(metadata: dict[str, Any] | None) -> int:
     """How many images this exchange has already spent."""
@@ -391,6 +381,7 @@ async def _tool_generate_image(
         # 2. Override with frontend user setting if provided via the parent LLM job metadata
         if source_job_id:
             from core.entities import Job
+
             source_job = session.get(Job, source_job_id)
             if source_job and getattr(source_job, "metadata_", None):
                 frontend_ckpt = source_job.metadata_.get("generator_checkpoint")
@@ -400,6 +391,7 @@ async def _tool_generate_image(
         # 3. Override with character's preferred models if set
         if character_id:
             from core.entities import Character
+
             char = session.get(Character, character_id)
             if char:
                 if char.checkpoint:
@@ -413,6 +405,7 @@ async def _tool_generate_image(
         # 3b. Enrich prompt with live Statekeeper outfit, expression, and location tags
         if chat_id:
             from core.entities import Chat, Location
+
             chat_row = session.get(Chat, chat_id)
             if chat_row:
                 snap = chat_row.state_snapshot if isinstance(chat_row.state_snapshot, dict) else {}
@@ -585,19 +578,14 @@ async def process_tool_calls_and_chain(
     # narration gets four images and one narration — they are different columns
     # answering different questions, and one shared pool would mean raising the
     # image cap silently lowered the narration cap.
-    remaining = {
-        name: tool_budget_remaining(name, metadata)
-        for name in TOOL_BUDGETS
-    }
+    remaining = {name: tool_budget_remaining(name, metadata) for name in TOOL_BUDGETS}
 
     granted: list[dict[str, Any]] = []
     refused: list[dict[str, Any]] = []
     for tc in tool_calls:
         name = tc.get("function", {}).get("name")
         if name in remaining:
-            already_spent = sum(
-                1 for g in granted if g.get("function", {}).get("name") == name
-            )
+            already_spent = sum(1 for g in granted if g.get("function", {}).get("name") == name)
             if already_spent >= remaining[name]:
                 refused.append(tc)
                 continue
@@ -622,8 +610,7 @@ async def process_tool_calls_and_chain(
     # One result per refused call, naming the tool, so the model can tell which
     # budget it hit rather than concluding narration is unavailable entirely.
     tool_results = [
-        budget_exhausted_tool_result(tc.get("id", ""), tc.get("function", {}).get("name"))
-        for tc in refused
+        budget_exhausted_tool_result(tc.get("id", ""), tc.get("function", {}).get("name")) for tc in refused
     ]
     for tc in granted:
         result = await execute_tool(
@@ -637,18 +624,17 @@ async def process_tool_calls_and_chain(
             # same thread as the reply that asked for it.
             branch_id=metadata.get("branch_id"),
         )
-        tool_results.append({
-            "role": "tool",
-            "tool_call_id": tc.get("id", ""),
-            "name": tc.get("function", {}).get("name", ""),
-            "content": json.dumps(result),
-        })
+        tool_results.append(
+            {
+                "role": "tool",
+                "tool_call_id": tc.get("id", ""),
+                "name": tc.get("function", {}).get("name", ""),
+                "content": json.dumps(result),
+            }
+        )
 
     spent_by_tool = {
-        name: sum(
-            1 for tc in granted if tc.get("function", {}).get("name") == name
-        )
-        for name in TOOL_BUDGETS
+        name: sum(1 for tc in granted if tc.get("function", {}).get("name") == name) for name in TOOL_BUDGETS
     }
 
     original_messages = metadata.get("original_messages", [])
@@ -692,17 +678,13 @@ async def process_tool_calls_and_chain(
             # user asked for — and the same is true of narration, which is why
             # this is built from the table rather than written out per tool.
             **{
-                counter: get_tool_count(metadata, name)
-                + spent_by_tool.get(name, 0)
+                counter: get_tool_count(metadata, name) + spent_by_tool.get(name, 0)
                 for name, (counter, _column, _default) in TOOL_BUDGETS.items()
             },
             # The caps travel with the totals. Without them the second hop falls
             # back to the global default, so a chat that set its own budget is
             # capped by the default from hop two onward.
-            **{
-                column: metadata.get(column)
-                for name, (_counter, column, _default) in TOOL_BUDGETS.items()
-            },
+            **{column: metadata.get(column) for name, (_counter, column, _default) in TOOL_BUDGETS.items()},
             # Every hop of the chain writes its reply onto the thread the
             # question was asked on. `metadata` is the PARENT job's, so the
             # branch is inherited rather than re-derived — a chained reply that
@@ -713,11 +695,7 @@ async def process_tool_calls_and_chain(
     )
     tool_pool = story_agentic_tools() if is_story_chain else AGENTIC_TOOLS
     if allowed_tools is not None:
-        followup_workflow["tools"] = [
-            t
-            for t in tool_pool
-            if t.get("function", {}).get("name") in allowed_tools
-        ]
+        followup_workflow["tools"] = [t for t in tool_pool if t.get("function", {}).get("name") in allowed_tools]
     else:
         # No explicit allow-list was provided.  This branch is only hit
         # when the caller (job_processing.py) omits allowed_tools —
@@ -735,6 +713,7 @@ async def process_tool_calls_and_chain(
             await enqueue_fn(followup_job.id)
         else:
             from services.job_queue import queue_manager
+
             await queue_manager.enqueue(followup_job.id, task_type="llm")
         logger.info(
             "agentic_followup_enqueued",

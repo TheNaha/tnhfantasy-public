@@ -75,7 +75,7 @@ TRACE_CONTENT_PREVIEW = 48
 #
 # `prune_context` only ever removed conversation messages, and only while more
 # than two unpinned ones remained. So a prompt where the system block alone
-# exceeds the budget came back as the system prompt and NOTHING else — a paid
+# exceeds the budget came back as the system prompt and NOTHING else: a paid
 # LLM call with no conversation in it. Worse, the system prompt itself was never
 # shortened, so a large character card or lorebook could exceed any budget on its
 # own and no amount of message pruning would have helped.
@@ -85,7 +85,13 @@ TRACE_CONTENT_PREVIEW = 48
 # system text is kept whole up to this cap because truncating mid-card produces
 # a prompt that reads as broken; beyond it, the tail is dropped, which at least
 # keeps the identity block and the instruction header.
-SYSTEM_TOKEN_FLOOR = 512
+#
+# Raised 512 -> 1536 with the living-world prompt modernization: the
+# `roleplay_default` charter alone is ~650 tokens, and at the old floor a
+# normal card + charter + lorebook head was truncated mid-instruction on the
+# default 4096 budget. 1536 keeps charter + card whole and still leaves the
+# majority of a 4096 budget to the conversation.
+SYSTEM_TOKEN_FLOOR = 1536
 
 # Minimum number of conversation messages that survive pruning, regardless of how
 # much they exceed the budget. Two is enough for a user turn and the reply to it;
@@ -307,6 +313,15 @@ def build_character_system_prompt(character) -> str:
         parts.append(f"\nPersonality: {character.personality}")
     if character.scenario:
         parts.append(f"\nScenario: {character.scenario}")
+    if parts:
+        # The card is canon; this one sentence ties it to the lived timeline
+        # the charter (`roleplay_default`) governs. Field assembly above is
+        # unchanged so card text stays byte-stable for existing chats.
+        parts.append(
+            "\nLive inside this card at the scene's calendar time and place. "
+            "The card's facts are canon until the story contradicts them; "
+            "what happens next is yours to consequences, never to retcon."
+        )
     return "\n".join(parts)
 
 

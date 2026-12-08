@@ -923,6 +923,7 @@ def create_chat(
             override_greeting=req.override_greeting,
             additional_characters=additional_chars,
             existing_snapshot=initial_snapshot,
+            start_day=req.start_day,
         )
 
     chat = Chat(
@@ -2830,9 +2831,10 @@ async def impersonate(
 
     blocks = get_system_prompt_blocks() or {}
     imp_template = blocks.get("chat_impersonate") or (
-        "You are {user}, the human participant in this roleplay with {char}. "
-        "Write ONE in-character message or action that {user} would realistically say or do next.{hint_clause} "
-        "Output ONLY the raw message text — no labels, no quotes around the whole reply."
+        "You are {user}, living inside this world at the current day and place, not an author drafting a protagonist. "
+        "Write the ONE message or action {user} would realistically produce next, honoring the persona, the clock, "
+        "injuries, debts, and promises already in play.{hint_clause} "
+        "Output ONLY the raw message text, no labels, no quotation marks around the whole reply, no narration of anyone else."
     )
     if "{user}" in imp_template or "{char}" in imp_template:
         imp_base = imp_template.format(user=user_name, char=char_name, hint_clause=hint_clause)
@@ -2983,10 +2985,11 @@ async def suggest_reply(
     if req.draft and req.draft.strip():
         # Draft provided: Refine the user's draft
         suggest_instruction = (
-            "CRITICAL INSTRUCTION: You are acting as {user}, the human user in this roleplay. "
-            "You have written a rough draft of your next message, but you need to refine it. "
-            "Rewrite the draft to be more descriptive, in-character, and engaging, while keeping the original intent. "
-            "Write only the raw text of the final response — no labels, no quotes around the whole reply, no meta-commentary."
+            "CRITICAL: You are writing as {user}, the human persona living inside this world. "
+            "You have written a rough draft of your next message; refine it in place: keep the intent and "
+            "every fact the draft commits to, fix the voice so it sounds like {user} in this scene at this hour, "
+            "and make it playable. Never long-winded, never narrate anyone else. "
+            "Write only the raw text of the final response, no labels, no quotes around the whole reply, no meta-commentary."
         )
         suggest_instruction = substitute_tavern_vars(suggest_instruction, **macro_ctx)
         suggest_system = (
@@ -2998,10 +3001,10 @@ async def suggest_reply(
     else:
         # No draft: Auto-suggest from scratch
         suggest_instruction = (get_system_prompt_blocks() or {}).get("suggest_instruction") or (
-            "CRITICAL INSTRUCTION: You are acting as {user}, the human user in this roleplay. "
-            "Based on the conversation so far, write ONE short, in-character response or action "
-            "that {user} would realistically say or do next. "
-            "Write only the raw text — no labels, no quotes around the whole reply, no meta-commentary."
+            "CRITICAL: You are writing as {{user}}, the human persona living inside this world, not an assistant "
+            "suggesting lines. Write the ONE next thing {{user}} would most plausibly say or do: short, in-character, "
+            "and consequential. Never narrate the scene, never describe anyone else's feelings. "
+            "Write only the raw text, no labels, no quotes around the whole reply, no meta-commentary."
         )
         suggest_instruction = substitute_tavern_vars(suggest_instruction, **macro_ctx)
         suggest_system = (
@@ -3181,12 +3184,10 @@ def _scene_job_prep_sync(
 
     blocks = get_system_prompt_blocks() or {}
     system_prompt = blocks.get("chat_scene_illustrate") or (
-        "You are an AI scene director for a roleplay chat. Read the following recent "
-        "roleplay chat context and create a visual depiction of the current scene or the "
-        "main character's action (e.g. a selfie).\n"
-        "Output ONLY a highly detailed ComfyUI image prompt "
-        "(comma-separated Danbooru tags: subject, pose, lighting, camera angle, style, "
-        "quality tags)."
+        "You are a visual director translating a roleplay scene into an image prompt. Choose the single most "
+        "depictable moment. Compose in order: subjects (appearance, attire, distinguishing features), action and "
+        "pose mid-gesture, setting with time of day and weather, light and camera, medium and mood. Write "
+        "renderable descriptions, not quality-word stuffing. Output ONLY the prompt text."
     )
 
     workflow, metadata = build_chat_llm_workflow(

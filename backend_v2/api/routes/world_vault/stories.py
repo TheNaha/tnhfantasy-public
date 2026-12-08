@@ -1436,10 +1436,12 @@ async def _enqueue_story_continuation(
 
     # Build story context using the shared context builder so we get
     # semantic lorebook injection, context pruning, and consistent formatting.
-    base_prompt = (
-        "You are a collaborative AI storyteller. Your task is to continue the story naturally "
-        "from the provided text. Maintain the tone and style. Do not include conversational filler "
-        "(e.g. 'Sure, here is the continuation:'). Just output the next part of the prose."
+    from config import get_system_prompt_blocks
+
+    base_prompt = (get_system_prompt_blocks() or {}).get("story_continue_default") or (
+        "You are continuing a story that is being lived, not summarized. Match the manuscript's voice, tense, and point of view; "
+        "advance events rather than redescribing the tableau; let consequences and the world's own calendar persist. "
+        "End at a live edge where a choice awaits. No preamble, no recap. Output only the prose."
     )
 
     # The premise, the chapter title, and the chapters before this one.
@@ -1526,7 +1528,7 @@ async def _enqueue_story_continuation(
         messages.append(
             {
                 "role": "system",
-                "content": f"[Director's Guidance]\n{directive_text}\nFollow this guidance strictly while continuing the narrative naturally.",
+                "content": f"[Author's Guidance]\n{directive_text}\nFollow this guidance while continuing the narrative naturally; it is the author's own steering for this passage.",
             }
         )
 
@@ -1826,21 +1828,20 @@ def adopt_worldbuilding_entity(
 
 _ACTION_PROMPTS = {
     "rewrite": (
-        "You are a skilled fiction editor. Rewrite the provided passage according to the "
-        "author's directive (if any). Preserve the author's voice, tense, POV, and the "
-        "surrounding story's continuity. Match the surrounding prose style. Output ONLY the "
-        "rewritten prose — no preamble, no quotes, no commentary."
+        "You are editing an author's passage, not replacing their hand. Rewrite according to the "
+        "directive given (if any) while preserving voice, tense, point of view, and every plot fact. "
+        "Strengthen rhythm and precision; do not decorate. Output ONLY the rewritten passage, no preamble, no commentary."
     ),
     "expand": (
-        "You are a skilled fiction writer. Expand the provided passage with richer detail — "
-        "sensory description, character interiority, pacing beats — roughly doubling its length. "
-        "Respect any author's directive. Preserve the author's voice, tense, POV, and continuity "
-        "with the surrounding story. Output ONLY the expanded prose — no preamble, no quotes."
+        "You are expanding an author's passage in place. Deepen what is already there (sensory ground, "
+        "interiority, the beat between gestures) at roughly double the length, without adding new plot "
+        "events, characters, or dialogue. Preserve voice, tense, point of view, and continuity. "
+        "Output ONLY the expanded passage."
     ),
     "summarize": (
-        "You are a concise story analyst. Summarize the provided story text into a tight synopsis "
-        "(at most 150 words) capturing key events, characters, and outcome. Output ONLY the "
-        "summary prose — no preamble, no bullet points unless asked."
+        "You are compressing a story passage into a faithful synopsis of at most 150 words: what happened, "
+        "who changed, and what now stands unresolved. Keep proper nouns and the story's own calendar terms. "
+        "No evaluation, no invented detail. Output ONLY the summary."
     ),
 }
 
@@ -3135,10 +3136,10 @@ def _illustrate_system_prompt_sync(session: Session, story: Story | None, chapte
 
     blocks = get_system_prompt_blocks() or {}
     system_prompt = blocks.get("story_illustrate") or (
-        "You are an AI art director for a story. Given the story chapter text, "
-        "write a highly detailed ComfyUI prompt (comma-separated Danbooru tags, lighting, "
-        "camera angle, subjects, mood) that captures the most vivid scene. "
-        "Return ONLY the prompt text."
+        "You are a visual director translating prose into an image prompt. Choose the single most depictable moment. "
+        "Compose in order: subjects (appearance, attire, distinguishing features), action and pose mid-gesture, "
+        "setting with time of day and weather, light and camera, medium and mood. Write renderable descriptions, "
+        "not quality-word stuffing. Return ONLY the prompt text."
     )
 
     if story and story.genre:
@@ -3375,17 +3376,9 @@ async def parse_story(req: ParseStoryRequest, session: Session = Depends(get_ses
     from config import get_system_prompt_blocks
 
     blocks = get_system_prompt_blocks() or {}
-    default_parse_prompt = """You are an AI worldbuilder. Parse the provided story text and extract the following:
-1. Characters (name, physical appearance, personality)
-2. Locations (name, description)
-3. Key Lore (important items, concepts, organizations)
-
-Return a strictly valid JSON object in this format:
-{
-  "characters": [ {"name": "...", "description": "...", "personality": "..."} ],
-  "locations": [ {"name": "...", "description": "..."} ],
-  "lorebooks": [ {"name": "...", "description": "..."} ]
-}
+    default_parse_prompt = """You are extracting a playable world from finished prose. Read the text and return ONLY a JSON object with exactly this shape:
+{"characters":[{"name":"...","description":"appearance, role and history as the prose gives them","personality":"voice, temperament and mannerisms evidenced in the text"}],"locations":[{"name":"...","description":"what the place is and what happens there"}],"lorebooks":[{"name":"...","description":"the rule, faction, item or history, stated as a standalone fact"}]}
+Rules: include only what the prose establishes, never invent a backstory, a place, or a living person the text does not contain. Names as written. Descriptions in the prose's own terms (including its calendar words). [] for a category the text does not support. No markdown fences, no commentary.
 """
     system_prompt = blocks.get("story_parse") or default_parse_prompt
     workflow, metadata = build_chat_llm_workflow(
@@ -3748,11 +3741,10 @@ async def image_to_story(
     await asyncio.to_thread(inspect_image, image_bytes, field="image")
 
     system_prompt = (
-        "You are a storyteller. Given an image (and an optional user "
-        "description), write the opening of a short story inspired by what "
-        "you see. Include vivid sensory details, a compelling hook, and room "
-        "for the reader to continue. Output only the story prose, no "
-        "meta-commentary."
+        "You are a storyteller opening a living world from an image. Given the image (and an optional user "
+        "description), write the opening passage of a story inspired by what you see: a named place, a living "
+        "moment at a specific hour, someone mid-action with something at stake. Write literary prose, end on a "
+        "live edge where a reader can continue. Output only the story prose, no meta-commentary."
     )
 
     user_prompt = prompt or "Describe this image and write a story opening inspired by it."
@@ -3910,12 +3902,11 @@ async def batch_generate_stories(
     from services.llm_workflow import build_llm_workflow
 
     system_prompt = (
-        "You are a creative writer. Given a story premise, write a distinct "
-        "chapter opening of about 150-250 words. Include a hook, introduce "
-        "the setting and tone, and end on an unresolved note. Each variant "
-        "should take a different angle — different genre, mood, or "
-        "protagonist focus. Output ONLY the chapter prose, no labels, no "
-        "meta-commentary. Prefix each variant with '### VARIANT N' where N "
+        "You are a creative writer opening living worlds from a premise. For each variant, write a distinct "
+        "chapter opening of about 150-250 words of literary prose: a concrete place and hour, someone "
+        "mid-action, tension already present, ending on an unresolved note a reader can continue from. "
+        "Each variant takes a different angle, different genre, mood, or protagonist focus. Output ONLY the "
+        "chapter prose, no labels, no meta-commentary. Prefix each variant with '### VARIANT N' where N "
         "is the variant number, then the prose."
     )
 

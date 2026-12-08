@@ -59,7 +59,7 @@ function SystemPromptsEditor() {
     };
 
     const coreFields = [
-        { key: 'roleplay_default', label: 'Roleplay Default', desc: 'Default instructions used in every chat reply (before character prompt). Clear to disable.' },
+        { key: 'roleplay_default', label: 'Roleplay Default', desc: 'The living-world charter injected after the character card in every chat reply. Leave empty to restore the built-in default.' },
         { key: 'narrator', label: 'Narrator Prompt', desc: 'Prompt used for narration scenes (narrate_scene tool and /narrate mode).' },
         { key: 'suggest_instruction', label: 'Suggest Instruction', desc: 'Instructions appended when suggesting user replies (/suggest).' },
     ];

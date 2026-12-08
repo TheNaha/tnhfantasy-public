@@ -126,23 +126,14 @@ async def triage_stage(ctx: dict[str, Any]) -> Any:
     updated_snap = await asyncio.to_thread(record_director_decision, session, chat_id, decision)
     ctx_overrides["state_snapshot"] = updated_snap
 
-    # Format human-readable pacing directive for the actor LLM
-    directive_map = {
-        "continue_conversation": "Continue the dialogue and interaction naturally.",
-        "sensory_detail": "Slow down and emphasize rich sensory, physical, and atmospheric detail.",
-        "escalate_tension": "Escalate dramatic tension, stakes, or emotional intensity.",
-        "advance_time_or_scene": "Advance the scene forward in time or transition to the next beat.",
-        "de_escalate_reflect": "Slow the pace down for emotional reflection, comfort, or aftermath.",
-    }
-    speed_map = {1: "Slow-motion", 2: "Real-time", 3: "Fast-forward"}
-    speed_label = speed_map.get(round(decision.pacing_speed), "Real-time")
-    base_dir = (
-        f"{directive_map.get(decision.pacing_directive, decision.pacing_directive)} "
-        f"(Pacing speed: {speed_label}; Emotional tone: {decision.emotional_tone})"
-    )
-    if decision.fate_directive:
-        base_dir += f" | Fate & Skill Check: [{str(decision.fate_outcome).upper()}] {decision.fate_directive}"
-    ctx_overrides["director_directive"] = base_dir
+    # Routing only. The Director answers "which agent fits this beat" (and
+    # which of its variants); it no longer steers the actor's prose. Pacing,
+    # tension, and the fate roll stay on the decision as telemetry for the
+    # UI and the audit gates, but nothing derived from them is injected into
+    # the actor's context: a classifier's mood reading must not become the
+    # scene's direction. The one exception is the user's own opt-in fate
+    # override, which `context_builder`'s fate_check section already gates
+    # on `fate_check_enabled` / `fate_outcome_override`.
 
     # Group chat secondary character auto-routing when user didn't pin target_character_id
     if (
@@ -699,12 +690,12 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         model_scopes=model_scopes.get(target_speaker),
     )
 
-    # Build directive text combining pacing, fate directive, and custom directives
+    # Routing only, same rule as triage: the chain's pacing read and the
+    # fate roll are telemetry now, never actor instructions. What remains in
+    # the scene-direction line is the routing itself (which agent speaks) and
+    # any custom directives, which are user-authored agent instructions, not
+    # Laya's judgment.
     directives: list[str] = []
-    if chain_decision.pacing_directive:
-        directives.append(f"Pacing: {chain_decision.pacing_directive}")
-    if triage_decision.fate_directive:
-        directives.append(f"Fate Check: {triage_decision.fate_outcome} ({triage_decision.fate_directive})")
     for cd in triage_decision.custom_directives:
         if cd.get("directive"):
             directives.append(cd["directive"])

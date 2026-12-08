@@ -87,9 +87,9 @@ class PipelineStage:
 PIPELINE_STAGES: tuple[PipelineStage, ...] = (
     PipelineStage(
         id="triage",
-        name="Stage 1: Pre-Generation Triage & Fate Check",
+        name="Stage 1: Pre-Generation Triage (Routing)",
         owner="laya",
-        description="Analyzes the user message and scene context to select the best agent, situational sub-variant, pacing speed/directive, and runs the Fate & Skill check.",
+        description="Routes the turn: which agent speaks next and which situational sub-variant fits. Pacing, tension, and fate reads are recorded as telemetry only and never injected into the actor's context.",
         target_role="director",
         input_type="transcript_and_context",
         output_type="triage_decision",
@@ -101,7 +101,7 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
         id="act",
         name="Stage 2: Actor Persona Generation",
         owner="actor",
-        description="Executes the active agent persona (Character, Narrator, or Custom Agent) with tailored prompt variant and pacing/fate directive.",
+        description="Executes the active agent persona (Character, Narrator, or Custom Agent) with its tailored prompt variant. The case is authored by the card and the living-world charter; no Director directive steers the prose.",
         target_role="rp",
         input_type="assembled_context",
         output_type="assistant_text",

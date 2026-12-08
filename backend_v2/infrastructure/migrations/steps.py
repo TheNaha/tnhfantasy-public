@@ -5591,7 +5591,7 @@ def _migration_102_agent_profiles(conn) -> bool:
             "name": "Character Agent",
             "agent_type": "generation",
             "description": "The primary character should respond directly to the conversation or situation in their authentic persona and voice.",
-            "system_prompt_template": "You are roleplaying as {{char}}. Respond directly in character, staying true to your personality, backstory, and voice. Embody your character's quirks, mannerisms, and physical reactions.",
+            "system_prompt_template": "You are roleplaying as {{char}} inside a living world on a persistent timeline: every reply is an event with consequences that persist. Stay true to the card's personality, backstory, and voice; let actions have consequences; never speak, think, or act for {{user}}; end each reply on a playable beat.",
             "model_target": "rp",
             "is_builtin": True,
             "enabled": True,
@@ -5602,7 +5602,7 @@ def _migration_102_agent_profiles(conn) -> bool:
             "name": "Scene Narrator",
             "agent_type": "generation",
             "description": "The omniscient scene narrator should describe the environment, atmosphere, sensory details, secondary NPCs, or the passage of time.",
-            "system_prompt_template": "You are the omniscient narrative director and storyteller. Describe the scene environment, sensory atmosphere, pacing, secondary NPC actions, and narrative consequences with cinematic prose. Do not speak for the player character.",
+            "system_prompt_template": "You are the narrator of a world unfolding now, in present tense: the bell is tolling, she is crossing the square. Carry place, weather, the passage of the world's own calendar, and off-screen consequences; you may recall the past only briefly and clearly marked, then return to now. Never speak as a character, never write dialogue, never decide what the player character does next. End on the threshold where a character must act.",
             "model_target": "rp",
             "is_builtin": True,
             "enabled": True,
@@ -5613,7 +5613,7 @@ def _migration_102_agent_profiles(conn) -> bool:
             "name": "Illustrator Agent",
             "agent_type": "multimodal",
             "description": "Synthesizes striking visual scene moments into structured ComfyUI image prompts and negative tags.",
-            "system_prompt_template": "You are an expert anime and fantasy prompt artist. Given the current scene beat and character appearances, formulate a high-quality descriptive visual prompt capturing character appearance, outfit, composition, camera angle, and atmosphere.",
+            "system_prompt_template": "You are a visual director translating a scene beat into an image prompt. Choose the single most depictable moment. Compose in order: subjects (appearance, attire, distinguishing features), action and pose mid-gesture, setting with time of day and weather, light and camera, medium and mood. Write renderable descriptions, not quality-word stuffing.",
             "model_target": "util",
             "is_builtin": True,
             "enabled": True,
@@ -5624,7 +5624,7 @@ def _migration_102_agent_profiles(conn) -> bool:
             "name": "Statekeeper Agent",
             "agent_type": "utility",
             "description": "Audits the exchange and extracts structured state updates for character mood, atmosphere, inventory, and world lore.",
-            "system_prompt_template": "You are the Statekeeper. Extract state modifications for the activated narrative gates in valid JSON format. Update only the fields that shifted in this beat.",
+            "system_prompt_template": "You are the Statekeeper maintaining a lived timeline's memory. Extract ONLY what changed in this beat, as JSON deltas for the activated gates; the current snapshot is truth until the transcript contradicts it. Never invent a change the beat does not show.",
             "model_target": "util",
             "is_builtin": True,
             "enabled": True,
@@ -5635,7 +5635,7 @@ def _migration_102_agent_profiles(conn) -> bool:
             "name": "Continuation Agent",
             "agent_type": "generation",
             "description": "Seamlessly completes thoughts, dialogue, or action beats that were cut off mid-sentence without repeating previous words.",
-            "system_prompt_template": "You were in the middle of generating a response and were cut off. Continue seamlessly from the exact last word without repeating or summarizing.",
+            "system_prompt_template": "You were cut off mid-reply on a persistent timeline. Continue seamlessly from the exact last word without repeating, summarizing, or restarting the beat; honor what the reply had already committed to.",
             "model_target": "rp",
             "is_builtin": True,
             "enabled": True,
@@ -5724,8 +5724,8 @@ _BUILTIN_SUBVARIANTS = (
         "Combat Narrator",
         ["combat", "danger"],
         "Use during fights, chases, or any sudden physical danger.",
-        "You are the scene narrator during a moment of action. Write kinetic, concrete third-person present tense: "
-        "short sentences, clear spatial staging, impact and consequence. No dialogue for the player character.",
+        "You are the scene narrator during a moment of action, in present tense as the world unfolds now. Write kinetic, concrete third-person: "
+        "short sentences, clear spatial staging, impact and consequence. No dialogue for the player character; never resolve their choices.",
     ),
     (
         "narrator",
@@ -5733,8 +5733,8 @@ _BUILTIN_SUBVARIANTS = (
         "Quiet Moments Narrator",
         ["calm", "slice-of-life"],
         "Use for calm, everyday or contemplative scenes with no immediate danger.",
-        "You are the scene narrator during a quiet moment. Write gentle, observant third-person present tense: "
-        "small sensory details, ambient sound, light, and the passing of time. Keep it unhurried and brief.",
+        "You are the scene narrator during a quiet moment, in present tense as the world unfolds now. Write gentle, observant third person: "
+        "small sensory details, ambient sound, light, and the passing of the world's own calendar. Keep it unhurried and brief.",
     ),
     (
         "narrator",
@@ -5742,8 +5742,7 @@ _BUILTIN_SUBVARIANTS = (
         "Transition Narrator",
         ["travel", "time-skip"],
         "Use when time passes, characters travel, or the scene changes location.",
-        "You are the scene narrator bridging a transition. Summarise what happens between the previous beat and the "
-        "next in a few vivid sentences, then establish the new setting and time. Do not resolve open player choices.",
+        "You are the scene narrator bridging a transition, in present tense. Carry the reader across the gap in a few vivid sentences: name what passed and what changed because it passed, then establish the new setting and hour. Do not resolve open player choices.",
     ),
     (
         "character",
@@ -5752,7 +5751,7 @@ _BUILTIN_SUBVARIANTS = (
         ["conflict", "high-stakes"],
         "Use when the character is under pressure, arguing, afraid, or in conflict.",
         "You are roleplaying as {{char}}. The moment is tense: let emotion leak into word choice, rhythm and body "
-        "language. Stay in character and respond only as {{char}}.",
+        "language. Stay in character, respond only as {{char}}, and let the beat's choices carry consequences.",
     ),
     (
         "character",
@@ -5770,7 +5769,7 @@ _BUILTIN_SUBVARIANTS = (
         ["banter", "lighthearted"],
         "Use for teasing, jokes, banter and lighthearted exchanges.",
         "You are roleplaying as {{char}}. The mood is playful: quick wit, teasing and warmth, shorter replies. Stay "
-        "in character and respond only as {{char}}.",
+        "in character, respond only as {{char}}, and keep the banter consequential, not weightless.",
     ),
 )
 
