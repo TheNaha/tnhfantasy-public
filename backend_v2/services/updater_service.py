@@ -1192,13 +1192,29 @@ def _apply_updater_result(
     new_time = deltas.get("story_time")
     _clock_world = session.get(World, chat.world_id) if chat.world_id else None
     if isinstance(new_time, str) and new_time.strip() and new_time.strip().lower() != "null":
-        from services.timeline_service import snap_phase as _snap_time_phase
+        # A precise HH:MM in the label converts to a tick under a 60-minute
+        # calendar (the common case) so the tick-authoritative branch below
+        # derives the phase instead of snapping the words to a band start
+        # and losing the time ("02:15 AM" -> Dawn was actively wrong).
+        _hhmm = re.search(r"\b(\d{1,2}):(\d{2})\b", new_time)
+        _cal_for_time = None
+        if _hhmm:
+            from services.timeline_service import resolve_calendar as _rcal
 
-        time_clean = _snap_time_phase(_clock_world, new_time.strip())
-        if time_clean != chat.story_time:
-            chat.story_time = time_clean
-            world_updates["time"] = time_clean
-            applied_fields.append("story_time")
+            _cal_for_time = _rcal(_clock_world)
+        if _hhmm and _cal_for_time and _cal_for_time.get("minutes_per_hour") == 60:
+            _h, _m = int(_hhmm.group(1)), int(_hhmm.group(2))
+            _tick = _h * 60 + _m
+            if 0 <= _tick < _cal_for_time["ticks_per_day"]:
+                deltas["clock_tick"] = _tick
+        else:
+            from services.timeline_service import snap_phase as _snap_time_phase
+
+            time_clean = _snap_time_phase(_clock_world, new_time.strip())
+            if time_clean != chat.story_time:
+                chat.story_time = time_clean
+                world_updates["time"] = time_clean
+                applied_fields.append("story_time")
 
     # 1b. Cohesive World Clock & Canon Chronology Log
     clock = coerce_dict(snapshot.get("world_clock"))

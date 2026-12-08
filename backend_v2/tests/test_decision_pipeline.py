@@ -35,7 +35,9 @@ def test_normalize_keeps_order_and_clamps():
         legacy_model_id="laya",
     )
     assert [s["kind"] for s in pipeline["steps"]] == ["generative_json", "local_laya"]
-    assert pipeline["steps"][1]["timeout_seconds"] == 60
+    # local_laya's spend floor/ceiling is 150 (measured cold-load + warm
+    # inference in the backend container); other kinds clamp at 60.
+    assert pipeline["steps"][1]["timeout_seconds"] == 150
     assert pipeline["on_exhausted"] == "heuristic"
     assert pipeline["deadline_seconds"] == 300
 

@@ -203,8 +203,10 @@ class TestDirectorCascadeAndUpdater:
             last_speaker="user",
             model_override="disabled",
         )
-        assert res_disabled.model_id == "disabled"
-        assert res_disabled.engine_used == "disabled"
+        # The disabled configuration exhausts to the heuristic tier, which
+        # stamps itself as the producer (formerly stamped "disabled").
+        assert res_disabled.model_id == "heuristic"
+        assert res_disabled.engine_used == "heuristic"
         assert res_disabled.next_speaker == "character"
 
         # All LLM tiers absent -> fail closed (Tier 4 raises instead of
@@ -304,7 +306,13 @@ class TestDirectorCascadeAndUpdater:
 
         session.refresh(chat)
         assert chat.story_location == "Arasaka Sub-Vault"
-        assert chat.story_time == "02:15 AM, Cyberspace Lockdown"
+        # Tick clocks: the Statekeeper's "02:15 AM" derives tick 135; the
+        # phase follows the tick (Dawn band owns 00:00-04:00 under the
+        # default even-spread calendar) instead of free-text passthrough,
+        # and instead of snapping the words to a band start of midnight.
+        assert chat.story_time == "Dawn"
+        assert chat.state_snapshot["world_clock"]["tick"] == 135
+        assert chat.state_snapshot["world_clock"]["time_of_day"] == "Dawn"
         assert chat.state_snapshot["character_mood"] == "Focused and exhilarated"
         assert chat.state_snapshot["character_outfit"] == "Stealth tactical suit"
         assert "Arasaka Master Shard" in chat.state_snapshot["inventory"]

@@ -329,16 +329,12 @@ class TestAutonomousChain:
         )
 
         no_enqueue.assert_awaited()
-        jobs = session.exec(
-            select(Job).where(Job.task_type == "llm")
-        ).all()
+        jobs = session.exec(select(Job).where(Job.task_type == "llm")).all()
         assert len(jobs) == 1, "the chain did not enqueue a follow-up turn"
         assert jobs[0].metadata_["autonomous_turn_count"] == 2
         assert jobs[0].metadata_["max_autonomous_turns"] == 4
 
-    async def test_the_deferred_chain_payload_carries_the_turn_that_ran(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_the_deferred_chain_payload_carries_the_turn_that_ran(self, session, no_enqueue, monkeypatch):
         """The two chain paths must agree on what the turn number means.
 
         The payload the Statekeeper defers with used to carry
@@ -368,9 +364,7 @@ class TestAutonomousChain:
 
         payload = ctx.get("chain_payload")
         assert payload is not None, "the chain payload was not built"
-        assert payload["turn"] == 2, (
-            f"the payload must carry the turn that ran, got {payload['turn']!r}"
-        )
+        assert payload["turn"] == 2, f"the payload must carry the turn that ran, got {payload['turn']!r}"
 
     async def test_a_stop_decision_enqueues_nothing(self, session, no_enqueue, monkeypatch):
         from services.pipeline_stages import chain_stage
@@ -434,7 +428,6 @@ class TestAutonomousChain:
 
         no_enqueue.assert_not_awaited()
 
-
     async def test_the_turn_budget_stops_the_chain(self, session, no_enqueue, monkeypatch):
         """The "up to 4 turns" budget has to stop the chain, not just be quoted.
 
@@ -485,9 +478,7 @@ class TestAutonomousChain:
         )
 
         no_enqueue.assert_not_awaited()
-        jobs = session.exec(
-            select(Job).where(Job.task_type == "llm")
-        ).all()
+        jobs = session.exec(select(Job).where(Job.task_type == "llm")).all()
         assert jobs == [], "the chain chained past its turn budget"
 
     async def test_strict_autonomy_never_chains(self, session, no_enqueue, monkeypatch):
@@ -530,9 +521,7 @@ class TestAutonomousChain:
         )
 
         no_enqueue.assert_not_awaited()
-        jobs = session.exec(
-            select(Job).where(Job.task_type == "llm")
-        ).all()
+        jobs = session.exec(select(Job).where(Job.task_type == "llm")).all()
         assert jobs == [], "strict autonomy chained anyway"
 
     async def test_the_turn_counter_advances(self, session, no_enqueue, monkeypatch):
@@ -576,13 +565,9 @@ class TestAutonomousChain:
             }
         )
 
-        jobs = session.exec(
-            select(Job).where(Job.task_type == "llm")
-        ).all()
+        jobs = session.exec(select(Job).where(Job.task_type == "llm")).all()
         assert len(jobs) == 1
-        assert jobs[0].metadata_["autonomous_turn_count"] == 3, (
-            "the follow-up turn does not know it is the next turn"
-        )
+        assert jobs[0].metadata_["autonomous_turn_count"] == 3, "the follow-up turn does not know it is the next turn"
 
 
 # --------------------------------------------------------------------------
@@ -649,9 +634,7 @@ class TestContinuation:
         assert continuations[0].metadata_["continuation_count"] == 1
         assert continuations[0].metadata_["continuation_of_job_id"] == job.id
 
-    async def test_a_persisted_partial_reply_is_not_duplicated_in_the_prompt(
-        self, session, no_enqueue, monkeypatch
-    ):
+    async def test_a_persisted_partial_reply_is_not_duplicated_in_the_prompt(self, session, no_enqueue, monkeypatch):
         """The truncated reply is already in the transcript by the time the
         continuation is built (`await_completion=True`), so appending it again
         showed the model the same bubble twice.
@@ -839,11 +822,14 @@ class TestDirectorGenerativeFallback:
             ]
         )
 
+        monkeypatch.setattr("services.engines.engine_factory.get_engine", lambda provider_id, prov: engine)
+        from services.llm_config import ResolvedLLMTarget
+
         monkeypatch.setattr(
-            "services.engines.engine_factory.get_engine", lambda provider_id, prov: engine
-        )
-        monkeypatch.setattr(
-            "services.llm_config.model_for_kind", lambda kind, pinned, sess: "test-model"
+            "services.decision_service.resolve_llm_target",
+            lambda kind, sess=None: ResolvedLLMTarget(
+                role=kind, provider_id="llm-provider", model_id="test-model", source="role_target"
+            ),
         )
 
         result = await DecisionService(session)._try_generative_util_fallback(
@@ -874,11 +860,14 @@ class TestDirectorGenerativeFallback:
         session.commit()
 
         engine = _FakeEngine([{"event": "started", "job_id": "j1"}])
+        monkeypatch.setattr("services.engines.engine_factory.get_engine", lambda provider_id, prov: engine)
+        from services.llm_config import ResolvedLLMTarget
+
         monkeypatch.setattr(
-            "services.engines.engine_factory.get_engine", lambda provider_id, prov: engine
-        )
-        monkeypatch.setattr(
-            "services.llm_config.model_for_kind", lambda kind, pinned, sess: "test-model"
+            "services.decision_service.resolve_llm_target",
+            lambda kind, sess=None: ResolvedLLMTarget(
+                role=kind, provider_id="llm-provider", model_id="test-model", source="role_target"
+            ),
         )
 
         result = await DecisionService(session)._try_generative_util_fallback(
@@ -916,9 +905,7 @@ class TestPipelineManifest:
                 continue
             executor = resolve_executor(stage.id)
             assert executor is not None, f"stage {stage.id!r} names an executor it cannot resolve"
-            assert asyncio.iscoroutinefunction(executor), (
-                f"stage {stage.id!r} names a non-async executor"
-            )
+            assert asyncio.iscoroutinefunction(executor), f"stage {stage.id!r} names a non-async executor"
 
     def test_the_manifest_quotes_the_limits_the_code_uses(self):
         """`GET /llm/pipeline` must not report a number the pipeline ignores.
@@ -968,9 +955,7 @@ class TestPipelineManifest:
         from services.pipeline_stages import chain_stage
 
         # `updater_job_id` set -> the chain declines.
-        assert asyncio.run(
-            chain_stage({"updater_job_id": "some-job-id"})
-        ) is None
+        assert asyncio.run(chain_stage({"updater_job_id": "some-job-id"})) is None
 
 
 # --------------------------------------------------------------------------
