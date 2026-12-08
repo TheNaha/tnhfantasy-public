@@ -447,7 +447,10 @@ def _head_commit(session: Session, timeline: Timeline) -> TimelineCommit | None:
         if commit is not None:
             return commit
     return session.exec(
-        select(TimelineCommit).where(TimelineCommit.timeline_id == timeline.id).order_by(TimelineCommit.seq.desc())
+        select(TimelineCommit)
+        .where(TimelineCommit.timeline_id == timeline.id)
+        .order_by(TimelineCommit.seq.desc())
+        .limit(1)
     ).first()
 
 
@@ -642,7 +645,10 @@ def fork_timeline(
 def tip_commit(session: Session, timeline: Timeline) -> TimelineCommit | None:
     """The highest-seq commit — the un-rewound end of the timeline."""
     return session.exec(
-        select(TimelineCommit).where(TimelineCommit.timeline_id == timeline.id).order_by(TimelineCommit.seq.desc())
+        select(TimelineCommit)
+        .where(TimelineCommit.timeline_id == timeline.id)
+        .order_by(TimelineCommit.seq.desc())
+        .limit(1)
     ).first()
 
 

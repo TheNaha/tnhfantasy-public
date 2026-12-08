@@ -5,6 +5,7 @@ was "the test asserted a structure, not a behaviour" (the TTS routes), the test
 here asserts the behaviour: which task type the job carries, which node types the
 graph names, and what the context builder is actually handed.
 """
+
 import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
@@ -76,9 +77,7 @@ def _create_branch(client, chat_id, message_id, branch_name="Fork"):
 
 
 class TestBranchFilteredContextReads:
-    def test_send_into_main_thread_never_sees_branch_copies(
-        self, client, session, monkeypatch
-    ):
+    def test_send_into_main_thread_never_sees_branch_copies(self, client, session, monkeypatch):
         """`POST /messages` must hand the context builder the thread it posted
         into — nothing else.
 
@@ -100,12 +99,8 @@ class TestBranchFilteredContextReads:
             # Three values: the trace-carrying builder's contract.
             return "sys", [{"role": "user", "content": "x"}], []
 
-        monkeypatch.setattr(
-            "api.routes.world_vault.chats.build_context", _spy
-        )
-        monkeypatch.setattr(
-            "services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True)
-        )
+        monkeypatch.setattr("api.routes.world_vault.chats.build_context", _spy)
+        monkeypatch.setattr("services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True))
 
         resp = client.post(
             f"/api/v2/chats/{chat.id}/messages",
@@ -120,11 +115,16 @@ class TestBranchFilteredContextReads:
         assert contents.count("the original question") == 1
         assert contents.count("the original answer") == 1
         # And nothing from the branch id leaked in.
-        assert branch["branch_id"] not in [m.id for m in session.exec(
-            select(Message).where(Message.branch_id == branch["branch_id"])
-        ).all() if m.content in contents]
+        assert branch["branch_id"] not in [
+            m.id
+            for m in session.exec(select(Message).where(Message.branch_id == branch["branch_id"])).all()
+            if m.content in contents
+        ]
 
     def test_send_into_a_branch_sees_only_that_branch(self, client, session, monkeypatch):
+        # Fork semantics (timeline overhaul): a branch is a forked chat row,
+        # so "posting into the branch" is posting to the fork chat, whose
+        # active_branch_id scopes its context reads to the fork's copies.
         chat = _seed_chat(session)
         m1 = _add_message(session, chat, MessageRole.USER, "the original question")
         _add_message(session, chat, MessageRole.CHAR, "the original answer")
@@ -137,26 +137,21 @@ class TestBranchFilteredContextReads:
             # Three values: the trace-carrying builder's contract.
             return "sys", [{"role": "user", "content": "x"}], []
 
-        monkeypatch.setattr(
-            "api.routes.world_vault.chats.build_context", _spy
-        )
-        monkeypatch.setattr(
-            "services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True)
-        )
+        monkeypatch.setattr("api.routes.world_vault.chats.build_context", _spy)
+        monkeypatch.setattr("services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True))
 
         resp = client.post(
-            f"/api/v2/chats/{chat.id}/messages",
+            f"/api/v2/chats/{branch['chat_id']}/messages",
             json={
                 "role": "user",
                 "content": "asked in the fork",
-                "branch_id": branch["branch_id"],
             },
         )
         assert resp.status_code == 200, resp.text
 
         contents = seen[0]
         assert "asked in the fork" in contents
-        # The branch carries a copy of m1 but NOT of m2 (m2 came after the
+        # The fork carries a copy of m1 but NOT of m2 (m2 came after the
         # anchor), so the fork's view is the prefix plus the new question.
         assert contents.count("the original question") == 1
         assert "the original answer" not in contents
@@ -170,9 +165,7 @@ class TestBranchFilteredContextReads:
         # target and the main thread's later turn is not in the fork at all.
         branch = _create_branch(client, chat.id, target.id, branch_name="WhatIf")
 
-        branch_target = session.exec(
-            select(Message).where(Message.branch_id == branch["branch_id"])
-        ).all()[-1]
+        branch_target = session.exec(select(Message).where(Message.branch_id == branch["branch_id"])).all()[-1]
         assert branch_target.id != target.id
         assert branch_target.role == MessageRole.CHAR
 
@@ -183,16 +176,10 @@ class TestBranchFilteredContextReads:
             # Three values: the trace-carrying builder's contract.
             return "sys", [{"role": "user", "content": "x"}], []
 
-        monkeypatch.setattr(
-            "api.routes.world_vault.chats.build_context", _spy
-        )
-        monkeypatch.setattr(
-            "services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True)
-        )
+        monkeypatch.setattr("api.routes.world_vault.chats.build_context", _spy)
+        monkeypatch.setattr("services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True))
 
-        resp = client.post(
-            f"/api/v2/chats/{chat.id}/messages/{branch_target.id}/generate-swipe"
-        )
+        resp = client.post(f"/api/v2/chats/{branch['chat_id']}/messages/{branch_target.id}/generate-swipe")
         assert resp.status_code == 200, resp.text
         contents = seen[0]
         # The history AFTER the target exists only on the main thread; a swipe
@@ -208,12 +195,8 @@ class TestBranchFilteredContextReads:
 
         repo = MessageRepository(session)
         assert [m.content for m in repo.list_by_chat(chat.id)] == ["main one"]
-        assert [m.content for m in repo.list_by_chat(chat.id, branch_id="b1")] == [
-            "branch one"
-        ]
-        assert [m.content for m in repo.list_by_chat(chat.id, branch_id="b2")] == [
-            "branch two"
-        ]
+        assert [m.content for m in repo.list_by_chat(chat.id, branch_id="b1")] == ["branch one"]
+        assert [m.content for m in repo.list_by_chat(chat.id, branch_id="b2")] == ["branch two"]
 
 
 # ── D3: a branch had no edges and could not be continued ───────────────────
@@ -234,9 +217,7 @@ class TestBranchGraphEdges:
 
         branch = _create_branch(client, chat.id, m3.id)
         copies = session.exec(
-            select(Message)
-            .where(Message.branch_id == branch["branch_id"])
-            .order_by(Message.created_at, Message.id)
+            select(Message).where(Message.branch_id == branch["branch_id"]).order_by(Message.created_at, Message.id)
         ).all()
         assert len(copies) == 3
         # A conversation prefix: the first copy is the root, each later copy
@@ -258,9 +239,7 @@ class TestBranchGraphEdges:
 
         branch = _create_branch(client, chat.id, m2.id)
         copies = session.exec(
-            select(Message)
-            .where(Message.branch_id == branch["branch_id"])
-            .order_by(Message.created_at, Message.id)
+            select(Message).where(Message.branch_id == branch["branch_id"]).order_by(Message.created_at, Message.id)
         ).all()
         assert copies[1].parent_id == copies[0].id
         assert copies[1].parent_id != m1.id
@@ -273,16 +252,12 @@ class TestBranchGraphEdges:
         first = _create_branch(client, chat.id, m2.id, branch_name="First")
 
         first_copies = session.exec(
-            select(Message)
-            .where(Message.branch_id == first["branch_id"])
-            .order_by(Message.created_at, Message.id)
+            select(Message).where(Message.branch_id == first["branch_id"]).order_by(Message.created_at, Message.id)
         ).all()
-        nested = _create_branch(client, chat.id, first_copies[-1].id, branch_name="Second")
+        nested = _create_branch(client, first["chat_id"], first_copies[-1].id, branch_name="Second")
 
         nested_copies = session.exec(
-            select(Message)
-            .where(Message.branch_id == nested["branch_id"])
-            .order_by(Message.created_at, Message.id)
+            select(Message).where(Message.branch_id == nested["branch_id"]).order_by(Message.created_at, Message.id)
         ).all()
         assert len(nested_copies) == 2
         # The second copy's parent is the FIRST copy — remapped into this
@@ -297,7 +272,9 @@ class TestBranchGraphEdges:
         assert m1.parent_id is None and m2.parent_id is None
 
         branch = _create_branch(client, chat.id, m2.id)
-        data = client.get(f"/api/v2/chats/{chat.id}/branches").json()
+        # Fork semantics: the branch lives in its own chat row; listing the
+        # fork chat reports the copied chain under the new branch id.
+        data = client.get(f"/api/v2/chats/{branch['chat_id']}/branches").json()
         entry = next(g for g in data if g["branch_id"] == branch["branch_id"])
         parents = [m["parent_id"] for m in entry["messages"]]
         assert parents[0] is None
@@ -314,13 +291,13 @@ class TestBranchContinuation:
             "api.routes.world_vault.chats.build_context",
             lambda *a, **kw: ("sys", [], []),
         )
-        monkeypatch.setattr(
-            "services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True)
-        )
+        monkeypatch.setattr("services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True))
 
+        # Posting to the fork chat: active_branch_id scopes the write and
+        # the reply job carries the branch (the old in-chat posting shape).
         resp = client.post(
-            f"/api/v2/chats/{chat.id}/messages",
-            json={"role": "user", "content": "continue the fork", "branch_id": branch["branch_id"]},
+            f"/api/v2/chats/{branch['chat_id']}/messages",
+            json={"role": "user", "content": "continue the fork"},
         )
         assert resp.status_code == 200, resp.text
         stored = session.get(Message, resp.json()["user_message_id"])
@@ -336,9 +313,7 @@ class TestBranchContinuation:
             json={"role": "user", "content": "into nowhere", "branch_id": "not-a-branch"},
         )
         assert resp.status_code == 404
-        assert session.exec(
-            select(Message).where(Message.content == "into nowhere")
-        ).all() == []
+        assert session.exec(select(Message).where(Message.content == "into nowhere")).all() == []
 
     def test_the_reply_lands_on_the_branch(self, client, session, monkeypatch):
         """End to end: post into a fork, run the completion handler, and the
@@ -353,12 +328,10 @@ class TestBranchContinuation:
             "api.routes.world_vault.chats.build_context",
             lambda *a, **kw: ("sys", [], []),
         )
-        monkeypatch.setattr(
-            "services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True)
-        )
+        monkeypatch.setattr("services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True))
         resp = client.post(
-            f"/api/v2/chats/{chat.id}/messages",
-            json={"role": "user", "content": "continue the fork", "branch_id": branch["branch_id"]},
+            f"/api/v2/chats/{branch['chat_id']}/messages",
+            json={"role": "user", "content": "continue the fork"},
         )
         job_id = resp.json()["job_id"]
         job = session.get(Job, job_id)
@@ -376,17 +349,13 @@ class TestBranchContinuation:
             )
         )
         session.expire_all()
-        answers = session.exec(
-            select(Message).where(Message.content == "the fork's answer")
-        ).all()
+        answers = session.exec(select(Message).where(Message.content == "the fork's answer")).all()
         assert len(answers) == 1
         assert answers[0].branch_id == branch["branch_id"]
         # The original thread did not grow.
         main_thread = client.get(f"/api/v2/chats/{chat.id}/messages").json()
         assert all(m["content"] != "the fork's answer" for m in main_thread)
-        fork = client.get(
-            f"/api/v2/chats/{chat.id}/messages?branch_id={branch['branch_id']}"
-        ).json()
+        fork = client.get(f"/api/v2/chats/{branch['chat_id']}/messages").json()
         assert "the fork's answer" in [m["content"] for m in fork]
 
 
@@ -449,7 +418,7 @@ class TestChapterMaxHasALimit:
                 if ".order_by(" not in line:
                     continue
                 window = [line]
-                for nxt in lines[i + 1: i + 12]:
+                for nxt in lines[i + 1 : i + 12]:
                     stripped = nxt.strip()
                     if not stripped or stripped.startswith("#"):
                         continue
@@ -471,11 +440,7 @@ class TestChapterMaxHasALimit:
                 continue
             where = str(path.relative_to(root))
             all_lines = src.splitlines()
-            funcs = [
-                n
-                for n in ast.walk(tree)
-                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            ]
+            funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
             covered: set[int] = set()
             for func in funcs:
                 start, end = func.lineno - 1, (func.end_lineno or func.lineno)
@@ -516,12 +481,8 @@ class TestImpersonationReadsTheNewest:
         # `_handle_impersonation` imports the builder from
         # `services.context_builder` inside the function body, so the patch has
         # to land on the source module.
-        monkeypatch.setattr(
-            "services.context_builder.build_chat_context_with_sections_async", _spy
-        )
-        monkeypatch.setattr(
-            "services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True)
-        )
+        monkeypatch.setattr("services.context_builder.build_chat_context_with_sections_async", _spy)
+        monkeypatch.setattr("services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True))
 
         asyncio.run(
             wis._handle_impersonation(
@@ -540,9 +501,7 @@ class TestImpersonationReadsTheNewest:
         # handler inserts before building the context.
         assert context[-1] == "Aria steps forward."
         assert "turn 239" in context, "the window does not reach the tail"
-        assert "turn 0" not in context, (
-            "the window starts at the opening of the chat, not the tail"
-        )
+        assert "turn 0" not in context, "the window starts at the opening of the chat, not the tail"
         # And it is chronological, not reversed.
         turns = [c for c in context if c.startswith("turn ")]
         assert turns == sorted(turns, key=lambda c: int(c.split()[-1]))
@@ -645,9 +604,7 @@ class TestLorebookSearchHonoursLimit:
         monkeypatch.setattr(rag_pipeline, "rag_enabled", lambda: False)
         book = self._lorebook(session, keyed=4, keyless=20)
 
-        found = rag_pipeline.search_lorebook_entries(
-            session, [book.id], "the tide is out", limit=5
-        )
+        found = rag_pipeline.search_lorebook_entries(session, [book.id], "the tide is out", limit=5)
         assert len(found) == 5, [e.content for e in found]
 
     def test_across_several_lorebooks(self, session, monkeypatch):
@@ -657,9 +614,7 @@ class TestLorebookSearchHonoursLimit:
 
         monkeypatch.setattr(rag_pipeline, "rag_enabled", lambda: False)
         books = [self._lorebook(session, keyed=4, keyless=8) for _ in range(3)]
-        found = rag_pipeline.search_lorebook_entries(
-            session, [b.id for b in books], "the tide is out", limit=6
-        )
+        found = rag_pipeline.search_lorebook_entries(session, [b.id for b in books], "the tide is out", limit=6)
         assert len(found) == 6
 
     def test_keyless_only_still_fills_the_budget(self, session, monkeypatch):
@@ -671,9 +626,7 @@ class TestLorebookSearchHonoursLimit:
         assert len(found) == 4
         assert all(not e.keys for e in found)
 
-    def test_the_empty_result_under_a_cutoff_is_still_a_deliberate_answer(
-        self, session, monkeypatch
-    ):
+    def test_the_empty_result_under_a_cutoff_is_still_a_deliberate_answer(self, session, monkeypatch):
         """The previous audit made "embeddings exist but none is within
         `rag_max_distance`" an empty answer rather than falling through to the
         keyword scan. That must survive a fix to the limit arithmetic."""
@@ -703,14 +656,10 @@ class TestLorebookSearchHonoursLimit:
             def exec(self, stmt):
                 sql = str(stmt)
                 if "cosine_distance" in sql or "<=>" in sql:
-                    return real_session.exec(
-                        sa_select(LorebookEntry).where(LorebookEntry.id == "none")
-                    )
+                    return real_session.exec(sa_select(LorebookEntry).where(LorebookEntry.id == "none"))
                 return real_session.exec(stmt)
 
-        found = rag_pipeline.search_lorebook_entries(
-            _NoSemantic(), [book.id], "tide", limit=5
-        )
+        found = rag_pipeline.search_lorebook_entries(_NoSemantic(), [book.id], "tide", limit=5)
         assert found == [], (
             "an entry came back even though nothing was within the cutoff; the "
             "keyword fallback must stay unreachable when there was a query vector"
@@ -772,10 +721,7 @@ class TestSchedulerLockKeyIsStable:
 
         src = inspect.getsource(scheduler._AdvisoryRunLock)
         assert "self._key" in src
-        assert "hash(" not in src, (
-            "the lock key must never be derived from str.__hash__, which is "
-            "salted per process"
-        )
+        assert "hash(" not in src, "the lock key must never be derived from str.__hash__, which is salted per process"
         exit_src = inspect.getsource(scheduler._AdvisoryRunLock.__exit__)
         assert "self._key" in exit_src
         assert "hash(" not in exit_src
@@ -850,9 +796,7 @@ class TestStartupRecoveryOrder:
             "state has already been paid for, and re-queueing it runs the "
             "generation a second time"
         )
-        assert "!= 'POST_PROCESSING'" in src, (
-            "the exclusion has to be in the SQL, not only in the enum"
-        )
+        assert "!= 'POST_PROCESSING'" in src, "the exclusion has to be in the SQL, not only in the enum"
 
 
 # ── D11: the timeline materialised whole Asset rows ───────────────────────
@@ -906,7 +850,7 @@ class TestTimelineAssetColumns:
         events = client.get("/api/v2/timeline?types=image").json()["events"]
         assert events, (
             "`?types=image` matched nothing: the Activity page sends that value "
-            "for its \"show images\" toggle and the events are tagged `asset`"
+            'for its "show images" toggle and the events are tagged `asset`'
         )
         assert events[0]["description"] == "a shiba in the rain"
         assert events[0]["title"] == "Image: dog.png"
@@ -1012,16 +956,23 @@ class TestIdleSimContextTokens:
         # `run_idle_simulation_tick` imports the builder from
         # `services.context_builder` inside the function body, so the patch has
         # to land on the source module.
+        monkeypatch.setattr("services.context_builder.build_chat_context_async", _spy)
+        # The budget now resolves through the model-aware resolver
+        # (`resolve_context_tokens` -> effective_limits), not a raw
+        # `config.get_config` read. Pin the resolver's answer and assert
+        # the idle path passes it through untouched.
         monkeypatch.setattr(
-            "services.context_builder.build_chat_context_async", _spy
+            "services.agent_simulation._resolve_context_tokens",
+            lambda chat, session=None: 32000,
         )
+        import config as _cfg
+
+        _orig_get_config = _cfg.get_config
         monkeypatch.setattr(
             "config.get_config",
-            lambda: {"ai": {"idleSimEnabled": True, "maxContextTokens": 32000}},
+            lambda: {**_orig_get_config(), "ai": {**_orig_get_config().get("ai", {}), "idleSimEnabled": True}},
         )
-        monkeypatch.setattr(
-            "services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True)
-        )
+        monkeypatch.setattr("services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True))
 
         old = datetime.now(timezone.utc) - timedelta(hours=3)
         chat = _seed_chat(session, chat_type="chat", idle_sim_enabled=True)
@@ -1045,21 +996,15 @@ class TestIdleSimContextTokens:
         # `run_idle_simulation_tick` imports the builder from
         # `services.context_builder` inside the function body, so the patch has
         # to land on the source module.
-        monkeypatch.setattr(
-            "services.context_builder.build_chat_context_async", _spy
-        )
+        monkeypatch.setattr("services.context_builder.build_chat_context_async", _spy)
         monkeypatch.setattr(
             "config.get_config",
             lambda: {"ai": {"idleSimEnabled": True, "maxContextTokens": 32000}},
         )
-        monkeypatch.setattr(
-            "services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True)
-        )
+        monkeypatch.setattr("services.job_queue.queue_manager.enqueue", AsyncMock(return_value=True))
 
         old = datetime.now(timezone.utc) - timedelta(hours=3)
-        chat = _seed_chat(
-            session, chat_type="chat", idle_sim_enabled=True, max_context_tokens=8192
-        )
+        chat = _seed_chat(session, chat_type="chat", idle_sim_enabled=True, max_context_tokens=8192)
         _add_message(session, chat, MessageRole.USER, "still here", at=old)
         session.add(chat)
         session.commit()
@@ -1088,7 +1033,9 @@ class TestTtsBeatRole:
         session.commit()
         session.refresh(story)
         chapter = StoryChapter(
-            story_id=story.id, chapter_number=1, content="Once upon a time.",
+            story_id=story.id,
+            chapter_number=1,
+            content="Once upon a time.",
             beats=[{"id": "b1", "parent_beat_id": None, "role": "narrator", "content": "Once upon a time."}],
         )
         session.add(chapter)
@@ -1111,9 +1058,7 @@ class TestTtsBeatRole:
         assert beats[-1]["audio_path"] == "story_tts/ch1.wav"
         assert beats[-1]["content"] == ""
 
-    def test_retry_still_finds_the_continuation_under_a_tts_beat(
-        self, client, session
-    ):
+    def test_retry_still_finds_the_continuation_under_a_tts_beat(self, client, session):
         """The guard was `beats[-1].role == narrator`. A narrated chapter ends in
         a TTS attachment, so "retry the last continuation" refused to retry
         anything — after paying for the narration."""
@@ -1131,16 +1076,20 @@ class TestTtsBeatRole:
             beats=[
                 {"id": "b1", "parent_beat_id": None, "role": "narrator", "content": "Opening line."},
                 {"id": "b2", "parent_beat_id": "b1", "role": "narrator", "content": prose},
-                {"id": "b3", "parent_beat_id": "b2", "role": wis.TTS_BEAT_ROLE, "content": "", "audio_path": "story_tts/c1.wav"},
+                {
+                    "id": "b3",
+                    "parent_beat_id": "b2",
+                    "role": wis.TTS_BEAT_ROLE,
+                    "content": "",
+                    "audio_path": "story_tts/c1.wav",
+                },
             ],
         )
         session.add(chapter)
         session.commit()
         session.refresh(chapter)
 
-        resp = client.post(
-            f"/api/v2/stories/{story.id}/chapters/{chapter.id}/retry-last"
-        )
+        resp = client.post(f"/api/v2/stories/{story.id}/chapters/{chapter.id}/retry-last")
         # The original guard was `beats[-1].role == narrator`, so this refused at
         # 400 for any chapter that had been narrated — you paid for the narration
         # and then could not retry the thing it was attached to.
