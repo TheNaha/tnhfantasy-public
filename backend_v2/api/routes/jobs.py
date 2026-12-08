@@ -796,58 +796,16 @@ async def retry_job(
     on a healthy provider instead of failing on the same one again; pass
     `keep_provider: true` to pin it. Model availability is re-validated, so a
     retry of a job whose models went missing is rejected with 400.
+
+    The retry is atomically claimed in the submission service, so a
+    double-click (or two tabs) converges on ONE retry job instead of
+    enqueueing two paid copies: the loser is handed the winner's job.
     """
-    original_job = await service.get_job(job_id)
-
-    if original_job.status != JobStatus.FAILED:
-        raise ValidationError("Only failed jobs can be retried", field="status")
-
-    if not original_job.workflow:
-        raise ValidationError("Job has no workflow to retry", field="workflow")
-
     keep_provider = bool(request.keep_provider) if request else False
-    metadata = dict(original_job.metadata_ or {})
-    if not keep_provider:
-        metadata.pop("preferred_provider_id", None)
+    new_job_id, _, _claimed = await submission_service.retry_failed_job(job_id, keep_provider=keep_provider)
 
     job_service = submission_service.job_service
-    from services.job_service import (
-        JOB_DIAGNOSTICS_KEY,
-        JOB_RETRY_ORIGIN_DIAGNOSTICS_KEY,
-        coerce_diagnostic_int,
-    )
-
-    diagnostics = dict(metadata.get(JOB_DIAGNOSTICS_KEY) or {})
-    # The retry's OWN history starts empty.
-    #
-    # This used to extend the original job's diagnostics block, so a retry
-    # that had not run yet reported the ORIGINAL's failure kind, the
-    # original's attempt count, and the original's attempt history - and
-    # `record_attempt` then appended the retry's own attempt to that
-    # inherited list, so the timeline belonged to two different job ids.
-    # The lineage is kept; the failure history is not inherited.
-    retry_count = coerce_diagnostic_int(diagnostics.get("retry_count")) + 1
-    if diagnostics:
-        # Keep the original's block, but under its own name, so the retry
-        # can still be traced back to what the first attempt said.
-        metadata[JOB_RETRY_ORIGIN_DIAGNOSTICS_KEY] = diagnostics
-    metadata[JOB_DIAGNOSTICS_KEY] = {
-        "retry_of": job_id,
-        "retry_count": retry_count,
-    }
-
-    new_job = await submission_service.create_and_enqueue_job(
-        original_job.workflow,
-        metadata,
-        task_type=original_job.task_type,
-    )
-
-    logger.info(
-        "job_retried",
-        original_job_id=job_id,
-        new_job_id=new_job.id,
-        keep_provider=keep_provider,
-    )
+    new_job = await service.get_job(new_job_id)
 
     return {
         "status": "success",

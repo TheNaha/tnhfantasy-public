@@ -36,6 +36,11 @@ from sqlmodel import Session, select
 
 router = APIRouter()
 
+# How far back `_latest_world_lived_snapshot` scans for a snapshot-carrying
+# commit. The newest is virtually always at the head; 200 sealed commits
+# back is generous headroom for story timelines whose snapshots are sparse.
+_LATEST_SNAPSHOT_SCAN_LIMIT = 200
+
 
 class WorldCreate(BaseModel):
     name: str
@@ -269,14 +274,22 @@ def _latest_world_lived_snapshot(session: Session, world_id: str) -> dict:
     `state_snapshot` dict found (chat commits carry it directly; story
     commits carry it nested). Deterministic genesis input for crossovers:
     no LLM merge call — the Statekeeper reconciles narratively on turn 1.
+
+    Bounded at `_LATEST_SNAPSHOT_SCAN_LIMIT` rows: the newest snapshot is
+    almost always at the head, and loading a world's entire commit history
+    (one row per turn/tick, forever) to find it was unbounded growth on
+    every crossover creation. `yield_per` streams, so rows past the first
+    hit are never materialized at all.
     """
-    commits = session.exec(
+    stmt = (
         select(TimelineCommit)
         .join(Timeline, TimelineCommit.timeline_id == Timeline.id)
         .where(Timeline.world_id == world_id, TimelineCommit.sealed_at.is_not(None))
         .order_by(TimelineCommit.created_at.desc())
-    ).all()
-    for commit in commits:
+        .limit(_LATEST_SNAPSHOT_SCAN_LIMIT)
+        .execution_options(yield_per=50)
+    )
+    for commit in session.exec(stmt).partitions():
         snap = commit.snapshot_after
         if not isinstance(snap, dict):
             continue
@@ -444,9 +457,18 @@ def list_crossovers(
     ).all()
     grants = list(edges)
 
+    # One batched name lookup instead of a session.get per edge.
+    other_ids = {
+        edge.target_entity_id if edge.source_entity_id == world_id else edge.source_entity_id for edge in grants
+    } - {world_id}
+    names: dict[str, str] = {}
+    if other_ids:
+        names = {
+            w.id: w.name for w in session.exec(select(World).where(World.id.in_(other_ids))).all()
+        }
+
     def _world_name(wid: str) -> str | None:
-        w = session.get(World, wid)
-        return w.name if w is not None else None
+        return names.get(wid)
 
     return [
         {

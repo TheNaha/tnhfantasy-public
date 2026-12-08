@@ -1,9 +1,11 @@
 import asyncio
 import time
+from datetime import datetime, timezone
 from typing import Any
-from sqlmodel import Session
+from sqlalchemy import update
+from sqlmodel import Session, select
 
-from core.entities import Provider
+from core.entities import Job, JobStatus, Provider
 from core.exceptions import JobError, MissingModelsError, ValidationError
 from core.workflow_parser import extract_models_from_workflow
 from infrastructure.logging import get_logger
@@ -65,6 +67,164 @@ class JobSubmissionService:
             "can_trigger_download": result.can_trigger_download,
             "required_models": required_models,
         }
+
+    async def retry_failed_job(self, job_id: str, *, keep_provider: bool = False):
+        """Retry a FAILED job, atomically claimed against concurrent retries.
+
+        A double-click (or two tabs) used to enqueue two paid copies: the
+        route read FAILED, checked, then enqueued, with no serialization.
+        The claim here is a single conditional UPDATE of the original row —
+        touch `updated_at` while it is still FAILED *at the timestamp we
+        read* — executed in one statement, so two concurrent retries
+        cannot both win. Only the claim winner proceeds to validate and
+        enqueue the copy; a loser is handed the winner's job (idempotent
+        retry) instead of paying twice. If validation or the enqueue
+        throws, the copy is deleted and the claim released by restoring
+        `updated_at`, leaving the original FAILED and retryable.
+
+        Returns `(job_to_report, original_job, claimed)`. Raises
+        `NotFoundError` for a missing job and `ValidationError` for a
+        non-failed one.
+        """
+        from core.exceptions import NotFoundError
+
+        from services.job_service import (
+            JOB_DIAGNOSTICS_KEY,
+            JOB_RETRY_ORIGIN_DIAGNOSTICS_KEY,
+            coerce_diagnostic_int,
+        )
+
+        # --- Phase 1 (sync, in a thread): claim the original row. -------
+        # Plain data crosses the thread boundary; no ORM object does.
+        def _claim() -> tuple[str, Any, Any, Any, Any, Any]:
+            """Returns (outcome, workflow, metadata, task_type, expected_updated_at, claimed_at).
+
+            outcome is "won", "lost" (a concurrent retry already created
+            the copy — the copy's id rides out in `workflow`), or raises.
+            """
+            session = self.session
+            original = session.get(Job, job_id)
+            if original is None:
+                raise NotFoundError("Job", job_id)
+            if original.status != JobStatus.FAILED:
+                raise ValidationError("Only failed jobs can be retried", field="status")
+            if not original.workflow:
+                raise ValidationError("Job has no workflow to retry", field="workflow")
+
+            # Sequential double-click: a retry already exists — hand it
+            # back. (The CAS below cannot see this case: after the winner
+            # commits, `updated_at` has moved and a fresh read expects
+            # the NEW value, so the second caller would claim again.)
+            existing = self._find_existing_retry(job_id)
+            if existing is not None:
+                return "lost", existing.id, None, None, None, None
+
+            expected_updated_at = original.updated_at
+            claimed_at = datetime.now(timezone.utc)
+            result = session.exec(
+                update(Job)
+                .where(
+                    Job.id == job_id,
+                    Job.status == JobStatus.FAILED,
+                    Job.updated_at == expected_updated_at,
+                )
+                .values(updated_at=claimed_at)
+                .execution_options(synchronize_session=False)
+            )
+            if not result.rowcount:
+                session.rollback()
+                session.expire_all()
+                winner = self._find_existing_retry(job_id)
+                if winner is not None:
+                    return "lost", winner.id, None, None, None, None
+                fresh = session.get(Job, job_id)
+                if fresh is None:
+                    raise NotFoundError("Job", job_id)
+                raise ValidationError("Only failed jobs can be retried", field="status")
+
+            session.commit()
+            session.expire_all()
+            original = session.get(Job, job_id)
+            assert original is not None
+
+            metadata = dict(original.metadata_ or {})
+            if not keep_provider:
+                metadata.pop("preferred_provider_id", None)
+            # The retry's OWN history starts empty. This used to extend the
+            # original's diagnostics block, so an unstarted retry reported
+            # the ORIGINAL's failure kind/attempt count, and `record_attempt`
+            # appended its own attempt to a list belonging to two job ids.
+            # The lineage is kept (retry_of); the failure history is not
+            # inherited — it is preserved under its own key for tracing.
+            diagnostics = dict(metadata.get(JOB_DIAGNOSTICS_KEY) or {})
+            retry_count = coerce_diagnostic_int(diagnostics.get("retry_count")) + 1
+            if diagnostics:
+                metadata[JOB_RETRY_ORIGIN_DIAGNOSTICS_KEY] = diagnostics
+            metadata[JOB_DIAGNOSTICS_KEY] = {"retry_of": job_id, "retry_count": retry_count}
+            metadata.setdefault("enqueued_at", time.time())
+
+            return "won", original.workflow, metadata, original.task_type, expected_updated_at, claimed_at
+
+        outcome, workflow, metadata, task_type, expected_updated_at, claimed_at = await asyncio.to_thread(_claim)
+
+        if outcome == "lost":
+            # A concurrent retry won the claim and is creating/enqueued
+            # its copy; report that job instead of paying for a second.
+            logger.info("job_retry_already_claimed", original_job_id=job_id, winner_job_id=workflow)
+            return workflow, job_id, False
+
+        assert workflow is not None and metadata is not None and task_type is not None
+
+        # --- Phase 2: the canonical submission path (validate + create
+        # + enqueue). On any failure, release the claim so the original
+        # stays retryable. ----------------------------------------------
+        from core.exceptions import MissingModelsError
+
+        try:
+            new_job = await self.create_and_enqueue_job(
+                workflow,
+                metadata,
+                preferred_provider_id=metadata.get("preferred_provider_id"),
+                task_type=task_type,
+            )
+        except (MissingModelsError, ValidationError):
+            def _release_claim():
+                session = self.session
+                session.execute(
+                    update(Job)
+                    .where(Job.id == job_id, Job.updated_at == claimed_at)
+                    .values(updated_at=expected_updated_at)
+                    .execution_options(synchronize_session=False)
+                )
+                session.commit()
+
+            await asyncio.to_thread(_release_claim)
+            raise
+
+        logger.info(
+            "job_retried",
+            original_job_id=job_id,
+            new_job_id=new_job.id,
+            keep_provider=keep_provider,
+        )
+        return new_job.id, job_id, True
+
+    def _find_existing_retry(self, original_job_id: str):
+        """The newest job whose diagnostics stamp it as a retry of `job_id`.
+
+        Deliberately a bounded scan over recent jobs rather than a JSON
+        query: SQLite and Postgres spell JSON extraction differently, and
+        the retry race this serves is a human double-click, not a bulk
+        path. Returns None when no retry exists yet.
+        """
+        from services.job_service import JOB_DIAGNOSTICS_KEY
+
+        rows = self.session.exec(select(Job).order_by(Job.created_at.desc()).limit(50)).all()
+        for row in rows:
+            diag = (row.metadata_ or {}).get(JOB_DIAGNOSTICS_KEY) or {}
+            if diag.get("retry_of") == original_job_id:
+                return row
+        return None
 
     async def create_and_enqueue_job(
         self,

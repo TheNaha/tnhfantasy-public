@@ -2828,11 +2828,14 @@ async def generate_world_crossover(
             if rc and rc.id not in {t.id for t in travelers}:
                 residents.append(rc)
     else:
-        residents = [
-            rc
-            for rc in session.exec(select(Character).where(Character.world_id == target_world.id)).all()
-            if rc.id not in {t.id for t in travelers}
-        ][:2]
+        # Only two residents are used for the preview; don't materialize
+        # the whole cast to keep two. LIMIT in SQL, travelers filtered by
+        # NOT IN so the limit applies to actual residents.
+        traveler_ids = [t.id for t in travelers]
+        stmt = select(Character).where(Character.world_id == target_world.id)
+        if traveler_ids:
+            stmt = stmt.where(Character.id.not_in(traveler_ids))
+        residents = list(session.exec(stmt.limit(2)).all())
 
     arch_info = CROSSOVER_ARCHETYPES.get(archetype) or CROSSOVER_ARCHETYPES["rift_portal"]
     traveler_names = ", ".join(t.name for t in travelers)
@@ -4102,19 +4105,38 @@ def _world_tick_persist(
             # snapshot/clock still advance but no commit is appended (the
             # next send auto-forks and carries this advanced state).
             if _head_now is None or _tip_now is None or _head_now.id == _tip_now.id:
-                _tick_commit = _ts.append_commit(
-                    session,
-                    _target_tl,
-                    kind="world_tick",
-                    snapshot_after=_copy_module.deepcopy(snap),
-                    clock_day=day,
-                    clock_phase=new_tod,
-                    clock_tick=new_tod_tick,
-                    clock_location_label=(events[0]["location"] if events else chat.story_location),
-                    summary="; ".join(ev["event"] for ev in events[:2]),
-                    sealed=True,
-                )
-                tick_commit_id = _tick_commit.id
+                try:
+                    # Savepoint: a seq collision must roll back only this
+                    # append, not the tick's snapshot/clock writes above
+                    # (still uncommitted on this session).
+                    with session.begin_nested():
+                        _tick_commit = _ts.append_commit(
+                            session,
+                            _target_tl,
+                            kind="world_tick",
+                            snapshot_after=_copy_module.deepcopy(snap),
+                            clock_day=day,
+                            clock_phase=new_tod,
+                            clock_tick=new_tod_tick,
+                            clock_location_label=(events[0]["location"] if events else chat.story_location),
+                            summary="; ".join(ev["event"] for ev in events[:2]),
+                            sealed=True,
+                        )
+                    tick_commit_id = _tick_commit.id
+                except Exception as tick_append_exc:
+                    # A concurrent writer (turn finalisation, the updater)
+                    # can claim the next seq between the head read above
+                    # and this append — `append_commit` computes
+                    # head.seq + 1 under a unique constraint. The tick's
+                    # snapshot/clock already advanced on the chat row; only
+                    # the commit is lost, so warn and continue rather than
+                    # 500ing the whole tick (the other append callers
+                    # already treat this as best-effort).
+                    logger.warning(
+                        "world_tick_commit_append_failed",
+                        chat_id=chat.id,
+                        error=str(tick_append_exc),
+                    )
 
     session.commit()
     return {

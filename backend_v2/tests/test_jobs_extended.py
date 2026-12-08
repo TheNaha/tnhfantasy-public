@@ -1,4 +1,6 @@
 """Extended tests for api/routes/jobs.py"""
+from sqlmodel import select
+
 from core.entities import Job, JobStatus
 
 
@@ -104,6 +106,36 @@ class TestJobsRouteExtended:
         data = response.json()
         assert data["status"] == "success"
         assert data["new_job_id"] != job_id
+
+    def test_double_retry_converges_on_one_job(self, client, session, sample_job_data):
+        """Two retries of one FAILED job must not enqueue two paid copies.
+
+        The submission service claims the original row with a conditional
+        UPDATE; the second caller is handed the winner's job. Sequential
+        here (no real concurrency harness) — the claim makes the second
+        call deterministically converge either way.
+        """
+        create_response = client.post("/api/generate", json=sample_job_data)
+        job_id = create_response.json()["id"]
+        real_job = session.get(Job, job_id)
+        real_job.status = JobStatus.FAILED
+        session.add(real_job)
+        session.commit()
+
+        first = client.post(f"/api/jobs/{job_id}/retry")
+        assert first.status_code == 200, first.text
+        second = client.post(f"/api/jobs/{job_id}/retry")
+        assert second.status_code == 200, second.text
+        assert second.json()["new_job_id"] == first.json()["new_job_id"]
+
+        # Exactly one retry copy exists.
+        session.expire_all()
+        copies = [
+            j
+            for j in session.exec(select(Job)).all()
+            if (j.metadata_ or {}).get("diagnostics", {}).get("retry_of") == job_id
+        ]
+        assert len(copies) == 1
 
     def test_delete_job(self, client, sample_job_data, session):
         # Drive the job to a terminal state first: a freshly created job is
