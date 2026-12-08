@@ -46,7 +46,6 @@ def _isolate_config_file(tmp_path_factory):
     else: every test gets a private copy of the operator's config, and the
     live path is restored on the way out.
     """
-    import shutil
 
     import config as cfg
     import copy as _copy
@@ -60,24 +59,13 @@ def _isolate_config_file(tmp_path_factory):
     original_path = cfg._config_path
     target = tmp_path_factory.mktemp("config") / "config.json"
 
-    try:
-        shutil.copyfile(original_path, target)
-        # Deployment residue must not leak either: an operator file from
-        # before a section-removal sweep still carries the retired
-        # sections (worker/model_sync/...), and shape-asserting tests
-        # then fail only on the developer's machine. Keep the operator's
-        # values for known sections; drop top-level keys the current
-        # DEFAULT_CONFIG does not define.
-        with open(target, encoding="utf-8") as f:
-            copied = json.load(f)
-        if isinstance(copied, dict):
-            known = set(cfg.DEFAULT_CONFIG)
-            pruned = {k: v for k, v in copied.items() if k in known}
-            if len(pruned) != len(copied):
-                with open(target, "w", encoding="utf-8") as f:
-                    json.dump(pruned, f, indent=2)
-    except (OSError, ValueError):
-        target.write_text(json.dumps(cfg.DEFAULT_CONFIG, indent=2), encoding="utf-8")
+    # Seed from DEFAULT_CONFIG, not a copy of the operator file: the copy
+    # leaked deployment *values* (e.g. ai.maxContextTokens=32768) into
+    # budget-floor tests that pin the compiled-in default, and retired
+    # top-level sections into shape tests. The deployed CORS origins the
+    # suite asserts on are in DEFAULT_CONFIG itself, so defaults-seeding
+    # keeps those green without the residue.
+    target.write_text(json.dumps(cfg.DEFAULT_CONFIG, indent=2), encoding="utf-8")
     cfg._config_path = str(target)
     # `get_config()` serves the module-global merge, loaded once at import —
     # rewiring the path alone leaves the operator's sections in every
