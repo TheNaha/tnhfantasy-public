@@ -9,7 +9,7 @@ import CommandPalette from './CommandPalette';
 import StreamingInput from './StreamingInput';
 import TokenMeter from './TokenMeter';
 import MentionPicker from '../story/MentionPicker';
-import { hasOpenEscapeDialog } from '../../hooks/useEscapeKey';
+import { hasOpenEscapeDialog, useEscapeKey } from '../../hooks/useEscapeKey';
 
 export default function ChatInputContainer({
     pendingAttachment, setPendingAttachment, activeChat, targetCharacterId,
@@ -48,6 +48,10 @@ export default function ChatInputContainer({
     const [showStateDetails, setShowStateDetails] = useState(false);
     const [showSteerBar, setShowSteerBar] = useState(false);
     const [steerDraft, setSteerDraft] = useState('');
+
+    // Escape dismisses the tools popover through the shared dialog registry
+    // (topmost-only), the same pattern every other overlay uses.
+    useEscapeKey(() => setShowMoreTools(false), showMoreTools);
 
     const STEERING_PRESETS = [
         { label: '⚡ Escalate Drama', directive: 'Escalate emotional drama and heighten the stakes' },
@@ -400,10 +404,11 @@ export default function ChatInputContainer({
                         {/* Unified Categorized Action Menu Popover */}
                         {showMoreTools && (
                             <>
-                                <div
-                                    className="fixed inset-0 z-40"
+                                <button
+                                    type="button"
+                                    aria-label="Close tools menu"
+                                    className="fixed inset-0 z-40 cursor-default"
                                     onClick={() => setShowMoreTools(false)}
-                                    aria-hidden="true"
                                 />
                                 <div className="absolute bottom-full right-0 mb-2.5 w-72 sm:w-80 bg-gray-900/95 backdrop-blur-xl border border-gray-700/60 rounded-2xl shadow-2xl overflow-hidden z-50 animate-in fade-in slide-in-from-bottom-2 text-xs">
                                     <div className="flex items-center justify-between px-3.5 py-2.5 bg-gray-800/40 border-b border-gray-700/50">

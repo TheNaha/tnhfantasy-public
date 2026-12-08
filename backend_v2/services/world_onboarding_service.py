@@ -3345,6 +3345,18 @@ def _world_tick_persist(
     loc_names = prims["loc_names"]
     phases = prims.get("phases") or _ts.calendar_phases(world)
 
+    # Resolve the target chat FIRST: fallback events (and only they) anchor
+    # their first location at the chat's own location instead of the
+    # synthetic "<world> Hub" prepare-time fallback.
+    resolved_timeline_id = timeline_id
+    chat: Optional[Chat] = None
+    if resolved_timeline_id:
+        _tl_row = session.get(Timeline, resolved_timeline_id)
+        if _tl_row is not None and _tl_row.chat_id:
+            chat = session.get(Chat, _tl_row.chat_id)
+    elif active_chat_id:
+        chat = session.get(Chat, active_chat_id)
+
     events: List[Dict[str, Any]] = []
     if llm_parsed and isinstance(llm_parsed.get("events"), list):
         for ev in llm_parsed["events"][:4]:
@@ -3360,7 +3372,11 @@ def _world_tick_persist(
 
     if not events:
         for idx, cname in enumerate(char_names[:3]):
-            loc = loc_names[idx % len(loc_names)]
+            loc = (
+                chat.story_location
+                if (chat is not None and chat.story_location and idx == 0)
+                else loc_names[idx % len(loc_names)]
+            )
             events.append(
                 {
                     "actor": cname,
@@ -3369,15 +3385,6 @@ def _world_tick_persist(
                     "rumor": f"Word spreads around {loc} of {cname}'s recent movements.",
                 }
             )
-
-    resolved_timeline_id = timeline_id
-    chat: Optional[Chat] = None
-    if resolved_timeline_id:
-        _tl_row = session.get(Timeline, resolved_timeline_id)
-        if _tl_row is not None and _tl_row.chat_id:
-            chat = session.get(Chat, _tl_row.chat_id)
-    elif active_chat_id:
-        chat = session.get(Chat, active_chat_id)
 
     updated_snapshot: Optional[Dict[str, Any]] = None
     tick_clock: Optional[Dict[str, Any]] = None

@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const timelineData = {
     timeline: {
-        id: 'tl-1', kind: 'chat', chat_id: 'c1', story_id: null, name: 'Market run',
+        id: 'tl-1', kind: 'chat', chat_id: 'c1', story_id: null, name: 'Market run', day_noun: 'Bell',
         start_day: 1, start_phase: 'Evening', start_location_label: 'Market',
     },
     commits: [
@@ -13,7 +13,7 @@ const timelineData = {
         { id: 'k2', seq: 2, kind: 'chat_turn', message_id: 'm2', beat_id: null, clock_day: 1, clock_phase: 'Night', clock_location_label: 'Market', summary: 'turn one', sealed: true },
         { id: 'k3', seq: 3, kind: 'chat_turn', message_id: 'm4', beat_id: null, clock_day: 2, clock_phase: 'Dawn', clock_location_label: 'Harbor', summary: 'turn two', sealed: true },
     ],
-    forks: [{ timeline_id: 'tl-2', chat_id: 'c2', story_id: null, kind: 'chat', name: 'Market run — alt', forked_from_commit_id: 'k2' }],
+    forks: [{ timeline_id: 'tl-2', chat_id: 'c2', story_id: null, kind: 'chat', name: 'Market run — alt', forked_from_commit_id: 'k2', branch_id: 'b-fork' }],
     head_commit_id: 'k3',
     tip_commit_id: 'k3',
 };
@@ -62,14 +62,14 @@ describe('TimelineSpine', () => {
         expect(screen.getByTestId('timeline-commit-2')).toBeTruthy();
         const head = screen.getByTestId('timeline-commit-3');
         expect(head.getAttribute('data-head')).toBe('true');
-        expect(screen.getByText(/Day 2 · Dawn · Harbor/)).toBeTruthy();
-        expect(screen.getByText(/Begins Day 1 · Evening · Market/)).toBeTruthy();
+        expect(screen.getByText(/Bell 2 · Dawn · Harbor/)).toBeTruthy();
+        expect(screen.getByText(/Begins Bell 1 · Evening · Market/)).toBeTruthy();
     });
 
     it('lists forks as links to their chats', () => {
         renderSpine();
         const link = screen.getByRole('link', { name: /Market run — alt/ });
-        expect(link.getAttribute('href')).toBe('/chat/c2');
+        expect(link.getAttribute('href')).toBe('/chat/c2?branch=b-fork');
     });
 
     it('forks from a selected commit using its message anchor', async () => {

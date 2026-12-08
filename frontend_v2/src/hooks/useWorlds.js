@@ -2,7 +2,7 @@ import { useContext } from 'react';
 import { QueryClientContext, useMutation, useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
-import { useCreateResource, useDeleteResource, useUpdateResource } from './useWorldVaultResource';
+import { reportError, useCreateResource, useDeleteResource, useUpdateResource } from './useWorldVaultResource';
 
 const WORLDS_KEY = buildQueryKey(QUERY_KEYS.WORLDS);
 const WORLD_DETAIL_KEY = (id) => buildQueryKey(QUERY_KEYS.WORLDS, id);
@@ -71,6 +71,7 @@ export const useCreateCrossover = () => {
     const queryClient = useContext(QueryClientContext);
     return useMutation({
         mutationFn: (vars) => grantCrossover(vars, queryClient),
+        onError: (error) => reportError('grant crossover', error),
     });
 };
 

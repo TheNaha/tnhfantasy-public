@@ -325,17 +325,7 @@ export function useJobsRealtime() {
                 // mounted — the invalidation above already happened, so skip only the
                 // notification to avoid two toasts for one completion.
                 if (!isComicPanel && !isExpressionJob && !isJobToastClaimed(job.id)) {
-                    toast.success(
-                        <div>
-                            <strong>Image generated!</strong>
-                            <br />
-                            <span className="text-sm opacity-80">
-                                {jobMetadata(job).prompt?.substring(0, 50) || 'Job completed'}
-                                {jobMetadata(job).prompt?.length > 50 ? '...' : ''}
-                            </span>
-                        </div>,
-                        { icon: '✨' }
-                    );
+                    toast.success('Image generated!', { icon: '✨' });
                 }
             } else if (type === 'failed' && isImageJob) {
                 if (!isJobToastClaimed(job.id)) {

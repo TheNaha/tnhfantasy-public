@@ -316,6 +316,7 @@ def fork_chat_at(session: Session, chat, *, anchor_message=None, anchor_commit=N
         "messages",
         "character",
         "name",
+        "active_branch_id",
     }
     fork_fields = {
         name: _copy.deepcopy(getattr(chat, name))
@@ -327,6 +328,7 @@ def fork_chat_at(session: Session, chat, *, anchor_message=None, anchor_commit=N
         name=f"{chat.name} — {branch_name}",
         state_snapshot=fork_snapshot,
         timeline_id=None,
+        active_branch_id=new_branch_id,
         idle_sim_enabled=False,
     )
     session.add(fork_chat)

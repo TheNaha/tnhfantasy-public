@@ -23,7 +23,7 @@ from api.deps import (
     get_job_service,
 )
 from infrastructure.repositories.chat_repo import ChatRepository
-from infrastructure.repositories.message_repo import MessageRepository, thread_scope
+from infrastructure.repositories.message_repo import MessageRepository, resolve_effective_branch, thread_scope
 from infrastructure.repositories.character_repo import CharacterRepository
 from infrastructure.repositories.location_repo import LocationRepository
 from infrastructure.repositories.story_repo import StoryRepository
@@ -1056,20 +1056,23 @@ def list_messages(
     if branch_id:
         query = query.where(Message.branch_id == branch_id)
     else:
-        # No `branch_id` means "the thread the user is looking at", and the
+        # No `branch_id` param means "the thread the user is looking at". The
         # frontend's `activeBranch` is null exactly when that is the original
-        # thread (`useMessages` omits the param, and `branch_id IS NULL` is the
-        # documented convention — see `_branch_scope`).
+        # thread (`useMessages` omits the param), EXCEPT on a forked chat,
+        # whose copied prefix lives on `chat.active_branch_id` — resolve
+        # through the one resolver so route, repository and paid-path reads
+        # all agree on which thread "default" means.
         #
-        # The filter used to be applied only when a branch was passed, so the
-        # main timeline returned EVERY branch's copies as well. Branch copies
-        # carry the same `chat_id` and the same `created_at` as their originals
+        # The original-thread fallback used to be unconditional, so the main
+        # timeline returned EVERY branch's copies as well. Branch copies carry
+        # the same `chat_id` and the same `created_at` as their originals
         # (branches.py), so they interleaved into the conversation among equal
-        # timestamps, and the same unfiltered read fed the LLM from `add_message`
-        # and `_swipe_prep_sync` — the model received the same conversation
-        # duplicated and interleaved. `regenerate`/`rollback` were already
-        # branch-scoped, which is what made the inconsistency visible.
-        query = query.where(Message.branch_id.is_(None))
+        # timestamps, and the same unfiltered read fed the LLM from
+        # `add_message` and `_swipe_prep_sync` — the model received the same
+        # conversation duplicated and interleaved. `regenerate`/`rollback`
+        # were already branch-scoped, which is what made the inconsistency
+        # visible.
+        query = query.where(thread_scope(resolve_effective_branch(session, chat_id, None)))
     if q:
         query = query.where(Message.content.ilike(like_contains(q), escape=LIKE_ESCAPE_CHAR))
     if tail:
@@ -1360,6 +1363,13 @@ def _add_message_prep_sync(
     if not chat:
         raise NotFoundError("Chat", chat_id)
 
+    # The thread this send belongs to. An explicit request branch wins;
+    # otherwise a forked chat continues on its copied prefix's thread
+    # (`chat.active_branch_id`), so the new message, the context read and the
+    # reply-job metadata all land on one thread instead of splitting the
+    # fork between the NULL thread and the copies' branch.
+    effective_branch = request.branch_id or getattr(chat, "active_branch_id", None)
+
     if (
         request.branch_id
         and not session.exec(
@@ -1395,7 +1405,7 @@ def _add_message_prep_sync(
         role=request.role,
         content=request.content,
         image_path=request.image_path,
-        branch_id=request.branch_id,
+        branch_id=effective_branch,
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
     )
@@ -2707,7 +2717,7 @@ def _regenerate_prep_sync(
             .where(
                 Message.chat_id == chat_id,
                 Message.role == MessageRole.USER,
-                Message.branch_id.is_(None),
+                thread_scope(resolve_effective_branch(session, chat_id, None)),
             )
             .order_by(Message.created_at.desc())
             .limit(1)

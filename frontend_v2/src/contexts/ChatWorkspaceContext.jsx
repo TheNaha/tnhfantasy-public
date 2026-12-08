@@ -200,9 +200,9 @@ export function ChatWorkspaceProvider({ children }) {
      * is shareable, matching the `/chat/:id` route.
      */
     const selectChat = useCallback(
-        (chatId) => {
+        (chatId, branchId = null) => {
             if (!chatId || chatId === activeChatId) return;
-            navigate(`/chat/${chatId}`);
+            navigate(`/chat/${chatId}${branchId ? `?branch=${branchId}` : ''}`);
         },
         [activeChatId, navigate]
     );
@@ -240,7 +240,7 @@ export function ChatWorkspaceProvider({ children }) {
             setActiveCommand(null);
             setTargetCharacterId('');
             setMessageSearch('');
-            setActiveBranchState(null);
+            setActiveBranchState(searchParams.get('branch'));
             // `messagePageCount` is how far back THIS chat has been scrolled, so
             // it is per-chat state and was the only field this reset did not
             // clear. `useChatWorkspaceData` keys its query on it, so a user who
@@ -250,7 +250,7 @@ export function ChatWorkspaceProvider({ children }) {
             setMessagePageCount(1);
         }
         previousChatIdRef.current = activeChatId;
-    }, [activeChatId]);
+    }, [activeChatId, searchParams]);
 
     useEffect(() => {
         suggestJobIdRef.current = suggestJobId;
@@ -599,6 +599,7 @@ export function ChatWorkspaceProvider({ children }) {
                     generator_checkpoint: generatorCheckpoint || null,
                     no_reply: noReply,
                     directive: turnDirective || undefined,
+                    branch_id: activeBranch || undefined,
                 }
                 });
             setMessage('');
@@ -626,7 +627,7 @@ export function ChatWorkspaceProvider({ children }) {
         } catch {
             toast.error('Failed to send message');
         }
-    }, [message, pendingAttachment, activeChatId, selectedLorebooks, agenticMode, narrateMode, sendMessageMutation, queryClient, generatorCheckpoint, updateChatMutation, suggestReplyMutation, activeCommand, targetCharacterId, isGeneratingReply, turnDirective, armStallTimer, characters, location.state?.characterId, selectChat]);
+    }, [message, pendingAttachment, activeChatId, selectedLorebooks, agenticMode, narrateMode, sendMessageMutation, queryClient, generatorCheckpoint, updateChatMutation, suggestReplyMutation, activeCommand, targetCharacterId, isGeneratingReply, turnDirective, armStallTimer, characters, location.state?.characterId, selectChat, activeBranch]);
 
     const handleSuggestClick = useCallback(async () => {
         if (!activeChatId) return;

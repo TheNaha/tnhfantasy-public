@@ -1,4 +1,5 @@
 """Tests for Message Branching endpoints."""
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -80,10 +81,13 @@ def test_list_branches(client, session, chat_with_messages):
 
 def test_create_branch(client, session, chat_with_messages):
     chat, msg1, msg2 = chat_with_messages
-    response = client.post(f"/api/v2/chats/{chat.id}/branches", json={
-        "message_id": msg1.id,
-        "branch_name": "Alternative greeting",
-    })
+    response = client.post(
+        f"/api/v2/chats/{chat.id}/branches",
+        json={
+            "message_id": msg1.id,
+            "branch_name": "Alternative greeting",
+        },
+    )
     assert response.status_code == 200
     data = response.json()
     assert data["branch_id"]
@@ -215,3 +219,28 @@ def test_create_branch_copies_only_up_to_the_anchor_under_cap(client, session, m
 def test_create_branch_cap_is_shared_with_the_read(client):
     """The write refuses at the same ceiling the read caps at."""
     assert BRANCH_COPY_MAX_MESSAGES == BRANCH_PAGE_MAX_LIMIT
+
+
+def test_fork_chat_messages_visible_without_branch_param(client, session, chat_with_messages):
+    """A forked chat's copied prefix reads with NO branch param.
+
+    Regression: copies were tagged with a fresh UUID branch_id that nothing
+    recorded, while the default messages read filters `branch_id IS NULL` —
+    the fork landed on a blank transcript forever.
+    """
+    chat, msg1, _msg2 = chat_with_messages
+    response = client.post(
+        f"/api/v2/chats/{chat.id}/branches",
+        json={"message_id": msg1.id, "branch_name": "Visible fork"},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    fork_chat_id = data["chat_id"]
+
+    fork_chat = session.get(Chat, fork_chat_id)
+    assert fork_chat.active_branch_id == data["branch_id"]
+
+    listing = client.get(f"/api/v2/chats/{fork_chat_id}/messages")
+    assert listing.status_code == 200, listing.text
+    rows = listing.json()
+    assert [m["content"] for m in rows] == ["Hello there"]

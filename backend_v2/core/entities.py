@@ -1355,6 +1355,8 @@ class Chat(SQLModel, table=True):
     # One Chat = exactly one Timeline: the lived trajectory branch this chat owns.
     # Nullable only for rows created before migration 123's backfill runs.
     timeline_id: str | None = Field(default=None, foreign_key="timelines.id", index=True)
+    # Thread a forked chat's copied prefix lives on (see fork_chat_at); NULL = original thread (branch_id IS NULL), the documented convention.
+    active_branch_id: str | None = Field(default=None, index=True)
     # The Scenario template this chat applies, like Story.scenario_id. Nullable
     # = unset; a chat can reference a Scenario row through this FK, or rely on
     # its Character.scenario free-text and system_prompt_override instead.

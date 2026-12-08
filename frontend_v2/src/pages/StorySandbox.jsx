@@ -1052,7 +1052,7 @@ export default function StorySandbox() {
                 storyId: activeStoryId,
                 chapterId: activeChapterId || undefined,
             });
-            toast.success(`Roleplay Chat ready: "${res.title}"`);
+            toast.success(`Roleplay Chat ready: "${res.name || 'Untitled chat'}"`);
             if (res.chat_id) {
                 navigate(`/chat/${res.chat_id}`);
             }

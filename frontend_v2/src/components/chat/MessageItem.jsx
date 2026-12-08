@@ -336,7 +336,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                                     <RotateCcw size={11} />
                                 </button>
                             )}
-                            {ttsEnabled && (
+                            {(ttsEnabled || hasVoices) && (
                                 <div className="relative">
                                     <button
                                         onClick={() => onGenerateTTS?.(msg.id)}

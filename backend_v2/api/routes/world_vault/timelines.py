@@ -29,6 +29,7 @@ from core.entities import (
     StoryChapter,
     Timeline,
     TimelineCommit,
+    World,
 )
 from core.exceptions import NotFoundError, ValidationError
 from services import timeline_service
@@ -40,6 +41,9 @@ def _timeline_payload(session: Session, timeline: Timeline) -> dict:
     commits = timeline_service.commits_of(session, timeline)
     tip = commits[-1] if commits else None
     forks = session.exec(select(Timeline).where(Timeline.forked_from_timeline_id == timeline.id)).all()
+    world = session.get(World, timeline.world_id) if timeline.world_id else None
+    calendar = world.calendar if world is not None and isinstance(world.calendar, dict) else {}
+    day_noun = calendar.get("day_noun") or "Day"
     return {
         "timeline": {
             "id": timeline.id,
@@ -56,6 +60,7 @@ def _timeline_payload(session: Session, timeline: Timeline) -> dict:
             "start_phase": timeline.start_phase,
             "start_location_id": timeline.start_location_id,
             "start_location_label": timeline.start_location_label,
+            "day_noun": day_noun,
         },
         "commits": [
             {
@@ -84,6 +89,7 @@ def _timeline_payload(session: Session, timeline: Timeline) -> dict:
                 "kind": f.kind,
                 "name": f.name,
                 "forked_from_commit_id": f.forked_from_commit_id,
+                "branch_id": (getattr(session.get(Chat, f.chat_id), "active_branch_id", None) if f.chat_id else None),
             }
             for f in forks
         ],

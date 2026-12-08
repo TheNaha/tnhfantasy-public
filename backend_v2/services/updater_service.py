@@ -34,7 +34,7 @@ from core.entities import (
     World,
 )
 from infrastructure.logging import get_logger
-from infrastructure.repositories.message_repo import thread_scope
+from infrastructure.repositories.message_repo import resolve_effective_branch, thread_scope
 from services.chat_utils import insert_world_state_marker
 from services.decision_schema import (
     ALWAYS_ALLOWED_UPDATER_FIELDS,
@@ -295,6 +295,7 @@ def seed_initial_state_snapshot(
     story_time: Optional[str] = None,
     additional_characters: Optional[List[Character]] = None,
     existing_snapshot: Optional[Dict[str, Any]] = None,
+    start_day: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Build a rich Turn-0 Statekeeper snapshot from character/scenario metadata & opening prose."""
     snap: Dict[str, Any] = dict(existing_snapshot or {})
@@ -474,13 +475,18 @@ def seed_initial_state_snapshot(
     if _seed_world_id:
         time_label = _snap_seed_time_label(_seed_world_id, time_label)
     if not isinstance(snap.get("world_clock"), dict):
+        # Fresh clock only (an existing_snapshot clock is the caller's lived
+        # state and is never rewritten here). An explicit `start_day` seeds
+        # the day the timeline begins on; turn commits later read this day,
+        # so hardcoding 1 made a Day-7 timeline's first turns record Day 1.
+        seed_day = start_day if isinstance(start_day, int) and start_day >= 1 else 1
         snap["world_clock"] = {
-            "day": 1,
+            "day": seed_day,
             "time_of_day": time_label,
             "location": loc_label,
             "chronology_log": [
                 {
-                    "day": 1,
+                    "day": seed_day,
                     "time": time_label,
                     "location": loc_label,
                     "event": f"Scene begins with {getattr(character, 'name', 'the cast')} at {loc_label}.",
@@ -821,7 +827,7 @@ async def enqueue_state_updater_if_needed(
     char_name = character.name if character else "Character"
     user_name = chat.persona_name or "User"
 
-    thread = thread_scope(branch_id)
+    thread = thread_scope(resolve_effective_branch(session, chat_id, branch_id))
     recent_msgs = list(
         session.exec(
             select(Message).where(Message.chat_id == chat_id, thread).order_by(Message.created_at.desc()).limit(10)

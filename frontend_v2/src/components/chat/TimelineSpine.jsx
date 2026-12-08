@@ -96,9 +96,11 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
         });
     };
 
+    const dayNoun = timeline.day_noun || 'Day';
+
     const clockLabel = (c) => {
         const parts = [];
-        if (c.clock_day != null) parts.push(`Day ${c.clock_day}`);
+        if (c.clock_day != null) parts.push(`${dayNoun} ${c.clock_day}`);
         if (c.clock_phase) parts.push(c.clock_phase);
         if (c.clock_location_label) parts.push(c.clock_location_label);
         return parts.join(' · ');
@@ -116,7 +118,7 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
                 </span>
             </div>
             <p className="text-xs text-gray-500 mb-3">
-                Begins {timeline.start_day != null ? `Day ${timeline.start_day} · ` : ''}{timeline.start_phase} · {timeline.start_location_label}
+                Begins {timeline.start_day != null ? `${dayNoun} ${timeline.start_day} · ` : ''}{timeline.start_phase} · {timeline.start_location_label}
             </p>
 
             <div className="overflow-x-auto pb-1 custom-scrollbar" data-testid="timeline-spine-track">
@@ -198,7 +200,7 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
                         {forks.map((fork) => (
                             <li key={fork.timeline_id} className="text-xs">
                                 {fork.chat_id ? (
-                                    <Link to={`/chat/${fork.chat_id}`} className="text-cyan-300 hover:text-cyan-200">{fork.name}</Link>
+                                    <Link to={`/chat/${fork.chat_id}${fork.branch_id ? `?branch=${fork.branch_id}` : ''}`} className="text-cyan-300 hover:text-cyan-200">{fork.name}</Link>
                                 ) : fork.story_id ? (
                                     <Link to={`/story/${fork.story_id}`} className="text-cyan-300 hover:text-cyan-200">{fork.name}</Link>
                                 ) : (

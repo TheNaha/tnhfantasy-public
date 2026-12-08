@@ -17,6 +17,7 @@ import {
     useCommitWorldBlueprint,
     useRunWorldTick,
     useCreateCrossoverTimeline,
+    useCreateCrossover,
     useExtractScenarios,
     useExtractVisualTags,
     useExtractStatekeeper,
@@ -70,6 +71,7 @@ export default function WorldArchitect() {
     const commitBlueprintMut = useCommitWorldBlueprint();
     const runWorldTickMut = useRunWorldTick();
     const createCrossoverTimelineMut = useCreateCrossoverTimeline();
+    const grantCrossoverMut = useCreateCrossover();
     const [crossoverSourceWorldId, setCrossoverSourceWorldId] = useState('');
 
     const extractScenariosMut = useExtractScenarios();
@@ -1501,6 +1503,15 @@ export default function WorldArchitect() {
                                     type="button"
                                     onClick={async () => {
                                         try {
+                                            // The timeline endpoint requires a crossover grant
+                                            // between the two worlds; grant on demand (the
+                                            // endpoint is idempotent per pair) so this button
+                                            // never dead-ends on a missing grant.
+                                            await grantCrossoverMut.mutateAsync({
+                                                source_world_id: crossoverSourceWorldId,
+                                                target_world_id: targetWorldId,
+                                                note: 'Crossover timeline genesis',
+                                            });
                                             const res = await createCrossoverTimelineMut.mutateAsync({
                                                 sourceWorldId: crossoverSourceWorldId,
                                                 targetWorldId: targetWorldId,
@@ -1508,11 +1519,11 @@ export default function WorldArchitect() {
                                                 kind: 'chat',
                                             });
                                             if (res?.chat_id) navigate(`/chat/${res.chat_id}`);
-                                        } catch {
-                                            // reportError already surfaced it.
+                                        } catch (err) {
+                                            setErrorMsg(err?.message || 'Failed to create crossover timeline. Grant the crossover from the World dashboard first, then retry.');
                                         }
                                     }}
-                                    disabled={createCrossoverTimelineMut.isPending}
+                                    disabled={createCrossoverTimelineMut.isPending || grantCrossoverMut.isPending}
                                     className="px-3 py-2 rounded-xl bg-fuchsia-500/15 hover:bg-fuchsia-500/25 border border-fuchsia-500/30 text-fuchsia-300 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
                                 >
                                     <GitBranch size={13} /> New crossover timeline

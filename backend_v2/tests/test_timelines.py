@@ -343,3 +343,98 @@ def test_create_chat_rejected_phase_persists_no_chat(client, session, world: Wor
     session.expire_all()
     after = session.exec(select(_func.count()).select_from(Chat)).one()
     assert after == before
+
+
+def test_migration_125_heals_pure_fork_mints_only(session, world: World):
+    """Migration 125 nulls branch_id only for single-generation fork mints.
+
+    A pure fork (every message on one non-null branch) becomes readable via
+    the default NULL thread. A mixed chat — NULL originals beside branch
+    copies — is a live multi-thread chat and must be left untouched.
+    """
+    from infrastructure.migrations.steps import _migration_125_fork_branch_pointer
+
+    parent_tl = Timeline(world_id=world.id, kind="chat", name="Parent")
+    session.add(parent_tl)
+    session.commit()
+    session.refresh(parent_tl)
+
+    pure = Chat(name="Pure fork", world_id=world.id)
+    session.add(pure)
+    session.commit()
+    session.refresh(pure)
+    pure_tl = Timeline(
+        world_id=world.id,
+        kind="chat",
+        chat_id=pure.id,
+        name="Pure fork",
+        forked_from_timeline_id=parent_tl.id,
+        forked_from_commit_id=None,
+    )
+    session.add(pure_tl)
+    session.flush()
+    pure.timeline_id = pure_tl.id
+    m1 = Message(chat_id=pure.id, role=MessageRole.USER, content="a", branch_id="b1")
+    m2 = Message(chat_id=pure.id, role=MessageRole.CHAR, content="b", branch_id="b1")
+    session.add_all([m1, m2])
+
+    mixed = Chat(name="Mixed fork", world_id=world.id)
+    session.add(mixed)
+    session.commit()
+    session.refresh(mixed)
+    mixed_tl = Timeline(
+        world_id=world.id,
+        kind="chat",
+        chat_id=mixed.id,
+        name="Mixed fork",
+        forked_from_timeline_id=parent_tl.id,
+    )
+    session.add(mixed_tl)
+    session.flush()
+    mixed.timeline_id = mixed_tl.id
+    m3 = Message(chat_id=mixed.id, role=MessageRole.USER, content="c", branch_id=None)
+    m4 = Message(chat_id=mixed.id, role=MessageRole.CHAR, content="d", branch_id="b2")
+    session.add_all([m3, m4])
+    session.commit()
+
+    _migration_125_fork_branch_pointer(session.connection())
+    session.commit()
+    session.expire_all()
+
+    assert session.get(Message, m1.id).branch_id is None
+    assert session.get(Message, m2.id).branch_id is None
+    assert session.get(Chat, pure.id).active_branch_id is None
+    # Mixed chat untouched: threads not merged.
+    assert session.get(Message, m3.id).branch_id is None
+    assert session.get(Message, m4.id).branch_id == "b2"
+
+
+def test_timeline_payload_carries_world_day_noun(client, session, world: World):
+    """The spine payload names the world's day noun so the UI never hardcodes 'Day'."""
+    from api.routes.world_vault.timelines import _timeline_payload
+
+    world.calendar = {"day_noun": "Bell", "phases": ["First Toll", "Second Toll"], "era_name": None}
+    session.add(world)
+    session.commit()
+    chat = Chat(name="Bell chat", world_id=world.id)
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    tl = timeline_service.create_timeline(
+        session, world_id=world.id, kind="chat", chat_id=chat.id, name="Bell chat", start_phase="First Toll"
+    )
+    session.commit()
+    payload = _timeline_payload(session, tl)
+    assert payload["timeline"]["day_noun"] == "Bell"
+
+
+def test_seed_initial_state_snapshot_honors_start_day():
+    """A fresh seeded clock starts on the timeline's start_day, not Day 1."""
+    from services.updater_service import seed_initial_state_snapshot
+
+    snap = seed_initial_state_snapshot(story_location="Old Bell Tower", start_day=7)
+    assert snap["world_clock"]["day"] == 7
+    assert snap["world_clock"]["chronology_log"][0]["day"] == 7
+
+    defaulted = seed_initial_state_snapshot(story_location="Old Bell Tower")
+    assert defaulted["world_clock"]["day"] == 1

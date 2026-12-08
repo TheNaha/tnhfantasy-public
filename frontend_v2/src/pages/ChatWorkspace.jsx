@@ -279,7 +279,7 @@ function ChatWorkspaceLayout() {
                                     ownerId={activeChatId}
                                     onForkCreated={(data) => {
                                         if (data?.chat_id) {
-                                            selectChat(data.chat_id);
+                                            selectChat(data.chat_id, data.branch_id);
                                             setTimelineVisible(false);
                                         }
                                     }}

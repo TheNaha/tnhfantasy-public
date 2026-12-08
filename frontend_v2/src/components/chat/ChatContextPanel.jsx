@@ -559,7 +559,7 @@ function ChatContextPanel() {
                 <TimelineSpine
                     kind="chat"
                     ownerId={activeChat?.id}
-                    onForkCreated={(data) => { if (data?.chat_id) selectChat(data.chat_id); }}
+                    onForkCreated={(data) => { if (data?.chat_id) selectChat(data.chat_id, data.branch_id); }}
                 />
 
                 {/* Lorebooks */}

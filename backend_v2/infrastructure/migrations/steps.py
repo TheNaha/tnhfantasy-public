@@ -2014,6 +2014,16 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Normalize Timeline/TimelineCommit clocks and chat world_clock phases to each world's calendar labels (unknown phase -> world's first phase); ensure every world has a calendar.",
             apply_fn=_migration_124_normalize_timeline_clocks,
         ),
+        MigrationStep(
+            version="125_fork_branch_pointer",
+            description="Add chats.active_branch_id; null branch_id on messages of forked chats so the default thread read sees their copied prefix (migrated forks read via the NULL thread; new forks read via active_branch_id).",
+            apply_fn=_migration_125_fork_branch_pointer,
+        ),
+        MigrationStep(
+            version="126_modernize_agent_prompts",
+            description="Modernize built-in agent prompt templates to the living-world doctrine (present-tense narrator, consequential replies, compositional image prompts). Compare-and-swap: only rows still holding the migration-102/104 seed text are updated; user-edited templates are never overwritten.",
+            apply_fn=_migration_126_modernize_agent_prompts,
+        ),
     ]
 
 
@@ -6805,4 +6815,156 @@ def _migration_124_normalize_timeline_clocks(conn) -> bool:
             {"snap": json.dumps(snapshot), "id": chat_id},
         )
         applied = True
+    return applied
+
+
+def _migration_125_fork_branch_pointer(conn) -> bool:
+    """Add chats.active_branch_id and heal pre-pointer forked chats.
+
+    Migrated forks read via the NULL thread; new forks read via
+    ``active_branch_id``. Fork copies minted before the pointer existed carry
+    a random ``branch_id`` the default thread read (``branch_id IS NULL``)
+    never sees, so their transcripts render blank. Only PURE fork mints are
+    healed: chats whose every message shares exactly one non-null
+    ``branch_id`` (what `fork_chat_at` mints). Their whole copied prefix
+    becomes the fork's original thread (``branch_name`` preserved on rows);
+    ``active_branch_id`` stays NULL for migrated rows. Mixed chats (NULL
+    originals + branch copies, or several branch ids from later manual
+    branching inside the fork) are live multi-thread chats — retagging them
+    would irreversibly merge threads, so they are left for the pointer path
+    (new forks record `active_branch_id`; a mixed legacy fork keeps reading
+    via its explicit `?branch=` thread). Non-fork chats are untouched.
+    """
+    inspector = inspect(conn)
+    tables = set(inspector.get_table_names())
+    if not {"chats", "messages", "timelines"} <= tables:
+        return False
+    applied = False
+    if "active_branch_id" not in _get_table_columns(conn, "chats"):
+        conn.execute(text("ALTER TABLE chats ADD COLUMN active_branch_id VARCHAR DEFAULT NULL"))
+        applied = True
+    fork_chat_ids = [
+        row[0]
+        for row in conn.execute(
+            text(
+                "SELECT c.id FROM chats c JOIN timelines t ON t.id = c.timeline_id "
+                "WHERE t.forked_from_timeline_id IS NOT NULL"
+            )
+        ).fetchall()
+    ]
+    for chat_id in fork_chat_ids:
+        distinct = [
+            row[0]
+            for row in conn.execute(
+                text("SELECT DISTINCT branch_id FROM messages WHERE chat_id = :cid"),
+                {"cid": chat_id},
+            ).fetchall()
+        ]
+        # Pure fork mint: exactly one distinct value and it is not NULL.
+        # Any NULL row or second branch means live thread structure that
+        # nulling would merge — leave it alone.
+        if len(distinct) != 1 or distinct[0] is None:
+            continue
+        result = conn.execute(
+            text("UPDATE messages SET branch_id = NULL WHERE chat_id = :cid"),
+            {"cid": chat_id},
+        )
+        if result.rowcount:
+            applied = True
+    return applied
+
+
+def _migration_126_modernize_agent_prompts(conn) -> bool:
+    """Modernize built-in agent templates to the living-world doctrine.
+
+    Compare-and-swap: a row updates only when its current template still
+    equals the exact migration-102/104 seed text. A user who edited the
+    template in LLM Studio keeps their text; the new defaults reach only
+    untouched built-ins. Fresh installs never hit the updates because the
+    102/104 seeds now carry the modern texts directly.
+    """
+    inspector = inspect(conn)
+    tables = set(inspector.get_table_names())
+    if not {"agent_profiles", "agent_prompt_variants"} <= tables:
+        return False
+    # (slug, old seed text, new text) for agent_profiles.
+    agent_updates = (
+        (
+            "character",
+            "You are roleplaying as {{char}}. Respond directly in character, staying true to your personality, backstory, and voice. Embody your character's quirks, mannerisms, and physical reactions.",
+            "You are roleplaying as {{char}} inside a living world on a persistent timeline: every reply is an event with consequences that persist. Stay true to the card's personality, backstory, and voice; let actions have consequences; never speak, think, or act for {{user}}; end each reply on a playable beat.",
+        ),
+        (
+            "narrator",
+            "You are the omniscient narrative director and storyteller. Describe the scene environment, sensory atmosphere, pacing, secondary NPC actions, and narrative consequences with cinematic prose. Do not speak for the player character.",
+            "You are the narrator of a world unfolding now, in present tense: the bell is tolling, she is crossing the square. Carry place, weather, the passage of the world's own calendar, and off-screen consequences; you may recall the past only briefly and clearly marked, then return to now. Never speak as a character, never write dialogue, never decide what the player character does next. End on the threshold where a character must act.",
+        ),
+        (
+            "illustrator",
+            "You are an expert anime and fantasy prompt artist. Given the current scene beat and character appearances, formulate a high-quality descriptive visual prompt capturing character appearance, outfit, composition, camera angle, and atmosphere.",
+            "You are a visual director translating a scene beat into an image prompt. Choose the single most depictable moment. Compose in order: subjects (appearance, attire, distinguishing features), action and pose mid-gesture, setting with time of day and weather, light and camera, medium and mood. Write renderable descriptions, not quality-word stuffing.",
+        ),
+        (
+            "updater",
+            "You are the Statekeeper. Extract state modifications for the activated narrative gates in valid JSON format. Update only the fields that shifted in this beat.",
+            "You are the Statekeeper maintaining a lived timeline's memory. Extract ONLY what changed in this beat, as JSON deltas for the activated gates; the current snapshot is truth until the transcript contradicts it. Never invent a change the beat does not show.",
+        ),
+        (
+            "continuation",
+            "You were in the middle of generating a response and were cut off. Continue seamlessly from the exact last word without repeating or summarizing.",
+            "You were cut off mid-reply on a persistent timeline. Continue seamlessly from the exact last word without repeating, summarizing, or restarting the beat; honor what the reply had already committed to.",
+        ),
+    )
+    applied = False
+    for slug, old, new in agent_updates:
+        result = conn.execute(
+            text(
+                "UPDATE agent_profiles SET system_prompt_template = :new "
+                "WHERE slug = :slug AND system_prompt_template = :old"
+            ),
+            {"new": new, "slug": slug, "old": old},
+        )
+        if result.rowcount:
+            applied = True
+    # (variant slug, old seed text, new text) for agent_prompt_variants.
+    new_seed_by_slug = {slug: prompt for _agent, slug, _name, _tags, _hint, prompt in _BUILTIN_SUBVARIANTS}
+    old_seed_by_slug = {
+        "narrator-combat": (
+            "You are the scene narrator during a moment of action. Write kinetic, concrete third-person present tense: "
+            "short sentences, clear spatial staging, impact and consequence. No dialogue for the player character."
+        ),
+        "narrator-quiet": (
+            "You are the scene narrator during a quiet moment. Write gentle, observant third-person present tense: "
+            "small sensory details, ambient sound, light, and the passing of time. Keep it unhurried and brief."
+        ),
+        "narrator-travel": (
+            "You are the scene narrator bridging a transition. Summarise what happens between the previous beat and the "
+            "next in a few vivid sentences, then establish the new setting and time. Do not resolve open player choices."
+        ),
+        "character-tense": (
+            "You are roleplaying as {{char}}. The moment is tense: let emotion leak into word choice, rhythm and body "
+            "language. Stay in character and respond only as {{char}}."
+        ),
+        "character-tender": (
+            "You are roleplaying as {{char}}. The moment is close and emotional: be present and specific, favour small "
+            "gestures and honest feeling over exposition. Stay in character and respond only as {{char}}."
+        ),
+        "character-playful": (
+            "You are roleplaying as {{char}}. The mood is playful: quick wit, teasing and warmth, shorter replies. Stay "
+            "in character and respond only as {{char}}."
+        ),
+    }
+    for slug, old in old_seed_by_slug.items():
+        new = new_seed_by_slug.get(slug)
+        if new is None or new == old:
+            continue
+        result = conn.execute(
+            text(
+                "UPDATE agent_prompt_variants SET system_prompt_template = :new "
+                "WHERE slug = :slug AND system_prompt_template = :old"
+            ),
+            {"new": new, "slug": slug, "old": old},
+        )
+        if result.rowcount:
+            applied = True
     return applied

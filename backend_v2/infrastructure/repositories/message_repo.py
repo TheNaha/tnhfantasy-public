@@ -1,6 +1,6 @@
 from sqlmodel import Session, select
 
-from core.entities import Message
+from core.entities import Chat, Message
 
 
 def thread_scope(branch_id: str | None):
@@ -17,11 +17,25 @@ def thread_scope(branch_id: str | None):
     docstring pointing at the others; the two paid-path reads had already
     drifted once. This is the one definition.
     """
-    return (
-        (Message.branch_id == branch_id)
-        if branch_id is not None
-        else Message.branch_id.is_(None)
-    )
+    return (Message.branch_id == branch_id) if branch_id is not None else Message.branch_id.is_(None)
+
+
+def resolve_effective_branch(session: Session, chat_id: str, branch_id: str | None) -> str | None:
+    """The branch a read for `chat_id` should actually scope to.
+
+    An explicit `branch_id` always wins. With none, a forked chat's copied
+    prefix lives on `Chat.active_branch_id` (recorded by `fork_chat_at`), so
+    that pointer is the thread being read; every other chat falls back to
+    the original thread (`None` → `branch_id IS NULL` in `thread_scope`).
+    This is the one place the fallback lives — the route read, the
+    repository, and the paid-path services (Updater, memory extraction,
+    Illustrator) all resolve through here instead of trusting callers to
+    thread a branch id through job metadata.
+    """
+    if branch_id is not None:
+        return branch_id
+    chat = session.get(Chat, chat_id)
+    return getattr(chat, "active_branch_id", None) if chat is not None else None
 
 
 class MessageRepository:
@@ -70,7 +84,7 @@ class MessageRepository:
         receives the conversation duplicated, which the read route was already
         fixed for and the two paid-path reads were not.
         """
-        thread = thread_scope(branch_id)
+        thread = thread_scope(resolve_effective_branch(self.session, chat_id, branch_id))
         if newest_first:
             stmt = (
                 select(Message)
@@ -81,11 +95,7 @@ class MessageRepository:
             rows = self.session.exec(stmt).all()
             return list(reversed(rows))
 
-        stmt = (
-            select(Message)
-            .where(Message.chat_id == chat_id, thread)
-            .order_by(Message.created_at)
-        )
+        stmt = select(Message).where(Message.chat_id == chat_id, thread).order_by(Message.created_at)
         stmt = stmt.limit(limit if limit is not None else self.DEFAULT_LIMIT)
         if offset is not None:
             stmt = stmt.offset(offset)
