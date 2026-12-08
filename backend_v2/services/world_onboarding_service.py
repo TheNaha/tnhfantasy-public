@@ -84,6 +84,40 @@ from services.world_ownership import link_to_world
 logger = get_logger("world_onboarding_service")
 
 
+# Fallback copy of the `world_onboarding` system prompt (config.DEFAULT_CONFIG),
+# used only when the configured block is empty. Parity-pinned by
+# tests/test_prompt_parity.py.
+_WORLD_ONBOARDING_FALLBACK_PROMPT = """You are the World Architect for a living-world roleplay engine. A world here is not a backdrop: it has its own calendar (an arbitrary day-count and named phases of day), places, factions, and people whose lives continue off-screen. From the character card below, synthesize a cohesive World Blueprint as a single JSON object.
+
+Read the card as evidence, in this order of trust: (1) facts the card states outright — names, places, factions, rules, the opening scene; (2) the embedded lorebook entries and their trigger keys; (3) the greeting(s), which show where the story actually opens; (4) your own invention, only to fill a gap the card leaves. Prefer the card's own names and terms over synonyms of your choosing. Never contradict the card. If the card states a starting place or time, use it verbatim; do not echo fragments of the card's title or author tags as places.
+
+Two card shapes exist. A CHARACTER card describes one person in a setting: fill every key; character_mood, character_outfit and current_activity describe that person at Turn 0. A WORLD card describes a setting that impersonates its inhabitants (its description says so, or it has no person-shaped personality): there is no single outfit or mood, so set character_outfit to the scene's dominant dress or regalia if the opening implies one, else "" — and put the detail instead into world_description, extra_locations and secondary_npcs, naming the figures the opening or lorebook actually introduces.
+
+Return exactly these keys:
+{
+  "world_name": "The world's own name if the card gives one (e.g. the named realm in its premise); otherwise an evocative setting name. Never a card-title fragment.",
+  "world_description": "2-3 sentences: what this place is, its atmosphere, and the central tension that gives scenes stakes. State the world's operating rules (magic/tech/culture constraints) when the card states them.",
+  "default_location": "Specific starting location name, taken from the opening greeting when it names one; a usable scene place, not a region or a title fragment.",
+  "default_time": "Starting phase of the world's day-cycle: a plain time-of-day name (Dawn, Morning, Midday, Afternoon, Evening, Night). The owner sets the calendar; do not invent phases.",
+  "character_mood": "Initial emotional state of the character (or, for a world card, the opening scene's prevailing mood).",
+  "current_activity": "What the character is doing at Turn 0, mid-action, in present tense.",
+  "character_outfit": "Detailed current outfit description a prompt writer could render; empty string only for a world card with no implied dress.",
+  "relationship_status": "Initial stance toward {{user}}: welcome, suspicion, debt, rivalry — a playable dynamic, not a mood word.",
+  "character_skills": ["Concrete abilities the card supports, 3-6 items; prefer named systems (a ranked skill, a profession) over generic traits"],
+  "user_skills": ["Abilities the {{user}} figure plausibly brings, 2-4 items, drawn from the card's premise about them"],
+  "inventory": ["Notable items the opening or card puts in play, 0-4 items; empty when nothing is named"],
+  "secondary_npcs": [{"name": "Specific named figure from the card, its greetings, or its lorebook", "role": "Who they are and what they want in one clause", "relationship_status": "How they currently stand toward the scene/{{user}}", "affinity": "warm|neutral|hostile|wary"}],
+  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "One sentence: what happens there, who holds it", "tags": ["short lowercase tags"], "default_time": "Plain time-of-day name"}]
+}
+
+Rules:
+- secondary_npcs: 0-5, only figures the card actually introduces (greetings, lorebook entries, description). Every NPC must want something; say what in "role". Invent a name only when the opening clearly needs a counterpart the card implies but does not name.
+- extra_locations: 2-6 places the card names (lorebook entry names are strong candidates). Each must be usable as a scene: a place someone can stand, speak, and act — not an abstraction.
+- character_skills: name the card's own systems when it has them (its ranks, schools, professions) instead of generic fantasy abilities.
+- Keep every string free of markdown and of {{char}}/{{user}} template syntax except relationship_status and user_skills where {{user}} is natural.
+- Return valid JSON only, no commentary before or after."""
+
+
 def _read_file_bytes(path: str | None) -> Optional[bytes]:
     """Read a file's bytes, or None when it is missing or unreadable.
 
@@ -789,41 +823,44 @@ async def _synthesize_card_blueprint(
 
     # 2. Optional Util LLM pass for World & Statekeeper blueprint enrichment
     blocks = app_config.get_system_prompt_blocks() or {}
-    llm_system = blocks.get("world_onboarding") or (
-        "You are the World Architect for a living-world roleplay engine. A world here is not a backdrop: it has its own "
-        "calendar (an arbitrary day-count and named phases of day), places, factions, and people whose lives continue off-screen. "
-        "Given a character card's text, synthesize a cohesive World Blueprint as a single JSON object:\n"
-        "{\n"
-        '  "world_name": "Evocative name for the world/setting",\n'
-        '  "world_description": "2-3 sentence overview of the world, atmosphere, and core conflict",\n'
-        '  "default_location": "Specific starting location name",\n'
-        '  "default_time": "Starting time of day / era",\n'
-        '  "character_mood": "Initial emotional state",\n'
-        '  "current_activity": "What the character is doing at Turn 0",\n'
-        '  "character_outfit": "Detailed current outfit description",\n'
-        '  "relationship_status": "Initial stance toward {{user}}",\n'
-        '  "character_skills": ["Skill 1", "Skill 2", "Skill 3", "Skill 4"],\n'
-        '  "user_skills": ["User Skill 1", "User Skill 2", "User Skill 3"],\n'
-        '  "inventory": ["Item 1", "Item 2"],\n'
-        '  "secondary_npcs": [{"name": "...", "role": "...", "relationship_status": "...", "affinity": "neutral"}],\n'
-        '  "extra_locations": [{"name": "...", "description": "...", "tags": ["tag1", "tag2"], "default_time": "Night"}]\n'
-        "}\n"
-        "Return valid JSON only."
-    )
+    llm_system = blocks.get("world_onboarding") or _WORLD_ONBOARDING_FALLBACK_PROMPT
+    # The lorebook index (entry names + trigger keys) is the card's own table
+    # of its world — factions, places, named figures — so the blueprint pass
+    # reads it instead of guessing a setting from the description alone.
+    lorebook_index = ""
+    if isinstance(character_book, dict):
+        book_lines = []
+        for entry in (character_book.get("entries") or [])[:30]:
+            if not isinstance(entry, dict):
+                continue
+            entry_name = str(entry.get("name") or entry.get("comment") or "").strip()
+            entry_keys = ", ".join(str(k) for k in (entry.get("keys") or [])[:6])
+            if entry_name or entry_keys:
+                book_lines.append(f"- {entry_name} (keys: {entry_keys})")
+        if book_lines:
+            lorebook_index = "\n".join(book_lines)
+    creator_notes = str(char_data.get("creator_notes") or "").strip()
     llm_user = (
-        f"Character Name: {char_name}\n"
-        f"Description: {description[:1500]}\n"
-        f"Personality: {personality[:600]}\n"
-        f"Scenario: {scenario_text[:800]}\n"
-        f"Opening Greeting: {first_mes[:1000]}\n"
-        f"Vision Analysis: {json.dumps(vision_data) if vision_data else 'N/A'}"
+        f"Card Name: {char_name}\n"
+        f"Description: {description[:4000]}\n"
+        f"Personality: {personality[:1200]}\n"
+        f"Scenario: {scenario_text[:1200]}\n"
+        f"Opening Greeting: {first_mes[:1500]}\n"
+        + (f"Alternate Greetings: {len(alternate_greetings)} variant openings exist.\n" if alternate_greetings else "")
+        + (f"Embedded Lorebook Index:\n{lorebook_index}\n" if lorebook_index else "")
+        + (f"Creator Notes: {creator_notes[:800]}\n" if creator_notes else "")
+        + f"Vision Analysis: {json.dumps(vision_data) if vision_data else 'N/A'}"
     )
     llm_blueprint, engine_used = await _run_llm_json(
         session,
         kind="world_onboarding",
         system_prompt=llm_system,
         user_content=llm_user,
-        max_output_tokens=900,
+        # The comprehensive blueprint (world + NPCs + locations) runs past
+        # 1800 output tokens on this provider; a truncated reply fails JSON
+        # parsing and silently degrades the whole pass to heuristics.
+        max_output_tokens=4000,
+        timeout=120.0,
     )
     llm_bp = llm_blueprint or {}
 

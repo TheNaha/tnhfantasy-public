@@ -148,3 +148,15 @@ def test_director_no_longer_steers_actor_context():
     chain = src[src.index("async def chain_stage") :]
     assert 'f"Pacing: {chain_decision.pacing_directive}"' not in chain
     assert "Fate Check:" not in chain.split("directives.append")[0] or "custom_directives" in chain
+
+
+def test_world_onboarding_fallback_matches_default():
+    """The service's hardcoded fallback must not drift from the seeded default.
+
+    The fallback is used only when the configured block is empty, so a
+    drifted copy would silently resurrect the old thinner prompt on exactly
+    the installs that never customized it.
+    """
+    from services.world_onboarding_service import _WORLD_ONBOARDING_FALLBACK_PROMPT
+
+    assert _WORLD_ONBOARDING_FALLBACK_PROMPT == DEFAULT_CONFIG["system_prompts"]["world_onboarding"]
