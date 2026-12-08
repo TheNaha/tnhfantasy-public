@@ -113,7 +113,9 @@ def test_continue_story_queues_llm_job(client, session, monkeypatch):
     assert chapter.beats[-1]["role"] == "user"
     assert chapter.beats[-1]["content"] == "Go west"
     assert chapter.beats[-1]["id"]
-    assert chapter.beats[-1]["parent_beat_id"] is None
+    # The seeded chapter content derives an opening narrator beat, so the
+    # appended user beat chains onto it rather than starting a new chain.
+    assert chapter.beats[-1]["parent_beat_id"] == chapter.beats[-2]["id"]
     assert "> Go west" in chapter.content
 
 
@@ -196,13 +198,18 @@ def test_add_beat_assigns_ids_and_parent(client, session):
         json={"content": "second beat", "role": "user"},
     )
     assert resp.status_code == 200
-
     chapter = session.get(StoryChapter, chapter.id)
-    assert len(chapter.beats) == 2
+    # The seeded chapter (content only) derives one opening narrator beat;
+    # the two beats added through the route append and chain after it.
+    assert len(chapter.beats) == 3
     assert chapter.beats[0]["id"]
     assert chapter.beats[0]["parent_beat_id"] is None
+    assert chapter.beats[1]["content"] == "first beat"
     assert chapter.beats[1]["id"]
     assert chapter.beats[1]["parent_beat_id"] == chapter.beats[0]["id"]
+    assert chapter.beats[2]["content"] == "second beat"
+    assert chapter.beats[2]["id"]
+    assert chapter.beats[2]["parent_beat_id"] == chapter.beats[1]["id"]
 
 
 def test_branch_chapter_forks_history(client, session):
