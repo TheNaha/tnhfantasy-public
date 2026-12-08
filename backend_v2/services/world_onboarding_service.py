@@ -3419,18 +3419,26 @@ def _world_tick_persist(
         if _target_tl is None:
             _target_tl = _ts.timeline_for_chat(session, chat)
         if _target_tl is not None:
-            _tick_commit = _ts.append_commit(
-                session,
-                _target_tl,
-                kind="world_tick",
-                snapshot_after=_copy_module.deepcopy(snap),
-                clock_day=day,
-                clock_phase=new_tod,
-                clock_location_label=(events[0]["location"] if events else chat.story_location),
-                summary="; ".join(ev["event"] for ev in events[:2]),
-                sealed=True,
-            )
-            tick_commit_id = _tick_commit.id
+            _head_now = _ts.head_commit(session, _target_tl)
+            _tip_now = _ts.tip_commit(session, _target_tl)
+            # Rewound HEAD is behind the tip: appending at head.seq+1 would
+            # collide with the abandoned future's seqs. Chat sends auto-fork
+            # in that state; a tick must not rewrite history either, so the
+            # snapshot/clock still advance but no commit is appended (the
+            # next send auto-forks and carries this advanced state).
+            if _head_now is None or _tip_now is None or _head_now.id == _tip_now.id:
+                _tick_commit = _ts.append_commit(
+                    session,
+                    _target_tl,
+                    kind="world_tick",
+                    snapshot_after=_copy_module.deepcopy(snap),
+                    clock_day=day,
+                    clock_phase=new_tod,
+                    clock_location_label=(events[0]["location"] if events else chat.story_location),
+                    summary="; ".join(ev["event"] for ev in events[:2]),
+                    sealed=True,
+                )
+                tick_commit_id = _tick_commit.id
 
     session.commit()
     return {

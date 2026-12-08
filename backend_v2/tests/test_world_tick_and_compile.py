@@ -217,3 +217,50 @@ class TestRunWorldTick:
         await svc.run_world_tick(session, world_id=world.id, active_chat_id=chat.id)
         session.expire_all()
         assert session.get(Chat, chat.id).state_snapshot["world_clock"]["day"] == 5
+
+    @pytest.mark.asyncio
+    async def test_tick_on_rewound_timeline_advances_without_commit(self, session, monkeypatch):
+        """Rewound HEAD != tip: tick advances snapshot/clock but appends no commit."""
+        from sqlmodel import select as _select
+
+        from services import timeline_service as _ts
+        from services import world_onboarding_service as svc
+
+        async def _no_llm(*_args, **_kwargs):
+            return None, "heuristic"
+
+        monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
+        world, _character, chat = _seed_chat(session)
+        chat.state_snapshot = {"world_clock": {"day": 3, "time_of_day": "Night"}}
+        session.add(chat)
+        session.commit()
+
+        timeline = _ts.timeline_for_chat(session, chat)
+        assert timeline is not None
+        _ts.append_commit(session, timeline, kind="chat_turn", sealed=True)
+        _ts.append_commit(session, timeline, kind="chat_turn", sealed=True)
+        session.commit()
+        session.refresh(timeline)
+        commits = _ts.commits_of(session, timeline)
+        # Rewind HEAD to genesis (seq 1); seqs 2..3 remain as the abandoned tip.
+        timeline.head_commit_id = commits[0].id
+        session.add(timeline)
+        session.commit()
+
+        result = await svc.run_world_tick(
+            session,
+            world_id=world.id,
+            time_advance_label="+1 Phase",
+            active_chat_id=chat.id,
+        )
+
+        assert result["timeline_commit_id"] is None
+        session.expire_all()
+        refreshed = session.get(Chat, chat.id)
+        assert refreshed.state_snapshot["world_clock"]["day"] == 4
+        tick_commits = session.exec(
+            _select(TimelineCommit).where(
+                TimelineCommit.timeline_id == timeline.id, TimelineCommit.kind == "world_tick"
+            )
+        ).all()
+        assert tick_commits == []

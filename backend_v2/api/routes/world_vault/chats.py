@@ -955,17 +955,26 @@ def create_chat(
     # World resolved up front (mandatory, bucket fallback) — see above.
     link_to_world(session, chat, effective_world_id)
     session.add(chat)
-    session.commit()
-    session.refresh(chat)
+    session.flush()
     # Timeline (mandatory): the chat's lived trajectory starts now, at the
     # resolved day/phase/location — never null (see timeline_service).
+    # Validate BEFORE any commit: `story_time` is display text (card prose
+    # like "Sunset" is not a calendar phase) and must not be rejected here;
+    # the timeline phase comes from the explicit request phase or the
+    # already-snapped seeded clock. Chat + timeline commit atomically below.
     from services import timeline_service as _timeline_service
 
     _seeded_clock = initial_snapshot.get("world_clock") if isinstance(initial_snapshot.get("world_clock"), dict) else {}
-    _timeline_service.validate_phase(
-        session.get(World, effective_world_id),
-        req.start_phase or story_time or _seeded_clock.get("time_of_day"),
-    )
+    _world_row = session.get(World, effective_world_id)
+    _explicit_phase = req.start_phase.strip() if isinstance(req.start_phase, str) and req.start_phase.strip() else None
+    if _explicit_phase is not None:
+        try:
+            _timeline_service.validate_phase(_world_row, _explicit_phase)
+        except Exception:
+            session.rollback()
+            raise
+    _seeded_phase = _seeded_clock.get("time_of_day")
+    _effective_phase = _timeline_service.snap_phase(_world_row, _seeded_phase) if _seeded_phase else None
     _timeline_service.create_timeline(
         session,
         world_id=effective_world_id,
@@ -973,7 +982,7 @@ def create_chat(
         chat_id=chat.id,
         name=chat.name,
         start_day=req.start_day or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
-        start_phase=req.start_phase or story_time or _seeded_clock.get("time_of_day"),
+        start_phase=_explicit_phase or _effective_phase,
         start_location_id=location_id,
         start_location_label=story_location or _seeded_clock.get("location"),
     )

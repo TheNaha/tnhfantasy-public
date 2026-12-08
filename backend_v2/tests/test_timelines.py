@@ -328,3 +328,18 @@ def test_crossover_timeline_requires_grant_and_seeds_genesis(client, session, wo
         select(TimelineCommit).where(TimelineCommit.timeline_id == body["timeline_id"]).order_by(TimelineCommit.seq)
     ).first()
     assert genesis.snapshot_after["crossover_of"] == [world.id, other.id]
+
+
+def test_create_chat_rejected_phase_persists_no_chat(client, session, world: World):
+    """A bogus explicit start_phase must fail without an orphan Chat row."""
+    from sqlalchemy import func as _func
+
+    before = session.exec(select(_func.count()).select_from(Chat)).one()
+    resp = client.post(
+        "/api/v2/chats",
+        json={"name": "Bad phase", "world_id": world.id, "start_phase": "BogusPhase"},
+    )
+    assert resp.status_code == 400, resp.text
+    session.expire_all()
+    after = session.exec(select(_func.count()).select_from(Chat)).one()
+    assert after == before
