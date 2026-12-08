@@ -612,7 +612,7 @@ export function ChatWorkspaceProvider({ children }) {
             const effectiveChatId = res.chat_id && res.chat_id !== chatIdToUse ? res.chat_id : chatIdToUse;
             if (effectiveChatId !== chatIdToUse) {
                 selectChat(effectiveChatId);
-                queryClient.invalidateQueries({ queryKey: QUERY_KEYS.CHATS });
+                queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
             }
             if (res.job_id) {
                 setStreamingJob(queryClient, res.job_id, {
@@ -625,6 +625,10 @@ export function ChatWorkspaceProvider({ children }) {
                 armStallTimer(res.job_id);
             }
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, effectiveChatId) });
+            // The backend appends a timeline commit per turn; without this
+            // an open spine stays stale until remount (messages are
+            // invalidated above, the spine reads a different key).
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, effectiveChatId, 'timeline') });
         } catch {
             toast.error('Failed to send message');
         }

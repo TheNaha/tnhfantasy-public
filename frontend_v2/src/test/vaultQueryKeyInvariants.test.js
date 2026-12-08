@@ -133,6 +133,36 @@ const OWNED_DIRECTORIES = ['api', 'constants', 'hooks', 'store', 'utils'];
 const OWNED_DIRECTORY_EXCEPTIONS = {};
 
 describe("no production file hand-writes the 'world_vault' namespace", () => {
+    it('rejects bare QUERY_KEYS members used as query keys (no-op invalidations)', () => {
+        // `QUERY_KEYS.CHATS` is the string 'chats'. Written directly as a
+        // queryKey it matches nothing — every vault key starts with
+        // 'world_vault' — so an invalidation silently does nothing. The
+        // timeline rewind/fork mutations shipped exactly this bug (plus a
+        // `buildQueryKey(CHATS, undefined, 'timeline')` whose undefined
+        // segment never matched a real id). Both shapes are banned here;
+        // the vault form is `buildQueryKey(QUERY_KEYS.X, ...)`.
+        const BARE_MEMBER = /queryKey\s*:\s*QUERY_KEYS\.[A-Z_]+/g;
+        const UNDEFINED_SEGMENT = /buildQueryKey\(\s*QUERY_KEYS\.[A-Z_]+\s*,\s*undefined/g;
+        const found = [];
+        for (const rel of PRODUCTION_FILES) {
+            const src = stripComments(read(rel));
+            for (const pattern of [BARE_MEMBER, UNDEFINED_SEGMENT]) {
+                pattern.lastIndex = 0;
+                let m;
+                while ((m = pattern.exec(src)) !== null) {
+                    const line = src.slice(0, m.index).split('\n').length;
+                    found.push(`${rel}:${line}`);
+                }
+            }
+        }
+        expect(found).toEqual([]);
+        // Non-vacuity: the matcher fires on the banned shapes.
+        expect(stripComments("queryClient.invalidateQueries({ queryKey: QUERY_KEYS.CHATS })")
+            .match(BARE_MEMBER)).not.toBeNull();
+        expect(stripComments("buildQueryKey(QUERY_KEYS.CHATS, undefined, 'timeline')")
+            .match(UNDEFINED_SEGMENT)).not.toBeNull();
+    });
+
     it('finds nothing in any directory this workstream owns', () => {
         const found = [];
         for (const rel of PRODUCTION_FILES) {

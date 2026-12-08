@@ -1,7 +1,7 @@
 import { Sparkles, Search, X } from 'lucide-react';
 import ModelTagFilter from './ModelTagFilter';
 import { getModelFamily } from '../../utils/modelType';
-import { safeSetItem } from '../../utils/safeStorage';
+import { safeGetItem, safeSetItem } from '../../utils/safeStorage';
 
 export default function ModelFilterBar({
   search,
@@ -60,7 +60,7 @@ export default function ModelFilterBar({
             onChange={(e) => {
                 let val = e.target.value;
                 if (val === 'random') {
-                    const savedSeed = localStorage.getItem('model_random_seed');
+                    const savedSeed = safeGetItem('model_random_seed');
                     const seed = savedSeed || Math.random().toString(36).substring(2, 10);
                     if (!savedSeed) safeSetItem('model_random_seed', seed);
                     val = 'random:' + seed;

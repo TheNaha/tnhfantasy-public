@@ -59,10 +59,14 @@ export const useRewindTimeline = () => {
         mutationFn: ({ timelineId, commitId }) =>
             api.post(`/api/v2/timelines/${timelineId}/rewind`, { commit_id: commitId }),
         onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, undefined, 'timeline') });
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, undefined, 'timeline') });
-            queryClient.invalidateQueries({ queryKey: QUERY_KEYS.CHATS });
-            queryClient.invalidateQueries({ queryKey: QUERY_KEYS.MESSAGES });
+            // Prefix forms (no id segment): `buildQueryKey(CHATS)` reaches
+            // every chat/timeline key; an `undefined` segment or a bare
+            // `QUERY_KEYS.CHATS` string matches nothing (keys start with
+            // 'world_vault'), which is what these used to do — the rewind
+            // never refreshed the transcript or the other spine instance.
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES) });
             invalidateVaultAggregates(queryClient);
         },
     });
@@ -74,7 +78,7 @@ export const useForkChat = () => {
         mutationFn: ({ chatId, messageId, branchName }) =>
             api.post(`/api/v2/chats/${chatId}/branches`, { message_id: messageId, branch_name: branchName ?? null }),
         onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: QUERY_KEYS.CHATS });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
             invalidateVaultAggregates(queryClient);
         },
     });
@@ -86,7 +90,7 @@ export const useForkStory = () => {
         mutationFn: ({ storyId, beatId, branchName }) =>
             api.post(`/api/v2/stories/${storyId}/branches`, { beat_id: beatId, branch_name: branchName ?? null }),
         onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: QUERY_KEYS.STORIES });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
             invalidateVaultAggregates(queryClient);
         },
     });

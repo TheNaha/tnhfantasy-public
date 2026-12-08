@@ -124,6 +124,11 @@ export const useRunWorldTick = () => {
                 queryClient.invalidateQueries({ queryKey: CHAT_DETAIL_KEY(variables.activeChatId) });
                 queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, variables.activeChatId, 'timeline') });
             }
+            // A tick advances clocks/snapshots for every chat/story in the
+            // world, not just the active one — the destination-tick call
+            // passes no activeChatId, so invalidate the prefixes too.
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS) });
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
             invalidateVaultAggregates(queryClient);

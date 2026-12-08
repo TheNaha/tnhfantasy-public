@@ -165,7 +165,11 @@ async function ensureProvidersRealtime(queryClient) {
             }
         }));
 
-        unsubs.push(ws.on(ws.EventTypes.PROVIDER_STATS_UPDATE, (event) => {
+        unsubs.push(ws.on(ws.EventTypes.PROVIDER_STATS_UPDATE, async (event) => {
+            // Cancel before patching: an in-flight providers fetch landing
+            // after this setQueryData would overwrite the fresher realtime
+            // state with its older snapshot.
+            await queryClient.cancelQueries({ queryKey: PROVIDERS_PAGE_QUERY_KEYS.providers });
             queryClient.setQueryData(
                 PROVIDERS_PAGE_QUERY_KEYS.providers,
                 (current) => mergeStorageState(current, event),
@@ -173,7 +177,8 @@ async function ensureProvidersRealtime(queryClient) {
             queryClient.invalidateQueries({ queryKey: PROVIDERS_PAGE_QUERY_KEYS.loadBalancer });
         }));
 
-        const patchReconciliation = (event) => {
+        const patchReconciliation = async (event) => {
+            await queryClient.cancelQueries({ queryKey: PROVIDERS_PAGE_QUERY_KEYS.providers });
             queryClient.setQueryData(
                 PROVIDERS_PAGE_QUERY_KEYS.providers,
                 (current) => mergeReconciliationState(current, event),
@@ -210,7 +215,8 @@ async function ensureProvidersRealtime(queryClient) {
             toast.error('Provider reconciliation failed. Check the provider Diagnostics tab.');
         }));
 
-        unsubs.push(ws.on(ws.EventTypes.MODEL_STATUS_UPDATE, (event) => {
+        unsubs.push(ws.on(ws.EventTypes.MODEL_STATUS_UPDATE, async (event) => {
+            await queryClient.cancelQueries({ queryKey: PROVIDERS_PAGE_QUERY_KEYS.providers });
             const payload = unwrapEventData(event);
             const providerId = extractProviderId(payload);
             const hasExpectedSchema = Boolean(providerId && payload.status);

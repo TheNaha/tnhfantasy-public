@@ -28,10 +28,13 @@ export default function MacroTextarea({
     className = '',
     ariaLabel,
 }) {
+    // `value = ''` covers only undefined; a null from an API field would
+    // throw in scanMacros/endsWith below. Normalize once here.
+    const text = value ?? '';
     const textareaRef = useRef(null);
     const backdropRef = useRef(null);
 
-    const spans = useMemo(() => scanMacros(value), [value]);
+    const spans = useMemo(() => scanMacros(text), [text]);
 
     const syncScroll = useCallback(() => {
         const ta = textareaRef.current;
@@ -44,7 +47,7 @@ export default function MacroTextarea({
     const insertToken = useCallback(
         (token) => {
             const ta = textareaRef.current;
-            const current = value || '';
+            const current = text || '';
             if (!ta) {
                 onChange?.(current + token);
                 return;
@@ -63,15 +66,15 @@ export default function MacroTextarea({
                 }
             });
         },
-        [value, onChange],
+        [text, onChange],
     );
 
     const backdropNodes = useMemo(() => {
-        if (spans.length === 0) return [value];
+        if (spans.length === 0) return [text];
         const out = [];
         let cursor = 0;
         spans.forEach((span, idx) => {
-            if (span.start > cursor) out.push(value.slice(cursor, span.start));
+            if (span.start > cursor) out.push(text.slice(cursor, span.start));
             const resolved = resolveMacroDisplay(span, ctx);
             out.push(
                 <span
@@ -88,9 +91,9 @@ export default function MacroTextarea({
             );
             cursor = span.end;
         });
-        if (cursor < value.length) out.push(value.slice(cursor));
+        if (cursor < text.length) out.push(text.slice(cursor));
         return out;
-    }, [spans, value, ctx]);
+    }, [spans, text, ctx]);
 
     return (
         <div className={className}>
@@ -102,13 +105,13 @@ export default function MacroTextarea({
                 >
                     {backdropNodes}
                     {/* Trailing newline guard: a final \n needs a height twin. */}
-                    {value.endsWith('\n') ? ' ' : null}
+                    {text.endsWith('\n') ? ' ' : null}
                 </div>
                 <textarea
                     ref={textareaRef}
                     id={id}
                     aria-label={ariaLabel}
-                    value={value}
+                    value={text}
                     onChange={(e) => onChange?.(e.target.value)}
                     onScroll={syncScroll}
                     placeholder={placeholder}

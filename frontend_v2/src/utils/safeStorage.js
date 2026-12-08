@@ -18,4 +18,18 @@ export function safeSetItem(key, value) {
     }
 }
 
+/**
+ * The read twin: `getItem` also throws when storage access is denied
+ * (blocked cookies, some privacy modes). Unguarded reads in a `useState`
+ * initializer or render path crash the mount; in a change handler they
+ * silently eat the click. Returns null — same as "key absent".
+ */
+export function safeGetItem(key) {
+    try {
+        return localStorage.getItem(key);
+    } catch {
+        return null;
+    }
+}
+
 export default safeSetItem;

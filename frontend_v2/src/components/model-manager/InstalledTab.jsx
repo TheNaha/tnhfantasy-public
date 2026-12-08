@@ -6,7 +6,7 @@ import { modelListKey } from '../../constants/queryKeys';
 import { formatBytes } from '../../utils/bytes';
 import { invalidateModelCaches } from '../../utils/modelCacheInvalidation';
 import { nextOffsetPageParam } from '../../utils/pagination';
-import { safeSetItem } from '../../utils/safeStorage';
+import { safeGetItem, safeSetItem } from '../../utils/safeStorage';
 import toast from 'react-hot-toast';
 import { filesApi, api, modelsApi, providersApi } from '../../api';
 import { useInfiniteScroll } from '../../hooks/useInfiniteScroll';
@@ -224,7 +224,9 @@ const InstalledModelRow = memo(function InstalledModelRow({
 
 export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
     const [category, setCategory] = useState(() => {
-        return localStorage.getItem('modelManagerCategory') || "checkpoints";
+        // safeGetItem: an unguarded getItem here throws during render when
+        // storage access is denied, crashing the whole tab.
+        return safeGetItem('modelManagerCategory') || "checkpoints";
     });
 
     useEffect(() => {

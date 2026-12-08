@@ -1,7 +1,7 @@
 import { useState, useEffect, useId, memo } from 'react';
 import { Search, X, SlidersHorizontal } from 'lucide-react';
 import { useDebouncedValue } from '../../hooks/useDebounce';
-import { safeSetItem } from '../../utils/safeStorage';
+import { safeGetItem, safeSetItem } from '../../utils/safeStorage';
 // ⚡ Bolt: Wrap FilterBar in React.memo to prevent unnecessary re-renders when parent dashboard updates
 export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isInsightsOpen, onToggleInsights, activeFilterCount = 0, totalMatched }) {
     const [localFilters, setLocalFilters] = useState(filters);
@@ -74,7 +74,7 @@ export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isIn
                             onChange={(e) => {
                                 let sortVal = e.target.value;
                                 if (sortVal === 'random') {
-                                    const savedSeed = localStorage.getItem('gallery_random_seed');
+                                    const savedSeed = safeGetItem('gallery_random_seed');
                                     const seed = savedSeed || Math.random().toString(36).substring(2, 10);
                                     if (!savedSeed) safeSetItem('gallery_random_seed', seed);
                                     sortVal = 'random:' + seed;

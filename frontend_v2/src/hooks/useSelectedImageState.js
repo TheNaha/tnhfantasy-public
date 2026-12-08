@@ -13,7 +13,10 @@ export function useSelectedImageState() {
             return data;
         },
         enabled: !!selectedImage,
-        staleTime: Infinity,
+        // Bounded, not Infinity: a file rewritten at the same path keeps
+        // stale metadata for the session otherwise (nothing invalidates
+        // ['metadata', …]; asset-write paths don't reach this cache).
+        staleTime: 5 * 60 * 1000,
         retry: false,
     });
 

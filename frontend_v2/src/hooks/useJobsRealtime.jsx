@@ -21,6 +21,19 @@ export function useJobsRealtime() {
         lastEventTimeRef.current = Date.now();
     }, []);
 
+    // Drop frames older than the newest one already applied. Sequence
+    // numbers are server-monotonic, so a frame at or below the watermark
+    // is by definition stale — a replayed miss that lands after a newer
+    // live frame used to overwrite fresher state (progress could move
+    // backwards, a terminated job could reappear in `active`). Frames
+    // without a sequence number pass through (older server, tests).
+    const acceptSequence = useCallback((sequenceNumber) => {
+        if (typeof sequenceNumber !== 'number') return true;
+        if (sequenceNumber <= lastSequenceNumberRef.current) return false;
+        lastSequenceNumberRef.current = sequenceNumber;
+        return true;
+    }, []);
+
     const dismissConnectionToast = useCallback(async () => {
         toast.dismiss('mobile-connection-error');
         if (connectionToastIdRef.current) toast.dismiss(connectionToastIdRef.current);
@@ -107,8 +120,8 @@ export function useJobsRealtime() {
         // 1. Job Created -> Prepend to active jobs list
         unsubs.push(ws.on(ws.EventTypes.JOB_CREATED, (event) => {
             const job = event.data?.job || event;
+            if (!acceptSequence(event.sequence_number)) return;
             markEventReceived();
-            if (event.sequence_number) lastSequenceNumberRef.current = event.sequence_number;
             queryClient.setQueryData(['jobs', 'active'], (old = []) => {
                 if (old.some(j => j.id === job.id)) return old;
                 return [job, ...old];
@@ -119,8 +132,8 @@ export function useJobsRealtime() {
         // 2. Job Progress/Updated -> Update in React Query
         const handleUpdate = (event) => {
             const job = event.data?.job || event;
+            if (!acceptSequence(event.sequence_number)) return;
             markEventReceived();
-            if (event.sequence_number) lastSequenceNumberRef.current = event.sequence_number;
 
             // A partial payload cannot be merged into the cached job: it
             // drops `task_type` and `provider_id`, and it can move the status
@@ -151,8 +164,8 @@ export function useJobsRealtime() {
         // 3. Job Terminated -> Remove from active, update detail, invalidate gallery, show toast
         const handleTermination = (event, type) => {
             const job = event.data?.job || event;
+            if (!acceptSequence(event.sequence_number)) return;
             markEventReceived();
-            if (event.sequence_number) lastSequenceNumberRef.current = event.sequence_number;
 
             const isImageJob = job.task_type === 'image';
 
@@ -427,7 +440,7 @@ export function useJobsRealtime() {
             document.removeEventListener('visibilitychange', onVisibilityChange);
             window.removeEventListener('online', onOnline);
         };
-    }, [queryClient, invalidateIfMounted, replayMissedEvents, dismissConnectionToast, markEventReceived, refreshServerState, refreshNewestGalleryPageIfMounted]);
+    }, [queryClient, invalidateIfMounted, replayMissedEvents, dismissConnectionToast, markEventReceived, refreshServerState, refreshNewestGalleryPageIfMounted, acceptSequence]);
 }
 
 export default useJobsRealtime;

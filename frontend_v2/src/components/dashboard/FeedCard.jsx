@@ -181,7 +181,9 @@ const FeedCard = memo(function FeedCard({
       const data = await queryClient.fetchQuery({
         queryKey: ['metadata', itemPath],
         queryFn: ({ signal }) => api.get(metadataEndpoint, { signal }),
-        staleTime: Infinity, // metadata doesn't change
+        staleTime: 5 * 60 * 1000, // bounded: a file rewritten at the same path
+        // (delete + regenerate, move-over) otherwise keeps stale metadata
+        // for the whole session — nothing invalidates ['metadata', …].
       });
       return data;
     } catch (error) {

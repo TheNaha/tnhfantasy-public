@@ -41,6 +41,17 @@ import { LocationModal } from '../components/story/LocationModal';
 import WorldDiscoveryDrawer from '../components/story/WorldDiscoveryDrawer';
 
 import InspectorShell from '../components/common/InspectorShell';
+
+/**
+ * Story writes append timeline commits on the backend; every chapters
+ * invalidation must travel with the story's spine key or an open spine
+ * stays stale until remount.
+ */
+function invalidateStoryChaptersAndTimeline(queryClient, storyId) {
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, storyId, 'chapters') });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, storyId, 'timeline') });
+}
+
 export default function StorySandbox() {
     // Only default the context panel open on desktop — on phones/tablets the
     // panel is an overlay tab, so don't mount (and animate) it on every visit.
@@ -635,6 +646,7 @@ export default function StorySandbox() {
             await retryLastContinuation.mutateAsync({ storyId: activeStoryId, chapterId: activeChapterId });
             const key = buildQueryKey(QUERY_KEYS.STORIES, activeStoryId, 'chapters');
             await queryClient.invalidateQueries({ queryKey: key });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, activeStoryId, 'timeline') });
             const data = queryClient.getQueryData(key);
             const fresh = Array.isArray(data) ? data.find(ch => ch.id === activeChapterId) : null;
             const trimmed = fresh?.content ?? '';
@@ -671,6 +683,7 @@ export default function StorySandbox() {
             await restoreRevision.mutateAsync({ storyId: activeStoryId, chapterId: activeChapterId, revisionId: rev.id });
             const key = buildQueryKey(QUERY_KEYS.STORIES, activeStoryId, 'chapters');
             await queryClient.invalidateQueries({ queryKey: key });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, activeStoryId, 'timeline') });
             const data = queryClient.getQueryData(key);
             const fresh = Array.isArray(data) ? data.find(ch => ch.id === activeChapterId) : null;
             const restored = fresh?.content ?? '';
@@ -732,7 +745,7 @@ export default function StorySandbox() {
                 role: beatRole,
             });
             setBeatInput('');
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, activeStoryId, 'chapters') });
+            invalidateStoryChaptersAndTimeline(queryClient, activeStoryId);
             toast.success('Beat added');
         } catch {
             toast.error('Failed to add beat');
@@ -755,7 +768,7 @@ export default function StorySandbox() {
                 chapterId: activeChapterId,
                 fromBeatId: beatId,
             });
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, activeStoryId, 'chapters') });
+            invalidateStoryChaptersAndTimeline(queryClient, activeStoryId);
             navigate(`/story/${activeStoryId}/chapter/${branch.id}`);
             toast.success('Branch created');
         } catch {
@@ -774,7 +787,7 @@ export default function StorySandbox() {
                 chapterId: activeChapterId,
                 beats: newBeats,
             });
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, activeStoryId, 'chapters') });
+            invalidateStoryChaptersAndTimeline(queryClient, activeStoryId);
             toast.success('Beats reordered');
         } catch {
             toast.error('Failed to reorder beats');
@@ -847,7 +860,7 @@ export default function StorySandbox() {
             if (newContent !== oldContent || newRole !== oldRole) {
                 syncEditorWithBeat(oldContent, oldRole, newContent, newRole);
             }
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, activeStoryId, 'chapters') });
+            invalidateStoryChaptersAndTimeline(queryClient, activeStoryId);
             toast.success('Beat updated');
         } catch (err) {
             toast.error(err?.message || 'Failed to update beat');
@@ -871,7 +884,7 @@ export default function StorySandbox() {
                 beatId,
             });
             syncEditorWithBeat(beat.content || '', beat.role || 'narrator', null, null);
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES, activeStoryId, 'chapters') });
+            invalidateStoryChaptersAndTimeline(queryClient, activeStoryId);
             toast.success('Beat deleted');
         } catch (err) {
             toast.error(err?.message || 'Failed to delete beat');
