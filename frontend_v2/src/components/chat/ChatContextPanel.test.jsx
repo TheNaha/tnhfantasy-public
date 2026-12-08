@@ -23,6 +23,13 @@ vi.mock('../../hooks/useWorldVault', () => ({
     useLLMRuntimeDefaults: () => ({ data: { context_tokens: 4096, max_output_tokens: 2048 } }),
 }));
 vi.mock('../../hooks/useStreamingJobs', () => ({ useActiveChatStreams: () => [] }));
+vi.mock('../../hooks/useTimeline', () => ({
+    useChatTimeline: () => ({ data: { timeline: { id: 'tl-1', name: 'Test Chat', start_day: 1, start_phase: 'Evening', start_location_label: 'Starting Scene' }, commits: [], forks: [], head_commit_id: null, tip_commit_id: null }, isLoading: false, isError: false, refetch: vi.fn() }),
+    useStoryTimeline: () => ({ data: null, isLoading: false, isError: true, refetch: vi.fn() }),
+    useRewindTimeline: () => ({ mutate: vi.fn() }),
+    useForkChat: () => ({ mutate: vi.fn() }),
+    useForkStory: () => ({ mutate: vi.fn() }),
+}));
 
 // The panel's neighbours each own their own fetching; stub them so this test
 // exercises the panel's own structure and nothing else. The inspector stub

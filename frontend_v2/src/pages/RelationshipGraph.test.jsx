@@ -148,6 +148,29 @@ describe('RelationshipGraph page', () => {
         expect(screen.queryByText('Ancient Lore')).not.toBeInTheDocument();
     });
 
+    it('renders dict-shaped scenario and chat-voice links without crashing', () => {
+        // Regression: the backend returns objects for chat_voices /
+        // story_scenarios / chat_scenarios, but the page tuple-destructured
+        // them — "(destructured parameter) is not iterable" took down the
+        // whole page whenever a chat had a scenario or a voice.
+        mockReturn({
+            ...graphData,
+            chat_voices: [
+                { chat_id: 'chat-1', chat_name: 'The Tavern Chat', voice_id: 'voice-2', voice_name: 'Narrator Voice' },
+            ],
+            story_scenarios: [
+                { story_id: 'story-1', story_title: 'The Dragon War', scenario_id: 'scen-1', scenario_name: 'War Timeline' },
+            ],
+            chat_scenarios: [
+                { chat_id: 'chat-1', chat_name: 'The Tavern Chat', scenario_id: 'scen-2', scenario_name: 'Opening Night' },
+            ],
+        });
+        render(<RelationshipGraph />, { wrapper: createWrapper() });
+        expect(screen.getAllByText('Narrator Voice').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('War Timeline').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('Opening Night').length).toBeGreaterThanOrEqual(1);
+    });
+
     it('refetches relationships when the refresh button is clicked', () => {
         render(<RelationshipGraph />, { wrapper: createWrapper() });
         const buttons = screen.getAllByRole('button');

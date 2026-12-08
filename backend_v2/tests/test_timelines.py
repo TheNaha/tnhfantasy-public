@@ -1,5 +1,189 @@
+"""Timeline invariants: snapshot-per-commit fork fidelity, rewind restore,
+auto-fork shape, and delete-with-timeline (the Postgres FK order).
+
+These pin the mechanisms the timeline UI stands on. The fork test is the
+regression for the original `create_branch` bug: a branch copied messages but
+never scoped state, so forking from message 3 of 40 continued with HEAD state.
+"""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlmodel import Session, select
+
+from core.entities import (
+    Chat,
+    Message,
+    MessageKind,
+    MessageRole,
+    Story,
     Story,
     StoryBeat,
+    StoryChapter,
+    Timeline,
+    TimelineCommit,
+    World,
+)
+from services import timeline_service
+from services.updater_service import _apply_updater_result
+
+NOW = datetime.now(timezone.utc)
+
+
+@pytest.fixture
+def world(session: Session) -> World:
+    w = World(name="Veyr")
+    session.add(w)
+    session.commit()
+    session.refresh(w)
+    return w
+
+
+def _turn(session, chat, timeline, n, item):
+    user = Message(
+        chat_id=chat.id,
+        role=MessageRole.USER,
+        kind=MessageKind.USER,
+        content=f"user {n}",
+        created_at=NOW + timedelta(minutes=n * 10),
+    )
+    session.add(user)
+    session.flush()
+    reply = Message(
+        chat_id=chat.id,
+        role=MessageRole.CHAR,
+        kind=MessageKind.CHAR,
+        content=f"char {n}",
+        created_at=NOW + timedelta(minutes=n * 10 + 1),
+    )
+    session.add(reply)
+    session.flush()
+    commit = timeline_service.append_commit(
+        session,
+        timeline,
+        kind="chat_turn",
+        message_id=reply.id,
+        snapshot_after=dict(chat.state_snapshot or {}),
+    )
+    result = _apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=None,
+        raw_text='{"inventory_add": ["%s"]}' % item,
+    )
+    assert result.get("applied") is True
+    return user, reply, commit
+
+
+@pytest.fixture
+def two_turn_chat(session: Session, world: World):
+    chat = Chat(
+        name="Market run",
+        world_id=world.id,
+        state_snapshot={
+            "world_clock": {"day": 1, "time_of_day": "Evening", "location": "Market"},
+            "inventory": [],
+        },
+    )
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    timeline = timeline_service.create_timeline(
+        session,
+        world_id=world.id,
+        kind="chat",
+        chat_id=chat.id,
+        name=chat.name,
+    )
+    u1, r1, c1 = _turn(session, chat, timeline, 1, "brass key")
+    u2, r2, c2 = _turn(session, chat, timeline, 2, "iron amulet")
+    session.refresh(chat)
+    return chat, timeline, (u1, r1, c1), (u2, r2, c2)
+
+
+def test_statekeeper_seals_turn_commits(session, two_turn_chat):
+    _chat, _tl, (_u1, _r1, c1), (_u2, _r2, c2) = two_turn_chat
+    session.refresh(c1)
+    session.refresh(c2)
+    assert c1.sealed_at is not None and c2.sealed_at is not None
+    assert c1.snapshot_after["inventory"] == ["brass key"]
+    assert c2.snapshot_after["inventory"] == ["brass key", "iron amulet"]
+
+
+def test_fork_from_turn1_user_message_restores_initial_state(session, two_turn_chat):
+    chat, _tl, (u1, _r1, _c1), _t2 = two_turn_chat
+    from api.routes.world_vault.branches import CreateBranchRequest, create_branch
+    from infrastructure.repositories.chat_repo import ChatRepository
+
+    result = create_branch(
+        chat.id,
+        CreateBranchRequest(message_id=u1.id, branch_name="alt"),
+        session=session,
+        chat_repo=ChatRepository(session),
+    )
+    fork = session.get(Chat, result["chat_id"])
+    assert fork is not None and fork.id != chat.id
+    # The state U1 was written against: the initial snapshot, not HEAD.
+    assert fork.state_snapshot.get("inventory") == []
+    assert result["snapshot_approximate"] is False
+
+
+def test_fork_from_turn2_user_message_restores_turn1_state(session, two_turn_chat):
+    chat, _tl, _t1, (u2, _r2, _c2) = two_turn_chat
+    from api.routes.world_vault.branches import CreateBranchRequest, create_branch
+    from infrastructure.repositories.chat_repo import ChatRepository
+
+    result = create_branch(
+        chat.id,
+        CreateBranchRequest(message_id=u2.id, branch_name="alt"),
+        session=session,
+        chat_repo=ChatRepository(session),
+    )
+    fork = session.get(Chat, result["chat_id"])
+    assert fork.state_snapshot.get("inventory") == ["brass key"]
+    assert result["snapshot_approximate"] is False
+
+
+def test_delete_chat_with_timeline_scrubs_timeline(client, session, two_turn_chat):
+    chat, timeline, _t1, _t2 = two_turn_chat
+    chat_id, timeline_id = chat.id, timeline.id
+    resp = client.delete(f"/api/v2/chats/{chat_id}")
+    assert resp.status_code == 200, resp.text
+    session.expire_all()
+    # Core-level count: the ORM identity map still holds the deleted instances
+    # and would raise ObjectDeletedError on attribute refresh.
+    from sqlalchemy import func as _func
+
+    assert session.exec(select(_func.count()).select_from(Timeline).where(Timeline.id == timeline_id)).one() == 0
+    assert session.exec(select(_func.count()).select_from(Chat).where(Chat.id == chat_id)).one() == 0
+    assert (
+        session.exec(
+            select(_func.count()).select_from(TimelineCommit).where(TimelineCommit.timeline_id == timeline_id)
+        ).one()
+        == 0
+    )
+
+
+def test_delete_story_with_timeline_scrubs_timeline(client, session, world: World):
+    from api.routes.world_vault.stories import append_beat
+
+    story = Story(title="The Tithe", world_id=world.id, memory="due")
+    session.add(story)
+    session.commit()
+    session.refresh(story)
+    timeline_service.create_timeline(session, world_id=world.id, kind="story", story_id=story.id, name=story.title)
+    chapter = StoryChapter(story_id=story.id, chapter_number=1, title="Chapter 1", content="")
+    session.add(chapter)
+    session.commit()
+    append_beat(chapter, session, role="narrator", content="Opening.")
+    session.commit()
+
+    resp = client.delete(f"/api/v2/stories/{story.id}")
+    assert resp.status_code == 200, resp.text
+    session.expire_all()
+    assert session.exec(select(Story).where(Story.id == story.id)).first() is None
+    assert session.exec(select(Timeline).where(Timeline.story_id == story.id)).all() == []
+
 
 def test_create_timeline_rejects_phase_outside_world_calendar(session):
     from core.exceptions import ValidationError

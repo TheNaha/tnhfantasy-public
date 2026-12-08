@@ -1995,6 +1995,21 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             apply_fn=_migration_120_character_tags,
         ),
         MigrationStep(
+            version="121_world_buckets_and_membership",
+            description="Create the shared/freeform bucket world, add worlds.is_shared_bucket, personas.world_id, scenarios.group_id/variant_index, and backfill every member's world_id (infer from links, else bucket) so no member is worldless.",
+            apply_fn=_migration_121_world_buckets_and_membership,
+        ),
+        MigrationStep(
+            version="122_world_membership_not_null",
+            description="world_id SET NOT NULL on every member table (backfilled by 121); membership is mandatory, the bucket is the explicit no-world choice.",
+            apply_fn=_migration_122_world_membership_not_null,
+        ),
+        MigrationStep(
+            version="123_timelines",
+            description="First-class Timelines (timelines + timeline_commits), World.calendar labels, Chat/Story.timeline_id. Backfills one timeline per chat/story (commits per message/beat, sealed; chat snapshot only on the final commit).",
+            apply_fn=_migration_123_timelines,
+        ),
+        MigrationStep(
             version="124_normalize_timeline_clocks",
             description="Normalize Timeline/TimelineCommit clocks and chat world_clock phases to each world's calendar labels (unknown phase -> world's first phase); ensure every world has a calendar.",
             apply_fn=_migration_124_normalize_timeline_clocks,
@@ -2983,6 +2998,36 @@ def _migration_049_seed_starter_pack(conn) -> bool:
     inspector = inspect(conn)
     tables = set(inspector.get_table_names())
     seeded = False
+    # world_id is NOT NULL (migration 122); on a fresh database this seed runs
+    # before 121 creates the bucket, so ensure it here (121 adopts the row).
+    # Guarded on the column existing: on a pre-121 database the column is
+    # absent (and nullable), so there is nothing to satisfy yet.
+    seed_world_id = None
+    _world_cols = {col["name"] for col in inspector.get_columns("worlds")} if "worlds" in tables else set()
+    if "worlds" in tables and "is_shared_bucket" in _world_cols:
+        _is_pg = conn.dialect.name == "postgresql"
+        _true = "TRUE" if _is_pg else "1"
+        _bucket = conn.execute(text(f"SELECT id FROM worlds WHERE is_shared_bucket = {_true} LIMIT 1")).first()
+        if _bucket is None:
+            _bucket = conn.execute(text("SELECT id FROM worlds WHERE name = 'Freeform / shared' LIMIT 1")).first()
+            if _bucket is None:
+                import uuid as _uuid
+
+                seed_world_id = str(_uuid.uuid4())
+                conn.execute(
+                    text(
+                        f"INSERT INTO worlds (id, name, description, is_shared_bucket, created_at, updated_at) "
+                        f"VALUES (:id, 'Freeform / shared', 'Shared freeform bucket: members with no world of their own live here.', {_true}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                    ),
+                    {"id": seed_world_id},
+                )
+            else:
+                seed_world_id = _bucket[0]
+                conn.execute(
+                    text(f"UPDATE worlds SET is_shared_bucket = {_true} WHERE id = :id"), {"id": seed_world_id}
+                )
+        else:
+            seed_world_id = _bucket[0]
 
     if "characters" in tables:
         exists = conn.execute(
@@ -3008,6 +3053,12 @@ def _migration_049_seed_starter_pack(conn) -> bool:
             if has_sort_order:
                 columns = columns.replace("visual_tags,", "visual_tags, sort_order,")
                 values = values.replace(":visual_tags,", ":visual_tags, 0,")
+            has_world_id = seed_world_id is not None and "world_id" in {
+                col["name"] for col in inspector.get_columns("characters")
+            }
+            if has_world_id:
+                columns = columns.replace("visual_tags,", "visual_tags, world_id,")
+                values = values.replace(":visual_tags,", ":visual_tags, :world_id,")
             conn.execute(
                 text(f"""
                     INSERT INTO characters ({columns}) VALUES ({values})
@@ -3021,6 +3072,7 @@ def _migration_049_seed_starter_pack(conn) -> bool:
                     "first_mes": 'The tavern door slams shut behind you, and a voice rings out over the crackling fire: "Ah, a fresh face! Don\'t tell me—you\'re here to hear the tale of the Sunken Bell." Lyra grins and pats the stool beside her. "Sit. The storm isn\'t going anywhere, and neither am I."',
                     "system_prompt": "Lyra Vale is a storyteller first and a fighter a distant second. She speaks in vivid, musical prose, loves wordplay, and knows a suspicious amount about the Old Royalties. She will happily chat, flirt, bicker, or spin tall tales — but she never quite answers who taught her that one song.",
                     "visual_tags": '["bard","fantasy","silver hair","lute"]',
+                    "world_id": seed_world_id,
                     "created_at": now,
                     "updated_at": now,
                 },
@@ -3034,26 +3086,50 @@ def _migration_049_seed_starter_pack(conn) -> bool:
         ).scalar()
         if not exists:
             now = datetime.now(timezone.utc).isoformat()
-            conn.execute(
-                text("""
-                    INSERT INTO scenarios (id, name, description, prompt_template, created_at, updated_at)
-                    VALUES (:id, :name, :description, :prompt_template, :created_at, :updated_at)
-                """),
-                {
-                    "id": "demo-sword-sorcery",
-                    "name": "Sword & Sorcery",
-                    "description": "A classic frontier-fantasy opening: ancient ruins, living legends, and a world where the gods left early.",
-                    "prompt_template": (
-                        "The frontier town of Thornfall straddles the edge of the known world. "
-                        "Behind it lie the Old Kingdoms, their crowns rusted to nothing; ahead, "
-                        "the Greywood swallows roads, armies, and the occasional ambitious hero. "
-                        "Everyone here is running from something or looking for something — "
-                        "some nights the two look exactly alike."
-                    ),
-                    "created_at": now,
-                    "updated_at": now,
-                },
-            )
+            _scen_cols = {col["name"] for col in inspector.get_columns("scenarios")}
+            if seed_world_id is not None and "world_id" in _scen_cols:
+                conn.execute(
+                    text("""
+                        INSERT INTO scenarios (id, name, description, prompt_template, world_id, variant_index, created_at, updated_at)
+                        VALUES (:id, :name, :description, :prompt_template, :world_id, 0, :created_at, :updated_at)
+                    """),
+                    {
+                        "id": "demo-sword-sorcery",
+                        "name": "Sword & Sorcery",
+                        "description": "A classic frontier-fantasy opening: ancient ruins, living legends, and a world where the gods left early.",
+                        "prompt_template": (
+                            "The frontier town of Thornfall straddles the edge of the known world. "
+                            "Behind it lie the Old Kingdoms, their crowns rusted to nothing; ahead, "
+                            "the Greywood swallows roads, armies, and the occasional ambitious hero. "
+                            "Everyone here is running from something or looking for something — "
+                            "some nights the two look exactly alike."
+                        ),
+                        "world_id": seed_world_id,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                )
+            else:
+                conn.execute(
+                    text("""
+                        INSERT INTO scenarios (id, name, description, prompt_template, created_at, updated_at)
+                        VALUES (:id, :name, :description, :prompt_template, :created_at, :updated_at)
+                    """),
+                    {
+                        "id": "demo-sword-sorcery",
+                        "name": "Sword & Sorcery",
+                        "description": "A classic frontier-fantasy opening: ancient ruins, living legends, and a world where the gods left early.",
+                        "prompt_template": (
+                            "The frontier town of Thornfall straddles the edge of the known world. "
+                            "Behind it lie the Old Kingdoms, their crowns rusted to nothing; ahead, "
+                            "the Greywood swallows roads, armies, and the occasional ambitious hero. "
+                            "Everyone here is running from something or looking for something — "
+                            "some nights the two look exactly alike."
+                        ),
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                )
             seeded = True
 
     if "providers" in tables:
@@ -6037,6 +6113,569 @@ def _migration_120_character_tags(conn) -> bool:
     if updated:
         logger.info("migration_tags_backfilled", count=updated)
     return True
+
+
+def _migration_121_world_buckets_and_membership(conn) -> bool:
+    """Shared bucket world + world_id backfill + Persona.world_id + Scenario grouping.
+
+    World membership becomes mandatory in spirit: every member row resolves a
+    world, and "no world" is an explicit bucket row ('Freeform / shared')
+    instead of a silent null. Backfill order per table: keep existing values,
+    infer from links (chat ← its character; story ← first cast member;
+    scenario/location/lorebook ← a referencing chat/story), then bucket.
+    Idempotent: guarded on column presence and on an existing bucket row, and
+    every UPDATE only touches rows whose world_id IS NULL.
+    """
+    import uuid as _uuid
+
+    tables = inspect(conn).get_table_names()
+    if "worlds" not in tables:
+        return True
+    applied = False
+    is_postgres = conn.dialect.name == "postgresql"
+    bool_true = "TRUE" if is_postgres else "1"
+    bool_false = "FALSE" if is_postgres else "0"
+
+    def _add_column(table: str, ddl: str) -> None:
+        nonlocal applied
+        column_name = ddl.split()[0]
+        if table in tables and column_name not in _get_table_columns(conn, table):
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
+            logger.info("migration_column_added", table=table, column=column_name)
+            applied = True
+
+    _add_column("worlds", f"is_shared_bucket BOOLEAN NOT NULL DEFAULT {bool_false}")
+    _add_column("personas", "world_id VARCHAR DEFAULT NULL")
+    _add_column("scenarios", "group_id VARCHAR DEFAULT NULL")
+    _add_column("scenarios", "variant_index INTEGER NOT NULL DEFAULT 0")
+
+    # The bucket: exactly one row carries is_shared_bucket. Prefer adopting an
+    # existing world literally named 'Freeform / shared' over creating a twin.
+    bucket_row = conn.execute(text(f"SELECT id FROM worlds WHERE is_shared_bucket = {bool_true} LIMIT 1")).first()
+    if bucket_row is None:
+        existing = conn.execute(text("SELECT id FROM worlds WHERE name = 'Freeform / shared' LIMIT 1")).first()
+        if existing:
+            bucket_id = existing[0]
+            conn.execute(
+                text(f"UPDATE worlds SET is_shared_bucket = {bool_true} WHERE id = :id"),
+                {"id": bucket_id},
+            )
+        else:
+            bucket_id = str(_uuid.uuid4())
+            conn.execute(
+                text(
+                    f"INSERT INTO worlds (id, name, description, is_shared_bucket, created_at, updated_at) "
+                    f"VALUES (:id, 'Freeform / shared', 'Shared freeform bucket: members with no world of their own live here.', {bool_true}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ),
+                {"id": bucket_id},
+            )
+            logger.info("migration_shared_bucket_created", bucket_id=bucket_id)
+        applied = True
+    else:
+        bucket_id = bucket_row[0]
+
+    def _ids_where(table: str, where: str) -> list[str]:
+        if table not in tables:
+            return []
+        return [r[0] for r in conn.execute(text(f"SELECT id FROM {table} WHERE {where}")).fetchall()]
+
+    def _set_world(table: str, row_id: str, world_id: str) -> None:
+        conn.execute(text(f"UPDATE {table} SET world_id = :w WHERE id = :id"), {"w": world_id, "id": row_id})
+
+    def _world_of(table: str, row_id: str | None) -> str | None:
+        if not row_id or table not in tables:
+            return None
+        row = conn.execute(text(f"SELECT world_id FROM {table} WHERE id = :id"), {"id": row_id}).first()
+        return row[0] if row else None
+
+    def _json_ids(raw) -> list[str]:
+        if raw is None:
+            return []
+        try:
+            value = json.loads(raw) if isinstance(raw, str) else raw
+        except Exception:
+            return []
+        return [str(v) for v in value] if isinstance(value, list) else []
+
+    member_tables = [
+        "characters",
+        "chats",
+        "stories",
+        "scenarios",
+        "locations",
+        "lorebooks",
+        "voice_models",
+        "personas",
+    ]
+
+    # --- inference: chats from their character ---------------------------------
+    if "chats" in tables and "characters" in tables:
+        for chat_id, char_id in conn.execute(
+            text("SELECT id, character_id FROM chats WHERE world_id IS NULL AND character_id IS NOT NULL")
+        ).fetchall():
+            inferred = _world_of("characters", char_id)
+            if inferred:
+                _set_world("chats", chat_id, inferred)
+                applied = True
+
+    # --- inference: stories from first cast member -----------------------------
+    if "stories" in tables:
+        for story_id, raw_cast in conn.execute(
+            text("SELECT id, character_ids FROM stories WHERE world_id IS NULL")
+        ).fetchall():
+            for member_id in _json_ids(raw_cast):
+                inferred = _world_of("characters", member_id)
+                if inferred:
+                    _set_world("stories", story_id, inferred)
+                    applied = True
+                    break
+
+    # --- inference: scenarios/locations from a referencing chat/story ----------
+    def _infer_from_referrers(table: str, ref_selects: list[str]) -> None:
+        for row_id in _ids_where(table, "world_id IS NULL"):
+            for ref_sql in ref_selects:
+                row = conn.execute(text(ref_sql), {"id": row_id}).first()
+                if row and row[0]:
+                    _set_world(table, row_id, row[0])
+                    break
+
+    if "scenarios" in tables:
+        _infer_from_referrers(
+            "scenarios",
+            [
+                "SELECT world_id FROM chats WHERE scenario_id = :id AND world_id IS NOT NULL LIMIT 1",
+                "SELECT world_id FROM stories WHERE scenario_id = :id AND world_id IS NOT NULL LIMIT 1",
+            ],
+        )
+    if "locations" in tables:
+        _infer_from_referrers(
+            "locations",
+            ["SELECT world_id FROM chats WHERE location_id = :id AND world_id IS NOT NULL LIMIT 1"],
+        )
+        # Stories reference locations through a JSON id list, like lorebooks.
+        leftover_locations = set(_ids_where("locations", "world_id IS NULL"))
+        if leftover_locations and "stories" in tables:
+            for _story_id, raw_locs, world_id in conn.execute(
+                text("SELECT id, location_ids, world_id FROM stories WHERE world_id IS NOT NULL")
+            ).fetchall():
+                for loc_id in _json_ids(raw_locs):
+                    if loc_id in leftover_locations:
+                        _set_world("locations", loc_id, world_id)
+                        leftover_locations.discard(loc_id)
+    if "lorebooks" in tables:
+        # Lorebooks are referenced through JSON id lists; a row-wise scan of the
+        # chats/stories tables is the honest inference available.
+        lorebook_ids = set(_ids_where("lorebooks", "world_id IS NULL"))
+        if lorebook_ids and "chats" in tables:
+            for _chat_id, raw_books, world_id in conn.execute(
+                text("SELECT id, active_lorebook_ids, world_id FROM chats WHERE world_id IS NOT NULL")
+            ).fetchall():
+                for book_id in _json_ids(raw_books):
+                    if book_id in lorebook_ids:
+                        _set_world("lorebooks", book_id, world_id)
+                        lorebook_ids.discard(book_id)
+        if lorebook_ids and "stories" in tables:
+            for _story_id, raw_books, world_id in conn.execute(
+                text("SELECT id, lorebook_ids, world_id FROM stories WHERE world_id IS NOT NULL")
+            ).fetchall():
+                for book_id in _json_ids(raw_books):
+                    if book_id in lorebook_ids:
+                        _set_world("lorebooks", book_id, world_id)
+                        lorebook_ids.discard(book_id)
+    if "voice_models" in tables:
+        # A voice's world follows its owning character; fall back to any chat
+        # bound to it.
+        leftover_voices = set(_ids_where("voice_models", "world_id IS NULL"))
+        if leftover_voices and "characters" in tables and "voice_model_id" in _get_table_columns(conn, "characters"):
+            for _char_id, voice_id, world_id in conn.execute(
+                text(
+                    "SELECT id, voice_model_id, world_id FROM characters WHERE voice_model_id IS NOT NULL AND world_id IS NOT NULL"
+                )
+            ).fetchall():
+                if voice_id in leftover_voices:
+                    _set_world("voice_models", voice_id, world_id)
+                    leftover_voices.discard(voice_id)
+        if leftover_voices and "chats" in tables and "tts_voice_id" in _get_table_columns(conn, "chats"):
+            for _chat_id, voice_id, world_id in conn.execute(
+                text(
+                    "SELECT id, tts_voice_id, world_id FROM chats WHERE tts_voice_id IS NOT NULL AND world_id IS NOT NULL"
+                )
+            ).fetchall():
+                if voice_id in leftover_voices:
+                    _set_world("voice_models", voice_id, world_id)
+                    leftover_voices.discard(voice_id)
+        if leftover_voices and "characters" in tables and "character_id" in _get_table_columns(conn, "voice_models"):
+            for voice_id, char_world in conn.execute(
+                text(
+                    "SELECT v.id, c.world_id FROM voice_models v JOIN characters c ON c.id = v.character_id "
+                    "WHERE v.world_id IS NULL AND c.world_id IS NOT NULL"
+                )
+            ).fetchall():
+                if voice_id in leftover_voices:
+                    _set_world("voice_models", voice_id, char_world)
+                    leftover_voices.discard(voice_id)
+        # VoiceModel.character_id backlink (the other FK direction the world
+        # hub uses): the character's world wins when both exist because the
+        # character was scanned first above.
+
+    # --- everything still null → bucket -----------------------------------------
+    for table in member_tables:
+        if table not in tables or "world_id" not in _get_table_columns(conn, table):
+            continue
+        conn.execute(text(f"UPDATE {table} SET world_id = :w WHERE world_id IS NULL"), {"w": bucket_id})
+    logger.info("migration_world_membership_backfilled", bucket_id=bucket_id)
+    return True
+
+
+def _migration_122_world_membership_not_null(conn) -> bool:
+    """world_id SET NOT NULL on every member table.
+
+    Migration 121 backfilled every null (infer-then-bucket), and every create
+    path now resolves a world via `resolve_world_or_bucket`, so no writer can
+    persist a null. Belt-and-braces: any straggler null left by a path that
+    predates 121's run (e.g. a worker mid-request during deploy) is bucketed
+    inline before the ALTER rather than failing the migration.
+    """
+    tables = inspect(conn).get_table_names()
+    if "worlds" not in tables:
+        return True
+    is_postgres = conn.dialect.name == "postgresql"
+    bool_true = "TRUE" if is_postgres else "1"
+    bucket_row = conn.execute(text(f"SELECT id FROM worlds WHERE is_shared_bucket = {bool_true} LIMIT 1")).first()
+    bucket_id = bucket_row[0] if bucket_row else None
+    member_tables = [
+        "characters",
+        "chats",
+        "stories",
+        "scenarios",
+        "locations",
+        "lorebooks",
+        "voice_models",
+        "personas",
+    ]
+    applied = False
+    for table in member_tables:
+        if table not in tables or "world_id" not in _get_table_columns(conn, table):
+            continue
+        if bucket_id:
+            conn.execute(text(f"UPDATE {table} SET world_id = :w WHERE world_id IS NULL"), {"w": bucket_id})
+        if is_postgres:
+            conn.execute(text(f"ALTER TABLE {table} ALTER COLUMN world_id SET NOT NULL"))
+        # SQLite: create_all from the tightened entities enforces NOT NULL;
+        # ALTER COLUMN does not exist there, so nothing to run.
+        logger.info("migration_world_id_not_null", table=table)
+        applied = True
+    return applied
+
+
+def _migration_123_timelines(conn) -> bool:
+    """First-class Timelines: tables, World.calendar, Chat/Story.timeline_id, backfill.
+
+    One Timeline per existing Chat (kind="chat") and per Story (kind="story").
+    Chat commits are one per Message in (created_at, id) order, sealed, with
+    snapshot_after only on the final commit (the chat's current state_snapshot —
+    historical per-message snapshots were never recorded, so `snapshot_at`
+    walking back to the nearest stamped ancestor is the honest resolution and
+    callers mark it approximate). Story commits are one per StoryBeat ordered
+    by (chapter_number, position), snapshot NULL.
+
+    Idempotent: CREATE TABLE IF NOT EXISTS, ADD COLUMN guarded on presence
+    (column name from `ddl.split()[0]`), and backfill skips chats/stories that
+    already have a timeline row.
+    """
+    import json as _json
+    import uuid as _uuid
+
+    inspector = inspect(conn)
+    tables = inspector.get_table_names()
+    applied = False
+
+    def _add_column(table: str, ddl: str) -> None:
+        nonlocal applied
+        column_name = ddl.split()[0]
+        if table in tables and column_name not in _get_table_columns(conn, table):
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
+            logger.info("migration_column_added", table=table, column=column_name)
+            applied = True
+
+    is_postgres = conn.dialect.name == "postgresql"
+    json_type = "JSONB" if is_postgres else "JSON"
+    timelines_existed = "timelines" in tables and "timeline_commits" in tables
+    _add_column("worlds", f"calendar {json_type} DEFAULT NULL")
+    _add_column("chats", "timeline_id VARCHAR DEFAULT NULL")
+    _add_column("stories", "timeline_id VARCHAR DEFAULT NULL")
+
+    # `forked_from_commit_id`/`head_commit_id` carry no REFERENCES here: they
+    # point at timeline_commits, which does not exist yet when timelines is
+    # created (and timeline_commits references timelines — a raw-DDL cycle
+    # Postgres rejects at CREATE, unlike SQLModel's create_all which the
+    # chats↔stories cycle already exercises). The FKs are enforced by the
+    # timeline service; fresh installs get full constraints from create_all.
+    conn.execute(
+        text("""
+        CREATE TABLE IF NOT EXISTS timelines (
+            id VARCHAR PRIMARY KEY,
+            world_id VARCHAR NOT NULL REFERENCES worlds(id),
+            kind VARCHAR NOT NULL DEFAULT 'chat',
+            chat_id VARCHAR REFERENCES chats(id),
+            story_id VARCHAR REFERENCES stories(id),
+            name VARCHAR NOT NULL DEFAULT '',
+            forked_from_timeline_id VARCHAR REFERENCES timelines(id),
+            forked_from_commit_id VARCHAR,
+            head_commit_id VARCHAR,
+            start_day INTEGER NOT NULL DEFAULT 1,
+            start_phase VARCHAR NOT NULL DEFAULT 'Evening',
+            start_location_id VARCHAR REFERENCES locations(id),
+            start_location_label VARCHAR NOT NULL DEFAULT 'Starting Scene',
+            status VARCHAR NOT NULL DEFAULT 'active',
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    )
+    conn.execute(
+        text(f"""
+        CREATE TABLE IF NOT EXISTS timeline_commits (
+            id VARCHAR PRIMARY KEY,
+            timeline_id VARCHAR NOT NULL REFERENCES timelines(id),
+            seq INTEGER NOT NULL,
+            parent_commit_ids {json_type} DEFAULT NULL,
+            kind VARCHAR NOT NULL DEFAULT 'chat_turn',
+            message_id VARCHAR REFERENCES messages(id),
+            beat_id VARCHAR REFERENCES story_beats(id),
+            snapshot_after {json_type} DEFAULT NULL,
+            clock_day INTEGER,
+            clock_phase VARCHAR,
+            clock_location_id VARCHAR REFERENCES locations(id),
+            clock_location_label VARCHAR,
+            summary TEXT,
+            journal_entry_id VARCHAR REFERENCES lorebook_entries(id),
+            sealed_at TIMESTAMP,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT uq_timeline_commit_seq UNIQUE (timeline_id, seq)
+        )
+    """)
+    )
+    # Literal CREATE INDEX statements (not a loop over variables): the
+    # migration-index contract test parses these out of the source and
+    # requires each in pg_indexes. Names follow the ix_<table>_<column>
+    # convention SQLModel's create_all gives `index=True` columns.
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_timelines_world_id ON timelines (world_id)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_timelines_kind ON timelines (kind)"))
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_timelines_chat_id ON timelines (chat_id)"))
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_timelines_story_id ON timelines (story_id)"))
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_timelines_forked_from_timeline_id ON timelines (forked_from_timeline_id)")
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_timelines_forked_from_commit_id ON timelines (forked_from_commit_id)")
+    )
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_timelines_head_commit_id ON timelines (head_commit_id)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_timelines_start_location_id ON timelines (start_location_id)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_timelines_status ON timelines (status)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_timeline_commits_timeline_id ON timeline_commits (timeline_id)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS idx_commit_timeline_seq ON timeline_commits (timeline_id, seq)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_timeline_commits_kind ON timeline_commits (kind)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_timeline_commits_message_id ON timeline_commits (message_id)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_timeline_commits_beat_id ON timeline_commits (beat_id)"))
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_timeline_commits_clock_location_id ON timeline_commits (clock_location_id)")
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_timeline_commits_journal_entry_id ON timeline_commits (journal_entry_id)")
+    )
+    if "chats" in tables:
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_chats_timeline_id ON chats (timeline_id)"))
+    if "stories" in tables:
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_stories_timeline_id ON stories (timeline_id)"))
+    logger.info("migration_created_table", table="timelines")
+    if not timelines_existed:
+        applied = True
+
+    def _json_dict(raw) -> dict:
+        if raw is None:
+            return {}
+        if isinstance(raw, dict):
+            return raw
+        try:
+            value = _json.loads(raw)
+        except Exception:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _json_ids(raw) -> list[str]:
+        if raw is None:
+            return []
+        value = raw
+        if isinstance(value, str):
+            try:
+                value = _json.loads(value)
+            except Exception:
+                return []
+        return [str(v) for v in value] if isinstance(value, list) else []
+
+    def _has_timeline(kind: str, owner_id: str) -> bool:
+        col = "chat_id" if kind == "chat" else "story_id"
+        row = conn.execute(text(f"SELECT 1 FROM timelines WHERE {col} = :id LIMIT 1"), {"id": owner_id}).first()
+        return row is not None
+
+    def _location_name(location_id, label) -> str:
+        if label:
+            return label
+        if location_id and "locations" in tables:
+            row = conn.execute(text("SELECT name FROM locations WHERE id = :id"), {"id": location_id}).first()
+            if row and row[0]:
+                return row[0]
+        return "Starting Scene"
+
+    # --- Chat timelines -----------------------------------------------------
+    if "chats" in tables:
+        chat_rows = conn.execute(
+            text("SELECT id, name, world_id, location_id, story_time, story_location, state_snapshot FROM chats")
+        ).fetchall()
+        for chat in chat_rows:
+            chat_id, name, world_id, location_id, story_time, story_location, raw_snapshot = chat
+            if not world_id or _has_timeline("chat", chat_id):
+                continue
+            snapshot = _json_dict(raw_snapshot)
+            clock = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
+            start_day = clock.get("day") if isinstance(clock.get("day"), int) else 1
+            start_phase = clock.get("time_of_day") or story_time or "Evening"
+            start_label = _location_name(location_id, clock.get("location") or story_location)
+            timeline_id = str(_uuid.uuid4())
+            conn.execute(
+                text(
+                    "INSERT INTO timelines (id, world_id, kind, chat_id, name, start_day, start_phase, "
+                    "start_location_id, start_location_label, status, created_at, updated_at) VALUES "
+                    "(:id, :world_id, 'chat', :chat_id, :name, :start_day, :start_phase, :loc_id, :loc_label, "
+                    "'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ),
+                {
+                    "id": timeline_id,
+                    "world_id": world_id,
+                    "chat_id": chat_id,
+                    "name": name or "",
+                    "start_day": start_day,
+                    "start_phase": str(start_phase),
+                    "loc_id": location_id,
+                    "loc_label": start_label,
+                },
+            )
+            prev_commit_id = None
+            head_commit_id = None
+            if "messages" in tables:
+                msgs = conn.execute(
+                    text("SELECT id, created_at FROM messages WHERE chat_id = :cid ORDER BY created_at ASC, id ASC"),
+                    {"cid": chat_id},
+                ).fetchall()
+                total = len(msgs)
+                for seq, (msg_id, msg_created) in enumerate(msgs, start=1):
+                    commit_id = str(_uuid.uuid4())
+                    is_final = seq == total
+                    conn.execute(
+                        text(
+                            "INSERT INTO timeline_commits (id, timeline_id, seq, parent_commit_ids, kind, "
+                            "message_id, snapshot_after, clock_day, clock_phase, clock_location_id, "
+                            "clock_location_label, sealed_at, created_at) VALUES (:id, :tid, :seq, :parents, "
+                            "'chat_turn', :mid, :snap, :cday, :cphase, :cloc_id, :cloc_label, :sealed, :created)"
+                        ),
+                        {
+                            "id": commit_id,
+                            "tid": timeline_id,
+                            "seq": seq,
+                            "parents": _json.dumps([prev_commit_id]) if prev_commit_id else _json.dumps([]),
+                            "mid": msg_id,
+                            "snap": _json.dumps(snapshot) if is_final and snapshot else None,
+                            "cday": clock.get("day") if is_final and isinstance(clock.get("day"), int) else None,
+                            "cphase": (clock.get("time_of_day") if is_final else None) or None,
+                            "cloc_id": location_id if is_final else None,
+                            "cloc_label": (clock.get("location") or story_location) if is_final else None,
+                            "sealed": msg_created,
+                            "created": msg_created,
+                        },
+                    )
+                    prev_commit_id = commit_id
+                    head_commit_id = commit_id
+            conn.execute(
+                text("UPDATE timelines SET head_commit_id = :head WHERE id = :id"),
+                {"head": head_commit_id, "id": timeline_id},
+            )
+            conn.execute(
+                text("UPDATE chats SET timeline_id = :tid WHERE id = :id"),
+                {"tid": timeline_id, "id": chat_id},
+            )
+            applied = True
+
+    # --- Story timelines ----------------------------------------------------
+    if "stories" in tables:
+        story_rows = conn.execute(text("SELECT id, title, world_id, location_ids FROM stories")).fetchall()
+        for story in story_rows:
+            story_id, title, world_id, raw_location_ids = story
+            if not world_id or _has_timeline("story", story_id):
+                continue
+            location_ids = _json_ids(raw_location_ids)
+            first_location_id = location_ids[0] if location_ids else None
+            timeline_id = str(_uuid.uuid4())
+            conn.execute(
+                text(
+                    "INSERT INTO timelines (id, world_id, kind, story_id, name, start_day, start_phase, "
+                    "start_location_id, start_location_label, status, created_at, updated_at) VALUES "
+                    "(:id, :world_id, 'story', :story_id, :name, 1, 'Evening', :loc_id, :loc_label, "
+                    "'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ),
+                {
+                    "id": timeline_id,
+                    "world_id": world_id,
+                    "story_id": story_id,
+                    "name": title or "",
+                    "loc_id": first_location_id,
+                    "loc_label": _location_name(first_location_id, None),
+                },
+            )
+            prev_commit_id = None
+            head_commit_id = None
+            seq = 0
+            if "story_beats" in tables and "story_chapters" in tables:
+                beats = conn.execute(
+                    text(
+                        "SELECT b.id, b.created_at FROM story_beats b "
+                        "JOIN story_chapters c ON c.id = b.chapter_id "
+                        "WHERE c.story_id = :sid ORDER BY c.chapter_number ASC, b.position ASC, b.id ASC"
+                    ),
+                    {"sid": story_id},
+                ).fetchall()
+                for beat_id, beat_created in beats:
+                    seq += 1
+                    commit_id = str(_uuid.uuid4())
+                    conn.execute(
+                        text(
+                            "INSERT INTO timeline_commits (id, timeline_id, seq, parent_commit_ids, kind, "
+                            "beat_id, sealed_at, created_at) VALUES (:id, :tid, :seq, :parents, "
+                            "'story_beat', :bid, :sealed, :created)"
+                        ),
+                        {
+                            "id": commit_id,
+                            "tid": timeline_id,
+                            "seq": seq,
+                            "parents": _json.dumps([prev_commit_id]) if prev_commit_id else _json.dumps([]),
+                            "bid": beat_id,
+                            "sealed": beat_created,
+                            "created": beat_created,
+                        },
+                    )
+                    prev_commit_id = commit_id
+                    head_commit_id = commit_id
+            conn.execute(
+                text("UPDATE timelines SET head_commit_id = :head WHERE id = :id"),
+                {"head": head_commit_id, "id": timeline_id},
+            )
+            conn.execute(
+                text("UPDATE stories SET timeline_id = :tid WHERE id = :id"),
+                {"tid": timeline_id, "id": story_id},
+            )
+            applied = True
+
+    return applied
 
 
 def _bare_phase(value) -> str:

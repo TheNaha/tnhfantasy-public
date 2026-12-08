@@ -432,10 +432,10 @@ export default function RelationshipGraph() {
             addEdge(charId, voiceId, 'character-voices');
         });
 
-        data.chat_voices?.forEach(([voiceId, voiceName, chatId, chatName]) => {
-            addNode(voiceId, voiceName, 'voice');
-            addNode(chatId, chatName, 'chat');
-            addEdge(chatId, voiceId, 'chat-voices');
+        data.chat_voices?.forEach(({ voice_id, voice_name, chat_id, chat_name }) => {
+            addNode(voice_id, voice_name, 'voice');
+            addNode(chat_id, chat_name, 'chat');
+            addEdge(chat_id, voice_id, 'chat-voices');
         });
 
         data.story_locations?.forEach(({ story_id, story_title, location_id, location_name, dangling }) => {
@@ -450,17 +450,45 @@ export default function RelationshipGraph() {
             addEdge(chatId, locId, 'chat-locations');
         });
 
-        data.story_scenarios?.forEach(([storyId, storyTitle, scenarioId]) => {
-            addNode(storyId, storyTitle, 'story');
-            addNode(scenarioId, storyTitle, 'scenario');
-            addEdge(storyId, scenarioId, 'story-scenarios');
+        // Scenario variants (one greeting per row, grouped by group_id)
+        // collapse into a single node; edges from any variant attach to the
+        // group node. Rows stay individual in the vault — this is display only.
+        const scenarioNodeId = (scenarioId, groupId) => (groupId ? `group:${groupId}` : scenarioId);
+        const scenarioGroupLabel = new Map();
+        const noteScenarioVariant = (scenarioId, scenarioName, groupId, variantIndex) => {
+            if (!groupId) return;
+            const key = `group:${groupId}`;
+            const existing = scenarioGroupLabel.get(key);
+            if (!existing || (variantIndex ?? 0) === 0) {
+                scenarioGroupLabel.set(key, { name: scenarioName, variantIndex: variantIndex ?? 0, count: (existing?.count || 0) + 1 });
+            } else {
+                existing.count += 1;
+            }
+        };
+
+        data.story_scenarios?.forEach(({ story_id, story_title, scenario_id, scenario_name, scenario_group_id, scenario_variant_index }) => {
+            addNode(story_id, story_title, 'story');
+            if (scenario_group_id) {
+                noteScenarioVariant(scenario_id, scenario_name, scenario_group_id, scenario_variant_index);
+            } else {
+                addNode(scenario_id, scenario_name, 'scenario');
+            }
+            addEdge(story_id, scenarioNodeId(scenario_id, scenario_group_id), 'story-scenarios');
         });
 
-        data.chat_scenarios?.forEach(([chatId, chatName, scenarioId, scenarioTitle]) => {
-            addNode(chatId, chatName, 'chat');
-            addNode(scenarioId, scenarioTitle, 'scenario');
-            addEdge(chatId, scenarioId, 'chat-scenarios');
+        data.chat_scenarios?.forEach(({ chat_id, chat_name, scenario_id, scenario_name, scenario_group_id, scenario_variant_index }) => {
+            addNode(chat_id, chat_name, 'chat');
+            if (scenario_group_id) {
+                noteScenarioVariant(scenario_id, scenario_name, scenario_group_id, scenario_variant_index);
+            } else {
+                addNode(scenario_id, scenario_name, 'scenario');
+            }
+            addEdge(chat_id, scenarioNodeId(scenario_id, scenario_group_id), 'chat-scenarios');
         });
+
+        for (const [nodeId, info] of scenarioGroupLabel.entries()) {
+            addNode(nodeId, info.count > 1 ? `${info.name} (+${info.count - 1} variants)` : info.name, 'scenario');
+        }
 
         // Stored (explicit) edges complement derived FK-based edges. A stored
         // edge with the same source+target+relation replaces its derived twin.

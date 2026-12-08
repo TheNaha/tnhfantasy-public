@@ -95,6 +95,20 @@ export function ChatWorkspaceProvider({ children }) {
     const [isGeneratingTitle, setIsGeneratingTitle] = useState(false);
     const [greetingModal, setGreetingModal] = useState(null);
     const [showNewChatModal, setShowNewChatModal] = useState(false);
+    const closeNewChatWizard = useCallback(() => {
+        setShowNewChatModal(false);
+        setNewChatPreseed(null);
+        if (pendingFirstMessageRef.current) {
+            pendingFirstMessageRef.current = null;
+            toast('First message discarded — create a chat to send it.');
+        }
+        hasCreatedChatRef.current = false;
+    }, []);
+    // Wizard preseed for entry points that used to create a bare chat behind
+    // the user's back (character page, send-first). One path now: the wizard,
+    // preseeded with the entry character and its world.
+    const [newChatPreseed, setNewChatPreseed] = useState(null);
+    const pendingFirstMessageRef = useRef(null);
     const [showCharacterDetails, setShowCharacterDetails] = useState(false);
     // The chat workspace had no way to CREATE or EDIT a lorebook or a location.
     // `ChatContextPanel` could only link a row that already existed, and the
@@ -398,40 +412,13 @@ export function ChatWorkspaceProvider({ children }) {
         if (characterId && !activeChatId && !hasCreatedChatRef.current) {
             hasCreatedChatRef.current = true;
             const character = characters.find(c => c.id === characterId);
-            const hasMultipleGreetings = character && 
-                (character.alternate_greetings?.length > 0);
-            
-            if (hasMultipleGreetings) {
-                setGreetingModal({
-                    character,
-                    onCreate: async (selectedGreeting) => {
-                        setGreetingModal(null);
-                        try {
-                            const chat = await createChatMutation.mutateAsync({
-                                name: 'New Chat',
-                                character_id: characterId,
-                                override_greeting: selectedGreeting
-                            });
-                            selectChat(chat.id);
-                        } catch {
-                            toast.error('Failed to create chat');
-                            hasCreatedChatRef.current = false;
-                        }
-                    }
-                });
-            } else {
-                createChatMutation.mutate(
-                    { name: 'New Chat', character_id: characterId },
-                    {
-                        onSuccess: (chat) => {
-                            selectChat(chat.id);
-                        },
-                        onError: () => { hasCreatedChatRef.current = false; }
-                    }
-                );
-            }
+            // One creation path: open the world-first wizard preseeded with
+            // this character (and its world). Greeting selection for
+            // multi-greeting characters happens in confirmCreateChat.
+            setNewChatPreseed({ characterId, worldId: character?.world_id || null });
+            setShowNewChatModal(true);
         }
-    }, [location.state?.characterId, characters, activeChatId, createChatMutation, setActiveChatId, selectChat]);
+    }, [location.state?.characterId, characters, activeChatId]);
 
     // Bootstrap only: no chat is open and the list has one. Deliberately the raw
     // setter, because the URL is empty here and the effect above turns the store
@@ -511,17 +498,16 @@ export function ChatWorkspaceProvider({ children }) {
 
         let chatIdToUse = activeChatId;
         if (!chatIdToUse) {
-            try {
-                const entryCharacterId = location.state?.characterId || null;
-                const newChat = await createChatMutation.mutateAsync(
-                    entryCharacterId ? { name: 'New Chat', character_id: entryCharacterId } : { name: 'New Chat' }
-                );
-                chatIdToUse = newChat.id;
-                selectChat(newChat.id);
-            } catch {
-                toast.error('Failed to create chat');
-                return;
-            }
+            // No chat yet: hold this first message and open the world-first
+            // wizard preseeded from the entry character (if any). The held
+            // message dispatches right after creation (see confirmCreateChat);
+            // cancelling the wizard drops it with a toast — never a silent send.
+            const entryCharacterId = location.state?.characterId || null;
+            const entryCharacter = entryCharacterId ? characters.find(c => c.id === entryCharacterId) : null;
+            pendingFirstMessageRef.current = { content: msgContentRaw, attachment: pendingAttachment };
+            setNewChatPreseed({ characterId: entryCharacterId, worldId: entryCharacter?.world_id || null });
+            setShowNewChatModal(true);
+            return;
         }
 
         const attachmentFilename = pendingAttachment?.filename || null;
@@ -619,21 +605,28 @@ export function ChatWorkspaceProvider({ children }) {
             setTurnDirective('');
             setPendingAttachment(null);
             setActiveCommand(null);
+            // Send-after-rewind auto-fork: the server minted a fork chat and
+            // the message (and its reply job) live there now. Follow it.
+            const effectiveChatId = res.chat_id && res.chat_id !== chatIdToUse ? res.chat_id : chatIdToUse;
+            if (effectiveChatId !== chatIdToUse) {
+                selectChat(effectiveChatId);
+                queryClient.invalidateQueries({ queryKey: QUERY_KEYS.CHATS });
+            }
             if (res.job_id) {
                 setStreamingJob(queryClient, res.job_id, {
                     text: '',
                     status: JOB_STATUS.SENT_TO_PROVIDER,
-                    chatId: chatIdToUse,
+                    chatId: effectiveChatId,
                     directorDecision: res.director_decision || null,
                     contextTrace: res.context_trace || null,
                 });
                 armStallTimer(res.job_id);
             }
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chatIdToUse) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, effectiveChatId) });
         } catch {
             toast.error('Failed to send message');
         }
-    }, [message, pendingAttachment, activeChatId, selectedLorebooks, agenticMode, narrateMode, createChatMutation, sendMessageMutation, queryClient, generatorCheckpoint, updateChatMutation, suggestReplyMutation, activeCommand, targetCharacterId, selectChat, isGeneratingReply, turnDirective, armStallTimer, location.state?.characterId]);
+    }, [message, pendingAttachment, activeChatId, selectedLorebooks, agenticMode, narrateMode, sendMessageMutation, queryClient, generatorCheckpoint, updateChatMutation, suggestReplyMutation, activeCommand, targetCharacterId, isGeneratingReply, turnDirective, armStallTimer, characters, location.state?.characterId, selectChat]);
 
     const handleSuggestClick = useCallback(async () => {
         if (!activeChatId) return;
@@ -819,7 +812,8 @@ export function ChatWorkspaceProvider({ children }) {
     const confirmCreateChat = useCallback((config) => {
         if (createChatMutation.isPending) return;
         setShowNewChatModal(false);
-        const { chatName, characterId, personaName, personaId, worldId, storyTime, locationId, storyLocation, selectedLorebooks: newSelectedLorebooks } = config;
+        setNewChatPreseed(null);
+        const { chatName, characterId, personaName, personaId, worldId, storyTime, locationId, storyLocation, selectedLorebooks: newSelectedLorebooks, startDay, startPhase } = config;
 
         const character = characterId ? characters.find(c => c.id === characterId) : null;
         const hasMultipleGreetings = character && (character.alternate_greetings?.length > 0);
@@ -841,13 +835,57 @@ export function ChatWorkspaceProvider({ children }) {
             location_id: locationId || null,
             active_lorebook_ids: newSelectedLorebooks
         };
-        // Sent whenever a world was picked. `Chat.world_id` is a real column and
-        // comes back on the created chat, which is what makes the response the
-        // capability check: if the server does not accept the field on create
-        // yet, it is dropped and the chat is created without it. So this must
-        // never be able to fail the create — `warnIfWorldIgnored` tells the user
-        // afterwards instead.
-        if (worldId) payload.world_id = worldId;
+        // Timeline start (wizard "Begins" row): the backend resolves these
+        // into the chat's Timeline at creation; omitted → Day 1 / seeded phase.
+        if (startDay) payload.start_day = startDay;
+        if (startPhase) payload.start_phase = startPhase;
+        // World is mandatory: the wizard always resolves one (bucket when
+        // nothing was picked); only omit when even the bucket is unknown
+        // locally, and let the backend bucket it. Never send an empty string.
+        const bucketWorld = (worlds || []).find(w => w?.is_shared_bucket);
+        const resolvedWorldId = worldId || character?.world_id || bucketWorld?.id || null;
+        if (resolvedWorldId) payload.world_id = resolvedWorldId;
+
+        const afterCreate = async (chat) => {
+            if (warnIfWorldIgnored(chat, resolvedWorldId)) toast(WORLD_IGNORED_MESSAGE('chat'));
+            selectChat(chat.id);
+            setMobileTab('chat');
+            toast.success('New chat created');
+            // Dispatch a first message held from the send-first entry point.
+            const held = pendingFirstMessageRef.current;
+            if (held) {
+                pendingFirstMessageRef.current = null;
+                try {
+                    const res = await sendMessageMutation.mutateAsync({
+                        chatId: chat.id,
+                        idempotencyKey: crypto.randomUUID(),
+                        message: {
+                            role: 'user',
+                            content: held.content,
+                            lorebook_ids: newSelectedLorebooks || [],
+                            image_path: held.attachment?.filename || null,
+                            target_character_id: targetCharacterId || null,
+                            agentic: agenticMode,
+                            narrate: narrateMode,
+                            generator_checkpoint: generatorCheckpoint || null,
+                        },
+                    });
+                    if (res.job_id) {
+                        setStreamingJob(queryClient, res.job_id, {
+                            text: '',
+                            status: JOB_STATUS.SENT_TO_PROVIDER,
+                            chatId: chat.id,
+                            directorDecision: res.director_decision || null,
+                            contextTrace: res.context_trace || null,
+                        });
+                        armStallTimer(res.job_id);
+                    }
+                    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, chat.id) });
+                } catch {
+                    toast.error('Failed to send your first message');
+                }
+            }
+        };
 
         if (hasMultipleGreetings) {
             setGreetingModal({
@@ -859,11 +897,9 @@ export function ChatWorkspaceProvider({ children }) {
                             ...payload,
                             override_greeting: selectedGreeting
                         });
-                        if (warnIfWorldIgnored(chat, worldId)) toast(WORLD_IGNORED_MESSAGE('chat'));
-                        selectChat(chat.id);
-                        setMobileTab('chat');
-                        toast.success('New chat created');
+                        await afterCreate(chat);
                     } catch {
+                        pendingFirstMessageRef.current = null;
                         toast.error('Failed to create chat');
                     }
                 }
@@ -872,17 +908,12 @@ export function ChatWorkspaceProvider({ children }) {
             createChatMutation.mutate(
                 payload,
                 {
-                    onSuccess: (chat) => {
-                        if (warnIfWorldIgnored(chat, worldId)) toast(WORLD_IGNORED_MESSAGE('chat'));
-                        selectChat(chat.id);
-                        setMobileTab('chat');
-                        toast.success('New chat created');
-                    },
-                    onError: () => toast.error('Failed to create chat')
+                    onSuccess: (chat) => { void afterCreate(chat); },
+                    onError: () => { pendingFirstMessageRef.current = null; toast.error('Failed to create chat'); }
                 }
             );
         }
-    }, [createChatMutation, characters, setMobileTab, setGreetingModal, setShowNewChatModal, selectChat]);
+    }, [createChatMutation, characters, worlds, setMobileTab, setGreetingModal, setShowNewChatModal, selectChat, sendMessageMutation, queryClient, targetCharacterId, agenticMode, narrateMode, generatorCheckpoint, armStallTimer]);
 
     const handleAttachmentChange = useCallback(async (e) => {
         const file = e.target.files?.[0];
@@ -1371,6 +1402,9 @@ export function ChatWorkspaceProvider({ children }) {
         showLocationModal,
         showMoreTools,
         showNewChatModal,
+        newChatPreseed,
+        setNewChatPreseed,
+        closeNewChatWizard,
         showScenesModal,
         startRename,
         suggestJobId,
@@ -1425,6 +1459,7 @@ export function ChatWorkspaceProvider({ children }) {
         location, lorebooks, message, messagePageCount,
         messageSearch, messages, messagesEndRef, messagesData,
         mobileTab, narrateMode, narrateMutation, navigate,
+        newChatPreseed, closeNewChatWizard,
         openLocationModal, openLorebookModal,
         patchCharacterMutation, pendingAttachment, pinMessageMutation,
         queryClient, regenerateMutation, renameChatMutation,
@@ -1437,6 +1472,7 @@ export function ChatWorkspaceProvider({ children }) {
         setGreetingModal, setIsGeneratingScene, setIsGeneratingTitle,
         setIsUploading, setMessage, setMessagePageCount, setMessageSearch,
         setMobileTab, setNarrateMode, setPendingAttachment,
+        setNewChatPreseed,
         setRenameValue, setRenamingChatId, setSceneJobId,
         setEditingCharacter, setSceneTab, setShowCharacterDetails,
         setShowMoreTools,

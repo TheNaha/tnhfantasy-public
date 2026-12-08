@@ -35,7 +35,9 @@ def list_branches(
     response: Response,
     limit: int = Query(default=BRANCH_PAGE_DEFAULT_LIMIT, ge=1, le=BRANCH_PAGE_MAX_LIMIT),
     offset: int = Query(default=0, ge=0),
-    session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo), ):
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+):
     """Return branch roots and their alternates for a chat, newest page first.
 
     A "branch root" is a message that has children (alternates or replies in
@@ -51,9 +53,7 @@ def list_branches(
     if not chat:
         raise NotFoundError("Chat", chat_id)
 
-    total = session.exec(
-        select(func.count()).select_from(Message).where(Message.chat_id == chat_id)
-    ).one()
+    total = session.exec(select(func.count()).select_from(Message).where(Message.chat_id == chat_id)).one()
 
     messages = session.exec(
         select(Message)
@@ -72,20 +72,19 @@ def list_branches(
         if bid not in branches:
             branches[bid] = []
             branch_order.append(bid)
-        branches[bid].append({
-            "id": msg.id,
-            "content": msg.content,
-            "role": msg.role.value,
-            "branch_name": msg.branch_name or "Original",
-            "parent_id": msg.parent_id,
-            "created_at": msg.created_at.isoformat() if msg.created_at else None,
-            "alternates": msg.message_metadata.get("alternates") if msg.message_metadata else None,
-        })
+        branches[bid].append(
+            {
+                "id": msg.id,
+                "content": msg.content,
+                "role": msg.role.value,
+                "branch_name": msg.branch_name or "Original",
+                "parent_id": msg.parent_id,
+                "created_at": msg.created_at.isoformat() if msg.created_at else None,
+                "alternates": msg.message_metadata.get("alternates") if msg.message_metadata else None,
+            }
+        )
 
-    return [
-        {"branch_id": bid, "messages": branches[bid]}
-        for bid in branch_order
-    ]
+    return [{"branch_id": bid, "messages": branches[bid]} for bid in branch_order]
 
 
 from pydantic import BaseModel
@@ -156,87 +155,200 @@ def _copy_candidates(
     return list(fallback), count
 
 
-@router.post("/{chat_id}/branches")
-def create_branch(
-    chat_id: str,
-    data: CreateBranchRequest,
-    session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo), ):
-    """Create a new conversation branch from a message.
+def _ensure_chat_timeline(session: Session, chat):
+    """The chat's timeline, backfilled on the fly if the chat predates them.
 
-    The new branch starts as a copy of the conversation up to `message_id`,
-    allowing the user to continue from that point with different responses.
-    Returns the new branch_id and the first message in the new branch.
-
-    Bounded by BRANCH_COPY_MAX_MESSAGES, the same ceiling as the branch read.
-    Exceeding it is a 400 with the real copy count, not a silent truncation —
-    a branch cut off mid-conversation is a corrupt branch, and a half-built
-    one is worse than a refusal.
+    Genesis + one sealed commit per existing message, snapshot on the final
+    commit — the same shape migration 123 produces, so every path below it is
+    uniform. A chat with no messages still gets its genesis commit.
     """
-    chat = chat_repo.get(chat_id)
-    if not chat:
-        raise NotFoundError("Chat", chat_id)
+    import copy as _copy
 
-    message_id = data.message_id
-    anchor = session.get(Message, message_id)
-    if not anchor or anchor.chat_id != chat_id:
-        raise NotFoundError("Message", message_id)
+    from sqlmodel import select as _select
 
-    new_branch_id = str(uuid4())
-    branch_name = data.branch_name or f"Branch {datetime.now(timezone.utc).strftime('%H:%M')}"
+    from services import timeline_service
 
-    # Copy the messages from the anchor's branch up to and including the anchor
-    # into the new branch, keeping the same content but new IDs.
-    old_to_new: dict[str, str] = {}
-    anchor_branch = anchor.branch_id or anchor.id
-
-    branch_msgs, copy_count = _copy_candidates(session, chat_id, anchor, anchor_branch)
-
-    if len(branch_msgs) > BRANCH_COPY_MAX_MESSAGES:
-        total = session.exec(copy_count).one()
-        raise ValidationError(
-            message=(
-                f"Branching from this message would copy {total} messages, over the "
-                f"{BRANCH_COPY_MAX_MESSAGES}-message limit. Branch from a later message, "
-                "or start a new chat."
-            ),
-            field="message_id",
+    timeline = timeline_service.timeline_for_chat(session, chat)
+    if timeline is not None:
+        return timeline
+    timeline = timeline_service.create_timeline(
+        session,
+        world_id=chat.world_id,
+        kind="chat",
+        chat_id=chat.id,
+        name=chat.name,
+    )
+    existing = session.exec(
+        _select(Message).where(Message.chat_id == chat.id).order_by(Message.created_at, Message.id)
+    ).all()
+    for i, m in enumerate(existing):
+        is_final = i == len(existing) - 1
+        timeline_service.append_commit(
+            session,
+            timeline,
+            kind="chat_turn",
+            message_id=m.id,
+            snapshot_after=_copy.deepcopy(chat.state_snapshot or {}) if is_final and chat.state_snapshot else None,
+            sealed=True,
         )
+    session.flush()
+    return timeline
 
-    # Copies are walked in `(created_at, id)` order, so a message's predecessor
-    # in the copied prefix is always resolved before the message itself.
-    #
-    # `parent_id` was previously `old_to_new.get(msg.parent_id)`, which is
-    # always `None`: nothing in production ever WROTE `Message.parent_id`, so
-    # every source message's own parent was null and the copied branch came out
-    # with no edges — `get_branches` returned a flat list, and a client that
-    # renders the tree had nothing to render. Two rules, in order:
-    #
-    #   1. a source `parent_id` that is itself in the copied prefix, remapped to
-    #      its new id — this is what preserves a branch cut out of another branch;
-    #   2. otherwise the previous copied message, which is what a conversation
-    #      prefix actually is.
-    #
-    # Rule 2 is also what keeps the graph connected when the source's parent
-    # points outside the copied range (a parent older than the anchor, or in a
-    # different thread), where a bare `old_to_new.get(...)` would return None and
-    # silently re-create the same flat list.
+
+def _resolve_anchor_commit(session: Session, chat, timeline, anchor: Message):
+    """(commit, snapshot, approximate) for branching from `anchor` message.
+
+    Exact commit match first (anchors on assistant replies). A user/system
+    message has no commit of its own — live commits reference the reply that
+    completed the turn — so resolve to the last commit whose message sorts
+    strictly before the anchor: the state the anchor was written against.
+    Before the first reply that is genesis, whose snapshot (preserved at the
+    first seal) is the initial state; legacy timelines without one resolve
+    approximate and the caller falls back to the chat's current snapshot.
+    """
+    from sqlmodel import select as _select
+
+    from services import timeline_service
+
+    commit = session.exec(
+        _select(timeline_service.TimelineCommit).where(
+            timeline_service.TimelineCommit.timeline_id == timeline.id,
+            timeline_service.TimelineCommit.message_id == anchor.id,
+        )
+    ).first()
+    if commit is None:
+        commits = timeline_service.commits_of(session, timeline)
+        by_msg = {m.id: m for m in session.exec(_select(Message).where(Message.chat_id == chat.id)).all()}
+        anchor_key = (anchor.created_at, anchor.id)
+        commit = commits[0] if commits else None
+        for c in commits:
+            if not c.message_id:
+                continue  # genesis carries no message; never an anchor
+            m = by_msg.get(c.message_id)
+            if m is not None and (m.created_at, m.id) < anchor_key:
+                commit = c
+            else:
+                break
+    if commit is None:
+        return None, None, True
+    snapshot, _ = timeline_service.snapshot_at(session, commit)
+    return commit, snapshot, snapshot is None
+
+
+def fork_chat_at(session: Session, chat, *, anchor_message=None, anchor_commit=None, branch_name: str | None = None):
+    """Mint the forked chat + timeline. Caller owns the transaction (commits).
+
+    Exactly one anchor is required: a message (branch endpoint) or a commit
+    (send-after-rewind auto-fork). Returns a dict with the fork chat, its
+    timeline, the new branch id/name, the old->new message id map, and whether
+    the carried snapshot is approximate. Raises ValidationError over the copy
+    cap — before any write beyond a flushed timeline backfill.
+    """
+    import copy as _copy
+
+    from core.entities import Chat as _Chat
+
+    from services import timeline_service
+
+    if (anchor_message is None) == (anchor_commit is None):
+        raise ValidationError(message="fork_chat_at requires exactly one anchor", field="anchor")
+
+    source_timeline = _ensure_chat_timeline(session, chat)
+    if anchor_commit is not None:
+        # Commit-anchored (auto-fork after rewind): the prefix ends at the
+        # commit's message. Genesis anchors before the first turn commit.
+        if anchor_commit.message_id:
+            anchor_message = session.get(Message, anchor_commit.message_id)
+        if anchor_message is None:
+            commits = timeline_service.commits_of(session, source_timeline)
+            first_turn_msg = next((c.message_id for c in commits if c.message_id), None)
+            anchor_message = None
+            if first_turn_msg:
+                _fm = session.get(Message, first_turn_msg)
+                if _fm is not None:
+                    _before = session.exec(
+                        select(Message)
+                        .where(Message.chat_id == chat.id, Message.created_at < _fm.created_at)
+                        .order_by(Message.created_at.desc(), Message.id.desc())
+                        .limit(1)
+                    ).first()
+                    anchor_message = _before
+        if anchor_message is None:
+            # Nothing precedes the anchor: an empty fork at genesis.
+            resolved_commit, anchor_snapshot, approximate = anchor_commit, None, True
+            branch_msgs, copy_count = [], None
+        else:
+            resolved_commit, anchor_snapshot, approximate = anchor_commit, None, False
+            _snap, _ = timeline_service.snapshot_at(session, anchor_commit)
+            anchor_snapshot, approximate = _snap, _snap is None
+            branch_msgs, copy_count = None, None  # resolved below via _copy_candidates
+    else:
+        resolved_commit, anchor_snapshot, approximate = _resolve_anchor_commit(
+            session, chat, source_timeline, anchor_message
+        )
+        branch_msgs, copy_count = None, None
+
+    branch_name = branch_name or f"Branch {datetime.now(timezone.utc).strftime('%H:%M')}"
+    new_branch_id = str(uuid4())
+    fork_snapshot = anchor_snapshot if anchor_snapshot is not None else _copy.deepcopy(chat.state_snapshot or {})
+
+    if branch_msgs is None:
+        anchor_branch = anchor_message.branch_id or anchor_message.id
+        branch_msgs, copy_count = _copy_candidates(session, chat.id, anchor_message, anchor_branch)
+        if len(branch_msgs) > BRANCH_COPY_MAX_MESSAGES:
+            total = session.exec(copy_count).one()
+            raise ValidationError(
+                message=(
+                    f"Branching from this message would copy {total} messages, over the "
+                    f"{BRANCH_COPY_MAX_MESSAGES}-message limit. Branch from a later message, "
+                    "or start a new chat."
+                ),
+                field="message_id",
+            )
+
+    _EXCLUDE = {
+        "id",
+        "created_at",
+        "updated_at",
+        "timeline_id",
+        "state_snapshot",
+        "idle_sim_enabled",
+        "messages",
+        "character",
+        "name",
+    }
+    fork_fields = {
+        name: _copy.deepcopy(getattr(chat, name))
+        for name in _Chat.model_fields
+        if name not in _EXCLUDE and hasattr(chat, name)
+    }
+    fork_chat = _Chat(
+        **fork_fields,
+        name=f"{chat.name} — {branch_name}",
+        state_snapshot=fork_snapshot,
+        timeline_id=None,
+        idle_sim_enabled=False,
+    )
+    session.add(fork_chat)
+    session.flush()
+
+    old_to_new: dict[str, str] = {}
     previous_new_id: str | None = None
+    new_messages: list[Message] = []
     for msg in branch_msgs:
         new_id = str(uuid4())
         old_to_new[msg.id] = new_id
-        parent_new_id = (
-            old_to_new.get(msg.parent_id) if msg.parent_id else None
-        ) or previous_new_id
+        parent_new_id = (old_to_new.get(msg.parent_id) if msg.parent_id else None) or previous_new_id
         new_msg = Message(
             id=new_id,
-            chat_id=chat_id,
+            chat_id=fork_chat.id,
             role=msg.role,
             kind=msg.kind,
             character_id=msg.character_id,
             content=msg.content,
             image_path=msg.image_path,
-            tool_calls=dict(msg.tool_calls) if msg.tool_calls else None,
-            message_metadata=dict(msg.message_metadata) if msg.message_metadata else None,
+            tool_calls=_copy.deepcopy(msg.tool_calls) if msg.tool_calls else None,
+            message_metadata=_copy.deepcopy(msg.message_metadata) if msg.message_metadata else None,
             pinned=msg.pinned,
             parent_id=parent_new_id,
             branch_id=new_branch_id,
@@ -245,18 +357,78 @@ def create_branch(
             updated_at=datetime.now(timezone.utc),
         )
         session.add(new_msg)
+        new_messages.append(new_msg)
         previous_new_id = new_id
+    session.flush()
 
-    session.commit()
-
-    # Return the last message in the new branch (the anchor copy)
-    last_new_id = list(old_to_new.values())[-1] if old_to_new else None
+    fork_timeline = timeline_service.fork_timeline(
+        session,
+        source_timeline,
+        at_commit=resolved_commit,
+        new_name=fork_chat.name,
+        chat_id=fork_chat.id,
+    )
+    _genesis = timeline_service.head_commit(session, fork_timeline)
+    if _genesis is not None:
+        _genesis.summary = f"Forked from {source_timeline.name or chat.name} at seq {resolved_commit.seq}"
+        session.add(_genesis)
+    for idx, new_msg in enumerate(new_messages):
+        is_anchor_copy = anchor_message is not None and new_msg.id == old_to_new.get(anchor_message.id)
+        timeline_service.append_commit(
+            session,
+            fork_timeline,
+            kind="chat_turn",
+            message_id=new_msg.id,
+            snapshot_after=fork_snapshot if is_anchor_copy else None,
+            summary=branch_msgs[idx].content[:120] if branch_msgs[idx].content else None,
+            sealed=is_anchor_copy,
+        )
+    session.flush()
     return {
+        "chat": fork_chat,
+        "timeline": fork_timeline,
         "branch_id": new_branch_id,
         "branch_name": branch_name,
+        "old_to_new": old_to_new,
+        "snapshot_approximate": approximate,
+        "anchor_message_id": anchor_message.id if anchor_message else None,
+    }
+
+
+@router.post("/{chat_id}/branches")
+def create_branch(
+    chat_id: str,
+    data: CreateBranchRequest,
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+):
+    """Fork a chat: mint a NEW chat row + timeline that continue from `message_id`.
+
+    A fork is a parallel universe, not an in-chat branch switch: the new chat
+    owns its own Timeline (pointing back at the anchor commit), its own copy of
+    the messages up to the anchor, and the state snapshot AS OF the anchor,
+    resolved via `timeline_service.snapshot_at`. Bounded by
+    BRANCH_COPY_MAX_MESSAGES — exceeding it is a 400, never a truncation.
+    """
+    chat = chat_repo.get(chat_id)
+    if not chat:
+        raise NotFoundError("Chat", chat_id)
+    anchor = session.get(Message, data.message_id)
+    if not anchor or anchor.chat_id != chat_id:
+        raise NotFoundError("Message", data.message_id)
+
+    result = fork_chat_at(session, chat, anchor_message=anchor, branch_name=data.branch_name)
+    session.commit()
+    old_to_new = result["old_to_new"]
+    return {
+        "branch_id": result["branch_id"],
+        "branch_name": result["branch_name"],
         "anchor_message_id": anchor.id,
         "new_first_message_id": list(old_to_new.values())[0] if old_to_new else None,
-        "new_anchor_message_id": last_new_id,
+        "new_anchor_message_id": list(old_to_new.values())[-1] if old_to_new else None,
+        "chat_id": result["chat"].id,
+        "timeline_id": result["timeline"].id,
+        "snapshot_approximate": result["snapshot_approximate"],
     }
 
 
@@ -264,7 +436,9 @@ def create_branch(
 def get_alternates(
     chat_id: str,
     message_id: str,
-    session: Session = Depends(get_session), chat_repo: ChatRepository = Depends(get_chat_repo), ):
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+):
     """Get all alternate replies for a character message (the swipe alternates)."""
     msg = session.get(Message, message_id)
     if not msg or msg.chat_id != chat_id:

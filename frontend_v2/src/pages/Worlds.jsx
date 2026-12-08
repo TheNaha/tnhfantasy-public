@@ -9,6 +9,8 @@ import {
     useUpdateWorld,
     useDeleteWorld,
     useWorldDashboard,
+    useWorldCrossovers,
+    useDeleteCrossover,
 } from '../hooks/useWorlds';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import EmptyState from '../components/EmptyState';
@@ -18,11 +20,17 @@ import RoleplayPageShell from '../components/RoleplayPageShell';
 const FORM_FIELDS = [
     { key: 'name', label: 'Name', type: 'text', required: true, placeholder: 'World name' },
     { key: 'description', label: 'Description', type: 'textarea', placeholder: 'Overview of this world...' },
+    { key: 'calendar_day_noun', label: 'Day noun', type: 'text', placeholder: 'Day' },
+    { key: 'calendar_phases', label: 'Phases (comma-separated)', type: 'text', placeholder: 'Dawn, Morning, Midday, Afternoon, Evening, Night' },
+    { key: 'calendar_era_name', label: 'Era name', type: 'text', placeholder: 'Age of Ember (optional)' },
 ];
 
 const DEFAULT_FORM = {
     name: '',
     description: '',
+    calendar_day_noun: '',
+    calendar_phases: '',
+    calendar_era_name: '',
 };
 
 export default function Worlds() {
@@ -69,7 +77,15 @@ export default function Worlds() {
             // by the member and written from its own page — this route used to
             // accept four id lists, which is what let a world and its members
             // disagree about who was in it.
-            const payload = { name: form.name.trim(), description: form.description };
+            const payload = {
+                name: form.name.trim(),
+                description: form.description,
+                calendar: {
+                    day_noun: form.calendar_day_noun.trim() || 'Day',
+                    phases: form.calendar_phases.split(',').map((p) => p.trim()).filter(Boolean),
+                    era_name: form.calendar_era_name.trim() || null,
+                },
+            };
             if (editingWorld) {
                 await updateMutation.mutateAsync({ id: editingWorld.id, ...payload });
                 toast.success('World updated');
@@ -88,6 +104,9 @@ export default function Worlds() {
         setForm({
             name: world.name || '',
             description: world.description || '',
+            calendar_day_noun: world.calendar?.day_noun || '',
+            calendar_phases: Array.isArray(world.calendar?.phases) ? world.calendar.phases.join(', ') : '',
+            calendar_era_name: world.calendar?.era_name || '',
         });
         setShowForm(true);
     };
@@ -445,6 +464,7 @@ function WorldDashboardModal({ worldId, onClose, onNavigate }) {
                             <DashboardSection title="Chats" items={data?.chats || []} onNavigate={(cid) => onNavigate(`/chat/${cid}`)} icon={MessageSquare} />
                             <DashboardSection title="Locations" items={data?.locations || []} onNavigate={() => onNavigate(`/locations`)} icon={MapPin} />
                         </div>
+                        <WorldCrossoversSection worldId={worldId} onNavigate={onNavigate} />
                     </div>
                 )}
             </motion.div>
@@ -474,6 +494,65 @@ function DashboardSection({ title, items, onNavigate, icon: Icon }) {
                     {items.length > 5 && (
                         <p className="text-xs text-gray-500">+{items.length - 5} more</p>
                     )}
+                </div>
+            )}
+        </div>
+    );
+}
+
+
+function WorldCrossoversSection({ worldId }) {
+    const { data: grants = [], isLoading, isError } = useWorldCrossovers(worldId);
+    const deleteCrossover = useDeleteCrossover();
+    const { confirm } = useConfirmation();
+
+    const handleRevoke = async (grant) => {
+        const accepted = await confirm({
+            title: 'Revoke crossover?',
+            message: `Content from '${grant.other_world_name || grant.other_world_id}' will no longer be usable in this world. Chats keep working until their next save, which will then require a new grant.`,
+            confirmText: 'Revoke',
+            isDangerous: true,
+        });
+        if (!accepted) return;
+        try {
+            await deleteCrossover.mutateAsync({ world_id: worldId, edge_id: grant.id });
+            toast.success('Crossover revoked');
+        } catch {
+            toast.error('Failed to revoke crossover');
+        }
+    };
+
+    return (
+        <div className="p-4 bg-gray-800/40 border border-white/10 rounded-xl" data-testid="world-crossovers">
+            <h3 className="text-sm font-medium text-gray-300 mb-3 flex items-center gap-2">
+                <Globe2 size={14} /> Crossovers ({grants.length})
+            </h3>
+            {isLoading ? (
+                <p className="text-xs text-gray-500">Loading…</p>
+            ) : isError ? (
+                <p className="text-xs text-red-300">Could not load crossovers.</p>
+            ) : grants.length === 0 ? (
+                <p className="text-xs text-gray-500">No crossovers. Content from other worlds can only be used here behind an explicit grant — attaching something foreign in a chat or story will offer one.</p>
+            ) : (
+                <div className="space-y-2">
+                    {grants.map((grant) => (
+                        <div key={grant.id} className="flex items-center justify-between gap-3 text-xs text-gray-300 bg-gray-800/60 rounded-lg px-3 py-2">
+                            <span className="min-w-0 truncate">
+                                {grant.direction === 'outgoing'
+                                    ? <>This world's content may be used in <span className="text-white">{grant.other_world_name || grant.other_world_id}</span></>
+                                    : <><span className="text-white">{grant.other_world_name || grant.other_world_id}</span>'s content may be used here</>}
+                                {grant.label ? <span className="text-gray-500"> · {grant.label}</span> : null}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => handleRevoke(grant)}
+                                disabled={deleteCrossover.isPending}
+                                className="shrink-0 text-red-300 hover:text-red-200 disabled:opacity-40"
+                            >
+                                Revoke
+                            </button>
+                        </div>
+                    ))}
                 </div>
             )}
         </div>

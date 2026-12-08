@@ -86,7 +86,7 @@ const MUTATIONS = [
     ['useCreateLorebook', '../hooks/useLorebooks', { name: 'Book' }],
     ['useCreateEntry', '../hooks/useLorebooks', { lorebookId: 'lb-1', name: 'Fact' }],
     ['useCreateWorld', '../hooks/useWorlds', { name: 'Emberfall' }],
-    ['useCreateBranch', '../hooks/useBranches', { chatId: 'c1', messageId: 'm1' }],
+    ['useForkChat', '../hooks/useTimeline', { chatId: 'c1', messageId: 'm1' }],
 ];
 
 describe('vault aggregate invalidation', () => {

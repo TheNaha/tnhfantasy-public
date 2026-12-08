@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from api.main import app
 from api.deps import get_session
-from core.entities import Chat, Character, Message, MessageRole, Story, StoryChapter
+from core.entities import Chat, Character, Location, Message, MessageRole, Story, StoryChapter, World
 from sqlmodel import Session, SQLModel, create_engine
 from sqlmodel.pool import StaticPool
 
@@ -315,9 +315,32 @@ class TestCharactersRoute:
         assert get_response.status_code == 404
 
 
+def _create_story(client, title="Test Story", **extra):
+    """POST /stories with the mandatory ingredients (cast/location/scenario).
+
+    The hard ingredient gate rejects bare creates, so every story test seeds
+    a character, a location and a scenario first.
+    """
+    character = client.post("/api/v2/characters", json={"name": f"{title} Hero"}).json()
+    location = client.post("/api/v2/locations", json={"name": f"{title} Place"}).json()
+    scenario = client.post(
+        "/api/v2/scenarios", json={"name": f"{title} Opening", "prompt_template": "Once upon a time."}
+    ).json()
+    return client.post(
+        "/api/v2/stories",
+        json={
+            "title": title,
+            "character_ids": [character["id"]],
+            "location_ids": [location["id"]],
+            "scenario_id": scenario["id"],
+            **extra,
+        },
+    )
+
+
 class TestStoriesRoute:
     def test_create_and_get_story(self, client, session):
-        response = client.post("/api/v2/stories", json={"title": "Test Story", "genre": "fantasy"})
+        response = _create_story(client, genre="fantasy")
         assert response.status_code == 200, response.text
         story = response.json()
         story_id = story["id"]
@@ -327,8 +350,8 @@ class TestStoriesRoute:
         assert get_response.json()["title"] == "Test Story"
 
     def test_list_stories(self, client, session):
-        client.post("/api/v2/stories", json={"title": "Story 1"})
-        client.post("/api/v2/stories", json={"title": "Story 2"})
+        _create_story(client, title="Story 1")
+        _create_story(client, title="Story 2")
 
         response = client.get("/api/v2/stories")
         assert response.status_code == 200
@@ -336,7 +359,7 @@ class TestStoriesRoute:
         assert len(data) == 2
 
     def test_create_chapter(self, client, session):
-        create = client.post("/api/v2/stories", json={"title": "Chapter Test"})
+        create = _create_story(client, title="Chapter Test")
         story_id = create.json()["id"]
 
         response = client.post(
@@ -348,7 +371,7 @@ class TestStoriesRoute:
         assert chapter["story_id"] == story_id
 
     def test_update_story(self, client, session):
-        create = client.post("/api/v2/stories", json={"title": "Old Title"})
+        create = _create_story(client, title="Old Title")
         story_id = create.json()["id"]
 
         response = client.put(f"/api/v2/stories/{story_id}", json={"title": "New Title"})
@@ -356,7 +379,7 @@ class TestStoriesRoute:
         assert response.json()["title"] == "New Title"
 
     def test_delete_story(self, client, session):
-        create = client.post("/api/v2/stories", json={"title": "To Delete"})
+        create = _create_story(client, title="To Delete")
         story_id = create.json()["id"]
 
         response = client.delete(f"/api/v2/stories/{story_id}")
@@ -463,3 +486,68 @@ class TestStoryExportAndReorder:
         session.refresh(ch2)
         assert ch1.chapter_number == 2
         assert ch2.chapter_number == 1
+
+
+class TestWorldMembershipGating:
+    """Mandatory world + crossover grants (world-first onboarding plan)."""
+
+    def _world(self, session, name):
+        world = World(name=name)
+        session.add(world)
+        session.commit()
+        session.refresh(world)
+        return world
+
+    def test_chat_without_world_resolves_to_bucket(self, client, session):
+        resp = client.post("/api/v2/chats", json={"name": "Bucket Chat"})
+        assert resp.status_code == 200, resp.text
+        chat = session.get(Chat, resp.json()["id"])
+        assert chat.world_id is not None
+        bucket = session.get(World, chat.world_id)
+        assert bucket.is_shared_bucket is True
+        assert bucket.name == "Freeform / shared"
+
+    def test_foreign_location_needs_crossover_grant(self, client, session):
+        world_a = self._world(session, "World A")
+        world_b = self._world(session, "World B")
+        foreign = Location(name="Far Place", world_id=world_a.id)
+        session.add(foreign)
+        session.commit()
+        session.refresh(foreign)
+
+        denied = client.post(
+            "/api/v2/chats",
+            json={"name": "Gate Chat", "world_id": world_b.id, "location_id": foreign.id},
+        )
+        assert denied.status_code == 400, denied.text
+        assert "Far Place" in denied.text
+        assert "World A" in denied.text
+
+        grant = client.post(
+            f"/api/v2/worlds/{world_a.id}/crossovers",
+            json={"target_world_id": world_b.id},
+        )
+        assert grant.status_code == 200, grant.text
+
+        allowed = client.post(
+            "/api/v2/chats",
+            json={"name": "Gate Chat", "world_id": world_b.id, "location_id": foreign.id},
+        )
+        assert allowed.status_code == 200, allowed.text
+
+    def test_story_world_change_revalidates_attachments(self, client, session):
+        world_a = self._world(session, "Home World")
+        world_b = self._world(session, "Other World")
+        book = client.post("/api/v2/lorebooks", json={"name": "Home Lore", "world_id": world_a.id}).json()
+        created = _create_story(client, title="Movable", world_id=world_a.id, lorebook_ids=[book["id"]])
+        assert created.status_code == 200, created.text
+        story_id = created.json()["id"]
+
+        denied = client.put(f"/api/v2/stories/{story_id}", json={"world_id": world_b.id})
+        assert denied.status_code == 400, denied.text
+        assert "Home Lore" in denied.text
+
+    def test_story_missing_ingredients_lists_all(self, client, session):
+        resp = client.post("/api/v2/stories", json={"title": "Bare"})
+        assert resp.status_code == 400, resp.text
+        assert "Missing: character, location, scenario" in resp.text

@@ -18,6 +18,13 @@ import WorldLinkRow from './WorldLinkRow';
 // the world row.
 const WORLDS = [
     {
+        id: 'w-bucket',
+        name: 'Freeform / shared',
+        is_shared_bucket: true,
+        description: 'Shared freeform bucket.',
+        counts: { Lorebook: 0, Location: 0, Scenario: 0, Character: 0, Chat: 0, Story: 0, VoiceModel: 0 },
+    },
+    {
         id: 'w-1',
         name: 'Emberfall',
         description: 'A city built inside a cooling volcano.',
@@ -27,28 +34,31 @@ const WORLDS = [
         id: 'w-2',
         name: 'Hollow Marsh',
         description: '',
-        counts: { Lorebook: 0, Location: 0, Scenario: 0, Character: 0, Chat: 0, Story: 0, VoiceModel: 0 },
+        counts: { Lorebook: 0, Location: 0, Scenario: 0, Chat: 0, Story: 0, VoiceModel: 0 },
     },
 ];
 
 describe('WorldLinkRow', () => {
-    it('writes the chosen world through onChange, and an empty value to detach', () => {
+    it('writes the chosen world through onChange; membership is mandatory (no detach option)', () => {
         const onChange = vi.fn();
         render(<WorldLinkRow worldId="w-1" worlds={WORLDS} onChange={onChange} />);
 
         const select = screen.getByLabelText('World');
         expect(select).toHaveValue('w-1');
+        // No "No world" option any more: the bucket is the explicit choice.
+        const optionValues = [...select.querySelectorAll('option')].map((o) => o.value);
+        expect(optionValues).not.toContain('');
 
         fireEvent.change(select, { target: { value: 'w-2' } });
         expect(onChange).toHaveBeenCalledWith('w-2');
 
-        fireEvent.change(select, { target: { value: '' } });
-        expect(onChange).toHaveBeenCalledWith('');
+        fireEvent.change(select, { target: { value: 'w-bucket' } });
+        expect(onChange).toHaveBeenCalledWith('w-bucket');
     });
 
     it('is revisitable — the same select reads back the current world', () => {
-        const { rerender } = render(<WorldLinkRow worldId="" worlds={WORLDS} onChange={() => {}} />);
-        expect(screen.getByLabelText('World')).toHaveValue('');
+        const { rerender } = render(<WorldLinkRow worldId="w-bucket" worlds={WORLDS} onChange={() => {}} />);
+        expect(screen.getByLabelText('World')).toHaveValue('w-bucket');
 
         rerender(<WorldLinkRow worldId="w-2" worlds={WORLDS} onChange={() => {}} />);
         expect(screen.getByLabelText('World')).toHaveValue('w-2');
@@ -70,8 +80,9 @@ describe('WorldLinkRow', () => {
     });
 
     it('promises the world can be changed here later — the copy worldLinkWarning relies on', () => {
-        render(<WorldLinkRow worldId="" worlds={WORLDS} onChange={() => {}} />);
-        expect(screen.getByText(/You can pick, change or drop it here at any time/i)).toBeInTheDocument();
+        // No world attached (legacy null): the panel shows the bucket guidance.
+        render(<WorldLinkRow worldId={null} worlds={WORLDS} onChange={() => {}} />);
+        expect(screen.getByText(/move this between worlds here at any time/i)).toBeInTheDocument();
     });
 
     it('does not render a select at all when there are no worlds to pick from', () => {

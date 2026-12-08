@@ -24,7 +24,7 @@ from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.logging import get_logger
 from infrastructure.repositories.character_repo import CharacterRepository
 from services.character_portability import not_portable_features, portable_summary
-from services.world_ownership import require_world
+from services.world_ownership import require_world, resolve_world_or_bucket
 from core.workflow_builder import DEFAULT_CHECKPOINT
 from core.character_bundle import (
     APP_EXTENSION_KEY,
@@ -373,6 +373,7 @@ def list_characters(
 @router.post("")
 def create_character(payload: CharacterCreateRequest, session: Session = Depends(get_session)):
     require_world(session, payload.world_id)
+    payload.world_id = resolve_world_or_bucket(session, payload.world_id)
     character = Character(**payload.model_dump())
 
     def _create_gallery(s, char):
@@ -694,6 +695,16 @@ def _restore_bundle(session: Session, character: Character, bundle: dict) -> Non
             )
             session.add(chat)
             session.flush()
+            from services import timeline_service as _ts
+            from services.world_ownership import resolve_world_or_bucket as _resolve_wob
+
+            _ts.create_timeline(
+                session,
+                world_id=_resolve_wob(session, getattr(character, "world_id", None)),
+                kind="chat",
+                chat_id=chat.id,
+                name=chat.name,
+            )
         role = str(message.get("role") or "user")
         try:
             role_enum = MessageRole(role)

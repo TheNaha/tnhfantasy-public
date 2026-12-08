@@ -19,7 +19,7 @@ from infrastructure.logging import get_logger
 from infrastructure.repositories.lorebook_repo import LorebookRepository
 from infrastructure.repositories.lorebook_entry_repo import LorebookEntryRepository
 from services.reference_cleanup import scrub_entity_references
-from services.world_ownership import require_world
+from services.world_ownership import require_world, resolve_world_or_bucket
 from core.entities import Lorebook, LorebookEntry
 from core.exceptions import NotFoundError, ValidationError
 from core.upload_validation import require_batch_size
@@ -40,7 +40,6 @@ router = APIRouter()
 # The routes below ILIKE it against application-owned text, and the reader is
 # unauthenticated, so an unbounded term is a free full scan.
 from core.sql_search import MAX_SEARCH_LENGTH
-
 
 
 class LorebookUpdate(BaseModel):
@@ -97,6 +96,7 @@ class EntryUpdate(BaseModel):
 class BulkEntryDelete(BaseModel):
     entry_ids: list[str]
 
+
 class LorebookCreateRequest(BaseModel):
     """Create body for POST /lorebooks — see `CharacterCreateRequest` for why a
     table class is not a request body (client-writable `id`, unvalidated 500s)."""
@@ -150,26 +150,52 @@ def list_lorebooks(
     )
     return list(lorebooks)
 
+
 @router.post("", response_model=Lorebook)
-def create_lorebook(payload: LorebookCreateRequest, session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo)):
+def create_lorebook(
+    payload: LorebookCreateRequest,
+    session: Session = Depends(get_session),
+    lorebook_repo: LorebookRepository = Depends(get_lorebook_repo),
+):
     require_world(session, payload.world_id)
+    payload.world_id = resolve_world_or_bucket(session, payload.world_id)
     lorebook = Lorebook(**payload.model_dump())
     return persist_new(session, lorebook)
 
+
 @router.get("/{lorebook_id}", response_model=Lorebook)
-def get_lorebook(lorebook_id: str, session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo)):
+def get_lorebook(
+    lorebook_id: str,
+    session: Session = Depends(get_session),
+    lorebook_repo: LorebookRepository = Depends(get_lorebook_repo),
+):
     return get_or_404(lorebook_repo.get(lorebook_id), "Lorebook", lorebook_id)
 
+
 @router.put("/{lorebook_id}", response_model=Lorebook)
-def update_lorebook(lorebook_id: str, update_data: LorebookUpdate, session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo)):
+def update_lorebook(
+    lorebook_id: str,
+    update_data: LorebookUpdate,
+    session: Session = Depends(get_session),
+    lorebook_repo: LorebookRepository = Depends(get_lorebook_repo),
+):
     lorebook = get_or_404(lorebook_repo.get(lorebook_id), "Lorebook", lorebook_id)
     return apply_update(
-        session, lorebook, update_data, world=True,
+        session,
+        lorebook,
+        update_data,
+        world=True,
         allowed={"name", "description"},
     )
 
+
 @router.delete("/{lorebook_id}")
-def delete_lorebook(lorebook_id: str, session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo), lorebook_entry_repo: LorebookEntryRepository = Depends(get_lorebook_entry_repo)):
+def delete_lorebook(
+    lorebook_id: str,
+    session: Session = Depends(get_session),
+    lorebook_repo: LorebookRepository = Depends(get_lorebook_repo),
+    lorebook_entry_repo: LorebookEntryRepository = Depends(get_lorebook_entry_repo),
+):
     lorebook = get_or_404(lorebook_repo.get(lorebook_id), "Lorebook", lorebook_id)
 
     def _delete_entries(s, book):
@@ -185,19 +211,23 @@ def delete_lorebook(lorebook_id: str, session: Session = Depends(get_session), l
         _delete_entries(s, book)
 
     return delete_entity(
-        session, lorebook, kind=None, label="Lorebook",
+        session,
+        lorebook,
+        kind=None,
+        label="Lorebook",
         pre_delete=_scrub_then_entries,
     )
+
 
 # ============================================================================
 # SEARCH ENDPOINT
 # ============================================================================
 
+
 @router.get("/{lorebook_id}/search", response_model=list[LorebookEntry])
 def search_entries(
-    lorebook_id: str, 
+    lorebook_id: str,
     q: str = Query(..., max_length=MAX_SEARCH_LENGTH),
-
     limit: int = Query(5, ge=1, le=100),
     session: Session = Depends(get_session),
     lorebook_repo: LorebookRepository = Depends(get_lorebook_repo),
@@ -228,6 +258,7 @@ def reindex_lorebook(
     reindexed = backfill_lorebook_embeddings(session, lorebook_id)
     return {"reindexed": reindexed}
 
+
 # ============================================================================
 # ENTRIES CRUD
 # ============================================================================
@@ -238,7 +269,10 @@ def list_entries(
     # Additive page offset: with limit-only paging, entries past the
     # 2000 ceiling were unreachable through the API at all.
     offset: int = Query(default=0, ge=0),
-    session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo), lorebook_entry_repo: LorebookEntryRepository = Depends(get_lorebook_entry_repo), ):
+    session: Session = Depends(get_session),
+    lorebook_repo: LorebookRepository = Depends(get_lorebook_repo),
+    lorebook_entry_repo: LorebookEntryRepository = Depends(get_lorebook_entry_repo),
+):
     """List a lorebook's entries, oldest first.
 
     Bounded because the query had neither a `LIMIT` nor an `ORDER BY`, so a
@@ -254,13 +288,14 @@ def list_entries(
         raise NotFoundError("Lorebook", lorebook_id)
     return lorebook_entry_repo.list_by_lorebook(lorebook_id, limit=limit, offset=offset)
 
+
 @router.post("/{lorebook_id}/entries", response_model=LorebookEntry)
 def create_entry(
-    lorebook_id: str, 
+    lorebook_id: str,
     payload: LorebookEntryCreateRequest,
     session: Session = Depends(get_session),
     lorebook_repo: LorebookRepository = Depends(get_lorebook_repo),
-    embedding_service: EmbeddingService = Depends(get_embedding_service)
+    embedding_service: EmbeddingService = Depends(get_embedding_service),
 ):
     lorebook = lorebook_repo.get(lorebook_id)
     if not lorebook:
@@ -268,7 +303,7 @@ def create_entry(
 
     entry = LorebookEntry(**payload.model_dump())
     entry.lorebook_id = lorebook_id
-    
+
     # Generate embedding for semantic search
     keys_list = entry.keys if entry.keys else []
     text_to_embed = f"{' '.join(keys_list)} {entry.content or ''}".strip()
@@ -276,19 +311,20 @@ def create_entry(
         entry.embedding = embedding_service.generate_embedding(text_to_embed)
     except Exception as exc:
         logger.warning("lorebook_entry_embedding_failed", entry_id=entry.id or "new", error=str(exc))
-        
+
     # stamp=False: entries never stamped explicitly (model defaults),
     # matching the original body.
     return persist_new(session, entry, stamp=False)
 
+
 @router.put("/{lorebook_id}/entries/{entry_id}", response_model=LorebookEntry)
 def update_entry(
-    lorebook_id: str, 
-    entry_id: str, 
-    update_data: EntryUpdate, 
+    lorebook_id: str,
+    entry_id: str,
+    update_data: EntryUpdate,
     session: Session = Depends(get_session),
     lorebook_entry_repo: LorebookEntryRepository = Depends(get_lorebook_entry_repo),
-    embedding_service: EmbeddingService = Depends(get_embedding_service)
+    embedding_service: EmbeddingService = Depends(get_embedding_service),
 ):
     entry = lorebook_entry_repo.get(entry_id, lorebook_id)
     if not entry or entry.lorebook_id != lorebook_id:
@@ -330,14 +366,21 @@ def update_entry(
             entry.embedding = embedding_service.generate_embedding(text_to_embed)
         except Exception as exc:
             logger.debug("entry_embedding_failed", entry_id=entry.id, error=str(exc))
-            
+
     session.add(entry)
     session.commit()
     session.refresh(entry)
     return entry
 
+
 @router.delete("/{lorebook_id}/entries/{entry_id}")
-def delete_entry(lorebook_id: str, entry_id: str, session: Session = Depends(get_session), lorebook_repo: LorebookRepository = Depends(get_lorebook_repo), lorebook_entry_repo: LorebookEntryRepository = Depends(get_lorebook_entry_repo)):
+def delete_entry(
+    lorebook_id: str,
+    entry_id: str,
+    session: Session = Depends(get_session),
+    lorebook_repo: LorebookRepository = Depends(get_lorebook_repo),
+    lorebook_entry_repo: LorebookEntryRepository = Depends(get_lorebook_entry_repo),
+):
     entry = lorebook_entry_repo.get(entry_id, lorebook_id)
     if not entry or entry.lorebook_id != lorebook_id:
         raise NotFoundError("LorebookEntry", entry_id)
@@ -374,6 +417,7 @@ def bulk_delete_entries(
 # ============================================================================
 # SILLYTAVERN WORLDBOOK IMPORT / EXPORT
 # ============================================================================
+
 
 def _normalize_st_keys(raw: object) -> list[str]:
     """SillyTavern `key` may be a list or a comma-separated string."""
@@ -511,10 +555,7 @@ def import_sillytavern_entries(
     if not parsed:
         raise ValidationError("No importable entries found (entries need non-empty 'content')")
 
-    texts = [
-        f"{' '.join(fields.get('keys') or [])} {fields['content']}".strip()
-        for fields in parsed
-    ]
+    texts = [f"{' '.join(fields.get('keys') or [])} {fields['content']}".strip() for fields in parsed]
     try:
         embeddings = embedding_service.generate_embeddings(texts)
     except Exception as exc:

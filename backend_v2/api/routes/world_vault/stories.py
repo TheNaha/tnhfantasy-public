@@ -37,6 +37,7 @@ from core.entities import (
     Message,
     MessageRole,
     Story,
+    Scenario,
     StoryBeat,
     StoryBeatRole,
     StoryChapter,
@@ -50,7 +51,13 @@ from services.reference_cleanup import scrub_entity_references
 from services.llm_workflow import build_llm_workflow, build_chat_llm_workflow, sampler_overrides
 from services.rag_pipeline import search_lorebook_entries
 from services.job_submission_service import submit_llm_job, submit_tts_job
-from services.world_ownership import link_to_world, require_world
+from services.world_ownership import (
+    assert_world_compatible,
+    link_to_world,
+    require_world,
+    resolve_world_or_bucket,
+    world_scenario,
+)
 from services.model_availability_service import ModelAvailabilityService
 from services.world_integration_service import SOURCE_JOB_ID_METADATA_KEY, TTS_BEAT_ROLE
 
@@ -352,6 +359,51 @@ def list_stories(
     return stories
 
 
+def _validate_story_ingredients(session, req, effective_world_id: str) -> None:
+    """Hard ingredient gate for Story creation.
+
+    A story is a run that needs its ingredients: at least one resolvable cast
+    member (an inanimate-object Character row counts), at least one location,
+    and a scenario (explicit, or the world's fallback). Missing labels are all
+    reported at once so the wizard can fix everything in one pass.
+    """
+    missing: list[str] = []
+    cast = [cid for cid in (req.character_ids or []) if cid and session.get(Character, cid) is not None]
+    if not cast:
+        missing.append("character")
+    locations = [lid for lid in (req.location_ids or []) if lid and session.get(Location, lid) is not None]
+    if not locations:
+        missing.append("location")
+    if not req.scenario_id and world_scenario(session, effective_world_id) is None:
+        missing.append("scenario")
+    if missing:
+        raise ValidationError(
+            "Story needs at least: 1 character, 1 location, 1 scenario. Missing: " + ", ".join(missing) + "."
+        )
+
+
+def _gate_story_attachments(
+    session, effective_world_id: str, *, character_ids=None, lorebook_ids=None, location_ids=None, scenario_id=None
+) -> None:
+    """World-compatibility gate for every entity a story attaches."""
+    for _cid in character_ids or []:
+        _member = session.get(Character, _cid)
+        if _member is not None:
+            assert_world_compatible(session, _member, effective_world_id, kind="Character")
+    for _bid in lorebook_ids or []:
+        _book = session.get(Lorebook, _bid)
+        if _book is not None:
+            assert_world_compatible(session, _book, effective_world_id, kind="Lorebook")
+    for _lid in location_ids or []:
+        _loc = session.get(Location, _lid)
+        if _loc is not None:
+            assert_world_compatible(session, _loc, effective_world_id, kind="Location")
+    if scenario_id:
+        _scen = session.get(Scenario, scenario_id)
+        if _scen is not None:
+            assert_world_compatible(session, _scen, effective_world_id, kind="Scenario")
+
+
 @router.post("", response_model=Story)
 def create_story(
     req: CreateStoryRequest,
@@ -359,6 +411,23 @@ def create_story(
     story_repo: StoryRepository = Depends(get_story_repo),
 ):
     require_world(session, req.world_id)
+    # World first: explicit → first cast member's → shared bucket.
+    _first_char_world = None
+    for _cid in req.character_ids or []:
+        _member = session.get(Character, _cid)
+        if _member is not None and _member.world_id:
+            _first_char_world = _member.world_id
+            break
+    effective_world_id = resolve_world_or_bucket(session, req.world_id or _first_char_world)
+    _validate_story_ingredients(session, req, effective_world_id)
+    _gate_story_attachments(
+        session,
+        effective_world_id,
+        character_ids=req.character_ids,
+        lorebook_ids=req.lorebook_ids,
+        location_ids=req.location_ids,
+        scenario_id=req.scenario_id,
+    )
     story = Story(
         title=req.title,
         description=req.description,
@@ -376,7 +445,7 @@ def create_story(
     )
     story.created_at = datetime.now(timezone.utc)
     story.updated_at = story.created_at
-    link_to_world(session, story, req.world_id)
+    link_to_world(session, story, effective_world_id)
     session.add(story)
     session.commit()
     session.refresh(story)
@@ -391,8 +460,22 @@ def create_story(
     session.add(default_chapter)
     session.commit()
     session.refresh(story)
+    # Timeline (mandatory): a story is its own named trajectory through the
+    # world (kind="story", no Persona). Starts at its first cast location.
+    from services import timeline_service as _timeline_service
+
     _timeline_service.validate_phase(session.get(World, effective_world_id), None)
 
+    _timeline_service.create_timeline(
+        session,
+        world_id=effective_world_id,
+        kind="story",
+        story_id=story.id,
+        name=story.title,
+        start_location_id=req.location_ids[0] if req.location_ids else None,
+    )
+    session.commit()
+    session.refresh(story)
     return story
 
 
@@ -979,6 +1062,27 @@ def update_story(
             raise ValidationError(str(exc)) from exc
         if "llm_fallback_targets" in update_data:
             update_data["llm_fallback_targets"] = normalize_fallback_targets(update_data["llm_fallback_targets"])
+    # World-mandatory gating, BEFORE any setattr: an explicit null world
+    # resolves to the shared bucket; whatever this PUT attaches (or already
+    # attaches, when the world itself changes) must be world-compatible.
+    _story_world_changing = False
+    _story_effective_world = story.world_id
+    if "world_id" in update_data:
+        _requested = (update_data.get("world_id") or "").strip() or None
+        _story_effective_world = resolve_world_or_bucket(session, _requested)
+        _story_world_changing = _story_effective_world != story.world_id
+    if _story_effective_world and (
+        _story_world_changing or {"character_ids", "lorebook_ids", "location_ids", "scenario_id"} & set(update_data)
+    ):
+        _gate_story_attachments(
+            session,
+            _story_effective_world,
+            character_ids=update_data.get("character_ids", story.character_ids),
+            lorebook_ids=update_data.get("lorebook_ids", story.lorebook_ids),
+            location_ids=update_data.get("location_ids", story.location_ids),
+            scenario_id=update_data.get("scenario_id", story.scenario_id),
+        )
+
     for key, value in update_data.items():
         if key in allowed:
             setattr(story, key, value)
@@ -989,6 +1093,8 @@ def update_story(
     if "world_id" in update_data:
         requested_world_id = (update_data.pop("world_id") or "").strip() or None
         require_world(session, requested_world_id)
+        # Mandatory world: explicit null/empty lands in the shared bucket.
+        requested_world_id = resolve_world_or_bucket(session, requested_world_id)
         link_to_world(session, story, requested_world_id)
 
     story.updated_at = datetime.now(timezone.utc)
@@ -1271,6 +1377,27 @@ def _continue_story_prep_sync(
     story = story_repo.get(story_id)
 
     if prompt:
+        # Continue-after-rewind auto-fork: HEAD behind the tip means the user's
+        # next beat would overwrite the abandoned future. Fork the story at
+        # HEAD first and continue on the fork (mirrors the chat send seam).
+        if story is not None:
+            from services import timeline_service as _ts
+
+            _tl = _ts.timeline_for_story(session, story)
+            if _tl is not None:
+                _head = _ts.head_commit(session, _tl)
+                _tip = _ts.tip_commit(session, _tl)
+                if _head is not None and _tip is not None and _head.id != _tip.id and _head.beat_id:
+                    _anchor_beat = session.get(StoryBeat, _head.beat_id)
+                    if _anchor_beat is not None:
+                        from api.routes.world_vault.timelines import fork_story_at_beat
+
+                        _result = fork_story_at_beat(session, story, _anchor_beat, branch_name="After rewind")
+                        session.commit()
+                        story = _result["story"]
+                        _fork_chapter = _result["chapter_map"].get(chapter.id)
+                        if _fork_chapter is not None:
+                            chapter = _fork_chapter
         append_beat(chapter, session, role=StoryBeatRole.USER.value, content=prompt)
         session.add(chapter)
         session.commit()
@@ -2368,6 +2495,55 @@ def _beat_repo(session: Session):
     return StoryBeatRepository(session)
 
 
+def _append_story_commit(
+    session: Session, chapter: StoryChapter, beat_id: str | None, summary: str | None = None
+) -> None:
+    """Append the sealed story_beat commit for a just-written beat.
+
+    Failure-isolated: timeline bookkeeping must never lose a beat write.
+    The snapshot carries the story's current lived `state_snapshot` forward
+    from the previous head commit (stories have no statekeeper of their own;
+    the snapshot is inherited at chat<->story handoff and carried unchanged
+    beat to beat), so a chat started from this story resumes the same
+    clock/inventory/relationships instead of a thin pointer dict.
+    """
+    if not beat_id:
+        return
+    try:
+        from services import timeline_service as _ts
+
+        story = session.get(Story, chapter.story_id)
+        if story is None:
+            return
+        timeline = _ts.timeline_for_story(session, story)
+        if timeline is None:
+            return
+        _prev_snap, _prev_src = _ts.snapshot_at(session, _ts.head_commit(session, timeline))
+        _prev_state: dict = {}
+        if isinstance(_prev_snap, dict) and isinstance(_prev_snap.get("state_snapshot"), dict):
+            _prev_state = copy.deepcopy(_prev_snap["state_snapshot"])
+        _wc = _prev_state.get("world_clock") if isinstance(_prev_state.get("world_clock"), dict) else {}
+        _ts.append_commit(
+            session,
+            timeline,
+            kind="story_beat",
+            beat_id=beat_id,
+            snapshot_after={
+                "memory": story.memory,
+                "chapter_id": chapter.id,
+                "beat_id": beat_id,
+                "state_snapshot": _prev_state,
+            },
+            clock_day=_wc.get("day") if isinstance(_wc.get("day"), int) else None,
+            clock_phase=_wc.get("time_of_day"),
+            clock_location_label=_wc.get("location"),
+            summary=summary,
+            sealed=True,
+        )
+    except Exception as exc:
+        logger.warning("story_timeline_commit_failed", chapter_id=chapter.id, beat_id=beat_id, error=str(exc))
+
+
 def write_beats(chapter: StoryChapter, session: Session, beats: list[dict]) -> list[dict]:
     """Push a whole beat list to its rows, then re-render the prose.
 
@@ -2382,7 +2558,15 @@ def write_beats(chapter: StoryChapter, session: Session, beats: list[dict]) -> l
     """
     repo = _beat_repo(session)
     repo.replace_all(chapter.id, beats)
-    return sync_from_rows(chapter, session)
+    synced = sync_from_rows(chapter, session)
+    # One commit for the rewrite (plan 5b): delete-then-insert orphans older
+    # commits' beat_ids; they render by summary. Never rewrite commits.
+    if synced:
+        _last = synced[-1]
+        _append_story_commit(
+            session, chapter, _last.get("id"), summary=(_last.get("content") or "")[:120] or "Beats rewritten"
+        )
+    return synced
 
 
 def sync_from_rows(chapter: StoryChapter, session: Session) -> list[dict]:
@@ -2485,6 +2669,8 @@ def append_beat(
             extra=None,
         )
         existing = repo.list_by_chapter(chapter.id)
+        if existing:
+            _append_story_commit(session, chapter, existing[-1].get("id"), summary="Opening prose absorbed")
     repo.append(
         chapter.id,
         role=role,
@@ -2494,6 +2680,8 @@ def append_beat(
         extra=extra,
     )
     beats = sync_from_rows(chapter, session)
+    if beats:
+        _append_story_commit(session, chapter, beats[-1].get("id"), summary=(content or "")[:120] or None)
     return beats[-1] if beats else None
 
 
@@ -3449,7 +3637,30 @@ def start_chat_from_story(
     session.add(chat)
     session.commit()
     session.refresh(chat)
+    # Timeline (mandatory) with lineage: this chat forks from the story's
+    # timeline head, so the scene seed and the story's trajectory stay linked.
+    from services import timeline_service as _ts
 
+    _story_tl = _ts.timeline_for_story(session, story)
+    _head = _ts.head_commit(session, _story_tl) if _story_tl else None
+    if _story_tl is not None and _head is not None:
+        _ts.fork_timeline(
+            session,
+            _story_tl,
+            at_commit=_head,
+            new_name=chat.name,
+            chat_id=chat.id,
+            start_location_id=chat.location_id,
+        )
+    else:
+        _ts.create_timeline(
+            session,
+            world_id=story.world_id,
+            kind="chat",
+            chat_id=chat.id,
+            name=chat.name,
+            start_location_id=chat.location_id,
+        )
     try:
         _story_snap, _story_src = _ts.snapshot_at(session, _head) if _head else (None, None)
         _lived_in = _story_snap.get("state_snapshot") if isinstance(_story_snap, dict) else None
@@ -3463,6 +3674,9 @@ def start_chat_from_story(
             session.add(chat)
     except Exception as _inherit_exc:
         logger.warning("story_to_chat_snapshot_inherit_failed", story_id=story.id, error=str(_inherit_exc))
+    session.commit()
+    session.refresh(chat)
+
     # If chapter content exists, add an introductory system scene beat to seed roleplay
     if chapter and chapter.content and chapter.content.strip():
         excerpt = chapter.content.strip()
@@ -3650,6 +3864,19 @@ def _image_to_story_seed_sync(
     session.add(chapter)
     session.commit()
     session.refresh(chapter)
+
+    from services import timeline_service as _ts
+    from services.world_ownership import resolve_world_or_bucket as _resolve_wob
+
+    _ts.create_timeline(
+        session,
+        world_id=_resolve_wob(session, getattr(story, "world_id", None)),
+        kind="story",
+        story_id=story.id,
+        name=story.title,
+    )
+    session.commit()
+    session.refresh(story)
     return story, chapter
 
 

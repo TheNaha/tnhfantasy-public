@@ -1,4 +1,5 @@
-import React, { useMemo } from 'react';
+import React, { useContext, useMemo } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { ImageIcon, X, Layers, Check, Settings, Book, Calendar, Tag, PenTool, Edit2, Plus, MapPin, Eye, Target, Sparkles } from 'lucide-react';
 import clsx from 'clsx';
 import { assetUrl } from '../../utils/assetUrl';
@@ -7,9 +8,13 @@ import SamplingControls from '../common/SamplingControls';
 import { QueryErrorState } from '../common/QueryState';
 import EntityContextInspector from '../workspace/EntityContextInspector';
 import WorldLinkRow from '../workspace/WorldLinkRow';
+import TimelineSpine from '../chat/TimelineSpine';
 import StoryOutlinePanel from './StoryOutlinePanel';
 import ModelPicker from '../llm/ModelPicker';
 import FallbackTargetsEditor from '../llm/FallbackTargetsEditor';
+import { ensureCrossover } from '../workspace/crossoverGate';
+import { useConfirmation } from '../../store/confirmationStore';
+import { grantCrossover } from '../../hooks/useWorlds';
 
 export default React.memo(function StoryContextPanel({
     activeStory,
@@ -39,6 +44,27 @@ export default React.memo(function StoryContextPanel({
         () => [activeStory?.memory, activeChapter?.content].filter(Boolean).join('\n'),
         [activeStory?.memory, activeChapter?.content]
     );
+    const { confirm } = useConfirmation();
+    const queryClient = useContext(QueryClientContext);
+    const gatedUpdateStory = async (data) => {
+        // Crossover gate (see ChatContextPanel): foreign attachments ask for
+        // a grant first; declining aborts the save.
+        const scopeWorldId = data?.world_id || activeStory?.world_id || null;
+        if (scopeWorldId && data && typeof data === 'object') {
+            const grant = (vars) => grantCrossover(vars, queryClient);
+            const byId = (list) => (id) => (list || []).find((x) => x.id === id);
+            const candidates = [];
+            for (const cid of data.character_ids || []) candidates.push(byId(characters)(cid));
+            for (const bid of data.lorebook_ids || []) candidates.push(byId(lorebooks)(bid));
+            for (const lid of data.location_ids || []) candidates.push(byId(locations)(lid));
+            if (data.scenario_id) candidates.push(byId(scenarios)(data.scenario_id));
+            for (const item of candidates.filter(Boolean)) {
+                const ok = await ensureCrossover({ item, scopeWorldId, worlds, confirm, grant });
+                if (!ok) return null;
+            }
+        }
+        return onUpdateStory(data);
+    };
 
     return (
         <>
@@ -78,9 +104,11 @@ export default React.memo(function StoryContextPanel({
                 <WorldLinkRow
                     worldId={activeStory?.world_id}
                     worlds={worlds}
-                    onChange={(next) => onUpdateStory({ world_id: next })}
+                    onChange={(next) => gatedUpdateStory({ world_id: next })}
                     queryErrors={queryErrors}
                 />
+
+                <TimelineSpine kind="story" ownerId={activeStory?.id} />
 
                 {/* `Story.scenario_id` is written by Scenarios → Apply and was
                     read by nothing in the UI, so a scenario applied to a story
@@ -110,7 +138,7 @@ export default React.memo(function StoryContextPanel({
                                 aria-label="Scenario"
                                 data-testid="story-scenario-select"
                                 value={activeStory?.scenario_id || ''}
-                                onChange={(e) => onUpdateStory({ scenario_id: e.target.value || null })}
+                                onChange={(e) => gatedUpdateStory({ scenario_id: e.target.value || null })}
                                 className={clsx(
                                     'bg-gray-800 border text-xs rounded px-2 py-1 text-gray-300 focus:outline-none min-w-0 truncate max-w-[60%]',
                                     activeStory?.scenario_id ? 'border-purple-500/30' : 'border-gray-700'
@@ -190,7 +218,7 @@ export default React.memo(function StoryContextPanel({
                                             onClick={() => {
                                                 const current = activeStory?.character_ids || [];
                                                 const newIds = isActive ? current.filter(id => id !== char.id) : [...current, char.id];
-                                                onUpdateStory({ character_ids: newIds });
+                                                gatedUpdateStory({ character_ids: newIds });
                                             }}
                                             className="flex-1 text-left flex items-center gap-2 min-w-0"
                                         >
@@ -250,7 +278,7 @@ export default React.memo(function StoryContextPanel({
                                             onClick={() => {
                                                 const current = activeStory?.lorebook_ids || [];
                                                 const newIds = isActive ? current.filter(id => id !== lb.id) : [...current, lb.id];
-                                                onUpdateStory({ lorebook_ids: newIds });
+                                                gatedUpdateStory({ lorebook_ids: newIds });
                                             }}
                                             className="flex-1 text-left flex items-center gap-2 min-w-0"
                                         >
@@ -311,7 +339,7 @@ export default React.memo(function StoryContextPanel({
                                             onClick={() => {
                                                 const current = activeStory?.location_ids || [];
                                                 const newIds = isActive ? current.filter(id => id !== loc.id) : [...current, loc.id];
-                                                onUpdateStory({ location_ids: newIds });
+                                                gatedUpdateStory({ location_ids: newIds });
                                             }}
                                             className="flex-1 text-left flex items-center gap-2 min-w-0"
                                         >
@@ -376,18 +404,18 @@ export default React.memo(function StoryContextPanel({
                             idBase="story-ai-model"
                             ariaLabel="Per-story model"
                             value={activeStory?.llm_model || ''}
-                            onChange={(value) => onUpdateStory({ llm_model: value || null })}
+                            onChange={(value) => gatedUpdateStory({ llm_model: value || null })}
                             options={(llmModels || [])
                                 .filter((m) => !m?.is_placeholder)
                                 .map((m) => (typeof m === 'string' ? m : { ...m, id: m.id, label: m.name || m.id }))}
                             placeholder={`Provider Default (${defaultLlmConfig?.model_id || 'default'})`}
-                            onClear={() => onUpdateStory({ llm_model: null })}
+                            onClear={() => gatedUpdateStory({ llm_model: null })}
                             caption="Model pin only — the provider is the rp role target."
                         />
                          <p className="text-xs text-gray-500 mt-1">Per-story model override; used for continuations and titles.</p>
                         <FallbackTargetsEditor
                             value={activeStory?.llm_fallback_targets || []}
-                            onChange={(value) => onUpdateStory({ llm_fallback_targets: value })}
+                            onChange={(value) => gatedUpdateStory({ llm_fallback_targets: value })}
                             providers={[]}
                         />
                      </div>
@@ -409,7 +437,7 @@ export default React.memo(function StoryContextPanel({
                               max="10"
                               step="1"
                               value={activeStory?.max_agentic_images ?? 2}
-                              onChange={(e) => onUpdateStory({ max_agentic_images: parseInt(e.target.value) })}
+                              onChange={(e) => gatedUpdateStory({ max_agentic_images: parseInt(e.target.value) })}
                               className="w-full accent-purple-500"
                               title="How many images the AI may spend on one story continuation. 0 disables autonomous illustration." 
                           />
@@ -419,7 +447,7 @@ export default React.memo(function StoryContextPanel({
                           <p className="text-xs text-gray-500 mt-1">While continuing the story, the AI can illustrate scenes itself; generated art attaches to this chapter.</p>
                           {activeStory?.max_agentic_images != null && (
                               <button
-                                  onClick={() => onUpdateStory({ max_agentic_images: null })}
+                                  onClick={() => gatedUpdateStory({ max_agentic_images: null })}
                                   className="mt-1 text-2xs text-gray-500 hover:text-red-400 transition-colors"
                               >
                                   Reset to global default
@@ -445,7 +473,7 @@ export default React.memo(function StoryContextPanel({
                                           id="story-library-persona"
                                           data-testid="story-persona-select"
                                           value={activeStory?.persona_id || ''}
-                                          onChange={(e) => onUpdateStory({ persona_id: e.target.value || null })}
+                                          onChange={(e) => gatedUpdateStory({ persona_id: e.target.value || null })}
                                           className="w-full bg-gray-900 border border-white/10 text-xs rounded-lg px-2.5 py-1.5 text-gray-300 focus:outline-none focus:border-purple-500/60"
                                       >
                                           <option value="">None (custom fields only)</option>
@@ -462,7 +490,7 @@ export default React.memo(function StoryContextPanel({
                               onBlur={(e) => {
                                   const val = e.target.value.trim() || null;
                                   if (val !== (activeStory?.persona_name || null)) {
-                                      onUpdateStory({ persona_name: val });
+                                      gatedUpdateStory({ persona_name: val });
                                   }
                               }}
                               placeholder="Who “you” are in this story"
@@ -475,7 +503,7 @@ export default React.memo(function StoryContextPanel({
                               onBlur={(e) => {
                                   const val = e.target.value.trim() || null;
                                   if (val !== (activeStory?.persona_description || null)) {
-                                      onUpdateStory({ persona_description: val });
+                                      gatedUpdateStory({ persona_description: val });
                                   }
                               }}
                               rows={2}
@@ -485,7 +513,7 @@ export default React.memo(function StoryContextPanel({
                           />
                           {(activeStory?.persona_name || activeStory?.persona_description || activeStory?.persona_id) && (
                               <button
-                                  onClick={() => onUpdateStory({ persona_name: null, persona_description: null, persona_id: null })}
+                                  onClick={() => gatedUpdateStory({ persona_name: null, persona_description: null, persona_id: null })}
                                   className="mt-1 text-2xs text-gray-500 hover:text-red-400 transition-colors"
                               >
                                   Clear
@@ -502,7 +530,7 @@ export default React.memo(function StoryContextPanel({
                         <div className="flex items-center justify-between gap-2">
                             <p>Status: {activeStory?.is_archived ? 'Archived' : 'Active'}</p>
                             <button
-                                onClick={() => onUpdateStory({ is_archived: !activeStory?.is_archived })}
+                                onClick={() => gatedUpdateStory({ is_archived: !activeStory?.is_archived })}
                                 disabled={!activeStory}
                                 className={clsx(
                                     "text-2xs font-medium px-1.5 py-0.5 rounded transition-colors",
@@ -536,7 +564,7 @@ export default React.memo(function StoryContextPanel({
                         onBlur={(e) => {
                             const value = e.target.value.trim() || null;
                             if (value !== (activeStory?.genre || null)) {
-                                onUpdateStory({ genre: value });
+                                gatedUpdateStory({ genre: value });
                             }
                         }}
                         placeholder="e.g. Fantasy, Cyberpunk, Horror"
@@ -555,7 +583,7 @@ export default React.memo(function StoryContextPanel({
                         <select
                             value={activeStory?.pov || ''}
                             onChange={(e) => {
-                                onUpdateStory({ pov: e.target.value || null });
+                                gatedUpdateStory({ pov: e.target.value || null });
                             }}
                             className="w-full bg-gray-800/50 border border-gray-700/50 rounded-lg px-3 py-2 text-sm text-gray-200 focus:outline-none focus:border-purple-500/50 transition-colors"
                         >
@@ -576,7 +604,7 @@ export default React.memo(function StoryContextPanel({
                                 const value = parseInt(e.target.value, 10);
                                 const nextValue = Number.isFinite(value) && value > 0 ? value : null;
                                 if (nextValue !== (activeStory?.word_count_goal ?? null)) {
-                                    onUpdateStory({ word_count_goal: nextValue });
+                                    gatedUpdateStory({ word_count_goal: nextValue });
                                 }
                             }}
                             placeholder="e.g. 50000"
@@ -597,7 +625,7 @@ export default React.memo(function StoryContextPanel({
                         onBlur={(e) => {
                             const value = e.target.value.trim() || null;
                             if (value !== (activeStory?.description || null)) {
-                                onUpdateStory({ description: value });
+                                gatedUpdateStory({ description: value });
                             }
                         }}
                         aria-label="Story description" placeholder="A brief description of this story world..."
@@ -617,7 +645,7 @@ export default React.memo(function StoryContextPanel({
                         onBlur={(e) => {
                             const value = e.target.value.trim() || null;
                             if (value !== (activeStory?.memory || null)) {
-                                onUpdateStory({ memory: value });
+                                gatedUpdateStory({ memory: value });
                             }
                         }}
                         aria-label="Persistent facts the AI should always remember" placeholder="Persistent facts the AI should always remember (e.g. the protagonist is cursed to turn to stone at midnight)..."

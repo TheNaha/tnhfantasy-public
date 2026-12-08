@@ -8,7 +8,6 @@ export * from './usePersonas';
 export * from './useVoices';
 
 export * from './useExpressions';
-export * from './useBranches';
 export * from './useLocations';
 export * from './useTimeline';
 export * from './useWorlds';

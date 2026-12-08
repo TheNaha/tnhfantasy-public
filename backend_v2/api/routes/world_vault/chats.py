@@ -33,6 +33,8 @@ from core.entities import (
     Character,
     Job,
     JobStatus,
+    Lorebook,
+    Location,
     Message,
     MessageKind,
     MessageRole,
@@ -74,7 +76,7 @@ from services.context_builder import (
 )
 from services.job_submission_service import submit_llm_job, submit_tts_job
 from services.llm_workflow import build_chat_llm_workflow, sampler_overrides
-from services.world_ownership import link_to_world, require_world
+from services.world_ownership import assert_world_compatible, link_to_world, require_world, resolve_world_or_bucket
 from config import settings
 from infrastructure.logging import get_logger
 
@@ -338,6 +340,11 @@ class CreateChatRequest(BaseModel):
     director_autonomy_level: str | None = None
     max_autonomous_turns: int | None = Field(default=None, ge=1, le=MAX_AUTONOMOUS_TURNS)
     state_snapshot: dict | None = None
+    # Timeline start (Step 3 of the timeline plan): resolved into the chat's
+    # Timeline at creation; either may be omitted (defaults Day 1 / the
+    # snapshot's seeded phase). Labels are arbitrary per-world vocabulary.
+    start_day: int | None = Field(default=None, ge=1)
+    start_phase: str | None = None
 
     @field_validator("director_autonomy_level")
     @classmethod
@@ -811,6 +818,34 @@ def _import_chat_sync(
         session.add(msg)
     session.commit()
     session.refresh(chat)
+    # Timeline (mandatory, never blocks the import): backfill-style commits
+    # per imported message; snapshot carried only if the source export had one.
+    try:
+        from services import timeline_service as _ts
+        from services.world_ownership import resolve_world_or_bucket as _resolve_wob
+
+        _world_id = _resolve_wob(session, getattr(chat, "world_id", None))
+        _tl = _ts.create_timeline(session, world_id=_world_id, kind="chat", chat_id=chat.id, name=chat.name)
+        _src_snapshot = (
+            source_chat.get("state_snapshot") if isinstance(source_chat.get("state_snapshot"), dict) else None
+        )
+        for _i, _m in enumerate(created_messages):
+            _ts.append_commit(
+                session,
+                _tl,
+                kind="chat_turn",
+                message_id=_m.id,
+                snapshot_after=_src_snapshot if (_i == len(created_messages) - 1 and _src_snapshot) else None,
+                sealed=True,
+            )
+        session.commit()
+        session.refresh(chat)
+    except Exception:
+        session.rollback()
+        try:
+            session.refresh(chat)
+        except Exception:
+            pass
     return chat
 
 
@@ -839,22 +874,38 @@ def create_chat(
         if not scenario:
             raise NotFoundError("Scenario", req.scenario_id)
     require_world(session, req.world_id)
+    # Resolve the chat's world up front (explicit → primary character's →
+    # shared bucket) so every attachment below is gated against it and the
+    # location auto-match stays inside it.
+    effective_world_id = resolve_world_or_bucket(
+        session, req.world_id or (getattr(character, "world_id", None) if character else None)
+    )
+    if scenario:
+        assert_world_compatible(session, scenario, effective_world_id, kind="Scenario")
+    if character:
+        assert_world_compatible(session, character, effective_world_id, kind="Character")
 
     active_lorebook_ids = link_embedded_lorebook(req.active_lorebook_ids, character if effective_character_id else None)
+    for _book_id in active_lorebook_ids or []:
+        _book = session.get(Lorebook, _book_id)
+        if _book:
+            assert_world_compatible(session, _book, effective_world_id, kind="Lorebook")
+    for _extra in _load_characters_ordered(session, None, effective_additional_ids):
+        assert_world_compatible(session, _extra, effective_world_id, kind="Character")
 
     story_location = req.story_location or (getattr(character, "default_location", None) if character else None)
     story_time = req.story_time or (getattr(character, "default_time", None) if character else None)
     location_id = req.location_id
     if story_location and not location_id:
-        from core.entities import Location
-
         loc_stmt = select(Location).where(func.lower(Location.name) == story_location.strip().lower())
-        effective_world_id = req.world_id or (getattr(character, "world_id", None) if character else None)
-        if effective_world_id:
-            loc_stmt = loc_stmt.where(Location.world_id == effective_world_id)
+        loc_stmt = loc_stmt.where(Location.world_id == effective_world_id)
         matched_loc = session.exec(loc_stmt).first()
         if matched_loc:
             location_id = matched_loc.id
+    if location_id:
+        _loc = session.get(Location, location_id)
+        if _loc:
+            assert_world_compatible(session, _loc, effective_world_id, kind="Location")
 
     additional_chars = _load_characters_ordered(session, None, effective_additional_ids)
 
@@ -901,23 +952,34 @@ def create_chat(
     )
     chat.created_at = datetime.now(timezone.utc)
     chat.updated_at = chat.created_at
-    # Inherit the primary character's world when the caller did not pick one:
-    # a chat spawned from a character card otherwise opens world-less (and
-    # silently keeps whatever lorebook/location context it was handed),
-    # even though the character belongs to a world. An explicit request —
-    # including an explicit detach via update — still wins.
-    effective_world_id = req.world_id or (getattr(character, "world_id", None) if character else None)
-    if effective_world_id:
-        require_world(session, effective_world_id)
+    # World resolved up front (mandatory, bucket fallback) — see above.
     link_to_world(session, chat, effective_world_id)
     session.add(chat)
     session.commit()
     session.refresh(chat)
+    # Timeline (mandatory): the chat's lived trajectory starts now, at the
+    # resolved day/phase/location — never null (see timeline_service).
+    from services import timeline_service as _timeline_service
 
+    _seeded_clock = initial_snapshot.get("world_clock") if isinstance(initial_snapshot.get("world_clock"), dict) else {}
     _timeline_service.validate_phase(
         session.get(World, effective_world_id),
         req.start_phase or story_time or _seeded_clock.get("time_of_day"),
     )
+    _timeline_service.create_timeline(
+        session,
+        world_id=effective_world_id,
+        kind="chat",
+        chat_id=chat.id,
+        name=chat.name,
+        start_day=req.start_day or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
+        start_phase=req.start_phase or story_time or _seeded_clock.get("time_of_day"),
+        start_location_id=location_id,
+        start_location_label=story_location or _seeded_clock.get("location"),
+    )
+    session.commit()
+    session.refresh(chat)
+
     # If a character is assigned, inject their first_mes as the opening message
     if chat.character_id:
         character = character_repo.get(chat.character_id)
@@ -1130,6 +1192,53 @@ def update_chat(
     if "world_id" in update_fields:
         requested_world_id = (update_fields.pop("world_id") or "").strip() or None
         require_world(session, requested_world_id)
+    # World is mandatory: an explicit null/empty now resolves to the shared
+    # bucket instead of detaching to a null world.
+    if requested_world_id is not _WORLD_ID_UNSET and not requested_world_id:
+        requested_world_id = resolve_world_or_bucket(session, None)
+    _effective_world_id = requested_world_id if requested_world_id is not _WORLD_ID_UNSET else chat.world_id
+    if _effective_world_id:
+        # Gate whatever this PATCH attaches, and — when the world itself is
+        # changing — everything already attached.
+        _world_changing = requested_world_id is not _WORLD_ID_UNSET and requested_world_id != chat.world_id
+        _to_gate: list[tuple[object, str]] = []
+        if _world_changing or "location_id" in update_fields:
+            _loc_id = update_fields.get("location_id", chat.location_id)
+            if _loc_id:
+                _loc = location_repo.get(_loc_id)
+                if _loc:
+                    _to_gate.append((_loc, "Location"))
+        if _world_changing or "scenario_id" in update_fields:
+            _scen_id = update_fields.get("scenario_id", chat.scenario_id)
+            if _scen_id:
+                _scen = session.get(Scenario, _scen_id)
+                if _scen:
+                    _to_gate.append((_scen, "Scenario"))
+        if _world_changing or "tts_voice_id" in update_fields:
+            _voice_id = update_fields.get("tts_voice_id", chat.tts_voice_id)
+            if _voice_id:
+                from core.entities import VoiceModel as _VoiceModel
+
+                _voice = session.get(_VoiceModel, _voice_id)
+                if _voice:
+                    _to_gate.append((_voice, "Voice"))
+        if _world_changing or "character_id" in update_fields or "additional_character_ids" in update_fields:
+            _char_ids = []
+            _primary = update_fields.get("character_id", chat.character_id)
+            if _primary:
+                _char_ids.append(_primary)
+            _char_ids.extend(update_fields.get("additional_character_ids") or chat.additional_character_ids or [])
+            for _cid in _char_ids:
+                _char = session.get(Character, _cid)
+                if _char:
+                    _to_gate.append((_char, "Character"))
+        if _world_changing or "active_lorebook_ids" in update_fields:
+            for _bid in update_fields.get("active_lorebook_ids", chat.active_lorebook_ids or []):
+                _book = session.get(Lorebook, _bid)
+                if _book:
+                    _to_gate.append((_book, "Lorebook"))
+        for _entity, _kind in _to_gate:
+            assert_world_compatible(session, _entity, _effective_world_id, kind=_kind)
     # Author's-note depth sanity: 0 pins the note to the very end
     if "authors_note_depth" in update_fields and update_fields["authors_note_depth"] is not None:
         if update_fields["authors_note_depth"] < 0 or update_fields["authors_note_depth"] > 100:
@@ -1451,6 +1560,33 @@ async def _send_message(
     chat_id: str,
     request: SendMessageRequest,
 ) -> dict:
+    # Send-after-rewind auto-fork: if this chat's timeline was rewound (HEAD
+    # behind the tip), continuing here would overwrite the abandoned future.
+    # Fork first at HEAD — the new message lands in the fork, the old future
+    # survives untouched. Runs before the message persists (sync session work
+    # in a thread, like the prep below).
+    def _maybe_autofork_sync() -> str | None:
+        from services import timeline_service as _ts
+
+        _chat = chat_repo.get(chat_id)
+        if _chat is None:
+            return None
+        _tl = _ts.timeline_for_chat(session, _chat)
+        if _tl is None:
+            return None
+        _head = _ts.head_commit(session, _tl)
+        _tip = _ts.tip_commit(session, _tl)
+        if _head is None or _tip is None or _head.id == _tip.id:
+            return None
+        from api.routes.world_vault.branches import fork_chat_at
+
+        _result = fork_chat_at(session, _chat, anchor_commit=_head, branch_name="After rewind")
+        session.commit()
+        return _result["chat"].id
+
+    forked_chat_id: str | None = await asyncio.to_thread(_maybe_autofork_sync)
+    if forked_chat_id:
+        chat_id = forked_chat_id
     # Persisting the message and assembling its context are synchronous session
     # work; the reply job below is awaited, so the route stays `async def` and
     # the reads run in a worker thread.
@@ -1754,6 +1890,7 @@ async def _send_message(
         "director_decision": director_decision_dict
         if (message.role == MessageRole.USER and not request.no_reply)
         else None,
+        **({"chat_id": forked_chat_id} if forked_chat_id else {}),
         "context_trace": context_trace if (message.role == MessageRole.USER and not request.no_reply) else None,
     }
 
@@ -3372,6 +3509,30 @@ def export_chat_to_story(
     session.commit()
     session.refresh(story)
 
+    # Timeline (mandatory) with lineage: the story forks from the chat's
+    # timeline head — the export is a retelling of the same lived trajectory.
+    from services import timeline_service as _ts
+
+    _chat_tl = _ts.timeline_for_chat(session, chat)
+    _head = _ts.head_commit(session, _chat_tl) if _chat_tl else None
+    if _chat_tl is not None and _head is not None:
+        _ts.fork_timeline(
+            session,
+            _chat_tl,
+            at_commit=_head,
+            new_name=story.title,
+            story_id=story.id,
+            start_location_id=chat.location_id,
+        )
+    else:
+        _ts.create_timeline(
+            session,
+            world_id=chat.world_id,
+            kind="story",
+            story_id=story.id,
+            name=story.title,
+            start_location_id=chat.location_id,
+        )
     try:
         _story_tl = _ts.timeline_for_story(session, story)
         _genesis = _ts.head_commit(session, _story_tl) if _story_tl else None
@@ -3391,6 +3552,9 @@ def export_chat_to_story(
             session.add(_genesis)
     except Exception as _stamp_exc:
         logger.warning("story_genesis_snapshot_stamp_failed", story_id=story.id, error=str(_stamp_exc))
+    session.commit()
+    session.refresh(story)
+
     return {
         "story_id": story.id,
         "title": story.title,

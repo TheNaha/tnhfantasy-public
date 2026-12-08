@@ -1052,10 +1052,18 @@ class TestCardMigration:
     def test_migration_preserves_existing_rows(self, tmp_path):
         engine = self._legacy_engine(tmp_path)
         with engine.begin() as conn:
+            # world_id is NOT NULL now (migration 122): the legacy row needs a
+            # world to belong to before the backfill migrations even run.
             conn.execute(
                 sa_text(
-                    "INSERT INTO characters (id, name, sort_order, created_at, updated_at) "
-                    "VALUES ('c1', 'Legacy Hero', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                    "INSERT INTO worlds (id, name, is_shared_bucket, created_at, updated_at) "
+                    "VALUES ('w1', 'Legacy World', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                )
+            )
+            conn.execute(
+                sa_text(
+                    "INSERT INTO characters (id, name, world_id, sort_order, created_at, updated_at) "
+                    "VALUES ('c1', 'Legacy Hero', 'w1', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
                 )
             )
 

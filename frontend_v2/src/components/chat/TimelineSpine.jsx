@@ -1,0 +1,215 @@
+import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { GitBranch, Rewind, CircleDot } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { useChatTimeline, useStoryTimeline, useRewindTimeline, useForkChat, useForkStory } from '../../hooks/useTimeline';
+import { QueryErrorState } from '../common/QueryState';
+import { useConfirmation } from '../../store/confirmationStore';
+
+/**
+ * TimelineSpine — one lived trajectory, left to right.
+ *
+ * Dots are commits; HEAD is ringed. Each dot carries the day/phase/location
+ * the turn ended at. Actions per commit: Fork (mints a new chat/story at
+ * that point) and Rewind (moves HEAD + restores that point's state; the old
+ * future survives and sending from it auto-forks). Forks of this timeline
+ * are listed beneath as links to their chats/stories.
+ *
+ * Props: { kind: 'chat' | 'story', ownerId, onForkCreated? }
+ * onForkCreated(result) — called after a fork mints; the chat workspace uses
+ * it to navigate to the new chat.
+ */
+export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
+    const isChat = kind === 'chat';
+    const query = isChat ? useChatTimeline(ownerId) : useStoryTimeline(ownerId); // eslint-disable-line react-hooks/rules-of-hooks
+    const { confirm } = useConfirmation();
+    const rewind = useRewindTimeline();
+    const forkChat = useForkChat();
+    const forkStory = useForkStory();
+    const [selected, setSelected] = useState(null);
+
+    if (!ownerId) return null;
+    if (query.isLoading) {
+        return (
+            <div className="glass-panel p-4 rounded-xl border border-white/5" data-testid="timeline-spine">
+                <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-2">Timeline</h4>
+                <p className="text-xs text-gray-500">Loading timeline…</p>
+            </div>
+        );
+    }
+    if (query.isError) {
+        return (
+            <div className="glass-panel p-4 rounded-xl border border-white/5" data-testid="timeline-spine">
+                <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-2">Timeline</h4>
+                <QueryErrorState noun="timeline" error={query.error} onRetry={query.refetch} className="!p-3" />
+            </div>
+        );
+    }
+    if (!query.data?.timeline) {
+        return (
+            <div className="glass-panel p-4 rounded-xl border border-white/5" data-testid="timeline-spine">
+                <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-2">Timeline</h4>
+                <p className="text-xs text-gray-500">No timeline yet for this {isChat ? 'chat' : 'story'}.</p>
+            </div>
+        );
+    }
+
+    const { timeline, commits = [], forks = [], head_commit_id: headId, tip_commit_id: tipId } = query.data;
+    const headSeq = commits.find((c) => c.id === headId)?.seq;
+    const isRewound = headId && tipId && headId !== tipId;
+
+    const handleRewind = async (commit) => {
+        const ok = await confirm({
+            title: 'Rewind timeline?',
+            message: `Move HEAD back to commit #${commit.seq} and restore the state as of that point? The later turns are kept — sending from here will fork a new chat instead of overwriting them.`,
+            confirmText: 'Rewind',
+        });
+        if (!ok) return;
+        rewind.mutate(
+            { timelineId: timeline.id, commitId: commit.id },
+            {
+                onSuccess: (data) => {
+                    toast.success(data?.snapshot_approximate ? 'Rewound (state approximate)' : 'Rewound');
+                    query.refetch();
+                },
+                onError: (e) => toast.error(`Rewind failed: ${e.message}`),
+            }
+        );
+    };
+
+    const handleFork = (commit) => {
+        const anchor = isChat
+            ? (commit.message_id ? { chatId: ownerId, messageId: commit.message_id } : null)
+            : (commit.beat_id ? { storyId: ownerId, beatId: commit.beat_id } : null);
+        if (!anchor) {
+            toast.error('This commit has nothing to fork from.');
+            return;
+        }
+        const mutation = isChat ? forkChat : forkStory;
+        mutation.mutate(anchor, {
+            onSuccess: (data) => {
+                toast.success('Fork created — a parallel timeline');
+                if (onForkCreated) onForkCreated(data);
+                query.refetch();
+            },
+            onError: (e) => toast.error(`Fork failed: ${e.message}`),
+        });
+    };
+
+    const clockLabel = (c) => {
+        const parts = [];
+        if (c.clock_day != null) parts.push(`Day ${c.clock_day}`);
+        if (c.clock_phase) parts.push(c.clock_phase);
+        if (c.clock_location_label) parts.push(c.clock_location_label);
+        return parts.join(' · ');
+    };
+
+    return (
+        <div className="glass-panel p-4 rounded-xl border border-white/5" data-testid="timeline-spine">
+            <div className="flex items-center justify-between gap-2 mb-1">
+                <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-widest flex items-center gap-1.5">
+                    <CircleDot size={12} className="text-cyan-400" /> Timeline
+                </h4>
+                <span className="text-xs text-gray-500">
+                    {timeline.name || (isChat ? 'Chat' : 'Story')}
+                    {isRewound ? ` · rewound to #${headSeq}` : ''}
+                </span>
+            </div>
+            <p className="text-xs text-gray-500 mb-3">
+                Begins {timeline.start_day != null ? `Day ${timeline.start_day} · ` : ''}{timeline.start_phase} · {timeline.start_location_label}
+            </p>
+
+            <div className="overflow-x-auto pb-1 custom-scrollbar" data-testid="timeline-spine-track">
+                <div className="flex items-start min-w-full w-max">
+                    {commits.map((commit, idx) => {
+                        const isHead = commit.id === headId;
+                        const isTip = commit.id === tipId;
+                        const isSelected = selected === commit.id;
+                        return (
+                            <React.Fragment key={commit.id}>
+                                {idx > 0 && <div className={`flex-1 min-w-[14px] h-px mt-[7px] ${isTip && !isHead && commit.seq > headSeq ? 'bg-white/25' : 'bg-white/10'}`} />}
+                                <button
+                                    type="button"
+                                    data-testid={`timeline-commit-${commit.seq}`}
+                                    data-head={isHead ? 'true' : undefined}
+                                    onClick={() => setSelected(isSelected ? null : commit.id)}
+                                    title={[clockLabel(commit), commit.summary].filter(Boolean).join(' — ')}
+                                    className="flex flex-col items-center gap-1 shrink-0 group"
+                                >
+                                    <span className={`block w-3.5 h-3.5 rounded-full border-2 transition-colors ${
+                                        isHead ? 'border-cyan-300 bg-cyan-400 shadow-[0_0_0_3px_rgba(34,211,238,0.25)]'
+                                        : commit.seq > (headSeq ?? 0) ? 'border-white/30 bg-white/20'
+                                        : 'border-white/40 bg-gray-600 group-hover:bg-gray-500'
+                                    } ${isSelected ? 'ring-2 ring-white/40' : ''}`} />
+                                    <span className={`text-xs leading-tight whitespace-nowrap ${isHead ? 'text-cyan-300 font-semibold' : 'text-gray-500'}`}>
+                                        #{commit.seq}
+                                    </span>
+                                    <span className="text-xs leading-tight text-gray-500 whitespace-nowrap max-w-[110px] truncate">
+                                        {clockLabel(commit)}
+                                    </span>
+                                </button>
+                            </React.Fragment>
+                        );
+                    })}
+                </div>
+                {selected && (() => {
+                    const commit = commits.find((c) => c.id === selected);
+                    if (!commit) return null;
+                    const canFork = isChat ? !!commit.message_id : !!commit.beat_id;
+                    return (
+                        <div className="mt-3 flex items-center gap-2 flex-wrap" data-testid="timeline-commit-actions">
+                            <span className="text-xs text-gray-400">
+                                #{commit.seq} · {clockLabel(commit) || commit.kind}
+                                {commit.summary ? ` — ${commit.summary}` : ''}
+                            </span>
+                            <button
+                                type="button"
+                                disabled={!canFork}
+                                onClick={() => handleFork(commit)}
+                                className="inline-flex items-center gap-1 text-xs text-cyan-300 hover:text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/20 rounded-lg px-2 py-1 disabled:opacity-40"
+                            >
+                                <GitBranch size={12} /> Fork from here
+                            </button>
+                            <button
+                                type="button"
+                                disabled={commit.id === headId}
+                                onClick={() => handleRewind(commit)}
+                                className="inline-flex items-center gap-1 text-xs text-amber-300 hover:text-amber-200 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 rounded-lg px-2 py-1 disabled:opacity-40"
+                            >
+                                <Rewind size={12} /> Rewind to here
+                            </button>
+                        </div>
+                    );
+                })()}
+            </div>
+
+            {isRewound && (
+                <p className="text-xs text-amber-300/80 mt-2">
+                    HEAD is behind the tip — your next message continues on a fork, this future stays as-is.
+                </p>
+            )}
+
+            {forks.length > 0 && (
+                <div className="mt-3 pt-3 border-t border-white/5" data-testid="timeline-forks">
+                    <h5 className="text-xs font-semibold text-gray-500 uppercase tracking-widest mb-1.5 flex items-center gap-1.5">
+                        <GitBranch size={11} /> Forks
+                    </h5>
+                    <ul className="space-y-1">
+                        {forks.map((fork) => (
+                            <li key={fork.timeline_id} className="text-xs">
+                                {fork.chat_id ? (
+                                    <Link to={`/chat/${fork.chat_id}`} className="text-cyan-300 hover:text-cyan-200">{fork.name}</Link>
+                                ) : fork.story_id ? (
+                                    <Link to={`/story/${fork.story_id}`} className="text-cyan-300 hover:text-cyan-200">{fork.name}</Link>
+                                ) : (
+                                    <span className="text-gray-300">{fork.name}</span>
+                                )}
+                                <span className="text-gray-600"> · {fork.kind} fork</span>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
+        </div>
+    );
+}

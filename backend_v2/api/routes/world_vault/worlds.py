@@ -15,9 +15,23 @@ from api.routes.world_vault.list_pagination import (
     total_rows,
 )
 from infrastructure.repositories.world_repo import WorldRepository
-from core.entities import Character, Chat, Location, Lorebook, Scenario, Story, VoiceModel, World
+from core.entities import (
+    Character,
+    Chat,
+    Location,
+    Lorebook,
+    Scenario,
+    Story,
+    Timeline,
+    TimelineCommit,
+    VoiceModel,
+    World,
+    WorldEdge,
+)
+from core.exceptions import NotFoundError
+from core.exceptions import ValidationError
 from services.world_ownership import MEMBER_TABLES, detach_world, members_of
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
 router = APIRouter()
@@ -26,11 +40,15 @@ router = APIRouter()
 class WorldCreate(BaseModel):
     name: str
     description: str | None = None
+    # Per-world calendar labels ({"day_noun", "phases", "era_name"}); omitted →
+    # the entity default vocabulary. Arbitrary labels only, no date engine.
+    calendar: dict | None = None
 
 
 class WorldUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
+    calendar: dict | None = None
 
     @model_validator(mode="after")
     def _reject_null_required(self):
@@ -100,12 +118,18 @@ def list_worlds(
 
 
 @router.get("/{world_id}")
-def get_world(world_id: str, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)):
+def get_world(
+    world_id: str, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)
+):
     return get_or_404(world_repo.get(world_id), "World", world_id)
 
 
 @router.post("", response_model=World)
-def create_world(world_in: WorldCreate, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)):
+def create_world(
+    world_in: WorldCreate,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
     """Create an empty world.
 
     A world has no members on creation — a Character, Lorebook, Location,
@@ -120,12 +144,18 @@ def create_world(world_in: WorldCreate, session: Session = Depends(get_session),
     world = World(
         name=world_in.name,
         description=world_in.description,
+        **({"calendar": world_in.calendar} if world_in.calendar else {}),
     )
     return persist_new(session, world)
 
 
 @router.put("/{world_id}", response_model=World)
-def update_world(world_id: str, update_data: WorldUpdate, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)):
+def update_world(
+    world_id: str,
+    update_data: WorldUpdate,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
     """Rename or redescribe a world. Membership is not editable here.
 
     Same rule as create: a member's world is `member.world_id`, written by the
@@ -138,8 +168,12 @@ def update_world(world_id: str, update_data: WorldUpdate, session: Session = Dep
 
 
 @router.delete("/{world_id}")
-def delete_world(world_id: str, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)):
+def delete_world(
+    world_id: str, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)
+):
     world = get_or_404(world_repo.get(world_id), "World", world_id)
+    if world.is_shared_bucket:
+        raise ValidationError("The Freeform / shared world cannot be deleted.")
     # `world_id` has no ON DELETE clause on any member table, so deleting the
     # world without clearing them left members pointing at a row that no longer
     # existed — including the lorebooks and locations that are merged into every
@@ -147,13 +181,18 @@ def delete_world(world_id: str, session: Session = Depends(get_session), world_r
     # kind=None + detach pre_delete, NOT scrub kind "world": the scrub
     # additionally drops graph nodes/edges (see crud_tails docstring).
     return delete_entity(
-        session, world, kind=None, label="World",
+        session,
+        world,
+        kind=None,
+        label="World",
         pre_delete=lambda s, w: detach_world(s, w.id),
     )
 
 
 @router.get("/{world_id}/dashboard")
-def get_world_dashboard(world_id: str, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)):
+def get_world_dashboard(
+    world_id: str, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)
+):
     """What is in this world, resolved through the FKs.
 
     The old version joined the six id arrays against the tables. It now reads
@@ -180,6 +219,48 @@ def get_world_dashboard(world_id: str, session: Session = Depends(get_session), 
         "scenarios": [{"id": s.id, "name": s.name} for s in scenarios],
         "voices": [{"id": v.id, "name": v.name} for v in voices],
     }
+
+
+class CrossoverCreate(BaseModel):
+    target_world_id: str
+    note: str | None = None
+
+
+@router.post("/{world_id}/crossovers")
+def create_crossover(
+    world_id: str,
+    payload: CrossoverCreate,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
+    """Grant content from `world_id` permission to be used inside another world.
+
+    The grant is a labelled `WorldEdge` between the two world rows — the same
+    store the relationship graph reads, so the reason a foreign entity is
+    usable in a chat is visible on the graph and on the World page instead of
+    being an unexplained cross-world leak. Idempotent per world pair (the
+    unique index on WorldEdge endpoints+relation enforces one grant).
+    """
+    source = get_or_404(world_repo.get(world_id), "World", world_id)
+    target = get_or_404(world_repo.get(payload.target_world_id), "World", payload.target_world_id)
+    from services.world_ownership import CROSSOVER_RELATION, crossover_grant
+
+    existing = crossover_grant(session, source.id, target.id)
+    if existing is not None:
+        return existing
+    edge = WorldEdge(
+        source_entity_type="world",
+        source_entity_id=source.id,
+        target_entity_type="world",
+        target_entity_id=target.id,
+        relation_type=CROSSOVER_RELATION,
+        label=(payload.note or "").strip() or f"Crossover from {source.name}",
+    )
+    session.add(edge)
+    session.commit()
+    session.refresh(edge)
+    return edge
+
 
 def _latest_world_lived_snapshot(session: Session, world_id: str) -> dict:
     """Latest sealed commit snapshot's lived state in a world, or `{}`.
@@ -344,3 +425,59 @@ def create_crossover_timeline(
         "story_id": owner_story.id if owner_story else None,
     }
 
+
+@router.get("/{world_id}/crossovers")
+def list_crossovers(
+    world_id: str, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)
+):
+    """Every crossover grant touching this world, in both directions."""
+    get_or_404(world_repo.get(world_id), "World", world_id)
+    from services.world_ownership import CROSSOVER_RELATION
+
+    edges = session.exec(
+        select(WorldEdge).where(
+            WorldEdge.relation_type == CROSSOVER_RELATION,
+            or_(WorldEdge.source_entity_id == world_id, WorldEdge.target_entity_id == world_id),
+        )
+    ).all()
+    grants = list(edges)
+
+    def _world_name(wid: str) -> str | None:
+        w = session.get(World, wid)
+        return w.name if w is not None else None
+
+    return [
+        {
+            **edge.model_dump(),
+            "direction": "outgoing" if edge.source_entity_id == world_id else "incoming",
+            "other_world_id": edge.target_entity_id if edge.source_entity_id == world_id else edge.source_entity_id,
+            "other_world_name": _world_name(
+                edge.target_entity_id if edge.source_entity_id == world_id else edge.source_entity_id
+            ),
+        }
+        for edge in grants
+    ]
+
+
+@router.delete("/{world_id}/crossovers/{edge_id}")
+def delete_crossover(
+    world_id: str,
+    edge_id: str,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
+    """Revoke a crossover grant. Chats already using foreign content keep
+    working until their next save, which then fails the compatibility gate."""
+    get_or_404(world_repo.get(world_id), "World", world_id)
+    from services.world_ownership import CROSSOVER_RELATION
+
+    edge = session.get(WorldEdge, edge_id)
+    if (
+        edge is None
+        or edge.relation_type != CROSSOVER_RELATION
+        or world_id not in (edge.source_entity_id, edge.target_entity_id)
+    ):
+        raise NotFoundError("Crossover", edge_id)
+    session.delete(edge)
+    session.commit()
+    return {"deleted": True, "id": edge_id}

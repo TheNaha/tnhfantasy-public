@@ -18,16 +18,14 @@ from infrastructure.repositories.voice_model_repo import VoiceModelRepository
 from core.entities import VoiceModel
 from core.exceptions import NotFoundError, ValidationError
 from services.job_submission_service import submit_tts_job
-from services.world_ownership import require_world
+from services.world_ownership import require_world, resolve_world_or_bucket
 
 router = APIRouter()
 
 # The line a designed voice is demonstrated on. Deliberately neutral and
 # declarative: a greeting reads as a greeting whatever the voice, so a bad voice is
 # obvious rather than hidden behind an emotional passage.
-DEFAULT_VOICE_SAMPLE_TEXT = (
-    "The tide is out, and the harbour bell has not rung since spring."
-)
+DEFAULT_VOICE_SAMPLE_TEXT = "The tide is out, and the harbour bell has not rung since spring."
 
 
 class VoiceModelUpdate(BaseModel):
@@ -69,12 +67,8 @@ def list_voices(
     stmt = select(VoiceModel).order_by(VoiceModel.name)
     if character_id is not None:
         stmt = stmt.where(VoiceModel.character_id == character_id)
-    voices = paginate(
-        session, stmt, model=VoiceModel, limit=limit, offset=offset
-    )
-    where = (
-        (VoiceModel.character_id == character_id,) if character_id is not None else ()
-    )
+    voices = paginate(session, stmt, model=VoiceModel, limit=limit, offset=offset)
+    where = (VoiceModel.character_id == character_id,) if character_id is not None else ()
     set_page_headers(
         response,
         total=total_rows(session, VoiceModel, *where),
@@ -111,8 +105,13 @@ class VoiceModelCreate(BaseModel):
 
 
 @router.post("")
-def create_voice(payload: VoiceModelCreate, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
+def create_voice(
+    payload: VoiceModelCreate,
+    session: Session = Depends(get_session),
+    voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo),
+):
     require_world(session, payload.world_id)
+    payload.world_id = resolve_world_or_bucket(session, payload.world_id)
     voice = VoiceModel(**payload.model_dump())
     return persist_new(session, voice)
 
@@ -126,7 +125,12 @@ def list_voice_presets():
     """Return Qwen3-TTS built-in preset timbres."""
     return [
         {"id": "friendly", "name": "Friendly", "description": "Warm, approachable tone", "language": "en"},
-        {"id": "professional", "name": "Professional", "description": "Clear, authoritative delivery", "language": "en"},
+        {
+            "id": "professional",
+            "name": "Professional",
+            "description": "Clear, authoritative delivery",
+            "language": "en",
+        },
         {"id": "cheerful", "name": "Cheerful", "description": "Bright, energetic tone", "language": "en"},
         {"id": "calm", "name": "Calm", "description": "Relaxed, soothing presence", "language": "en"},
         {"id": "deep", "name": "Deep", "description": "Rich, resonant bass", "language": "en"},
@@ -138,32 +142,61 @@ def list_voice_presets():
 
 
 @router.get("/{voice_id}")
-def get_voice(voice_id: str, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
+def get_voice(
+    voice_id: str,
+    session: Session = Depends(get_session),
+    voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo),
+):
     return get_or_404(voice_model_repo.get(voice_id), "VoiceModel", voice_id)
 
 
-def _apply_voice_update(voice_id: str, update_data: VoiceModelUpdate, session: Session, voice_model_repo: VoiceModelRepository, *, strip_none: bool):
+def _apply_voice_update(
+    voice_id: str,
+    update_data: VoiceModelUpdate,
+    session: Session,
+    voice_model_repo: VoiceModelRepository,
+    *,
+    strip_none: bool,
+):
     """Shared PUT/PATCH body on the vault-wide tail: the two routes
     differed by one line (PATCH dropped explicit nulls, PUT stored
     them); world detach ordering is the helper's."""
     voice = get_or_404(voice_model_repo.get(voice_id), "VoiceModel", voice_id)
     return apply_update(
-        session, voice, update_data, world=True, strip_none=strip_none,
+        session,
+        voice,
+        update_data,
+        world=True,
+        strip_none=strip_none,
     )
 
 
 @router.put("/{voice_id}")
-def update_voice(voice_id: str, update_data: VoiceModelUpdate, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
+def update_voice(
+    voice_id: str,
+    update_data: VoiceModelUpdate,
+    session: Session = Depends(get_session),
+    voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo),
+):
     return _apply_voice_update(voice_id, update_data, session, voice_model_repo, strip_none=False)
 
 
 @router.patch("/{voice_id}")
-def patch_voice(voice_id: str, update_data: VoiceModelUpdate, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
+def patch_voice(
+    voice_id: str,
+    update_data: VoiceModelUpdate,
+    session: Session = Depends(get_session),
+    voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo),
+):
     return _apply_voice_update(voice_id, update_data, session, voice_model_repo, strip_none=True)
 
 
 @router.delete("/{voice_id}")
-def delete_voice(voice_id: str, session: Session = Depends(get_session), voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo)):
+def delete_voice(
+    voice_id: str,
+    session: Session = Depends(get_session),
+    voice_model_repo: VoiceModelRepository = Depends(get_voice_model_repo),
+):
     voice = get_or_404(voice_model_repo.get(voice_id), "VoiceModel", voice_id)
     return delete_entity(session, voice, kind="voice", label="Voice model")
 
@@ -213,7 +246,6 @@ async def get_voice_preview(
     )
 
     return {"voice_id": voice.id, "job_id": job.id}
-
 
 
 # ---------------------------------------------------------------------------
@@ -317,6 +349,3 @@ async def design_voices(
 #
 # It duplicated `POST /api/v2/voices/{voice_id}/preview`, which is the one the
 # frontend calls. `VoiceSpeakRequest` went with it: nothing else referenced it.
-
-
-

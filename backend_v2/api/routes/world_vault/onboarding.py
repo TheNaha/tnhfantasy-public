@@ -169,8 +169,7 @@ def list_crossover_archetypes():
     """Return available World Crossover / Transmigration archetypes."""
     return {
         "archetypes": [
-            {"id": key, "label": val["label"], "summary": val["summary"]}
-            for key, val in CROSSOVER_ARCHETYPES.items()
+            {"id": key, "label": val["label"], "summary": val["summary"]} for key, val in CROSSOVER_ARCHETYPES.items()
         ]
     }
 
@@ -188,13 +187,15 @@ def list_world_templates():
         for path in sorted(template_dir.glob("*.json")):
             try:
                 data = json.loads(path.read_text())
-                templates.append({
-                    "id": data.get("id", path.stem),
-                    "name": data.get("name", path.stem),
-                    "description": data.get("description", ""),
-                    "genre": data.get("genre", ""),
-                    "tags": data.get("tags", []),
-                })
+                templates.append(
+                    {
+                        "id": data.get("id", path.stem),
+                        "name": data.get("name", path.stem),
+                        "description": data.get("description", ""),
+                        "genre": data.get("genre", ""),
+                        "tags": data.get("tags", []),
+                    }
+                )
             except (json.JSONDecodeError, OSError):
                 continue
     return {"templates": templates}
@@ -461,6 +462,20 @@ def _commit_crossover_chat_sync(
     )
     link_to_world(session, chat, target_world.id)
     session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    from services import timeline_service as _ts
+
+    _ts.create_timeline(
+        session,
+        world_id=target_world.id,
+        kind="chat",
+        chat_id=chat.id,
+        name=chat.name,
+        start_phase=chat.story_time,
+        start_location_id=chat.location_id,
+        start_location_label=chat.story_location,
+    )
     session.commit()
     session.refresh(chat)
 

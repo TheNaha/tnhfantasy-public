@@ -1,0 +1,105 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+const timelineData = {
+    timeline: {
+        id: 'tl-1', kind: 'chat', chat_id: 'c1', story_id: null, name: 'Market run',
+        start_day: 1, start_phase: 'Evening', start_location_label: 'Market',
+    },
+    commits: [
+        { id: 'k1', seq: 1, kind: 'system', message_id: null, beat_id: null, clock_day: 1, clock_phase: 'Evening', clock_location_label: 'Market', summary: 'Timeline begins', sealed: true },
+        { id: 'k2', seq: 2, kind: 'chat_turn', message_id: 'm2', beat_id: null, clock_day: 1, clock_phase: 'Night', clock_location_label: 'Market', summary: 'turn one', sealed: true },
+        { id: 'k3', seq: 3, kind: 'chat_turn', message_id: 'm4', beat_id: null, clock_day: 2, clock_phase: 'Dawn', clock_location_label: 'Harbor', summary: 'turn two', sealed: true },
+    ],
+    forks: [{ timeline_id: 'tl-2', chat_id: 'c2', story_id: null, kind: 'chat', name: 'Market run — alt', forked_from_commit_id: 'k2' }],
+    head_commit_id: 'k3',
+    tip_commit_id: 'k3',
+};
+
+const mocks = vi.hoisted(() => ({
+    rewindMutate: vi.fn(),
+    forkChatMutate: vi.fn(),
+    forkStoryMutate: vi.fn(),
+    confirm: vi.fn(async () => true),
+}));
+
+vi.mock('../../hooks/useTimeline', () => ({
+    useChatTimeline: () => ({ data: timelineData, isLoading: false, isError: false, refetch: vi.fn() }),
+    useStoryTimeline: () => ({ data: timelineData, isLoading: false, isError: false, refetch: vi.fn() }),
+    useRewindTimeline: () => ({ mutate: mocks.rewindMutate }),
+    useForkChat: () => ({ mutate: mocks.forkChatMutate }),
+    useForkStory: () => ({ mutate: mocks.forkStoryMutate }),
+}));
+
+vi.mock('../../store/confirmationStore', () => ({
+    useConfirmation: () => ({ confirm: mocks.confirm }),
+}));
+
+import TimelineSpine from './TimelineSpine';
+
+function renderSpine(props = {}) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    return render(
+        <QueryClientProvider client={queryClient}>
+            <MemoryRouter>
+                <TimelineSpine kind="chat" ownerId="c1" {...props} />
+            </MemoryRouter>
+        </QueryClientProvider>,
+    );
+}
+
+describe('TimelineSpine', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.confirm.mockResolvedValue(true);
+    });
+
+    it('renders commits with HEAD marked and clock labels', () => {
+        renderSpine();
+        expect(screen.getByTestId('timeline-commit-1')).toBeTruthy();
+        expect(screen.getByTestId('timeline-commit-2')).toBeTruthy();
+        const head = screen.getByTestId('timeline-commit-3');
+        expect(head.getAttribute('data-head')).toBe('true');
+        expect(screen.getByText(/Day 2 · Dawn · Harbor/)).toBeTruthy();
+        expect(screen.getByText(/Begins Day 1 · Evening · Market/)).toBeTruthy();
+    });
+
+    it('lists forks as links to their chats', () => {
+        renderSpine();
+        const link = screen.getByRole('link', { name: /Market run — alt/ });
+        expect(link.getAttribute('href')).toBe('/chat/c2');
+    });
+
+    it('forks from a selected commit using its message anchor', async () => {
+        renderSpine();
+        fireEvent.click(screen.getByTestId('timeline-commit-2'));
+        const forkBtn = await screen.findByText(/Fork from here/);
+        fireEvent.click(forkBtn);
+        expect(mocks.forkChatMutate).toHaveBeenCalledWith(
+            expect.objectContaining({ chatId: 'c1', messageId: 'm2' }),
+            expect.anything(),
+        );
+    });
+
+    it('rewinds after confirmation with the timeline + commit ids', async () => {
+        renderSpine();
+        fireEvent.click(screen.getByTestId('timeline-commit-2'));
+        const rewindBtn = await screen.findByText(/Rewind to here/);
+        fireEvent.click(rewindBtn);
+        await waitFor(() => expect(mocks.rewindMutate).toHaveBeenCalled());
+        expect(mocks.confirm).toHaveBeenCalled();
+        expect(mocks.rewindMutate.mock.calls[0][0]).toEqual({ timelineId: 'tl-1', commitId: 'k2' });
+    });
+
+    it('does not rewind when confirmation is declined', async () => {
+        mocks.confirm.mockResolvedValue(false);
+        renderSpine();
+        fireEvent.click(screen.getByTestId('timeline-commit-2'));
+        const rewindBtn = await screen.findByText(/Rewind to here/);
+        fireEvent.click(rewindBtn);
+        await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
+        expect(mocks.rewindMutate).not.toHaveBeenCalled();
+    });
+});

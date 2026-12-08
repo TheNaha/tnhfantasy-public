@@ -12,7 +12,7 @@ from api.routes.world_vault.list_pagination import (
 from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.scenario_repo import ScenarioRepository
-from services.world_ownership import require_world
+from services.world_ownership import require_world, resolve_world_or_bucket
 from core.entities import Scenario, Chat, Story
 from core.exceptions import NotFoundError
 
@@ -66,6 +66,7 @@ class ScenarioUpdate(BaseModel):
         reject_explicit_null(self, ("name", "prompt_template"))
         return self
 
+
 @router.get("", response_model=list[Scenario])
 def list_scenarios(
     response: Response,
@@ -85,27 +86,51 @@ def list_scenarios(
     )
     return list(scenarios)
 
+
 @router.post("", response_model=Scenario)
-def create_scenario(payload: ScenarioCreate, session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):
+def create_scenario(
+    payload: ScenarioCreate,
+    session: Session = Depends(get_session),
+    scenario_repo: ScenarioRepository = Depends(get_scenario_repo),
+):
     require_world(session, payload.world_id)
+    payload.world_id = resolve_world_or_bucket(session, payload.world_id)
     scenario = Scenario(**payload.model_dump())
     return persist_new(session, scenario)
 
+
 @router.get("/{scenario_id}", response_model=Scenario)
-def get_scenario(scenario_id: str, session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):
+def get_scenario(
+    scenario_id: str,
+    session: Session = Depends(get_session),
+    scenario_repo: ScenarioRepository = Depends(get_scenario_repo),
+):
     return get_or_404(scenario_repo.get(scenario_id), "Scenario", scenario_id)
 
+
 @router.put("/{scenario_id}", response_model=Scenario)
-def update_scenario(scenario_id: str, update_data: ScenarioUpdate, session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):
+def update_scenario(
+    scenario_id: str,
+    update_data: ScenarioUpdate,
+    session: Session = Depends(get_session),
+    scenario_repo: ScenarioRepository = Depends(get_scenario_repo),
+):
     scenario = get_or_404(scenario_repo.get(scenario_id), "Scenario", scenario_id)
     return apply_update(
-        session, scenario, update_data, world=True,
-        allowed={"name", "description", "prompt_template",
-                 "default_checkpoint", "default_voice_profile"},
+        session,
+        scenario,
+        update_data,
+        world=True,
+        allowed={"name", "description", "prompt_template", "default_checkpoint", "default_voice_profile"},
     )
 
+
 @router.delete("/{scenario_id}")
-def delete_scenario(scenario_id: str, session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):
+def delete_scenario(
+    scenario_id: str,
+    session: Session = Depends(get_session),
+    scenario_repo: ScenarioRepository = Depends(get_scenario_repo),
+):
     scenario = get_or_404(scenario_repo.get(scenario_id), "Scenario", scenario_id)
     return delete_entity(session, scenario, kind="scenario", label="Scenario")
 
@@ -132,7 +157,12 @@ def _append_directive(existing: str | None, directive: str | None) -> str | None
 
 
 @router.post("/{scenario_id}/apply")
-def apply_scenario(scenario_id: str, req: ApplyScenarioRequest, session: Session = Depends(get_session), scenario_repo: ScenarioRepository = Depends(get_scenario_repo)):
+def apply_scenario(
+    scenario_id: str,
+    req: ApplyScenarioRequest,
+    session: Session = Depends(get_session),
+    scenario_repo: ScenarioRepository = Depends(get_scenario_repo),
+):
     """Apply a scenario's prompt_template and defaults to a chat or story."""
     scenario = scenario_repo.get(scenario_id)
     if not scenario:
@@ -184,4 +214,3 @@ def apply_scenario(scenario_id: str, req: ApplyScenarioRequest, session: Session
         result["story_id"] = req.target_id
 
     return result
-

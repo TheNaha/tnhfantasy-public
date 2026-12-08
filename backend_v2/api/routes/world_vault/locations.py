@@ -15,7 +15,7 @@ from api.routes.world_vault.list_pagination import (
 from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
 from infrastructure.repositories.location_repo import LocationRepository
-from services.world_ownership import require_world
+from services.world_ownership import require_world, resolve_world_or_bucket
 from core.entities import Location
 from core.exceptions import NotFoundError, ValidationError
 from core.sql_search import LIKE_ESCAPE_CHAR, like_contains
@@ -90,10 +90,15 @@ def list_locations(
 
 
 @router.post("", response_model=Location)
-def create_location(location_in: LocationCreate, session: Session = Depends(get_session), location_repo: LocationRepository = Depends(get_location_repo)):
+def create_location(
+    location_in: LocationCreate,
+    session: Session = Depends(get_session),
+    location_repo: LocationRepository = Depends(get_location_repo),
+):
     if location_in.image_path:
         raise ValidationError("Use the image upload endpoint to set image_path")
     require_world(session, location_in.world_id)
+    location_in.world_id = resolve_world_or_bucket(session, location_in.world_id)
     location = Location(
         name=location_in.name,
         description=location_in.description,
@@ -120,25 +125,42 @@ def search_locations(
     # world vault that is the whole table, JSON-serialised into the response,
     # for an autocomplete.
     return session.exec(
-        select(Location).where(
+        select(Location)
+        .where(
             func.lower(Location.name).like(pattern, escape=LIKE_ESCAPE_CHAR)
             | func.lower(Location.description).like(pattern, escape=LIKE_ESCAPE_CHAR)
-        ).order_by(Location.name).limit(limit)
+        )
+        .order_by(Location.name)
+        .limit(limit)
     ).all()
 
 
 @router.get("/{location_id}", response_model=Location)
-def get_location(location_id: str, session: Session = Depends(get_session), location_repo: LocationRepository = Depends(get_location_repo)):
+def get_location(
+    location_id: str,
+    session: Session = Depends(get_session),
+    location_repo: LocationRepository = Depends(get_location_repo),
+):
     return get_or_404(location_repo.get(location_id), "Location", location_id)
 
 
 @router.put("/{location_id}", response_model=Location)
-def update_location(location_id: str, update_data: LocationUpdate, session: Session = Depends(get_session), location_repo: LocationRepository = Depends(get_location_repo)):
+def update_location(
+    location_id: str,
+    update_data: LocationUpdate,
+    session: Session = Depends(get_session),
+    location_repo: LocationRepository = Depends(get_location_repo),
+):
     return patch_location(location_id, update_data, session, location_repo)
 
 
 @router.patch("/{location_id}", response_model=Location)
-def patch_location(location_id: str, update_data: LocationUpdate, session: Session = Depends(get_session), location_repo: LocationRepository = Depends(get_location_repo)):
+def patch_location(
+    location_id: str,
+    update_data: LocationUpdate,
+    session: Session = Depends(get_session),
+    location_repo: LocationRepository = Depends(get_location_repo),
+):
     location = get_or_404(location_repo.get(location_id), "Location", location_id)
 
     # image_path is server-owned (upload endpoint); refuse it here exactly
@@ -149,7 +171,11 @@ def patch_location(location_id: str, update_data: LocationUpdate, session: Sessi
 
 
 @router.delete("/{location_id}")
-def delete_location(location_id: str, session: Session = Depends(get_session), location_repo: LocationRepository = Depends(get_location_repo)):
+def delete_location(
+    location_id: str,
+    session: Session = Depends(get_session),
+    location_repo: LocationRepository = Depends(get_location_repo),
+):
     location = get_or_404(location_repo.get(location_id), "Location", location_id)
     return delete_entity(session, location, kind="location", label="Location")
 

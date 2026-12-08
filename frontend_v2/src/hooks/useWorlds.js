@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
+import { useContext } from 'react';
+import { QueryClientContext, useMutation, useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { useCreateResource, useDeleteResource, useUpdateResource } from './useWorldVaultResource';
@@ -37,6 +38,51 @@ export const useWorldDashboard = (worldId) => {
         queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'dashboard'),
         queryFn: ({ signal }) => api.get(`/api/v2/worlds/${worldId}/dashboard`, { signal }),
         enabled: !!worldId,
+    });
+};
+/**
+ * Crossover grants touching one world (both directions): a foreign entity is
+ * usable inside this world only behind one of these labelled WorldEdge rows.
+ */
+export const useWorldCrossovers = (worldId) => {
+    return useQuery({
+        queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'crossovers'),
+        queryFn: ({ signal }) => api.get(`/api/v2/worlds/${worldId}/crossovers`, { signal }),
+        enabled: !!worldId,
+    });
+};
+
+/**
+ * Grant a crossover without a hook: panels also render in QueryClient-less
+ * harnesses (focused unit tests), where `useMutation` throws. Pass the
+ * ambient client (via `useContext(QueryClientContext)`) to invalidate.
+ */
+export async function grantCrossover({ source_world_id, target_world_id, note }, queryClient) {
+    const created = await api.post(`/api/v2/worlds/${source_world_id}/crossovers`, { target_world_id, note });
+    if (queryClient) {
+        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS, source_world_id, 'crossovers') });
+        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS, target_world_id, 'crossovers') });
+        queryClient.invalidateQueries({ queryKey: WORLDS_KEY });
+    }
+    return created;
+}
+
+export const useCreateCrossover = () => {
+    const queryClient = useContext(QueryClientContext);
+    return useMutation({
+        mutationFn: (vars) => grantCrossover(vars, queryClient),
+    });
+};
+
+export const useDeleteCrossover = () => {
+    const queryClient = useContext(QueryClientContext);
+    return useMutation({
+        mutationFn: ({ world_id, edge_id }) => api.delete(`/api/v2/worlds/${world_id}/crossovers/${edge_id}`),
+        onSuccess: (_data, vars) => {
+            if (!queryClient) return;
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS, vars.world_id, 'crossovers') });
+            queryClient.invalidateQueries({ queryKey: WORLDS_KEY });
+        },
     });
 };
 

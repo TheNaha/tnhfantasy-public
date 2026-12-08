@@ -39,26 +39,23 @@ class TestThePatchResolvesTheWorld:
         """The same answer the PUT gives."""
         char = _seed_character(session)
 
-        response = client.patch(
-            f"/api/v2/characters/{char.id}", json={"world_id": "does-not-exist"}
-        )
+        response = client.patch(f"/api/v2/characters/{char.id}", json={"world_id": "does-not-exist"})
         assert response.status_code == 404, response.text
 
     def test_the_character_is_unchanged_after_a_rejected_world_id(self, client, session):
         char = _seed_character(session)
+        before = char.world_id  # bucket-filled at insert (worlds are mandatory now)
 
         client.patch(f"/api/v2/characters/{char.id}", json={"world_id": "does-not-exist"})
 
         session.expire_all()
-        assert session.get(Character, char.id).world_id is None
+        assert session.get(Character, char.id).world_id == before
 
     def test_a_known_world_id_is_applied(self, client, session):
         char = _seed_character(session)
         world = _seed_world(session)
 
-        response = client.patch(
-            f"/api/v2/characters/{char.id}", json={"world_id": world.id}
-        )
+        response = client.patch(f"/api/v2/characters/{char.id}", json={"world_id": world.id})
         assert response.status_code == 200, response.text
 
         session.expire_all()
@@ -68,17 +65,17 @@ class TestThePatchResolvesTheWorld:
         """The two verbs have to answer the same way."""
         char = _seed_character(session)
 
-        put = client.put(
-            f"/api/v2/characters/{char.id}", json={"world_id": "does-not-exist"}
-        )
-        patch = client.patch(
-            f"/api/v2/characters/{char.id}", json={"world_id": "does-not-exist"}
-        )
+        put = client.put(f"/api/v2/characters/{char.id}", json={"world_id": "does-not-exist"})
+        patch = client.patch(f"/api/v2/characters/{char.id}", json={"world_id": "does-not-exist"})
         assert put.status_code == patch.status_code == 404
 
 
 class TestThePatchCanDetach:
-    def test_an_explicit_null_detaches_the_character(self, client, session):
+    def test_an_explicit_null_detaches_the_character_to_the_bucket(self, client, session):
+        # world_id is NOT NULL since the world-first change: "detached" means
+        # the character lives in the shared bucket, not a null world.
+        from services.world_ownership import shared_bucket
+
         char = _seed_character(session)
         world = _seed_world(session)
         client.patch(f"/api/v2/characters/{char.id}", json={"world_id": world.id})
@@ -87,7 +84,7 @@ class TestThePatchCanDetach:
         assert response.status_code == 200, response.text
 
         session.expire_all()
-        assert session.get(Character, char.id).world_id is None
+        assert session.get(Character, char.id).world_id == shared_bucket(session).id
 
     def test_a_patch_without_a_world_id_leaves_the_membership_alone(self, client, session):
         """Absent means "leave alone" — the same rule the PUT follows."""
@@ -107,8 +104,6 @@ class TestThePatchCanDetach:
         """The world handling must not have broken the rest of the route."""
         char = _seed_character(session)
 
-        response = client.patch(
-            f"/api/v2/characters/{char.id}", json={"description": "A courier"}
-        )
+        response = client.patch(f"/api/v2/characters/{char.id}", json={"description": "A courier"})
         assert response.status_code == 200, response.text
         assert response.json()["description"] == "A courier"

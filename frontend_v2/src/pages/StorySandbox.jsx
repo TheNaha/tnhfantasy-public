@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { BookOpen, Edit3, Layers } from 'lucide-react';
 import clsx from 'clsx';
 import toast from 'react-hot-toast';
@@ -49,6 +49,7 @@ export default function StorySandbox() {
     const [beatRole, setBeatRole] = useState('user');
     const [showCreateModal, setShowCreateModal] = useState(false);
     const [showParseModal, setShowParseModal] = useState(false);
+    const pendingImportTextRef = useRef('');
     const [newStoryTitle, setNewStoryTitle] = useState('');
     const [newStoryWorldId, setNewStoryWorldId] = useState('');
     const textareaRef = useRef(null);
@@ -58,6 +59,16 @@ export default function StorySandbox() {
     const queryClient = useQueryClient();
     const { storyId: urlStoryId, chapterId: urlChapterId } = useParams();
     const navigate = useNavigate();
+    const location = useLocation();
+    // Worlds page "New Story" lands here with {newStory: true, worldId}:
+    // open the create modal preseeded to that world.
+    useEffect(() => {
+        if (location.state?.newStory) {
+            setNewStoryWorldId(location.state.worldId || '');
+            setShowCreateModal(true);
+            navigate(location.pathname, { replace: true, state: null });
+        }
+    }, [location.state, location.pathname, navigate]);
     const activeStoryId = urlStoryId || null;
     const activeChapterId = urlChapterId || null;
 
@@ -351,38 +362,14 @@ export default function StorySandbox() {
 
     const handleParseStoryComplete = async (text) => {
         setShowParseModal(false);
-        try {
-            const titleMatch = text.trim().split('\n')[0].substring(0, 50).replace(/[^\w\s-]/gi, '').trim();
-            const title = titleMatch ? titleMatch : 'Imported Story';
-            
-            const newStory = await createStory.mutateAsync({ title });
-            // `create_story` already creates an empty Chapter 1 (that is the
-            // placeholder the editor lands on), so the imported text goes into
-            // Chapter 2 — and `navigate(\`/story/${newStory.id}\`)` then hits the
-            // auto-select effect, which picks `chapters[0]`: the EMPTY one. The
-            // user imported a story and was dropped into a blank chapter with a
-            // same-named sibling holding their text.
-            //
-            // The chapter is created, and navigated to, by id.
-            const created = await createChapter.mutateAsync({
-                storyId: newStory.id,
-                data: { title: 'Chapter 1', content: text },
-            });
-
-            await parseStory.mutateAsync({ storyId: newStory.id, text });
-
-            // Guarded rather than assuming: if the create response ever stops
-            // carrying the body, navigating to `/chapter/undefined` is worse than
-            // landing on the placeholder chapter.
-            const target = created?.id
-                ? `/story/${newStory.id}/chapter/${created.id}`
-                : `/story/${newStory.id}`;
-            navigate(target, { replace: true });
-            
-            toast.success("Story imported. AI is parsing Characters & Lore in the background!");
-        } catch {
-            toast.error("Failed to import story.");
-        }
+        // Story creation is gated on world + cast + location + scenario, and
+        // the parsed text's cast doesn't exist yet — so the import now lands
+        // in the same create modal (title preseeded), and the chapter+parse
+        // steps run from its confirmation. No bare, ingredient-less stories.
+        const titleMatch = text.trim().split('\n')[0].substring(0, 50).replace(/[^\w\s-]/gi, '').trim();
+        pendingImportTextRef.current = text;
+        setNewStoryTitle(titleMatch || 'Imported Story');
+        setShowCreateModal(true);
     };
 
 
@@ -907,22 +894,38 @@ export default function StorySandbox() {
         return createStory.mutateAsync(data);
     };
 
-    const handleCreateStoryFromModal = async () => {
-        const title = newStoryTitle.trim();
+    const handleCreateStoryFromModal = async (config) => {
+        // The modal (CreateStoryModal) owns the ingredient gate: world first,
+        // then cast/location/scenario. This handler just persists its config;
+        // the backend re-enforces the same rules.
+        const title = (config?.title || newStoryTitle).trim();
         if (!title) return;
         try {
-            // `world_id` is sent whenever a world was picked. `Story.world_id`
-            // is a real column and comes back on the created story, so the
-            // response is the capability check: a server that does not accept
-            // the field yet drops it, and the story is created regardless. The
-            // warning is what keeps that from being silent.
-            const story = await handleCreateStory(newStoryWorldId ? { title, world_id: newStoryWorldId } : { title });
-            if (warnIfWorldIgnored(story, newStoryWorldId, 'story')) toast(WORLD_IGNORED_MESSAGE('story'));
+            const story = await handleCreateStory({
+                title,
+                world_id: config?.world_id || newStoryWorldId || undefined,
+                character_ids: config?.character_ids || [],
+                location_ids: config?.location_ids || [],
+                scenario_id: config?.scenario_id || undefined,
+            });
+            if (warnIfWorldIgnored(story, config?.world_id || newStoryWorldId, 'story')) toast(WORLD_IGNORED_MESSAGE('story'));
             setNewStoryTitle('');
             setNewStoryWorldId('');
             setShowCreateModal(false);
-        } catch {
-            toast.error('Failed to create story');
+            if (pendingImportTextRef.current) {
+                const text = pendingImportTextRef.current;
+                pendingImportTextRef.current = '';
+                const created = await createChapter.mutateAsync({
+                    storyId: story.id,
+                    data: { title: 'Chapter 1', content: text },
+                });
+                await parseStory.mutateAsync({ storyId: story.id, text });
+                const target = created?.id ? `/story/${story.id}/chapter/${created.id}` : `/story/${story.id}`;
+                navigate(target, { replace: true });
+                toast.success('Story imported. AI is parsing Characters & Lore in the background!');
+            }
+        } catch (err) {
+            toast.error(err?.message || 'Failed to create story');
         }
     };
 
@@ -1247,8 +1250,17 @@ export default function StorySandbox() {
                                 worlds={worlds}
                                 worldId={newStoryWorldId}
                                 onWorldChange={setNewStoryWorldId}
+                                characters={characters}
+                                locations={locations}
+                                scenarios={scenarios}
+                                charactersError={charactersError}
+                                locationsError={locationsError}
+                                scenariosError={scenariosError}
+                                onRetryCharacters={refetchCharacters}
+                                onRetryLocations={refetchLocations}
+                                onRetryScenarios={refetchScenarios}
                                 onConfirm={handleCreateStoryFromModal}
-                                onClose={() => { setShowCreateModal(false); setNewStoryTitle(''); setNewStoryWorldId(''); }}
+                                onClose={() => { setShowCreateModal(false); setNewStoryTitle(''); setNewStoryWorldId(''); pendingImportTextRef.current = ''; }}
                             />
                         )}
                     </>

@@ -26,6 +26,7 @@ import io
 import json
 import os
 import re
+import uuid
 import copy as _copy_module
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -2635,9 +2636,14 @@ def commit_world_blueprint(
         session.refresh(persona)
         created_persona_id = persona.id
 
-    # 5. Scenarios
+    # 5. Scenarios — one commit batch = one display group. Each greeting is
+    # still its own row (prompt_template is NOT NULL per row and chats FK to
+    # the specific row); group_id/variant_index only let pickers and the
+    # graph collapse them into one scenario with variants.
     created_scenario_ids: List[str] = []
     primary_scenario: Optional[Scenario] = None
+    _scenario_group_id = str(uuid.uuid4())
+    _scenario_variant_index = 0
     for scen_bp in payload.get("scenarios") or []:
         if not isinstance(scen_bp, dict) or not scen_bp.get("selected", True):
             continue
@@ -2651,9 +2657,12 @@ def commit_world_blueprint(
             description=desc_text or None,
             prompt_template=first_mes_text or desc_text or stitle,
             world_id=world.id,
+            group_id=_scenario_group_id,
+            variant_index=_scenario_variant_index,
             created_at=now,
             updated_at=now,
         )
+        _scenario_variant_index += 1
         session.add(scen)
         session.commit()
         session.refresh(scen)
@@ -2763,6 +2772,24 @@ def commit_world_blueprint(
         session.commit()
         session.refresh(chat)
         created_chat_id = chat.id
+        from services import timeline_service as _ts
+
+        _seeded_clock = (
+            seeded_snapshot.get("world_clock") if isinstance(seeded_snapshot.get("world_clock"), dict) else {}
+        )
+        _ts.create_timeline(
+            session,
+            world_id=world.id,
+            kind="chat",
+            chat_id=chat.id,
+            name=chat.name,
+            start_day=_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None,
+            start_phase=start_time or _seeded_clock.get("time_of_day"),
+            start_location_id=chat.location_id,
+            start_location_label=start_loc or _seeded_clock.get("location"),
+        )
+        session.commit()
+        session.refresh(chat)
 
         if override_greeting:
             first_mes_rendered = substitute_tavern_vars(
@@ -2820,6 +2847,19 @@ def commit_world_blueprint(
         session.add(chapter)
         session.commit()
 
+        from services import timeline_service as _ts2
+
+        _ts2.create_timeline(
+            session,
+            world_id=world.id,
+            kind="story",
+            story_id=story.id,
+            name=story.title,
+            start_location_id=created_location_ids[0] if created_location_ids else None,
+        )
+        session.commit()
+        session.refresh(story)
+
     return {
         "world_id": world.id,
         "world_name": world.name,
@@ -2867,6 +2907,34 @@ def _safe_create_world_edge(
             )
         )
     session.commit()
+
+
+def ensure_canon_book(session: Session, world) -> Lorebook:
+    """Find or create the world's Canon Chronicle lorebook (one per world).
+
+    Shared by the manual Commit-to-Canon snapshot and the automatic
+    per-turn consequence journal, so both land in the same book.
+    """
+    now = datetime.now(timezone.utc)
+    canon_book_name = f"{world.name} — Canon Chronicle"
+    canon_book = session.exec(
+        select(Lorebook).where(
+            Lorebook.world_id == world.id,
+            Lorebook.name == canon_book_name,
+        )
+    ).first()
+    if not canon_book:
+        canon_book = Lorebook(
+            name=canon_book_name,
+            description=f"Persistent canonical history, relationships, and world events committed from chats in {world.name}.",
+            world_id=world.id,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(canon_book)
+        session.commit()
+        session.refresh(canon_book)
+    return canon_book
 
 
 def commit_chat_to_world_canon(
@@ -2932,25 +3000,7 @@ def commit_chat_to_world_canon(
         chat.location_id = existing_loc.id
         loc_created_or_linked = existing_loc.id
 
-    # Find or create Canon Chronicle Lorebook for this World
-    canon_book_name = f"{world.name} — Canon Chronicle"
-    canon_book = session.exec(
-        select(Lorebook).where(
-            Lorebook.world_id == world.id,
-            Lorebook.name == canon_book_name,
-        )
-    ).first()
-    if not canon_book:
-        canon_book = Lorebook(
-            name=canon_book_name,
-            description=f"Persistent canonical history, relationships, and world events committed from chats in {world.name}.",
-            world_id=world.id,
-            created_at=now,
-            updated_at=now,
-        )
-        session.add(canon_book)
-        session.commit()
-        session.refresh(canon_book)
+    canon_book = ensure_canon_book(session, world)
 
     active_lids = list(chat.active_lorebook_ids or [])
     if canon_book.id not in active_lids:
@@ -3164,6 +3214,28 @@ def _compile_persist(session: Session, prims: dict, llm_parsed, title: Optional[
     session.commit()
     session.refresh(chapter)
 
+    from services import timeline_service as _ts3
+
+    _chat_tl = _ts3.timeline_for_chat(session, chat)
+    _head = _ts3.head_commit(session, _chat_tl) if _chat_tl else None
+    if _chat_tl is not None and _head is not None:
+        _ts3.fork_timeline(
+            session,
+            _chat_tl,
+            at_commit=_head,
+            new_name=story.title,
+            story_id=story.id,
+            start_location_id=chat.location_id,
+        )
+    else:
+        _ts3.create_timeline(
+            session,
+            world_id=chat.world_id,
+            kind="story",
+            story_id=story.id,
+            name=story.title,
+            start_location_id=chat.location_id,
+        )
     try:
         import copy as _copy
 
@@ -3185,6 +3257,9 @@ def _compile_persist(session: Session, prims: dict, llm_parsed, title: Optional[
             session.add(_genesis)
     except Exception as _stamp_exc:
         logger.warning("story_genesis_snapshot_stamp_failed", story_id=story.id, error=str(_stamp_exc))
+    session.commit()
+    session.refresh(story)
+
     return {
         "story_id": story.id,
         "title": story.title,

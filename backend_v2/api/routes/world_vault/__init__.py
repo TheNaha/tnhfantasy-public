@@ -14,6 +14,7 @@ from .voices import router as voices_router
 from .world_hub import router as world_hub_router
 from .locations import router as locations_router
 from .timeline import router as timeline_router
+from .timelines import router as timelines_router
 from .graph_layout import router as graph_layout_router
 from .graph_edges import router as graph_edges_router
 from .util import router as util_router
@@ -35,6 +36,7 @@ router.include_router(voices_router, prefix="/voices", tags=["Voices"])
 router.include_router(world_hub_router, prefix="/world-vault", tags=["World Vault"])
 router.include_router(locations_router, prefix="/locations", tags=["Locations"])
 router.include_router(timeline_router, tags=["Timeline"])
+router.include_router(timelines_router, tags=["Timelines"])
 # The LLM configuration and agent routers are mounted ONCE.
 #
 # They used to be mounted a second time under `/world-vault/llm` and
@@ -49,4 +51,3 @@ router.include_router(graph_edges_router, prefix="/world-vault/graph-edges", tag
 router.include_router(util_router, prefix="/world-vault", tags=["World Vault"])
 router.include_router(onboarding_router, prefix="/world-vault/onboarding", tags=["World Architect & Onboarding"])
 router.include_router(agents_router, prefix="/agents", tags=["Agents"])
-

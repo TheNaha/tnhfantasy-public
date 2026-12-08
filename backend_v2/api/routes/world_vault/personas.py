@@ -13,6 +13,7 @@ from api.routes.world_vault.update_guards import reject_explicit_null
 from core.entities import Persona
 from core.exceptions import ValidationError
 from infrastructure.repositories.persona_repo import PersonaRepository
+from services.world_ownership import require_world, resolve_world_or_bucket
 
 router = APIRouter()
 
@@ -20,6 +21,7 @@ router = APIRouter()
 class PersonaUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
+    world_id: str | None = None
 
     @field_validator("name")
     @classmethod
@@ -43,6 +45,7 @@ class PersonaCreate(BaseModel):
 
     name: str
     description: str | None = None
+    world_id: str | None = None
 
 
 @router.get("", response_model=list[Persona])
@@ -73,6 +76,7 @@ def create_persona(
 ):
     if not (payload.name or "").strip():
         raise ValidationError("Persona name is required")
+    payload.world_id = resolve_world_or_bucket(session, payload.world_id)
     persona = Persona(**{**payload.model_dump(), "name": payload.name.strip()})
     return persist_new(session, persona)
 
@@ -93,8 +97,13 @@ def update_persona(
     persona_repo: PersonaRepository = Depends(get_persona_repo),
 ):
     persona = get_or_404(persona_repo.get(persona_id), "Persona", persona_id)
+    if update_data.world_id is not None:
+        require_world(session, update_data.world_id)
     return apply_update(
-        session, persona, update_data,
+        session,
+        persona,
+        update_data,
+        world=True,
         allowed={"name", "description"},
         transforms={"name": lambda v: v.strip()},
     )

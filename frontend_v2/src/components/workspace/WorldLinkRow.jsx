@@ -57,9 +57,8 @@ export default function WorldLinkRow({ worldId, worlds = [], onChange, testId = 
                             world ? 'border-cyan-500/30' : 'border-gray-700'
                         )}
                     >
-                        <option value="">No world</option>
                         {worlds.map(w => (
-                            <option key={w.id} value={w.id}>{w.name}</option>
+                            <option key={w.id} value={w.id}>{w.name}{w.is_shared_bucket ? ' (shared)' : ''}</option>
                         ))}
                     </select>
                 ) : null}
@@ -83,7 +82,7 @@ export default function WorldLinkRow({ worldId, worlds = [], onChange, testId = 
                 <p className="text-xs text-gray-500">
                     {worlds.length === 0
                         ? 'No worlds yet. Create one to group characters, chats, locations and lorebooks under shared lore.'
-                        : "A world feeds its own description, lorebooks, locations and scenario into every reply. You can pick, change or drop it here at any time."}
+                        : "A world feeds its own description, lorebooks, locations and scenario into every reply. You can move this between worlds here at any time; Freeform / shared is the bucket for worldless content."}
                 </p>
             )}
 

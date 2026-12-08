@@ -1,6 +1,7 @@
 import clsx from 'clsx';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { QueryClientContext } from '@tanstack/react-query';
 import {
     User, Clock, Activity, Sparkles, ImageIcon, Loader2, BookOpen, Check, MessageSquare, Brain, ChevronDown, NotebookPen,
     MapPin, Plus, Edit2, Calendar, Layers, Shield, Users, Compass, Shirt, Eye, Lock, Unlock, Zap,
@@ -32,6 +33,10 @@ import ExpressionSelector from './ExpressionSelector';
 import MemoriesPanel from './MemoriesPanel';
 import EntityContextInspector from '../workspace/EntityContextInspector';
 import WorldLinkRow from '../workspace/WorldLinkRow';
+import { ensureCrossover } from '../workspace/crossoverGate';
+import TimelineSpine from './TimelineSpine';
+import { useConfirmation } from '../../store/confirmationStore';
+import { grantCrossover } from '../../hooks/useWorlds';
 import { useChatWorkspace } from '../../contexts/ChatWorkspaceContext';
 import { useActiveChatStreams } from '../../hooks/useStreamingJobs';
 
@@ -114,6 +119,7 @@ function ChatContextPanel() {
         onEditCharacter,
         onEditLorebook,
         onEditLocation,
+        selectChat,
     } = useChatWorkspace();
     const activeStreamEntries = useActiveChatStreams(activeChat?.id);
     const {
@@ -125,7 +131,30 @@ function ChatContextPanel() {
 
     const navigate = useNavigate();
 
-    const onChatUpdate = (data) => handleChatUpdate(data);
+    const { confirm } = useConfirmation();
+    const queryClient = useContext(QueryClientContext);
+    const onChatUpdate = async (data) => {
+        // Crossover gate: attaching content from another real world needs an
+        // explicit grant first (backend enforces the same rule). Same-world
+        // and shared items pass straight through; a declined grant aborts
+        // the save so the picker reverts to the previous value.
+        const scopeWorldId = data?.world_id || activeChat?.world_id || null;
+        if (scopeWorldId && data && typeof data === 'object') {
+            const grant = (vars) => grantCrossover(vars, queryClient);
+            const byId = (list) => (id) => (list || []).find((x) => x.id === id);
+            const candidates = [];
+            if (data.character_id) candidates.push(byId(characters)(data.character_id));
+            for (const cid of data.additional_character_ids || []) candidates.push(byId(characters)(cid));
+            if (data.location_id) candidates.push(byId(locations)(data.location_id));
+            for (const bid of data.active_lorebook_ids || []) candidates.push(byId(lorebooks)(bid));
+            if (data.tts_voice_id) candidates.push(byId(voices)(data.tts_voice_id));
+            for (const item of candidates.filter(Boolean)) {
+                const ok = await ensureCrossover({ item, scopeWorldId, worlds, confirm, grant });
+                if (!ok) return null;
+            }
+        }
+        return handleChatUpdate(data);
+    };
     const onCharacterPatch = (data) => {
         if (linkedCharacter?.id) {
             patchCharacterMutation.mutate({ ...data, id: linkedCharacter.id });
@@ -525,6 +554,12 @@ function ChatContextPanel() {
                     worlds={worlds}
                     onChange={(next) => onChatUpdate({ world_id: next })}
                     queryErrors={queryErrors}
+                />
+
+                <TimelineSpine
+                    kind="chat"
+                    ownerId={activeChat?.id}
+                    onForkCreated={(data) => { if (data?.chat_id) selectChat(data.chat_id); }}
                 />
 
                 {/* Lorebooks */}
@@ -2139,6 +2174,15 @@ function DirectorStatekeeperSection({ chat, onSave }) {
                         title="Promote this chat's timeline, locations, and relationships to the World Vault Canon Lorebook & Graph"
                     >
                         <BookOpen size={10} /> Commit to Canon
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => handleFieldSave('consequence_journal_enabled', snap.consequence_journal_enabled === false)}
+                        className={`px-2 py-1 rounded border text-2xs font-semibold flex items-center gap-1 transition-colors ${snap.consequence_journal_enabled === false ? 'bg-white/5 border-white/10 text-gray-400' : 'bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300'}`}
+                        title="When on, each turn's consequential changes (events, inventory, condition, goals, standing) are appended to this world's Canon Chronicle lorebook"
+                        data-testid="consequence-journal-toggle"
+                    >
+                        <BookOpen size={10} /> Journal {snap.consequence_journal_enabled === false ? 'off' : 'on'}
                     </button>
                     <button
                         type="button"

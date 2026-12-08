@@ -78,8 +78,11 @@ vi.mock('../hooks/useWorldVault', async (importOriginal) => {
     useRegenerateReply: () => ({ mutateAsync: vi.fn() }),
     useChatJobs: () => ({ data: [] }),
     useCharacterCollection: () => ({ data: { images: [], image_count: 0 } }),
-    useBranches: () => ({ data: [], isLoading: false }),
-    useCreateBranch: () => ({ mutate: vi.fn() }),
+    useChatTimeline: () => ({ data: { timeline: { id: 'tl-1', name: 'Test Chat', start_day: 1, start_phase: 'Evening', start_location_label: 'Starting Scene' }, commits: [], forks: [], head_commit_id: null, tip_commit_id: null }, isLoading: false, isError: false, refetch: vi.fn() }),
+    useStoryTimeline: () => ({ data: null, isLoading: false, isError: true, refetch: vi.fn() }),
+    useRewindTimeline: () => ({ mutate: vi.fn() }),
+    useForkChat: () => ({ mutate: vi.fn() }),
+    useForkStory: () => ({ mutate: vi.fn() }),
     useChatImages: () => ({ data: [] }),
     usePatchCharacter: () => ({ mutate: vi.fn(), mutateAsync: vi.fn() }),
     useImpersonateMessage: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
@@ -360,6 +363,7 @@ describe('ChatWorkspace page', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         fireEvent.change(screen.getByTestId('new-chat-location-select'), { target: { value: 'loc-1' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         fireEvent.click(screen.getByRole('button', { name: 'Create chat' }));
 

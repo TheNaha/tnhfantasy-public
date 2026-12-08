@@ -131,9 +131,7 @@ class TestTTSOutputTransport:
             yield b"audio"
 
         engine = SimpleNamespace(get_file_stream=stream_fn or _default_stream)
-        monkeypatch.setattr(
-            "services.engines.engine_factory.get_engine", lambda *args, **kwargs: engine
-        )
+        monkeypatch.setattr("services.engines.engine_factory.get_engine", lambda *args, **kwargs: engine)
 
         class _FakeSessionCtx:
             async def __aenter__(self):
@@ -142,9 +140,7 @@ class TestTTSOutputTransport:
             async def __aexit__(self, *args):
                 return False
 
-        monkeypatch.setattr(
-            "infrastructure.database.get_session_context", lambda: _FakeSessionCtx()
-        )
+        monkeypatch.setattr("infrastructure.database.get_session_context", lambda: _FakeSessionCtx())
         monkeypatch.setattr(
             "infrastructure.repositories.provider_repo.ProviderRepository",
             lambda session: SimpleNamespace(get=lambda provider_id: SimpleNamespace(id=provider_id)),
@@ -252,9 +248,7 @@ class TestTTSOutputTransport:
         from types import SimpleNamespace
 
         monkeypatch.setattr("services.job_processing.settings.output_dir", str(tmp_path))
-        monkeypatch.setattr(
-            "services.engines.engine_factory.get_engine", lambda *args, **kwargs: None
-        )
+        monkeypatch.setattr("services.engines.engine_factory.get_engine", lambda *args, **kwargs: None)
 
         class _FakeSessionCtx:
             async def __aenter__(self):
@@ -263,9 +257,7 @@ class TestTTSOutputTransport:
             async def __aexit__(self, *args):
                 return False
 
-        monkeypatch.setattr(
-            "infrastructure.database.get_session_context", lambda: _FakeSessionCtx()
-        )
+        monkeypatch.setattr("infrastructure.database.get_session_context", lambda: _FakeSessionCtx())
         monkeypatch.setattr(
             "infrastructure.repositories.provider_repo.ProviderRepository",
             lambda session: SimpleNamespace(get=lambda provider_id: SimpleNamespace(id=provider_id)),
@@ -409,11 +401,11 @@ class TestWorldOwnership:
         session.expire_all()
         assert session.get(Chat, chat.id).world_id == second.id
         assert client.get(f"/api/v2/worlds/{first.id}/dashboard").json()["chats"] == []
-        assert client.get(f"/api/v2/worlds/{second.id}/dashboard").json()["chats"] == [
-            {"id": chat.id, "name": "c"}
-        ]
+        assert client.get(f"/api/v2/worlds/{second.id}/dashboard").json()["chats"] == [{"id": chat.id, "name": "c"}]
 
-    def test_an_empty_string_detaches(self, client, session):
+    def test_an_empty_string_buckets(self, client, session):
+        """Membership is mandatory now: an explicit empty world lands the chat
+        in the shared bucket instead of detaching it to a null world."""
         world = World(name="A")
         session.add(world)
         session.commit()
@@ -424,7 +416,10 @@ class TestWorldOwnership:
 
         assert client.patch(f"/api/v2/chats/{chat.id}", json={"world_id": ""}).status_code == 200
         session.expire_all()
-        assert session.get(Chat, chat.id).world_id is None
+        bucketed = session.get(Chat, chat.id).world_id
+        assert bucketed is not None and bucketed != world.id
+        bucket = session.get(World, bucketed)
+        assert bucket is not None and bucket.is_shared_bucket is True
         assert client.get(f"/api/v2/worlds/{world.id}/dashboard").json()["chats"] == []
 
     def test_an_unrelated_patch_does_not_detach(self, client, session):
@@ -456,9 +451,25 @@ class TestWorldOwnership:
         session.add(world)
         session.commit()
         session.refresh(world)
+        # Stories hard-require cast + location + scenario (ingredient gate).
+        character = client.post("/api/v2/characters", json={"name": "Hero", "world_id": world.id}).json()
+        location = client.post("/api/v2/locations", json={"name": "Here", "world_id": world.id}).json()
+        scenario = client.post(
+            "/api/v2/scenarios",
+            json={"name": "Opening", "prompt_template": "Once.", "world_id": world.id},
+        ).json()
 
-        response = client.post("/api/v2/stories", json={"title": "s", "world_id": world.id})
-        assert response.status_code == 200
+        response = client.post(
+            "/api/v2/stories",
+            json={
+                "title": "s",
+                "world_id": world.id,
+                "character_ids": [character["id"]],
+                "location_ids": [location["id"]],
+                "scenario_id": scenario["id"],
+            },
+        )
+        assert response.status_code == 200, response.text
         assert response.json()["world_id"] == world.id
         session.expire_all()
         assert session.get(Story, response.json()["id"]).world_id == world.id
@@ -478,9 +489,7 @@ class TestWorldOwnership:
         assert client.put(f"/api/v2/stories/{story.id}", json={"world_id": second.id}).status_code == 200
         session.expire_all()
         assert session.get(Story, story.id).world_id == second.id
-        assert client.get(f"/api/v2/worlds/{second.id}/dashboard").json()["stories"] == [
-            {"id": story.id, "title": "s"}
-        ]
+        assert client.get(f"/api/v2/worlds/{second.id}/dashboard").json()["stories"] == [{"id": story.id, "title": "s"}]
 
     def test_a_story_patch_without_world_id_leaves_it_alone(self, client, session):
         """`world_id` is deliberately outside the story's `allowed` set; a plain
@@ -498,13 +507,12 @@ class TestWorldOwnership:
         assert session.get(Story, story.id).world_id == world.id
         assert session.get(Story, story.id).title == "renamed"
 
-    def test_deleting_a_world_detaches_every_member_table(self, client, session):
-        """Not just chats and stories.
+    def test_deleting_a_world_rebuckets_every_member_table(self, client, session):
+        """Not just chats and stories, and never to null.
 
-        `detach_world` used to null two FKs and leave Character, Lorebook,
-        Location, Scenario and VoiceModel pointing at a world that no longer
-        existed — including the lorebooks and locations that are merged into
-        every prompt built for a chat in that world.
+        `detach_world` used to null two FKs and leave the rest pointing at a
+        world that no longer existed. Membership is NOT NULL now, so deletion
+        moves every member into the shared bucket instead.
         """
         world = World(name="W")
         session.add(world)
@@ -522,10 +530,18 @@ class TestWorldOwnership:
 
         assert client.delete(f"/api/v2/worlds/{world.id}").status_code == 200
         session.expire_all()
-        for entity, cls in ((chat, Chat), (story, Story), (char, Character),
-                            (loc, Location), (book, Lorebook),
-                            (scenario, Scenario), (voice, VoiceModel)):
-            assert session.get(cls, entity.id).world_id is None, cls.__name__
+        for entity, cls in (
+            (chat, Chat),
+            (story, Story),
+            (char, Character),
+            (loc, Location),
+            (book, Lorebook),
+            (scenario, Scenario),
+            (voice, VoiceModel),
+        ):
+            moved = session.get(cls, entity.id).world_id
+            assert moved is not None and moved != world.id, cls.__name__
+            assert session.get(World, moved).is_shared_bucket is True, cls.__name__
 
     def test_deleting_a_member_stops_it_counting_in_the_world(self, client, session):
         """The scrub the three unwritten columns never had."""
@@ -550,13 +566,17 @@ class TestWorldOwnership:
         assert 'kind == "world"' in source
 
     def test_membership_has_one_owner_module(self):
-        """Every WRITE of `world_id` is an assignment in `world_ownership.py`.
+        """Every WRITE of `world_id` is decided in `world_ownership.py`.
 
         The failure this guards against is a second path appearing. The old bug
         was not that `world_ownership.py` was wrong — it was that
         `PUT /api/v2/worlds/{id}` accepted `chat_ids`/`story_ids` and wrote them
         straight onto the world, bypassing it, so a world could list a member
         the member did not belong to.
+
+        Create routes may assign `payload.world_id = resolve_world_or_bucket(...)`:
+        the DECISION (explicit → bucket) is still the owner module's; only the
+        carry is local. Any other attribute write is an offender.
 
         AST rather than grep, because `world_id` also appears in reads
         (`Chat.world_id == wid`) and in local names (`world_id = ...`), and a
@@ -578,11 +598,16 @@ class TestWorldOwnership:
                 # `something.world_id = value` — Exclude bare name assignments
                 # and every comparison (`==`, `!=`, `in`).
                 if isinstance(node, ast.Assign):
+                    value = node.value
+                    carries_resolution = (
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Name)
+                        and value.func.id == "resolve_world_or_bucket"
+                    )
+                    if carries_resolution:
+                        continue
                     for target in node.targets:
-                        if (
-                            isinstance(target, ast.Attribute)
-                            and target.attr == "world_id"
-                        ):
+                        if isinstance(target, ast.Attribute) and target.attr == "world_id":
                             offenders.append(f"{rel}:{node.lineno}")
         assert not offenders, "a second writer for world_id: " + ", ".join(offenders)
 
@@ -599,7 +624,13 @@ class TestProviderCapabilitiesAreWritable:
         and then returned a dict without it."""
         created = client.post(
             "/api/v2/providers",
-            json={"id": "p-caps", "type": "modal", "worker_type": "tts", "declared_capabilities": ["tts"], "credentials": {"token_id": "t", "token_secret": "s"}},
+            json={
+                "id": "p-caps",
+                "type": "modal",
+                "worker_type": "tts",
+                "declared_capabilities": ["tts"],
+                "credentials": {"token_id": "t", "token_secret": "s"},
+            },
         )
         assert created.status_code in (200, 201), created.text
 
@@ -613,7 +644,13 @@ class TestProviderCapabilitiesAreWritable:
         column answering "can this provider serve TTS" was the one missing."""
         client.post(
             "/api/v2/providers",
-            json={"id": "p-caps2", "type": "modal", "worker_type": "tts", "declared_capabilities": ["tts"], "credentials": {"token_id": "t", "token_secret": "s"}},
+            json={
+                "id": "p-caps2",
+                "type": "modal",
+                "worker_type": "tts",
+                "declared_capabilities": ["tts"],
+                "credentials": {"token_id": "t", "token_secret": "s"},
+            },
         )
         listed = {p["id"]: p for p in client.get("/api/v2/providers").json()["providers"]}
         row = listed["p-caps2"]
@@ -625,11 +662,18 @@ class TestProviderCapabilitiesAreWritable:
     def test_declared_capabilities_can_be_updated(self, client, session):
         client.post(
             "/api/v2/providers",
-            json={"id": "p-caps3", "type": "modal", "worker_type": "image", "declared_capabilities": ["image"], "credentials": {"token_id": "t", "token_secret": "s"}},
+            json={
+                "id": "p-caps3",
+                "type": "modal",
+                "worker_type": "image",
+                "declared_capabilities": ["image"],
+                "credentials": {"token_id": "t", "token_secret": "s"},
+            },
         )
-        assert client.patch(
-            "/api/v2/providers/p-caps3", json={"declared_capabilities": ["image", "tts"]}
-        ).status_code == 200
+        assert (
+            client.patch("/api/v2/providers/p-caps3", json={"declared_capabilities": ["image", "tts"]}).status_code
+            == 200
+        )
         session.expire_all()
         from core.entities import Provider
 
@@ -638,7 +682,12 @@ class TestProviderCapabilitiesAreWritable:
     def test_an_unknown_declared_capability_is_a_422(self, client):
         response = client.post(
             "/api/v2/providers",
-            json={"id": "p-bad", "type": "modal", "declared_capabilities": ["banana"], "credentials": {"token_id": "t", "token_secret": "s"}},
+            json={
+                "id": "p-bad",
+                "type": "modal",
+                "declared_capabilities": ["banana"],
+                "credentials": {"token_id": "t", "token_secret": "s"},
+            },
         )
         assert response.status_code == 422
 
@@ -650,7 +699,10 @@ class TestProviderCapabilitiesAreWritable:
         missing id the route 404s first and the assertion below would pass
         against a request that never reached the field.
         """
-        created = client.post("/api/v2/providers", json={"id": "p-wt", "type": "modal", "credentials": {"token_id": "t", "token_secret": "s"}})
+        created = client.post(
+            "/api/v2/providers",
+            json={"id": "p-wt", "type": "modal", "credentials": {"token_id": "t", "token_secret": "s"}},
+        )
         assert created.status_code in (200, 201), created.text
 
         response = client.patch("/api/v2/providers/p-wt", json={"worker_type": "banana"})

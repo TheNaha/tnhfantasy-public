@@ -836,3 +836,76 @@ def test_parse_director_result_resolves_custom_agent_variant():
     )
     assert result.selected_variant == "painterly"
     assert result.selected_agent == "alchemist"
+
+
+class TestConsequenceJournal:
+    def _chat(self, session):
+        from core.entities import World
+
+        world = World(name="Journal World")
+        session.add(world)
+        session.commit()
+        session.refresh(world)
+        char = Character(name="Mira", description="A cartographer", world_id=world.id)
+        session.add(char)
+        session.commit()
+        session.refresh(char)
+        chat = Chat(
+            name="Journal Chat",
+            character_id=char.id,
+            world_id=world.id,
+            state_snapshot={"world_clock": {"day": 3}},
+        )
+        session.add(chat)
+        session.commit()
+        session.refresh(chat)
+        return world, char, chat
+
+    def test_consequential_turn_appends_one_journal_entry(self, session: Session):
+        from sqlmodel import select
+
+        from core.entities import Lorebook, LorebookEntry
+
+        world, char, chat = self._chat(session)
+        raw = json.dumps(
+            {
+                "chronology_event": "Mira mapped the drowned causeway.",
+                "inventory_add": ["Star Chart"],
+                "character_mood": "Elated",
+            }
+        )
+        result = apply_updater_result(
+            session, chat_id=chat.id, character_id=char.id, raw_text=raw, triggered_gates=list(UPDATER_GATE_KEYS)
+        )
+        assert result["applied"] is True
+        canon = session.exec(select(Lorebook).where(Lorebook.world_id == world.id)).first()
+        assert canon is not None and canon.name.endswith("Canon Chronicle")
+        entries = list(session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id == canon.id)).all())
+        assert len(entries) == 1
+        assert "Event: Mira mapped the drowned causeway." in entries[0].content
+        assert "Gained: Star Chart" in entries[0].content
+        assert "Day 3" in entries[0].content
+
+        # Ephemeral-only turn: no new entry.
+        raw2 = json.dumps({"character_mood": "Calm now"})
+        apply_updater_result(
+            session, chat_id=chat.id, character_id=char.id, raw_text=raw2, triggered_gates=list(UPDATER_GATE_KEYS)
+        )
+        entries = list(session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id == canon.id)).all())
+        assert len(entries) == 1
+
+    def test_toggle_off_skips_entry(self, session: Session):
+        from sqlmodel import select
+
+        from core.entities import Lorebook
+
+        world, char, chat = self._chat(session)
+        chat.state_snapshot = {**(chat.state_snapshot or {}), "consequence_journal_enabled": False}
+        session.add(chat)
+        session.commit()
+        raw = json.dumps({"chronology_event": "Something happened off-record."})
+        result = apply_updater_result(
+            session, chat_id=chat.id, character_id=char.id, raw_text=raw, triggered_gates=list(UPDATER_GATE_KEYS)
+        )
+        assert result["applied"] is True
+        assert session.exec(select(Lorebook).where(Lorebook.world_id == world.id)).first() is None

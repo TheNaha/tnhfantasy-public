@@ -203,13 +203,14 @@ describe('SceneGallery — a failed image fetch is not a gallery with no scenes'
 });
 
 describe('NewChatModal — a failed lorebook fetch is not an empty lorebook shelf', () => {
-    // The lorebook picker is step 3 of the wizard, so these walk to it. A
-    // failure at that step used to be the most expensive kind: it is reached
-    // after two clicks of sunk effort.
+    // The lorebook picker is the Context step of the wizard, so these walk to
+    // it. A failure at that step used to be the most expensive kind: it is
+    // reached after three clicks of sunk effort.
     function renderLorebookStep(props) {
         const utils = renderInRouter(
             <NewChatModal characters={[]} lorebooks={[]} onCreate={() => {}} onClose={() => {}} {...props} />
         );
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         return utils;

@@ -21,7 +21,7 @@ import os
 from collections.abc import Iterable
 
 from sqlalchemy import Text, cast, or_
-from sqlmodel import Session, delete, select
+from sqlmodel import Session, delete, select, update
 
 from core.entities import (
     Asset,
@@ -62,9 +62,7 @@ def _scrub_json_array(session, model, field, entity_id):
     """
     pattern = like_contains(f'"{entity_id}"')
     rows = session.exec(
-        select(model).where(
-            cast(getattr(model, field), Text).like(pattern, escape=LIKE_ESCAPE_CHAR)
-        )
+        select(model).where(cast(getattr(model, field), Text).like(pattern, escape=LIKE_ESCAPE_CHAR))
     ).all()
     for row in rows:
         setattr(row, field, _without(getattr(row, field), entity_id))
@@ -79,20 +77,15 @@ def _scrub_chats(session, field, entity_id):
 
 
 def _detach_from_world(session, model, entity_id):
-    """Clear the member's own `world_id` before it is deleted.
+    """No-op before a member row is deleted.
 
-    The member is the row carrying the reference, so this is the entire scrub —
-    there is no world-side array to clean up any more, which is the point. The
-    write goes through `world_ownership.link_to_world` rather than a bare
-    assignment, so there is exactly one place in the tree that writes
-    `world_id`; `test_audit_2026_09_29b_p0` walks the AST to hold that.
+    The reference lives on the row being deleted, so it disappears with the
+    row — there is nothing to scrub. This used to null `world_id` first;
+    membership is NOT NULL now (migration 122), so the null write itself
+    violates the constraint. Kept as the named step so call sites and the
+    AST audit (`test_audit_2026_09_29b_p0`, one writer of `world_id`) hold.
     """
-    from services.world_ownership import link_to_world
-
-    row = session.get(model, entity_id)
-    if row is None:
-        return
-    link_to_world(session, row, None)
+    return None
 
 
 def _drop_graph_node(session: Session, entity_id: str) -> None:
@@ -117,10 +110,7 @@ def _drop_edges_for_entity(session: Session, entity_id: str) -> None:
     storage but the scrub is symmetric.
     """
     for edge in session.exec(
-        select(WorldEdge).where(
-            (WorldEdge.source_entity_id == entity_id)
-            | (WorldEdge.target_entity_id == entity_id)
-        )
+        select(WorldEdge).where((WorldEdge.source_entity_id == entity_id) | (WorldEdge.target_entity_id == entity_id))
     ).all():
         session.delete(edge)
 
@@ -231,6 +221,28 @@ def scrub_entity_references(session: Session, kind: str, entity_id: str) -> None
         # this is the only place that knows the whole reference set, and the
         # route's hand-rolled copy of it had already drifted — it could not see
         # the graph layout node below.
+        # The chat's timeline FIRST: its commits reference messages (the FK
+        # rejects the message DELETE below on Postgres while commits exist)
+        # and the timeline row itself references the chat. Forks of this
+        # timeline survive with severed lineage pointers.
+        from core.entities import Timeline as _Timeline
+        from core.entities import TimelineCommit as _TimelineCommit
+
+        _tl_ids = list(session.exec(select(_Timeline.id).where(_Timeline.chat_id == entity_id)).all())
+        if _tl_ids:
+            for _child in session.exec(select(_Timeline).where(_Timeline.forked_from_timeline_id.in_(_tl_ids))).all():
+                _child.forked_from_timeline_id = None
+                _child.forked_from_commit_id = None
+                session.add(_child)
+            session.exec(update(Chat).where(Chat.id == entity_id).values(timeline_id=None))
+            session.exec(
+                update(_Timeline)
+                .where(_Timeline.id.in_(_tl_ids))
+                .values(head_commit_id=None, forked_from_commit_id=None)
+            )
+            session.exec(delete(_TimelineCommit).where(_TimelineCommit.timeline_id.in_(_tl_ids)))
+            session.exec(delete(_Timeline).where(_Timeline.id.in_(_tl_ids)))
+            session.flush()
         session.exec(delete(Message).where(Message.chat_id == entity_id))
         session.flush()
         # Provenance: a story exported FROM this chat points at it. The link
@@ -248,9 +260,29 @@ def scrub_entity_references(session: Session, kind: str, entity_id: str) -> None
         # migration 059 added it. Deleting the rows explicitly makes a fresh and
         # a migrated volume behave the same, and stops a legacy volume from
         # orphaning beats under a chapter id that can be reused.
-        chapter_ids = list(
-            session.exec(select(StoryChapter.id).where(StoryChapter.story_id == entity_id)).all()
-        )
+        # The story's timeline FIRST (commits reference beats; the timeline
+        # row references the story). Forks survive, lineage severed.
+        from core.entities import Timeline as _Timeline2
+        from core.entities import TimelineCommit as _TimelineCommit2
+
+        _stl_ids = list(session.exec(select(_Timeline2.id).where(_Timeline2.story_id == entity_id)).all())
+        if _stl_ids:
+            for _child in session.exec(
+                select(_Timeline2).where(_Timeline2.forked_from_timeline_id.in_(_stl_ids))
+            ).all():
+                _child.forked_from_timeline_id = None
+                _child.forked_from_commit_id = None
+                session.add(_child)
+            session.exec(update(Story).where(Story.id == entity_id).values(timeline_id=None))
+            session.exec(
+                update(_Timeline2)
+                .where(_Timeline2.id.in_(_stl_ids))
+                .values(head_commit_id=None, forked_from_commit_id=None)
+            )
+            session.exec(delete(_TimelineCommit2).where(_TimelineCommit2.timeline_id.in_(_stl_ids)))
+            session.exec(delete(_Timeline2).where(_Timeline2.id.in_(_stl_ids)))
+            session.flush()
+        chapter_ids = list(session.exec(select(StoryChapter.id).where(StoryChapter.story_id == entity_id)).all())
         if chapter_ids:
             session.exec(delete(StoryBeat).where(StoryBeat.chapter_id.in_(chapter_ids)))
             session.exec(delete(StoryChapterRevision).where(StoryChapterRevision.chapter_id.in_(chapter_ids)))
@@ -356,10 +388,7 @@ def scrub_deleted_asset_paths(
     route, the move that found its source missing. The caller must have flushed
     the `deleted_at` stamps, since the session recompute filters on them.
     """
-    path_set = (
-        {str(p).lstrip("/\\") for p in paths if p}
-        | {f"/{str(p).lstrip('/\\')}" for p in paths if p}
-    )
+    path_set = {str(p).lstrip("/\\") for p in paths if p} | {f"/{str(p).lstrip('/\\')}" for p in paths if p}
     path_set.discard("")
     path_set.discard("/")
     name_set = {str(f) for f in filenames if f}
@@ -378,13 +407,7 @@ def scrub_deleted_asset_paths(
         # membership test below decides. Same shape `_scrub_json_array` uses,
         # with the same escaping helper, plus the ASCII-escaped spelling the
         # JSON serialiser actually stores.
-        patterns = sorted(
-            {
-                spelling
-                for path in path_set
-                for spelling in _json_text_spellings(path)
-            }
-        )
+        patterns = sorted({spelling for path in path_set for spelling in _json_text_spellings(path)})
         matches = session.exec(
             select(StoryChapter).where(
                 or_(
@@ -409,20 +432,14 @@ def scrub_deleted_asset_paths(
 
     messages = 0
     if path_set:
-        for message in session.exec(
-            select(Message).where(Message.image_path.in_(sorted(path_set)))
-        ).all():
+        for message in session.exec(select(Message).where(Message.image_path.in_(sorted(path_set)))).all():
             message.image_path = None
             session.add(message)
             messages += 1
 
     collection_images = 0
     if album_keys:
-        result = session.execute(
-            delete(CollectionImage).where(
-                CollectionImage.image_filename.in_(sorted(album_keys))
-            )
-        )
+        result = session.execute(delete(CollectionImage).where(CollectionImage.image_filename.in_(sorted(album_keys))))
         collection_images = int(getattr(result, "rowcount", 0) or 0)
 
     sessions = 0
@@ -433,9 +450,7 @@ def scrub_deleted_asset_paths(
         affected = {
             row
             for row in session.exec(
-                select(SessionAsset.session_id).where(
-                    SessionAsset.asset_id.in_(sorted(id_set))
-                )
+                select(SessionAsset.session_id).where(SessionAsset.asset_id.in_(sorted(id_set)))
             ).all()
             if row
         }
@@ -457,4 +472,3 @@ def scrub_deleted_asset_paths(
         "collection_images": collection_images,
         "sessions": sessions,
     }
-

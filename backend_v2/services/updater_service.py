@@ -31,6 +31,7 @@ from core.entities import (
     MessageRole,
     Scenario,
     WorldEdge,
+    World,
 )
 from infrastructure.logging import get_logger
 from infrastructure.repositories.message_repo import thread_scope
@@ -981,6 +982,93 @@ def apply_updater_result(
         raise
 
 
+_JOURNAL_CONSEQUENTIAL_KEYS = (
+    "chronology_event",
+    "inventory_add",
+    "inventory_remove",
+    "physical_condition",
+    "quests_and_goals",
+    "social_status",
+)
+
+
+def record_consequence_journal(session, chat, deltas: Dict[str, Any], snapshot: Dict[str, Any]) -> str | None:
+    """Append one turn's consequential deltas to the world's Canon Chronicle.
+
+    The statekeeper's deltas otherwise only overwrite `state_snapshot` — the
+    history of what changed is lost. This journals the consequential keys
+    (events, inventory, condition, goals, standing) as one dated lorebook
+    entry per turn in the same Canon Chronicle book Commit-to-Canon uses.
+    Ephemeral keys (mood, outfit, expression, tone) are never journalled, and
+    `new_lore` keeps its own write path. Returns the new entry's id, or None
+    when nothing was journalled (disabled, no consequential keys, or failure).
+    Never raises: the caller must not lose the turn to a journal failure.
+    """
+    try:
+        if not coerce_dict(chat.state_snapshot).get("consequence_journal_enabled", True):
+            return None
+        present = {key: deltas.get(key) for key in _JOURNAL_CONSEQUENTIAL_KEYS if deltas.get(key)}
+        if not present:
+            return None
+        from services.world_onboarding_service import ensure_canon_book
+        from services.world_ownership import resolve_world_or_bucket
+
+        world_id = chat.world_id
+        if not world_id and chat.character_id:
+            character = session.get(Character, chat.character_id)
+            world_id = character.world_id if character else None
+        world_id = resolve_world_or_bucket(session, world_id)
+        world = session.get(World, world_id)
+        if world is None:
+            return None
+        canon_book = ensure_canon_book(session, world)
+
+        clock = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
+        day = clock.get("day")
+        place = (chat.story_location or "Unknown place").strip()
+        lines = [f"Day {day} — {place}" if day else place]
+        if present.get("chronology_event"):
+            lines.append(f"Event: {present['chronology_event']}")
+        if present.get("inventory_add"):
+            lines.append(f"Gained: {', '.join(str(i) for i in present['inventory_add'])}")
+        if present.get("inventory_remove"):
+            lines.append(f"Lost: {', '.join(str(i) for i in present['inventory_remove'])}")
+        if present.get("physical_condition"):
+            lines.append(f"Condition: {present['physical_condition']}")
+        if present.get("social_status"):
+            lines.append(f"Standing: {present['social_status']}")
+        if present.get("quests_and_goals"):
+            lines.append(f"Goals: {'; '.join(str(q) for q in present['quests_and_goals'])}")
+
+        character_name = None
+        if chat.character_id:
+            character = session.get(Character, chat.character_id)
+            character_name = character.name if character else None
+        keys = [k for k in [character_name, f"Day {day}" if day else None, place.lower()[:30]] if k]
+        now = datetime.now(timezone.utc)
+        entry = LorebookEntry(
+            lorebook_id=canon_book.id,
+            keys=keys,
+            content="\n".join(lines),
+            category="canon",
+            tags=["consequence-journal"],
+            enabled=True,
+            constant=False,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(entry)
+        session.commit()
+        return entry.id
+    except Exception as exc:
+        try:
+            session.rollback()
+        except Exception:
+            pass
+        logger.warning("consequence_journal_failed", chat_id=getattr(chat, "id", None), error=str(exc))
+        return None
+
+
 def _apply_updater_result(
     session: Session,
     *,
@@ -1433,8 +1521,42 @@ def _apply_updater_result(
     chat.updated_at = now
     session.add(chat)
     session.commit()
+    # 6. Consequence journal — append this turn's consequential deltas to the
+    # world's Canon Chronicle lorebook. Failure-isolated inside the helper:
+    # a journal failure must never fail the turn or roll back applied deltas.
+    journal_entry_id: str | None = None
+    try:
+        journal_entry_id = record_consequence_journal(session, chat, deltas, snapshot)
+    except Exception as exc:  # pragma: no cover - helper already swallows; belt-and-braces
+        logger.warning("consequence_journal_failed", chat_id=chat_id, error=str(exc))
 
+    # 7. Seal this turn's timeline commit (appended by job finalisation when
+    # the reply persisted) with the post-updater snapshot, so fork/rewind
+    # resolve this exact state. Failure-isolated like the journal: a seal
+    # failure must never fail the turn. No open commit (statekeeper raced
+    # ahead of finalisation) → skip silently; the next turn's commit carries
+    # its snapshot.
+    try:
+        from services import timeline_service
+
+        timeline = timeline_service.timeline_for_chat(session, chat)
+        if timeline is not None:
+            head = timeline_service.head_commit(session, timeline)
+            if head is not None and head.kind == "chat_turn" and head.sealed_at is None:
                 _prev_phase = head.clock_phase
+                clock = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
+                timeline_service.seal_commit(
+                    session,
+                    head,
+                    snapshot_after=copy.deepcopy(snapshot),
+                    clock_day=clock.get("day") if isinstance(clock.get("day"), int) else None,
+                    clock_phase=clock.get("time_of_day"),
+                    clock_location_id=chat.location_id,
+                    clock_location_label=clock.get("location") or chat.story_location,
+                    summary=snapshot.get("scene_summary"),
+                    journal_entry_id=journal_entry_id,
+                )
+                session.commit()
                 # Phase crossings: when the sealed turn lands the clock on a
                 # configured tick phase it did not start the turn on, append a
                 # sealed world_tick commit marking the crossing. This is sync
@@ -1470,6 +1592,12 @@ def _apply_updater_result(
                     except Exception:
                         pass
                     logger.warning("phase_crossing_tick_failed", chat_id=chat_id, error=str(_cross_exc))
+    except Exception as exc:
+        try:
+            session.rollback()
+        except Exception:
+            pass
+        logger.warning("timeline_commit_seal_failed", chat_id=chat_id, error=str(exc))
     return {
         "applied": True,
         "chat_id": chat_id,

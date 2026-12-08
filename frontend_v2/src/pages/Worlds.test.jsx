@@ -265,7 +265,7 @@ describe('Worlds page', () => {
         expect(screen.queryByText('Age of Embers')).not.toBeInTheDocument();
     });
 
-    it('creates a world with name and description only', async () => {
+    it('creates a world with name, description, and the default calendar', async () => {
         renderWorlds();
         await screen.findByText('Age of Embers');
         fireEvent.click(screen.getByRole('button', { name: /new world/i }));
@@ -277,10 +277,12 @@ describe('Worlds page', () => {
         // No membership fields. A world used to be created with four id lists
         // and then drifted from them, because the members' own `world_id`
         // columns were the ownership of record and this was a second copy.
+        // The calendar is vocabulary only (day noun, phase labels, era).
         await waitFor(() => {
             expect(mockApi.post).toHaveBeenCalledWith('/api/v2/worlds', {
                 name: 'New Age',
                 description: 'A test realm',
+                calendar: { day_noun: 'Day', phases: [], era_name: null },
             });
         });
         expect(mockToast.success).toHaveBeenCalledWith('World created');

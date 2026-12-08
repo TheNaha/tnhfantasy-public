@@ -1042,6 +1042,64 @@ async def _finalize_llm_job(
         await_completion=job_type in ("chat_reply", "narrator"),
     )
 
+    # Timeline commit (chat turns only): the reply message now exists, so the
+    # turn gets its commit — open, carrying the pre-Statekeeper snapshot; the
+    # statekeeper seals it with its post-turn snapshot + journal entry when it
+    # applies. Failure-isolated: a commit failure must never fail a paid turn.
+    # Scoped to the job's branch like every other post-turn read below.
+    if job_type == "chat_reply":
+        try:
+            _chat_id = job.metadata_.get("chat_id") if job.metadata_ else None
+            _session = getattr(job_service, "session", None)
+            if _chat_id and _session is not None:
+                import copy as _copy
+
+                from core.entities import Chat as _Chat
+                from infrastructure.repositories.message_repo import MessageRepository as _MsgRepo
+                from services import timeline_service as _ts
+
+                _chat = _session.get(_Chat, _chat_id)
+                _timeline = _ts.timeline_for_chat(_session, _chat) if _chat else None
+                if _timeline is not None:
+                    _recent = _MsgRepo(_session).list_by_chat(
+                        _chat_id,
+                        limit=2,
+                        newest_first=True,
+                        branch_id=(job.metadata_ or {}).get("branch_id"),
+                    )
+                    _reply = next(
+                        (
+                            m
+                            for m in reversed(_recent)
+                            if (m.role.value if hasattr(m.role, "value") else str(m.role)) != "user"
+                        ),
+                        None,
+                    )
+                    if _reply is None:
+                        logger.warning("timeline_commit_skipped_no_reply", job_id=job_id, chat_id=_chat_id)
+                    else:
+                        _snap = _copy.deepcopy(_chat.state_snapshot or {})
+                        _clock = _snap.get("world_clock") if isinstance(_snap.get("world_clock"), dict) else {}
+                        _ts.append_commit(
+                            _session,
+                            _timeline,
+                            kind="chat_turn",
+                            message_id=_reply.id,
+                            snapshot_after=_snap or None,
+                            clock_day=_clock.get("day") if isinstance(_clock.get("day"), int) else None,
+                            clock_phase=_clock.get("time_of_day"),
+                            clock_location_id=_chat.location_id,
+                            clock_location_label=_clock.get("location") or _chat.story_location,
+                            summary=_snap.get("scene_summary"),
+                        )
+                        _session.commit()
+        except Exception as _exc:
+            try:
+                _session.rollback()
+            except Exception:
+                pass
+            logger.warning("timeline_commit_failed", job_id=job_id, error=str(_exc))
+
     if job_type in ("chat_reply", "narrator"):
         chat_id = job.metadata_.get("chat_id") if job.metadata_ else None
         character_id = job.metadata_.get("character_id") if job.metadata_ else None

@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { AnimatePresence, motion } from 'framer-motion';
 import clsx from 'clsx';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { MessageSquare, Activity, Settings, ImageIcon, X, GitBranch, Volume2 } from 'lucide-react';
 import { settingsApi, TTS_ENABLE_PAYLOAD } from '../api/settingsApi';
 import useSettingsStore, { useUpdateSettings } from '../store/settingsStore';
@@ -19,7 +19,7 @@ import ChatSidebar from '../components/chat/ChatSidebar';
 import ChatWorkspaceHeader from '../components/chat/ChatWorkspaceHeader';
 import ChatInputContainer from '../components/chat/ChatInputContainer';
 import ChatContextPanel from '../components/chat/ChatContextPanel';
-import ChatTimeline from '../components/chat/ChatTimeline';
+import TimelineSpine from '../components/chat/TimelineSpine';
 import MessageTimeline from '../components/chat/MessageTimeline';
 import CharacterAffinityHUD from '../components/chat/CharacterAffinityHUD';
 import EmptyState from '../components/EmptyState';
@@ -39,6 +39,7 @@ export default function ChatWorkspace() {
 function ChatWorkspaceLayout() {
     const context = useChatWorkspace();
     const [searchParams, setSearchParams] = useSearchParams();
+    const location = useLocation();
     const navigate = useNavigate();
     // Only for the new-chat wizard's Location picker, like the world list it
     // already takes as a prop. Deliberately not in the ~210-dependency context
@@ -76,6 +77,7 @@ function ChatWorkspaceLayout() {
         activeChatId = null, messages = [], setMessageSearch = () => {},
         setTimelineVisible = () => {}, listContainerRef = { current: null },
         showNewChatModal = false, characters = [], lorebooks = [], worlds = [], personas: personasCtx = [], confirmCreateChat = () => {}, setShowNewChatModal = () => {},
+        newChatPreseed = null, setNewChatPreseed = () => {}, closeNewChatWizard = () => setShowNewChatModal(false),
         showCharacterDetails = false, linkedCharacter = null, setShowCharacterDetails = () => {},
         editingCharacter = null, setEditingCharacter = () => {}, handleSaveCharacter = () => {},
         editingLorebook = null, showLorebookModal = false, closeLorebookModal = () => {},
@@ -84,7 +86,7 @@ function ChatWorkspaceLayout() {
         showScenesModal = false, setShowScenesModal = () => {}, sceneTab = 'chat', setSceneTab = () => {}, chatImages = [],
         chatCollection = null, handleSaveImageToCollection = () => {}, collectionsList = [],
         avatarModalSrc = null, setAvatarModalSrc = () => {}, contextCollapsed = false,
-        timelineVisible = false, activeBranch = null, setActiveBranch = () => {},
+        timelineVisible = false, selectChat = () => {},
         queryErrors = {},
     } = context || {};
 
@@ -103,6 +105,15 @@ function ChatWorkspaceLayout() {
             setSearchParams({}, { replace: true });
         }
     }, [searchParams, activeChatId, setShowNewChatModal, setSearchParams]);
+    // Worlds page "New Chat" lands here with {newChat: true, worldId}: open
+    // the wizard preseeded to that world instead of dropping the intent.
+    useEffect(() => {
+        if (location.state?.newChat) {
+            setNewChatPreseed({ characterId: null, worldId: location.state.worldId || null });
+            setShowNewChatModal(true);
+            navigate(location.pathname, { replace: true, state: null });
+        }
+    }, [location.state, location.pathname, navigate, setNewChatPreseed, setShowNewChatModal]);
 
     useEffect(() => {
         const onKeyDown = (e) => {
@@ -251,7 +262,7 @@ function ChatWorkspaceLayout() {
                         <div className="h-14 border-b border-white/5 flex items-center justify-between px-4 shrink-0 bg-gray-900/60 backdrop-blur-md">
                             <h3 className="font-semibold text-gray-200 flex items-center gap-2 text-sm">
                                 <GitBranch size={14} className="text-gray-400" />
-                                Branch Timeline
+                                Timeline
                             </h3>
                             <button
                                 onClick={() => setTimelineVisible(false)}
@@ -263,15 +274,14 @@ function ChatWorkspaceLayout() {
                         </div>
                         <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
                             {activeChatId && (
-                                <ChatTimeline
-                                    chatId={activeChatId}
-                                    activeBranch={activeBranch}
-                                    onBranchChange={(branchId) => {
-                                        setActiveBranch(branchId);
-                                        setTimelineVisible(false);
-                                    }}
-                                    onNewBranch={(data) => {
-                                        setActiveBranch(data.branch_id);
+                                <TimelineSpine
+                                    kind="chat"
+                                    ownerId={activeChatId}
+                                    onForkCreated={(data) => {
+                                        if (data?.chat_id) {
+                                            selectChat(data.chat_id);
+                                            setTimelineVisible(false);
+                                        }
                                     }}
                                 />
                             )}
@@ -291,7 +301,9 @@ function ChatWorkspaceLayout() {
                         lorebooksError={queryErrors.lorebooks?.error}
                         onRetryLorebooks={queryErrors.lorebooks?.refetch}
                         onCreate={confirmCreateChat}
-                        onClose={() => setShowNewChatModal(false)}
+                        onClose={closeNewChatWizard}
+                        initialWorldId={newChatPreseed?.worldId || null}
+                        initialCharacterId={newChatPreseed?.characterId || null}
                     />
                 )}
                 {showCharacterDetails && (

@@ -1165,7 +1165,7 @@ class VoiceModel(SQLModel, table=True):
     character_id: str | None = Field(foreign_key="characters.id", default=None, index=True)
     # The World this voice belongs to. Nullable and owned from the voice side —
     # see `World` for why the arrays it replaces are gone.
-    world_id: str | None = Field(foreign_key="worlds.id", default=None, index=True)
+    world_id: str = Field(foreign_key="worlds.id", index=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -1214,7 +1214,7 @@ class Character(SQLModel, table=True):
     default_location: str | None = Field(default=None)
     # The World this character belongs to. See `World` for why membership is a
     # column here and not an id array on the world.
-    world_id: str | None = Field(foreign_key="worlds.id", default=None, index=True)
+    world_id: str = Field(foreign_key="worlds.id", index=True)
 
     # --- SillyTavern character card provenance ---------------------------
     # Kept separate from the editable prompt fields so an imported card can be
@@ -1350,7 +1350,11 @@ class Chat(SQLModel, table=True):
     # ownership of record — `World.chat_ids` is a denormalised index for the
     # world page and the graph, and the two can legitimately disagree for a chat
     # that was added to a world's index without being moved into it.
-    world_id: str | None = Field(foreign_key="worlds.id", default=None, index=True)
+    world_id: str = Field(foreign_key="worlds.id", index=True)
+    # Denormalized pointer to this chat's first-class Timeline row (see Timeline below).
+    # One Chat = exactly one Timeline: the lived trajectory branch this chat owns.
+    # Nullable only for rows created before migration 123's backfill runs.
+    timeline_id: str | None = Field(default=None, foreign_key="timelines.id", index=True)
     # The Scenario template this chat applies, like Story.scenario_id. Nullable
     # = unset; a chat can reference a Scenario row through this FK, or rely on
     # its Character.scenario free-text and system_prompt_override instead.
@@ -1546,7 +1550,7 @@ class Lorebook(SQLModel, table=True):
     name: str = Field(index=True)
     description: str | None = Field(default=None, sa_column=Column(Text))
     # The World whose chats draw on this book automatically. See `World`.
-    world_id: str | None = Field(foreign_key="worlds.id", default=None, index=True)
+    world_id: str = Field(foreign_key="worlds.id", index=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -1604,7 +1608,12 @@ class Scenario(SQLModel, table=True):
     default_checkpoint: str | None = Field(default=None)
     default_voice_profile: str | None = Field(default=None, sa_column=Column(Text))
     # The World this scenario is the fallback for. See `World`.
-    world_id: str | None = Field(foreign_key="worlds.id", default=None, index=True)
+    world_id: str = Field(foreign_key="worlds.id", index=True)
+    # Display grouping for greeting-variant rows mined from one card: rows
+    # sharing a group_id are variants of one scenario opening. NOT a FK —
+    # groups have no row of their own; the rows and their FKs stay intact.
+    group_id: str | None = Field(default=None, index=True)
+    variant_index: int = Field(default=0)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -1617,6 +1626,9 @@ class Persona(SQLModel, table=True):
     name: str = Field(index=True)
     description: str | None = Field(default=None, sa_column=Column(Text))
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    # Home world (soft scope): offered everywhere with a badge, never gated —
+    # a persona is the user, and crossovers should not fight the user.
+    world_id: str = Field(foreign_key="worlds.id", index=True)
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -1801,7 +1813,10 @@ class Story(SQLModel, table=True):
     location_ids: list[str] = Field(default=[], sa_column=Column(JSONColumn))  # active locations
     scenario_id: str | None = Field(default=None, foreign_key="scenarios.id")  # base scenario
     # See `Chat.world_id`.
-    world_id: str | None = Field(foreign_key="worlds.id", default=None, index=True)
+    world_id: str = Field(foreign_key="worlds.id", index=True)
+    # Denormalized pointer to this story's first-class Timeline row (kind="story";
+    # a story is its own named trajectory through the world, without a Persona).
+    timeline_id: str | None = Field(default=None, foreign_key="timelines.id", index=True)
     llm_model: str | None = Field(default=None)  # Per-story LLM model override
     llm_provider_id: str | None = Field(default=None)  # Per-story LLM provider pin paired with llm_model
     llm_fallback_targets: list[dict[str, Any]] = Field(default=[], sa_column=Column(JSONColumn))
@@ -1985,7 +2000,7 @@ class Location(SQLModel, table=True):
     map_x: float | None = Field(default=None, index=True)
     map_y: float | None = Field(default=None, index=True)
     # The World this place is in. See `World`.
-    world_id: str | None = Field(foreign_key="worlds.id", default=None, index=True)
+    world_id: str = Field(foreign_key="worlds.id", index=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -2020,8 +2035,104 @@ class World(SQLModel, table=True):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     name: str = Field(index=True)
     description: str | None = Field(default=None, sa_column=Column(Text))
+    # The one shared/freeform bucket world (see `services/world_ownership.py`):
+    # every member resolves here instead of a null world. Exactly one row may
+    # carry this; it cannot be deleted.
+    is_shared_bucket: bool = Field(default=False, index=True)
+    # Per-world calendar labels: {"day_noun": str, "phases": [str, ...], "era_name": str|None}.
+    # Arbitrary vocabulary only — no date engine. Timelines record start_day/start_phase
+    # against this world's labels; the defaults below are the long-standing seed vocabulary.
+    calendar: dict[str, Any] = Field(
+        default_factory=lambda: {
+            "day_noun": "Day",
+            "phases": ["Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"],
+            "era_name": None,
+        },
+        sa_column=Column(JSONColumn),
+    )
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class Timeline(SQLModel, table=True):
+    """One lived trajectory through a World — the branch unit.
+
+    A Chat is one timeline kind="chat" (the persona's lived range of actions);
+    a Story is kind="story" (authored narrative progression, no Persona — the
+    focal point is a cast character, not an embodied user). Exactly one of
+    `chat_id`/`story_id` is set (enforced by `services/timeline_service.py`).
+
+    The World itself is shared reference data and is never forked; what forks
+    is the trajectory. A fork mints a NEW Chat/Story row plus a new Timeline
+    whose `forked_from_*` pointers name the anchor — there is no in-chat
+    branch switching. `head_commit_id` is HEAD: rewinding moves it (and
+    restores that commit's snapshot) without deleting anything; continuing
+    from a non-tip HEAD auto-forks so the abandoned future survives as its
+    own chat/story.
+
+    `start_day`/`start_phase`/`start_location_*` use the world's own calendar
+    labels (`World.calendar`) — arbitrary vocabulary, never null once the row
+    exists. `Chat.timeline_id`/`Story.timeline_id` mirror this row's id.
+    """
+
+    __tablename__ = "timelines"
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    world_id: str = Field(foreign_key="worlds.id", index=True)
+    kind: str = Field(default="chat", index=True)  # "chat" | "story"
+    chat_id: str | None = Field(default=None, foreign_key="chats.id", unique=True, index=True)
+    story_id: str | None = Field(default=None, foreign_key="stories.id", unique=True, index=True)
+    name: str = Field(default="")
+    forked_from_timeline_id: str | None = Field(default=None, foreign_key="timelines.id", index=True)
+    forked_from_commit_id: str | None = Field(default=None, foreign_key="timeline_commits.id", index=True)
+    head_commit_id: str | None = Field(default=None, foreign_key="timeline_commits.id", index=True)
+    start_day: int = Field(default=1)
+    start_phase: str = Field(default="Evening")
+    start_location_id: str | None = Field(default=None, foreign_key="locations.id", index=True)
+    start_location_label: str = Field(default="Starting Scene")
+    status: str = Field(default="active", index=True)  # "active" | "archived"
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class TimelineCommit(SQLModel, table=True):
+    """One commit on a Timeline: a chat turn, a story beat, or a system marker.
+
+    `snapshot_after` is the immutable post-turn state (chat: the full
+    `Chat.state_snapshot`; story: a thin {"memory", "chapter_id", "beat_id"}
+    pointer dict). Snapshot-per-commit is the mechanism that makes fork and
+    rewind real — `snapshot_at()` walks `parent_commit_ids[0]` to the nearest
+    ancestor carrying a snapshot, so legacy backfilled commits (snapshot only
+    on the final commit) still resolve, marked approximate by callers.
+
+    `sealed_at` is NULL while the statekeeper may still stamp the commit
+    (the turn's reply persists first, the updater seals after); story commits
+    are sealed immediately at append.
+
+    `parent_commit_ids` is a list so merge commits are representable later;
+    no merge endpoint exists yet.
+    """
+
+    __tablename__ = "timeline_commits"
+    __table_args__ = (
+        UniqueConstraint("timeline_id", "seq", name="uq_timeline_commit_seq"),
+        Index("idx_commit_timeline_seq", "timeline_id", "seq"),
+    )
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    timeline_id: str = Field(foreign_key="timelines.id", index=True)
+    seq: int = Field(default=1)
+    parent_commit_ids: list[str] = Field(default=[], sa_column=Column(JSONColumn))
+    kind: str = Field(default="chat_turn", index=True)  # chat_turn|story_beat|story_continuation|fork_point|system
+    message_id: str | None = Field(default=None, foreign_key="messages.id", index=True)
+    beat_id: str | None = Field(default=None, foreign_key="story_beats.id", index=True)
+    snapshot_after: dict | None = Field(default=None, sa_column=Column(JSONColumn))
+    clock_day: int | None = Field(default=None)
+    clock_phase: str | None = Field(default=None)
+    clock_location_id: str | None = Field(default=None, foreign_key="locations.id", index=True)
+    clock_location_label: str | None = Field(default=None)
+    summary: str | None = Field(default=None, sa_column=Column(Text))
+    journal_entry_id: str | None = Field(default=None, foreign_key="lorebook_entries.id", index=True)
+    sealed_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class GraphLayout(SQLModel, table=True):
