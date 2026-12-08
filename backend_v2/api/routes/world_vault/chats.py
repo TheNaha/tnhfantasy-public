@@ -1326,8 +1326,7 @@ def update_chat(
 
         _tl = _ts.timeline_for_chat(session, chat)
         if _tl is not None and _tl.world_id != requested_world_id:
-            _tl.world_id = requested_world_id
-            session.add(_tl)
+            link_to_world(session, _tl, requested_world_id)
     chat.updated_at = datetime.now(timezone.utc)
     session.add(chat)
     session.commit()

@@ -67,6 +67,11 @@ class TestWorldCRUD:
         char, story, chat, loc = _seed_linkables(session)
         world = client.post("/api/v2/worlds", json={"name": "Joined"}).json()
 
+        # Order matters under the grant gate: the chat references the
+        # character, so the chat moves first (bucket-entity references pass),
+        # then the character (now same-world with its chat).
+        resp = client.patch(f"/api/v2/chats/{chat.id}", json={"world_id": world["id"]})
+        assert resp.status_code == 200, resp.text
         # Character: the member's own PUT.
         resp = client.put(f"/api/v2/characters/{char.id}", json={"world_id": world["id"]})
         assert resp.status_code == 200, resp.text
@@ -108,19 +113,17 @@ class TestWorldDashboard:
         `world_id`), the location side directly on the session, because the
         point of the test is that the world sees whoever points at it — not how
         each member's route spells the write.
+
+        Chat moves before character: the grant gate refuses to strand a
+        chat's reference across worlds without a crossover grant.
         """
         char, story, chat, loc = _seed_linkables(session)
         world = client.post("/api/v2/worlds", json={"name": "Camp"}).json()
 
+        assert client.patch(f"/api/v2/chats/{chat.id}", json={"world_id": world["id"]}).status_code == 200
         assert client.put(f"/api/v2/characters/{char.id}", json={"world_id": world["id"]}).status_code == 200
-        char.world_id = world["id"]
-        session.add(char)
-        session.commit()
         story.world_id = world["id"]
         session.add(story)
-        session.commit()
-        chat.world_id = world["id"]
-        session.add(chat)
         session.commit()
         loc.world_id = world["id"]
         session.add(loc)

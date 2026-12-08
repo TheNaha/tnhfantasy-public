@@ -96,18 +96,30 @@ def test_apply_update_world_detach_fires_before_strip(client, session):
     # Persona has no world_id (personas are world-less); use Scenario,
     # which carries the FK the ordering guarantee is about.
     from core.entities import Scenario
+    from services.world_ownership import shared_bucket
 
     world = _seed(session, World, name="W1")
     scenario = _seed(
-        session, Scenario, name="S", prompt_template="x", world_id=world.id,
+        session,
+        Scenario,
+        name="S",
+        prompt_template="x",
+        world_id=world.id,
     )
     # Explicit null world_id detaches even under strip_none (characters
     # PATCH ordering): apply_world_id consumes it before stripping.
+    # Membership is mandatory (NOT NULL), so "detach" lands in the shared
+    # bucket — the ordering property is what matters: if stripping ran
+    # first, the scenario would still point at W1.
     apply_update(
-        session, scenario, _Update(world_id=None, description=None),
-        world=True, strip_none=True,
+        session,
+        scenario,
+        _Update(world_id=None, description=None),
+        world=True,
+        strip_none=True,
     )
-    assert scenario.world_id is None
+    assert scenario.world_id == shared_bucket(session).id
+    assert scenario.world_id != world.id
 
 
 def test_apply_update_hooks_order(client, session):
