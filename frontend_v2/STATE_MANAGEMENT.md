@@ -110,6 +110,15 @@ When a job reaches a terminal state the handler invalidates only the caches it
 knows are mounted — gallery, collections, statistics and the sessions list — so a
 finished image appears without waiting out a stale time.
 
+**Ordering:** every frame carries a server-monotonic `sequence_number`.
+`acceptSequence` drops frames at or below the last applied watermark
+before they patch any cache (a replayed miss landing after a newer live
+frame used to move progress backwards / resurrect terminated jobs);
+frames without a number pass through (older server, tests). The
+watermark doubles as the reconnect replay cursor, and resets after a
+replay completes (a restarted backend's counter reset would otherwise
+drop every frame until it climbed past the old watermark).
+
 ### 3. Server Data with React Query
 
 Fetch and cache server data:
@@ -232,8 +241,8 @@ Together they define the pattern:
   images → `useDeleteCharacter` invalidates chats, stories and the gallery
   aggregates as well (`useCharacters.js`);
 - a lorebook **entry** write changes the "World information" prompt section →
-  every entry mutation invalidates `QUERY_KEYS.CHATS`, and so does the
-  **reindex**, which rewrites the embeddings that section selects on
+  every entry mutation invalidates `buildQueryKey(QUERY_KEYS.CHATS)`, and so
+  does the **reindex**, which rewrites the embeddings that section selects on
   (`invalidateEntryReaders` in `useLorebooks.js`);
 - a location or scenario **update/delete** rewrites the section a chat prompt is
   assembled from and nulls `chat.location_id` / `chat.scenario_id` and the story
@@ -288,10 +297,37 @@ Together they define the pattern:
   model again and re-ran paid Civitai lookups for it.
 
 The general rule: ask which *other* query would render differently after this
-write, and invalidate that key. `QUERY_KEYS.CHATS` (prefix match) covers both the
-chat list and every `['world_vault','chats',id,'system-prompt']` preview, so do
-not add `exact: true` to a key that is meant to reach the preview —
+write, and invalidate that key. `buildQueryKey(QUERY_KEYS.CHATS)` (prefix match)
+covers both the chat list and every `['world_vault','chats',id,'system-prompt']`
+preview, so do not add `exact: true` to a key that is meant to reach the preview —
 `useApplyScenario` dropped it for exactly that reason.
+
+**Never a bare key.** `QUERY_KEYS.CHATS` is the string `'chats'`; every vault
+key starts with `'world_vault'` via `buildQueryKey`, so a bare
+`QUERY_KEYS.X` as `queryKey` — or a key with an `undefined` segment —
+matches **nothing** and silently no-ops (that was the timeline
+rewind/fork invalidation bug, C-9). Reach members with the prefix form
+`buildQueryKey(QUERY_KEYS.X)`; `vaultQueryKeyInvariants.test.js` bans
+both bad shapes outside `buildQueryKey`.
+
+More §5 entries that follow the same rule:
+
+- **Timeline spine:** rewind invalidates the CHATS + STORIES + MESSAGES
+  prefixes plus the vault aggregates; fork invalidates its own prefix
+  plus aggregates; **every chat send** also invalidates that chat's
+  spine key, and **every story chapter write** goes through
+  `invalidateStoryChaptersAndTimeline` — the backend appends a commit on
+  each of those writes, and the spine subscribes to no job events
+  (`useTimeline.js`, `ChatWorkspaceContext.jsx`, `StorySandbox.jsx`).
+- **World tick:** a tick advances every chat/story clock in the world,
+  so `useRunWorldTick` invalidates the CHATS + STORIES prefixes (plus
+  WORLDS/CHARACTERS + aggregates) — prefix invalidation, not just the
+  active chat's detail/timeline.
+- **Asset metadata:** `['metadata', …]` queries are time-bounded
+  (`staleTime` 5 min) and are **never invalidated** on asset writes — a
+  rewritten/relinked file at the same path can show stale metadata for
+  up to five minutes (and warm-cache reads bypass even that bound;
+  `docs/.audit/docs-audit-2026-12-09.md` §4).
 
 ## Store Organization
 
@@ -375,6 +411,7 @@ not add `exact: true` to a key that is meant to reach the preview —
 - Subscribe to state changes with `useStore` hook
 - Bootstrap collections from the backend at app startup and lazy-load collection images only when a collection is opened
 - Treat `useProvidersPageData` as the single source of truth for provider server data
+- Guard browser storage: use `safeGetItem`/`safeSetItem` (`utils/safeStorage.js`) or an inline try/catch around `localStorage` — an unguarded read in a render/initializer throws when storage is blocked (private mode, quota). `useCollections.js` is the remaining unguarded site; its caller catches.
 
 ❌ **DON'T:**
 

@@ -38,6 +38,7 @@ Pick open-weight LLMs and a Modal deployment for the roleplay pillar that satisf
 **Models**
 - `rp`: a Mistral Small 3.2 24B roleplay finetune (candidates named from community roundups: Magnum-Diamond-24B, Cydonia-24B line) at Q5_K_M, about 17GB. Handles in-character prose. Exact GGUF repo/filename is still **TODO**.
 - `util`: stock Mistral Small 3.2 24B Instruct (2506) at Q4_K_M plus `mmproj`, about 15GB. Handles image captioning, tool calls, memory extraction, summaries.
+- **Superseded (2026-12-09):** both roles now resolve to the same weights — Artemis-31B Q4_K_M (`bartowski/TheDrummer_Artemis-31B-v1.2-GGUF`) — by deliberate shared-model experiment (`shared_model_experiment` in `backend_v2/modal_llm/models.json`): one llama-server serves both roles (per-request samplers still differ), saving ~12 GB VRAM and a cold start at the cost of extraction quality on a roleplay finetune. Mistral Small 3.2 survives only as a `util` fallback entry. See the registry, not this brief, for the live picks.
 - Rationale: RP finetunes usually lose vision and get worse at structured output and tool calls. So images go to `util`, which returns a text description for the `rp` context, and agentic and extraction work stays off the finetune.
 - Smaller fallback: 12B Mistral Nemo finetunes (faster, weaker on long context). 70B-class models do not fit the GPU limit. Possible later swap for `util`: Qwen3-30B-A3B (MoE, about 3B active, fast, but no vision).
 
@@ -61,7 +62,7 @@ Pick open-weight LLMs and a Modal deployment for the roleplay pillar that satisf
 
 ## 5. Unverified items (check before relying on them)
 
-- Hugging Face repo ids and GGUF filenames in `MODELS`. The `rp` entry is a placeholder; the `util` entry (unsloth repo, Q4_K_M file, `mmproj-F16.gguf`) is from memory.
+- Hugging Face repo ids and GGUF filenames in `MODELS`. **Resolved:** the registry entries are concrete (rp/util both Artemis-31B Q4_K_M via the shared-model experiment — see §3's superseded note); the `rp`-placeholder/`util`-from-memory status above is history.
 - The llama.cpp image tag, the `/app/llama-server` path, and flag compatibility (`--jinja`, `--mmproj`, `--alias`, `--parallel`, `LLAMA_API_KEY`).
 - Current Modal API names (`scaledown_window`, `@modal.concurrent`, `@modal.web_server`) against the Modal docs.
 - Whether Mistral Small 3.2's tool calling works well through llama.cpp's `--jinja` template.

@@ -17,7 +17,7 @@ Each cloud worker (Modal, Beam, direct_url, remote_agent) SHALL map to exactly o
 
 ### Requirement: Health gating on provider status
 
-A provider SHALL be considered healthy only when its status is `healthy`, and `enabled: false` SHALL mean the user paused it intentionally, never broken.
+A provider SHALL be considered healthy only when its probe reports `ready` or a status of `healthy`/`ok` (Rewritten 2026-12-09 — the load balancer's predicate is `ready or status in {healthy, ok}`; a Modal provider with `status: "cold"` and zero runners is `ready` and stays eligible). `enabled: false` SHALL mean the user paused it intentionally, never broken.
 
 #### Scenario: Enabled false is not broken
 
@@ -35,9 +35,9 @@ The `deployables/provider_worker_core` and `remote_agent/provider_core` trees SH
 
 ### Requirement: Load balancer gates on healthy status
 
-The load balancer SHALL only dispatch to providers whose status is `healthy`, and class-level state SHALL not accumulate untracked async tasks.
+The load balancer SHALL only dispatch to providers that are eligible — probe `ready`, or status `healthy`/`ok` (a `cold` but ready Modal provider with zero runners is eligible; cold-start is the provider's own latency, not a gate) — and class-level state SHALL not accumulate untracked async tasks.
 
-#### Scenario: Dispatch only to healthy providers
+#### Scenario: Dispatch only to eligible providers
 
 - **WHEN** selecting a provider for a job
-- **THEN** only providers with `status == "healthy"` are eligible
+- **THEN** only providers with `ready == true` or status in `{healthy, ok}` are eligible

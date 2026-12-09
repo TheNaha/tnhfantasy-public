@@ -4,6 +4,59 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-09
+
+Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-09.md`.
+No source, config or test files were changed — documentation only (plus
+comment/literal corrections in `.env.example` and `docker-compose.dev.yml`,
+and the gitignored audit record, force-added). Baseline is HEAD
+`c36a1547`, which includes the timelines/living-worlds series
+(`187b40ef`, `0b27d8e0`, `68093f36`, `4621357d`), the prompt-modernisation
+pass (`e956e9ad`), bundle-world adoption (`9b44931c`) and maintenance
+P1–P5 (`52ba4d44`, `fe308987`, `199f461b`, `a7bb7168`, `c36a1547`). The
+12-08 audit's 14 stale-test failures are fixed at this HEAD.
+
+### Fixed
+- **`ai.maxContextTokens` range corrected back to 1024–32768** in
+  `docs/config.md` (the 12-08 entry below claimed 1024–2000000; `30a22332`
+  lowered the global leaf to 32768 after that pass). The per-chat bound
+  (2000000) and the LLM Studio slider still disagree — flagged in the
+  audit §4, not resolved here.
+- **Timelines/tick clocks documented for the first time**
+  (`docs/backend.md` → "Timelines and tick clocks", `docs/api.md` →
+  "Timelines (first-class)"): append-only commits, HEAD-only rewind,
+  fork-mints-new-rows, the 500-commit spine cap, tick-authoritative
+  clocks, and the manual + silent phase-crossing tick writers.
+  Migrations 121–128 inventoried in `docs/backend.md`.
+- **Crossovers documented** (`docs/api.md` §Worlds, `docs/architecture.md`):
+  the four grant/list/revoke/genesis routes, the 422/400 validation
+  split, the mandatory-membership/bucket rule, and that the bucket world
+  cannot be deleted.
+- **Job retry atomic claim documented** (`docs/api.md` §Jobs): concurrent
+  retries converge on one job (loser receives the winner's `new_job_id`);
+  claim + copy commit together (maint P5).
+- **`response_format` matrix corrected** (`docs/backend.md`,
+  `docs/provider-architecture.md`): dropped by Modal, Beam LLM **and**
+  Anthropic; honoured by OpenAI-compat, Google and Remote (the previous
+  text named only Modal + external_worker).
+- **Card-import world membership corrected**
+  (`docs/sillytavern-compatibility.md`): a card cannot name/join an
+  existing world, but import mints/homes one (bundle import adopts the
+  bundle world); send-time lorebook injection is world-gated.
+- **Frontend surfaces documented**: timeline-spine invalidations and the
+  bare-key ban (`STATE_MANAGEMENT.md` §5), realtime sequence watermark,
+  provider `cancelQueries`, asset-metadata 5-min bound, guarded-storage
+  convention, world tick invalidation breadth; `worldClock.js`, macros,
+  world-first landing and the inspector shell in `docs/frontend.md`.
+- **OpenSpec contradictions fixed**: `director-laya` now specifies the
+  stored ordered pipeline (fail-closed), and `provider-system` eligibility
+  is `ready`/healthy/ok (cold-but-ready stays eligible); `world-vault`
+  gained gated-membership and append-only-timeline requirements.
+- **Stale literals**: `.env.example` `COMFY_UVICORN_RELOAD` default wording
+  (off in containers), `docker-compose.dev.yml` backend-bind comment
+  (10.10.0.1). STATUS/AGENTS pointers → the 2026-12-09 audits with counts
+  measured at HEAD.
+
 ## [Unreleased] — 2026-12-08
 
 Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-08.md`.

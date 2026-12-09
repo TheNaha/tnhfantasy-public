@@ -38,7 +38,7 @@ workflow they serve. It is not exhaustive and not a substitute for the code.
 | Providers | `provider_service` (CRUD, credential encryption, worker-token minting), `provider_lifecycle_service` (setup/shutdown, reconcile triggers), `provider_status_service` (per-provider sync counters), `provider_reconciliation_service`, `provider_telemetry_service` (polling + per-provider status engine), `provider_runtime` (`in_process` vs `external_worker` target), `provider_client` (calls an engine, maps failures to `ProviderCallError`), `provider_deploy` (runs `scripts/deploy.sh` with DB credentials), `provider_probe`, `provider_utils` |
 | Models | `model_service`, `model_downloader` (component downloads through engines), `model_reconciliation` (provider listing vs model table), `model_civitai_sync` (CivitAI metadata), `model_preview_service` (preview cache/prefetch), `model_availability_service` (pre-flight model check + LB filter), `in_process_reconciliation` (scheduled sweep), `checkpoint_recommendations` (checkpoint metadata/recommendations for `GET /api/models` and `llm-config`), `external_model_service` (CivitAI/HF lookups and tag rules), `model_capabilities` (persisted per-model context/output/feature registry — see "Model capability registry" below) |
 | Chat & story pipeline | `chat_pipeline` (the stage manifest), `pipeline_runner` (walks it), `pipeline_stages` (stage executors), `context_builder` (lorebook injection, prompts, pruning), `llm_router` (rp/util role → model), `llm_config` (the role-target control plane: `resolve_llm_target` / `resolve_fallback_chain` / `can_provider_serve_model`), `decision_service` (the Director's stored pipeline; exhaustion fails closed), `decision_schema`, `laya_runner` + `laya_questions` (in-process Laya model), `agent_variants` (`variant:<slug>` overrides), `updater_service` (gated state deltas), `illustrator_service` (scene spec → image job), `image_submission`, `orchestrator_service`, `comic_exporter` |
-| World Vault & memory | `world_ownership` (membership in both directions), `world_integration_service`, `world_onboarding_service`, `world_discovery`, `memory_extraction`, `rag_pipeline`, `embedding_service` (lazy sentence-transformers), `reference_cleanup` (scrub on delete), `character_portability` (card import/export boundaries), `agent_simulation` (opt-in idle simulation: autonomous character activity while the user is away) |
+| World Vault & memory | `world_ownership` (membership in both directions: mandatory `world_id`, the shared bucket, crossover grants + the ungranted-reference gate), `world_integration_service`, `world_onboarding_service`, `world_discovery`, `timeline_service` (the one home for all `timelines`/`timeline_commits` writes and the `Chat`/`Story.timeline_id` mirrors: calendar resolution, `create`/`append_commit`/`seal_commit`/`fork`, head/tip, `snapshot_at` — see "Timelines and tick clocks" below), `memory_extraction`, `rag_pipeline`, `embedding_service` (lazy sentence-transformers), `reference_cleanup` (scrub on delete), `character_portability` (card import/export boundaries), `agent_simulation` (opt-in idle simulation: autonomous character activity while the user is away) |
 | Assets, metadata, gallery | `asset_reconciler` (filesystem → `assets` rows, thumbnails, blurhash), `asset_metadata_index`, `image_processing`, `statistics_service`, `tag_service`, `session_detector` (groups near-simultaneous generations), `wildcard_service` (prompt wildcards) |
 | Cross-cutting | `credential_crypto` (provider credential encryption at rest; `COMFY_CREDENTIAL_SECRET`) |
 | Selection & shared builders | `load_balancer` + `load_balancer_factory` (capability-filtered provider choice, per-modality runtime state), `llm_workflow`, `tts_workflow_builder`, `chat_utils` |
@@ -76,6 +76,61 @@ workflow they serve. It is not exhaustive and not a substitute for the code.
   is the wrong predicate — it reports the failed-*flush* state, and a failed
   SELECT leaves the transaction active.
 
+### Timelines and tick clocks
+
+Every Chat and Story owns one first-class `Timeline`
+(`services/timeline_service.py`, the only writer of `timelines` /
+`timeline_commits`; `Chat`/`Story.timeline_id` mirrors the pointer).
+Timelines are **append-only and rewound by HEAD, never by deletion**:
+
+- **Commits** are chat turns, story beats, or `world_tick` system
+  commits. `append_commit` allocates `seq = head.seq + 1` under a
+  `UniqueConstraint(timeline_id, seq)`; `seal_commit` preserves the
+  append-time snapshot on the parent. A commit is sealed once its
+  snapshot is final.
+- **Rewind** (`POST /timelines/{id}/rewind`) moves `head_commit_id` to an
+  ancestor and restores the nearest ancestor snapshot
+  (`snapshot_at`, first-parent walk; `(None, None)` means the snapshot
+  is approximate, not exact). The abandoned future keeps its commits and
+  stays reachable as the tip; a SYSTEM marker message records the rewind
+  in the transcript. Nothing is deleted.
+- **Fork/branch mints new rows**: `POST /chats/{id}/branches` creates a
+  new Chat + Timeline, `POST /stories/{id}/branches` a new Story +
+  Timeline. There is no in-place branch switch. Sending from a rewound
+  HEAD auto-forks for the same reason. (Message-level `branch_id` values
+  still exist inside a chat — that is a different, older mechanism; see
+  `docs/architecture.md`.)
+- **The spine read is capped**: `GET /chats/{id}/timeline` and
+  `GET /stories/{id}/timeline` return the newest `SPINE_COMMIT_LIMIT`
+  (500) commits plus `total_commits`/`truncated` flags. The cap is
+  payload-only — the loader still materialises every commit
+  (`docs/.audit/docs-audit-2026-12-09.md` §4).
+
+**Clocks are tick-authoritative.** `World.calendar` is client-writable
+JSON (day noun, era/epoch, hours×minutes, phase bands
+`{name, start_tick}`); `resolve_calendar` normalises it into comparable
+bands and never raises (legacy string phases spread evenly;
+`int(inf)`/`nan` inputs fall back to defaults — the three coercion
+sites catch `OverflowError` too). The stored `world_clock.tick` is the
+truth: the phase derives from the tick in `append_commit`/`seal_commit`
+and in the updater (an `HH:MM` `story_time` label derives a tick the
+same way), and `format_clock_tick(day, tick)` is the canonical display.
+Two writers advance the clock:
+
+- **Manual world tick** (`POST /world-vault/onboarding/world-tick/{world_id}`,
+  `run_world_tick`): an LLM advances the clock, writes `npc_whereabouts`
+  into the world snapshot (never into shared Character rows), and
+  appends a sealed `world_tick` commit.
+- **Silent phase-crossing tick** (the turn path, `updater_service`):
+  when a turn lands on a `calendar.tick_phases` phase, a tick commit is
+  appended with no LLM call.
+
+A tick **never appends over a rewound HEAD**: the snapshot and clock
+still advance, the commit append is skipped (a `seq` collision is caught
+in a savepoint and logged `world_tick_commit_append_failed`, never
+500ing the tick), and the next send auto-forks. Timeline rewind/fork and
+world ticks emit **no events** — clients refresh by invalidation/poll.
+
 ## Config
 
 Precedence (highest to lowest): `COMFY_*` environment variables > `config.json` (runtime-editable via the Settings UI, written atomically) > `DEFAULT_CONFIG` in `config.py`.
@@ -107,7 +162,29 @@ to `chats` and `stories` — the ordered entity pin/fallback columns;
 'steered'` (the field previously lived only inside `state_snapshot`, so the
 header Narrative-mode select's PATCH was silently dropped);
 `120_character_tags` adds `characters.tags` (JSON list) and backfills it
-from `card_metadata.data.tags`, skipping malformed blobs.
+from `card_metadata.data.tags`, skipping malformed blobs;
+`121_world_buckets_and_membership` creates the shared/freeform bucket
+world (`worlds.is_shared_bucket`), adds `personas.world_id` and
+`scenarios.group_id`/`variant_index`, and backfills every member's
+`world_id` (inferred from links, else the bucket);
+`122_world_membership_not_null` sets `world_id` NOT NULL on every member
+table — membership is mandatory and the bucket is the explicit no-world
+choice; `123_timelines` creates the first-class `timelines` +
+`timeline_commits` tables, `World.calendar`, and `Chat`/`Story.timeline_id`
+mirrors, backfilling one timeline per chat/story (commits per
+message/beat, sealed; the chat snapshot only on the final commit);
+`124_normalize_timeline_clocks` normalizes clocks/phases to each world's
+calendar (unknown phase → the world's first phase) and ensures every
+world has a calendar; `125_fork_branch_pointer` adds
+`chats.active_branch_id` and nulls `branch_id` on messages of forked
+chats so the default thread read sees their copied prefix;
+`126_modernize_agent_prompts` compare-and-swaps built-in agent prompt
+templates to the living-world doctrine (only rows still holding the
+migration-102/104 seed text — user-edited templates are never
+overwritten); `127_scenario_primary_owner` adds `scenarios.character_id`
++ `is_primary`, backfilled from `variant_index` 0 within each `group_id`;
+`128_tick_clock` adds `timelines.start_tick` + `timeline_commits.clock_tick`
+and normalizes world calendars to phase bands with a numeric day shape.
 
 ## Background tasks and lifecycle
 
@@ -261,9 +338,15 @@ and `OpenAICompatLLMEngine` sends it as
 `response_format: {type: "json_schema", json_schema: {…, strict: false}}`
 together with `tool_choice: "none"`. `GoogleLLMEngine` sends
 `responseSchema`. **The other transports drop it silently**:
-`ModalLlamaCPPEngine` and the `external_worker` runtime ignore `response_format`,
-so the same background job is schema-constrained or not depending on which
-provider the load balancer picks. Do not read the schema as a guarantee.
+`ModalLlamaCPPEngine`, `BeamLLMEngine` and `AnthropicLLMEngine` never
+forward `response_format` (Modal's sampling dict carries only
+temperature/top_p/max_output_tokens/penalties; Beam's payload is a
+request-field whitelist). `RemoteLLMEngine` **honours** it — it
+subclasses `OpenAICompatLLMEngine`, and the remote agent proxies the
+request body verbatim. So the same background job is schema-constrained
+or not depending on which provider the load balancer picks. Do not read
+the schema as a guarantee. (Per-transport matrix:
+`docs/provider-architecture.md` → "Structured output (`response_format`)". )
 
 `OpenAICompatLLMEngine` also sends `stream_options={"include_usage": True}` on
 every request, so an endpoint that supports it reports token usage.

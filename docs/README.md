@@ -65,7 +65,10 @@ code. Know which is which:
 | Every literal/template frontend call site → a live route and verb | `tests/test_frontend_endpoint_paths.py` |
 | Every model column exists on the migrated schema | `tests/test_schema_column_drift.py` (needs `PGVECTOR_TEST_URL`) |
 | Event vocabulary (frontend mirror) | `frontend_v2/src/test/eventContractInvariants.test.js` |
-| Vault query-key shape and the aggregate-invalidation keys | `frontend_v2/src/test/vaultQueryKeyInvariants.test.js`, `frontend_v2/src/hooks/useVaultAggregateInvalidation.test.js` |
+| Vault query-key shape (incl. the bare-`QUERY_KEYS.X` / `undefined`-segment ban), the aggregate-invalidation keys, and the timeline-spine invalidations | `frontend_v2/src/test/vaultQueryKeyInvariants.test.js`, `frontend_v2/src/hooks/useVaultAggregateInvalidation.test.js`, `frontend_v2/src/components/chat/TimelineSpine.test.jsx` |
+| The frontend world-clock formatter mirrors the backend calendar (tick-authoritative) | `frontend_v2/src/utils/worldClock.test.js` |
+| Macro chips classify only; substitution stays server-side | `frontend_v2/src/utils/macroTokens.test.js` |
+| Guarded browser storage (`safeGetItem`/`safeSetItem`) | `frontend_v2/src/utils/safeStorage.test.js` |
 | The model-catalogue invalidator covers both caches | `frontend_v2/src/utils/modelCacheInvalidation.test.js` |
 | The gallery aggregate invalidator covers the rail and the three counts | `frontend_v2/src/hooks/useGallery.test.jsx` |
 | Request-supplied image paths stay inside `OUTPUT_DIR` and name regular files | `tests/test_upload_path_guards.py`, `tests/test_reverse_vision_path_guard.py` |

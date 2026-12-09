@@ -117,8 +117,9 @@ Flow for one user message:
 
 The chat pipeline does **not** dispatch through the job queue for its Director
 decisions — Laya calls its engines directly, out of band, with 15-second
-timeouts. Its Tier-3 fallback does ask the load balancer which LLM provider to
-use (`get_next_provider(task_type="llm", track=False)`), but only as a routing
+timeouts. Its generative step (the stored pipeline's `generative_json` kind) does ask
+the load balancer which LLM provider to use
+(`get_next_provider(task_type="llm", track=False)`), but only as a routing
 answer: it never dispatches a job and never occupies an in-flight slot.
 
 ### 3. Story sandbox
@@ -218,11 +219,14 @@ One PostgreSQL database, no second store. Core entities, each with its own table
   `voice_models`, `character_memories`, `agent_profiles`,
   `agent_prompt_variants`, `graph_layouts`
 
-Branches are not a table: a branch is a `Message.branch_id` value, with routes in
-`api/routes/world_vault/branches.py`. `agent_profiles` likewise has routes but no
-repository of its own.
+Message-level branches are not a table: a branch inside a chat is a `Message.branch_id`
+value, with routes in `api/routes/world_vault/branches.py`. *Creating* a branch is a
+fork, though: `POST /chats/{id}/branches` and `POST /stories/{id}/branches` mint a new
+Chat/Story row plus a first-class `Timeline` (migrations 123–128;
+`docs/backend.md` → "Timelines and tick clocks"). `agent_profiles` likewise has routes
+but no repository of its own.
 
-World membership is one indexed `world_id` on each member table (migration `090_world_membership_fks`), not arrays on the `worlds` row — one owner module, `services/world_ownership.py`.
+World membership is one indexed `world_id` on each member table (migration `090_world_membership_fks`), not arrays on the `worlds` row — one owner module, `services/world_ownership.py`. Membership is now **mandatory** (migrations 121/122): every member belongs to a world or to the one shared/freeform bucket world, which itself cannot be deleted. Cross-world references need a **crossover grant** (`world_ownership.py`): a `WorldEdge(relation="crossover")` between two worlds, enforced by the ungranted-reference gate on reads/writes (grant via `POST /worlds/{id}/crossovers`; deterministic genesis via `POST /worlds/crossovers/timeline` — see `docs/api.md` §Worlds).
 
 `pgvector` powers semantic search over `LorebookEntry.embedding` (`Vector(384)`) and character memories. The database is not interchangeable with plain Postgres because of the extension.
 
@@ -232,7 +236,7 @@ Assets (output images) live on the filesystem under `data/output/{user_id}/{work
 
 ## Conventions worth knowing (newcomer tripwires)
 
-- **Whitelisted request models** (`UpdateStoryRequest`, `UpdateChatRequest`) — a field has to be declared on the model *and* added to the route's `allowed` set. Both misses are silent: `model_dump(exclude_unset=True)` cannot see an undeclared field, and an unlisted one is dropped after validation. `null` clears a nullable column; an explicit `null` for a NOT NULL column is a 422 on characters/scenarios/voices/personas (`api/routes/world_vault/update_guards.py`) and treated as "leave alone" on chats. `extra="forbid"` is set on several other models, so a misspelled field there is a 422, not a silent drop.
+- **Whitelisted request models** (`UpdateStoryRequest`, `UpdateChatRequest`) — a field has to be declared on the model *and* added to the route's `allowed` set. Both misses are silent: `model_dump(exclude_unset=True)` cannot see an undeclared field, and an unlisted one is dropped after validation. `null` clears a nullable column; an explicit `null` for a NOT NULL column is a 422 on most World Vault update models (characters, scenarios, voices, personas, memories, locations, lorebooks, stories, worlds — `reject_explicit_null` in `api/routes/world_vault/update_guards.py`; the field lists are in `docs/api.md` → "Explicit null on update") and treated as "leave alone" on chats. `extra="forbid"` is set on several other models, so a misspelled field there is a 422, not a silent drop.
 - **Bounded input** — batch id lists go through `core.upload_validation.require_batch_size` (400 `BATCH_TOO_LARGE`), list `limit` parameters declare `ge=1` (422 outside the range), and a nested list route for an unknown parent is a 404, not `[]`. The World Vault collection lists accept an optional `limit` (max `MAX_PAGE_SIZE` = 200) with `offset`, return the whole table when it is omitted, and answer 422 for `offset` without `limit`; truncation is advertised in `X-Total-Count`/`X-Has-More` headers, never by changing the array body (`api/routes/world_vault/list_pagination.py`). The contract is written down once in `docs/api.md` → "Input bounds and unknown parents" and "List pagination".
 - **MutableList in-place dict mutation doesn't persist** — reassign the column instead.
 - **ValidationError → 400**; `RequestValidationError` → 422 with `{error, code, detail}`.
