@@ -8,6 +8,8 @@ import { useWorlds } from '../../hooks/useWorlds';
 import ModalOverlay from '../common/ModalOverlay';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
+import MacroTextarea from '../common/MacroTextarea';
+import { buildMacroCtx } from '../../utils/macroTokens';
 
 export function LocationModal({ isOpen, onClose, location }) {
     // Escape dismisses, matching every other dialog expectation.
@@ -132,20 +134,24 @@ export function LocationModal({ isOpen, onClose, location }) {
                             </div>
                             <div>
                                 <label className="block text-sm font-medium text-gray-400 mb-1.5">Description</label>
-                                <textarea
+                                <MacroTextarea
                                     value={form.description}
-                                    onChange={(e) => setForm(prev => ({ ...prev, description: e.target.value }))}
-                                    className="w-full h-32 bg-black/40 border border-gray-700 rounded-lg px-4 py-3 text-gray-200 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all resize-none custom-scrollbar"
+                                    onChange={(value) => setForm(prev => ({ ...prev, description: value }))}
                                     placeholder="A description of this location..."
+                                    rows={4}
+                                    ctx={buildMacroCtx({})}
+                                    ariaLabel="Location description"
                                 />
                             </div>
                             <div>
                                 <label className="block text-sm font-medium text-gray-400 mb-1.5">Atmosphere</label>
-                                <textarea
+                                <MacroTextarea
                                     value={form.atmosphere}
-                                    onChange={(e) => setForm(prev => ({ ...prev, atmosphere: e.target.value }))}
-                                    className="w-full h-24 bg-black/40 border border-gray-700 rounded-lg px-4 py-3 text-gray-200 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all resize-none custom-scrollbar"
+                                    onChange={(value) => setForm(prev => ({ ...prev, atmosphere: value }))}
                                     placeholder="e.g. Misty, foreboding, bustling market square..."
+                                    rows={3}
+                                    ctx={buildMacroCtx({})}
+                                    ariaLabel="Location atmosphere"
                                 />
                                 <p className="text-xs text-gray-500 mt-1">Sensory details and mood of the location.</p>
                             </div>

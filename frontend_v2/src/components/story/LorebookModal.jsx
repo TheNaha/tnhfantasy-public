@@ -17,6 +17,9 @@ import { useConfirmation } from '../../store/confirmationStore';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
 import ModalOverlay from '../common/ModalOverlay';
+import MacroText from '../common/MacroText';
+import MacroTextarea from '../common/MacroTextarea';
+import { buildMacroCtx } from '../../utils/macroTokens';
 
 export function LorebookModal({ isOpen, onClose, lorebook }) {
     // Escape dismisses, matching every other dialog expectation.
@@ -198,11 +201,13 @@ export function LorebookModal({ isOpen, onClose, lorebook }) {
                             </div>
                             <div>
                                 <label className="block text-sm font-medium text-gray-400 mb-1.5">Description</label>
-                                <textarea
+                                <MacroTextarea
                                     value={form.description}
-                                    onChange={(e) => setForm(prev => ({ ...prev, description: e.target.value }))}
-                                    className="w-full h-24 bg-black/40 border border-gray-700 rounded-lg px-4 py-3 text-gray-200 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all resize-none custom-scrollbar"
+                                    onChange={(value) => setForm(prev => ({ ...prev, description: value }))}
                                     placeholder="Description of this lorebook"
+                                    rows={3}
+                                    ctx={buildMacroCtx({})}
+                                    ariaLabel="Lorebook description"
                                 />
                             </div>
 
@@ -233,11 +238,13 @@ export function LorebookModal({ isOpen, onClose, lorebook }) {
                                                 placeholder="Trigger keys (comma-separated)"
                                                 className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-xs text-gray-300 focus:outline-none focus:border-indigo-500"
                                             />
-                                            <textarea
+                                            <MacroTextarea
                                                 value={entryForm.content}
-                                                onChange={(e) => setEntryForm(prev => ({ ...prev, content: e.target.value }))}
+                                                onChange={(value) => setEntryForm(prev => ({ ...prev, content: value }))}
                                                 placeholder="Lore entry content..."
-                                                className="w-full h-24 bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm text-gray-200 focus:outline-none focus:border-indigo-500 resize-none"
+                                                rows={3}
+                                                ctx={buildMacroCtx({})}
+                                                ariaLabel="Lore entry content"
                                             />
                                             <div className="flex justify-end gap-2">
                                                 <button
@@ -269,7 +276,7 @@ export function LorebookModal({ isOpen, onClose, lorebook }) {
                                                                 {entry.keys.join(', ')}
                                                             </div>
                                                         )}
-                                                        <div className="text-xs text-gray-400 line-clamp-2 mt-0.5">{entry.content}</div>
+                                                        <div className="text-xs text-gray-400 line-clamp-2 mt-0.5"><MacroText text={entry.content} ctx={buildMacroCtx({})} /></div>
                                                     </div>
                                                     <div className="flex items-center gap-1 shrink-0">
                                                         <button

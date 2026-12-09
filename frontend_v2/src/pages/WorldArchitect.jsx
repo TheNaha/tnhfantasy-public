@@ -29,6 +29,9 @@ import {
 import CardSourceInspector from '../components/world_architect/CardSourceInspector';
 import ScenariosMappingTab from '../components/world_architect/ScenariosMappingTab';
 import StatekeeperTurn0Tab from '../components/world_architect/StatekeeperTurn0Tab';
+import MacroTextarea from '../components/common/MacroTextarea';
+import MacroText from '../components/common/MacroText';
+import { buildMacroCtx } from '../utils/macroTokens';
 
 const ARCHETYPE_CARDS = [
     {
@@ -960,15 +963,16 @@ export default function WorldArchitect() {
                                                     <span>{enrichingFieldKey === 'description' ? 'Enriching...' : '✨ Enrich Description'}</span>
                                                 </button>
                                             </div>
-                                            <textarea
+                                            <MacroTextarea
                                                 rows={3}
                                                 value={char.description || ''}
-                                                onChange={(e) => {
+                                                onChange={(value) => {
                                                     const next = [...blueprint.characters];
-                                                    next[idx] = { ...char, description: e.target.value };
+                                                    next[idx] = { ...char, description: value };
                                                     setBlueprint((prev) => ({ ...prev, characters: next }));
                                                 }}
-                                                className="w-full bg-gray-900/80 border border-white/10 rounded-xl p-2.5 text-xs text-gray-200"
+                                                ctx={buildMacroCtx({ char: char.name || '' })}
+                                                ariaLabel="Character description"
                                             />
                                         </div>
 
@@ -988,15 +992,16 @@ export default function WorldArchitect() {
                                                     <span>{enrichingFieldKey === 'personality' ? 'Enriching...' : '✨ Enrich Personality'}</span>
                                                 </button>
                                             </div>
-                                            <textarea
+                                            <MacroTextarea
                                                 rows={2}
                                                 value={char.personality || ''}
-                                                onChange={(e) => {
+                                                onChange={(value) => {
                                                     const next = [...blueprint.characters];
-                                                    next[idx] = { ...char, personality: e.target.value };
+                                                    next[idx] = { ...char, personality: value };
                                                     setBlueprint((prev) => ({ ...prev, characters: next }));
                                                 }}
-                                                className="w-full bg-gray-900/80 border border-white/10 rounded-xl p-2.5 text-xs text-gray-200"
+                                                ctx={buildMacroCtx({ char: char.name || '' })}
+                                                ariaLabel="Character personality"
                                             />
                                         </div>
 
@@ -1063,7 +1068,7 @@ export default function WorldArchitect() {
                                             <span>Save to Persona Vault</span>
                                         </label>
                                     </div>
-                                    <p className="text-2xs text-gray-300">{blueprint.persona?.description}</p>
+                                    <p className="text-2xs text-gray-300"><MacroText text={blueprint.persona?.description} ctx={buildMacroCtx({ char: blueprint.characters?.[0]?.name || '' })} /></p>
                                 </div>
                             </div>
                         )}
@@ -1586,9 +1591,9 @@ export default function WorldArchitect() {
                                 <h4 className="text-sm font-bold text-cyan-300">{crossoverPreview.scenario?.title}</h4>
                                 <span className="text-2xs font-mono text-gray-400">{crossoverPreview.archetype_label}</span>
                             </div>
-                            <p className="text-xs text-gray-300">{crossoverPreview.scenario?.description}</p>
+                            <p className="text-xs text-gray-300"><MacroText text={crossoverPreview.scenario?.description} ctx={buildMacroCtx({})} /></p>
                             <div className="bg-black/40 rounded-xl p-3 border border-white/10 text-xs text-gray-200 whitespace-pre-line">
-                                {crossoverPreview.scenario?.first_mes}
+                                <MacroText text={crossoverPreview.scenario?.first_mes} ctx={buildMacroCtx({})} />
                             </div>
                             <div className="bg-cyan-950/30 rounded-xl p-3 border border-cyan-500/20 text-2xs text-cyan-200">
                                 <b>World Crossover Rules Injected into Prompt:</b> {crossoverPreview.crossover_context}

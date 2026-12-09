@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveMacroDisplay, scanMacros } from './macroTokens';
+import { buildMacroCtx, resolveMacroDisplay, scanMacros } from './macroTokens';
 
 describe('scanMacros', () => {
     it('finds known double-brace macros with spans', () => {
@@ -73,5 +73,25 @@ describe('scanMacros', () => {
         const [roll, bogus] = scanMacros('{{roll::2d6}} {{bogus}}');
         expect(resolveMacroDisplay(roll, ctx)).toBeNull();
         expect(resolveMacroDisplay(bogus, ctx)).toBeNull();
+    });
+});
+
+
+describe('buildMacroCtx', () => {
+    it('resolves {{char}} to the character name', () => {
+        const ctx = buildMacroCtx({ char: 'Akari' });
+        const [span] = scanMacros('{{char}} waves.');
+        expect(resolveMacroDisplay(span, ctx)).toBe('Akari');
+    });
+
+    it('accepts a character object and defaults user to User', () => {
+        const ctx = buildMacroCtx({ char: { name: 'Genie' } });
+        expect(ctx.char).toBe('Genie');
+        expect(ctx.user).toBe('User');
+    });
+
+    it('keeps an explicit user/persona', () => {
+        const ctx = buildMacroCtx({ char: 'Ava', user: 'Wren', persona: { description: 'a tired knight' } });
+        expect(ctx).toEqual({ char: 'Ava', user: 'Wren', persona: 'a tired knight' });
     });
 });

@@ -18,6 +18,9 @@ import RoleplayPageShell from '../components/RoleplayPageShell';
 import CalendarStripEditor from '../components/chat/CalendarStripEditor';
 import { resolveCalendar } from '../utils/worldClock';
 import ModalOverlay from '../components/common/ModalOverlay';
+import MacroText from '../components/common/MacroText';
+import MacroTextarea from '../components/common/MacroTextarea';
+import { buildMacroCtx } from '../utils/macroTokens';
 
 const FORM_FIELDS = [
     { key: 'name', label: 'Name', type: 'text', required: true, placeholder: 'World name' },
@@ -278,7 +281,7 @@ function WorldCard({ world, onEdit, onDelete, onOpen }) {
                             enough to show the name in full. */}
                         <h3 className="font-semibold text-white line-clamp-2 sm:truncate">{world.name}</h3>
                         {world.description && (
-                            <p className="text-xs text-gray-400 mt-0.5 line-clamp-2">{world.description}</p>
+                            <p className="text-xs text-gray-400 mt-0.5 line-clamp-2"><MacroText text={world.description} ctx={buildMacroCtx({})} /></p>
                         )}
                     </div>
                 </div>
@@ -351,13 +354,14 @@ function WorldFormModal({ world, form, setForm, onSave, onClose, isSubmitting })
                     <div key={field.key}>
                         <label htmlFor={`world-field-${field.key}`} className="block text-sm font-medium text-gray-300 mb-1">{field.label}{field.required && '*'}</label>
                         {field.type === 'textarea' ? (
-                            <textarea
+                            <MacroTextarea
                                 id={`world-field-${field.key}`}
-                                className="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
                                 value={form[field.key] || ''}
-                                onChange={(e) => setForm(f => ({ ...f, [field.key]: e.target.value }))}
+                                onChange={(value) => setForm(f => ({ ...f, [field.key]: value }))}
                                 placeholder={field.placeholder}
                                 rows={3}
+                                ctx={buildMacroCtx({})}
+                                ariaLabel={field.label}
                             />
                         ) : (
                             <input
@@ -438,7 +442,7 @@ function WorldDashboardModal({ worldId, onClose, onNavigate }) {
                 ) : (
                     <div className="space-y-6">
                         {data?.world?.description && (
-                            <p className="text-sm text-gray-400">{data.world.description}</p>
+                            <p className="text-sm text-gray-400"><MacroText text={data.world.description} ctx={buildMacroCtx({})} /></p>
                         )}
                         <div className="flex flex-wrap gap-2">
                             <button

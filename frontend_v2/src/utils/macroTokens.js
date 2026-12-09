@@ -47,6 +47,19 @@ export const MACRO_CATALOG = [
     { token: '{{roll::2d6}}', label: 'Dice roll', insert: '{{roll::2d6}}' },
     { token: '{{newline}}', label: 'Newline', insert: '{{newline}}' },
 ];
+/**
+ * Build the macro display context for a surface. `char` is the owning
+ * character's name ('' when none — MacroText then renders the raw token
+ * in the chip instead of a blank). `user` falls back to the persona name
+ * the caller knows, matching how the backend resolves at send time.
+ */
+export function buildMacroCtx({ char = '', user = '', persona = '' } = {}) {
+    return {
+        char: typeof char === 'string' ? char : char?.name || '',
+        user: user || 'User',
+        persona: typeof persona === 'string' ? persona : persona?.description || '',
+    };
+}
 
 const MAX_SCAN = 2000;
 

@@ -5,6 +5,8 @@ import {
     MessageSquare, Layers, Tag, Shield, Compass, FileText, ExternalLink
 } from 'lucide-react';
 import { copyToClipboard } from '../../utils/clipboard';
+import MacroText from '../common/MacroText';
+import { buildMacroCtx } from '../../utils/macroTokens';
 
 export default function CardSourceInspector({ sourceCard, onCopyField, className = '' }) {
     const [copiedKey, setCopiedKey] = useState(null);
@@ -66,6 +68,7 @@ export default function CardSourceInspector({ sourceCard, onCopyField, className
         character_book = null,
         avatar_base64 = null,
     } = sourceCard;
+    const macroCtx = buildMacroCtx({ char: name });
 
     const loreEntriesCount = character_book?.entries?.length || 0;
 
@@ -146,7 +149,7 @@ export default function CardSourceInspector({ sourceCard, onCopyField, className
                     isCopied={copiedKey === 'description'}
                 >
                     <div className="p-2.5 rounded-xl bg-gray-900/60 border border-white/5 font-mono text-2xs text-gray-300 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
-                        {description || <span className="text-gray-600 italic">No description provided</span>}
+                        {description ? <MacroText text={description} ctx={macroCtx} /> : <span className="text-gray-600 italic">No description provided</span>}
                     </div>
                 </AccordionSection>
 
@@ -161,7 +164,7 @@ export default function CardSourceInspector({ sourceCard, onCopyField, className
                     isCopied={copiedKey === 'personality'}
                 >
                     <div className="p-2.5 rounded-xl bg-gray-900/60 border border-white/5 font-mono text-2xs text-gray-300 whitespace-pre-wrap leading-relaxed max-h-36 overflow-y-auto">
-                        {personality || <span className="text-gray-600 italic">No personality text provided</span>}
+                        {personality ? <MacroText text={personality} ctx={macroCtx} /> : <span className="text-gray-600 italic">No personality text provided</span>}
                     </div>
                 </AccordionSection>
 
@@ -176,7 +179,7 @@ export default function CardSourceInspector({ sourceCard, onCopyField, className
                     isCopied={copiedKey === 'scenario'}
                 >
                     <div className="p-2.5 rounded-xl bg-gray-900/60 border border-white/5 font-mono text-2xs text-gray-300 whitespace-pre-wrap leading-relaxed max-h-36 overflow-y-auto">
-                        {scenario || <span className="text-gray-600 italic">No scenario text provided</span>}
+                        {scenario ? <MacroText text={scenario} ctx={macroCtx} /> : <span className="text-gray-600 italic">No scenario text provided</span>}
                     </div>
                 </AccordionSection>
 
@@ -191,7 +194,7 @@ export default function CardSourceInspector({ sourceCard, onCopyField, className
                     isCopied={copiedKey === 'first_mes'}
                 >
                     <div className="p-2.5 rounded-xl bg-gray-900/60 border border-white/5 text-2xs text-gray-200 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto border-l-2 border-l-emerald-500">
-                        {first_mes || <span className="text-gray-600 italic">No first message provided</span>}
+                        {first_mes ? <MacroText text={first_mes} ctx={macroCtx} /> : <span className="text-gray-600 italic">No first message provided</span>}
                     </div>
                 </AccordionSection>
 
@@ -220,7 +223,7 @@ export default function CardSourceInspector({ sourceCard, onCopyField, className
                                         </button>
                                     </div>
                                     <p className="text-3xs text-gray-300 whitespace-pre-wrap line-clamp-4 leading-normal font-mono">
-                                        {alt}
+                                        <MacroText text={alt} ctx={macroCtx} />
                                     </p>
                                 </div>
                             ))}
@@ -249,7 +252,7 @@ export default function CardSourceInspector({ sourceCard, onCopyField, className
                                         ))}
                                     </div>
                                     <p className="text-3xs text-gray-300 line-clamp-3 font-mono leading-normal">
-                                        {entry.content}
+                                        <MacroText text={entry.content} ctx={macroCtx} />
                                     </p>
                                 </div>
                             ))}
@@ -274,7 +277,7 @@ export default function CardSourceInspector({ sourceCard, onCopyField, className
                         isCopied={copiedKey === 'system_prompt'}
                     >
                         <div className="p-2.5 rounded-xl bg-gray-900/60 border border-white/5 font-mono text-2xs text-gray-300 whitespace-pre-wrap leading-relaxed max-h-36 overflow-y-auto">
-                            {system_prompt}
+                            <MacroText text={system_prompt} ctx={macroCtx} />
                         </div>
                     </AccordionSection>
                 )}

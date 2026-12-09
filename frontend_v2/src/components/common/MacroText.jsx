@@ -56,7 +56,7 @@ function MacroChip({ span, ctx }) {
 
     return (
         <span
-            className="inline-flex items-center gap-0.5 rounded-md bg-cyan-500/15 border border-cyan-400/30 text-cyan-100 px-1 mx-0.5 align-baseline text-[0.9em]"
+            className="inline-flex items-center gap-0.5 rounded-md bg-cyan-500/15 border border-cyan-400/40 shadow-[0_0_10px_#22d3ee59] text-cyan-100 px-1 mx-0.5 align-baseline text-[0.9em]"
             title={`${span.raw} — ${label}${resolved ? ` → ${resolved}` : ''}`}
             data-testid={`macro-chip-${span.kind}`}
         >

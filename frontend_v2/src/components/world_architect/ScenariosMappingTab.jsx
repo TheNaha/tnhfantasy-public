@@ -4,6 +4,8 @@ import {
     Sparkles, MapPin, Clock, MessageSquare, Check, Plus, Trash2,
     Wand2, ChevronDown, ChevronRight, Layers, Eye
 } from 'lucide-react';
+import MacroTextarea from '../common/MacroTextarea';
+import { buildMacroCtx } from '../../utils/macroTokens';
 
 export default function ScenariosMappingTab({
     scenarios = [],
@@ -257,11 +259,12 @@ export default function ScenariosMappingTab({
                                                 </button>
                                             )}
                                         </div>
-                                        <textarea
+                                        <MacroTextarea
                                             rows={4}
                                             value={sc.first_mes || ''}
-                                            onChange={(e) => handleUpdateScenario(sc.id, 'first_mes', e.target.value)}
-                                            className="w-full bg-gray-900/80 border border-white/10 rounded-xl p-2.5 text-xs font-mono text-gray-200 focus:outline-none focus:border-emerald-500/50 leading-relaxed"
+                                            onChange={(value) => handleUpdateScenario(sc.id, 'first_mes', value)}
+                                            ctx={buildMacroCtx({})}
+                                            ariaLabel="Opening greeting"
                                         />
                                     </div>
                                 </div>

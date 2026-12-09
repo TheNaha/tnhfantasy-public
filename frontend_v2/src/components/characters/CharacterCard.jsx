@@ -7,6 +7,8 @@ import SceneGallery, { SceneCount } from '../SceneGallery';
 import { getAvatarUrl } from '../../hooks/useWorldVault';
 import CharacterCardExportMenu from './CharacterCardExportMenu';
 import CharacterCardSpecBadge from './CharacterCardSpecBadge';
+import MacroText from '../common/MacroText';
+import { buildMacroCtx } from '../../utils/macroTokens';
 
 /**
  * One card for a character, shared by the character vault and the avatar
@@ -219,13 +221,13 @@ export default function CharacterCard({
                 <div className="flex-1 min-w-0">
                     <h3 className="font-semibold text-gray-100 truncate">{character.name}</h3>
                     {character.description && (
-                        <p className="text-xs text-gray-400 mt-0.5 line-clamp-2">{character.description}</p>
+                        <p className="text-xs text-gray-400 mt-0.5 line-clamp-2"><MacroText text={character.description} ctx={buildMacroCtx({ char: character.name })} /></p>
                     )}
                 </div>
             </div>
 
             {character.personality && (
-                <p className="text-xs text-gray-500 mt-3 line-clamp-2 italic">"{character.personality}"</p>
+                <p className="text-xs text-gray-500 mt-3 line-clamp-2 italic">"<MacroText text={character.personality} ctx={buildMacroCtx({ char: character.name })} />"</p>
             )}
 
             {(character.card_spec || character.card_metadata) && (
