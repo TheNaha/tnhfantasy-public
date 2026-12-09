@@ -86,7 +86,7 @@ Provider server data follows a single path:
    load-balancer query; Layout shows Checking providers… /
    Providers unavailable / counts; an `isLoadBalancerLoading` field existed
    with no consumer and was deleted in the 2026-12-09 maintenance pass).
-2. The hook attaches one shared websocket subscription layer for provider, reconciliation, and model topics.
+2. The hook attaches one shared websocket subscription layer for provider, reconciliation, and model topics. Each realtime patcher first `await queryClient.cancelQueries(PROVIDERS_PAGE_QUERY_KEYS.providers)` so an in-flight fetch resolving afterwards cannot overwrite the patch (`useProvidersPageData.js`).
 3. `Layout` and the `Providers` page read from the same React Query cache instead of maintaining duplicate provider stores or duplicate websocket listeners.
 4. On websocket reconnect/refocus, `useJobsRealtime.refreshServerState`
    invalidates the provider page keys plus `['llm','runtime-defaults']` and
@@ -116,6 +116,11 @@ server data out of Zustand.
 - **Generation parameters:** interfaces for adjusting prompts, negative prompts, steps, CFG scale, models, and LoRAs.
 - **Background tasks (`/tasks`):** scheduler control centre (`frontend_v2/src/pages/BackgroundTasks.jsx`). Reads `GET /api/settings/scheduler` (job metadata, run history, live worker pools, active background tasks, resync snapshot) and controls jobs via `POST /run` / `PATCH /{job_id}` (trigger, interval, pause/resume). The Settings Scheduled Tasks panel links here; the legacy `/settings/background-tasks` route redirects to it.
 - **Optimistic updates:** immediate UI feedback on mutations that can be applied locally first — favouriting an image, sending a chat message, editing a story beat (`onMutate` in `useFavorites`, `useMessages`, `useStories`).
+- **Timeline spine (`components/chat/TimelineSpine.jsx`, `hooks/useTimeline.js` spine hooks):** every chat/story carries a first-class append-only timeline (commits = turns/beats/world-tick commits; backend contract in `docs/backend.md` → "Timelines and tick clocks"). The spine reads `GET /chats/{id}/timeline` / `GET /stories/{id}/timeline` under `buildQueryKey(CHATS|STORIES, id, 'timeline')`; **rewind** posts the anchor commit and **fork** mints a new chat/story (`POST …/branches`). Rewind/fork/send invalidate the spine prefixes (`STATE_MANAGEMENT.md` §5) — a bare `QUERY_KEYS.*` key matches nothing and is test-banned. Do not confuse with the `useTimeline` Activity-feed hook in the same file.
+- **World clock (`utils/worldClock.js`, `components/chat/WorldClock.jsx`):** the canonical frontend formatter for the backend tick clock — `resolveCalendar` mirrors `timeline_service.resolve_calendar`, `formatWorldClock` is tick-authoritative (phase derives from tick), `ClockDial` renders it, and `CalendarStripEditor` edits `World.calendar` bands. Parity is pinned by `worldClock.test.js`.
+- **Macros (`utils/macroTokens.js`, `components/common/MacroTextarea.jsx`):** a classification-only scanner — chips in the textarea mark known macros (`{{user}}`, `{{char}}`, `{{time}}`, …) vs unknown (red). **Substitution stays server-side**; the frontend never expands macros (`resolveMacroDisplay` renders `{{random}}`/`{{pick}}`/`{{roll}}` as a null preview rather than inventing a value). Time/date macros preview in UTC.
+- **World-first landing (`pages/RoleplayWorkspace.jsx`):** the roleplay home groups by world — every world card + its latest session, with the shared bucket as the fallback world — and preseeds a new chat via `navigate('/chat', { state: { newChat: true, worldId } })`, which `ChatWorkspace` consumes. Errors use `QueryErrorState`, never an empty grid.
+- **Inspector shell (`components/common/InspectorShell.jsx`):** one rail/sheet surface for context panels — a mobile bottom sheet (`z-40`) and a desktop in-flow 360px rail, mounted by `ChatWorkspace` (State|Timeline tabs) and `StorySandbox` (Context tab). It sits below dialogs in the z-ladder (`ModalOverlay.jsx`).
 
 ## Sorting
 

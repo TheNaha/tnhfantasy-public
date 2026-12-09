@@ -2,28 +2,28 @@
 
 ## Purpose
 
-Defines the behavior contract for the System 1 Director: its four-tier provider cascade, the 13-question decision rubric, fate and skill checks, agent/variant routing, image trigger threshold, engine stamps, and frontend engine classification.
+Defines the behavior contract for the System 1 Director: its stored ordered decision pipeline, the 13-question decision rubric, fate and skill checks, agent/variant routing, image trigger threshold, engine stamps, and frontend engine classification. (Rewritten 2026-12-09: the pipeline replaced the original four-tier cascade — see `docs/backend.md` → "The Director runs a stored, ordered pipeline and fails closed".)
 
 ## Requirements
 
-### Requirement: Four-tier provider cascade
+### Requirement: Stored ordered decision pipeline
 
-The Director SHALL evaluate decisions across exactly four tiers in order: remote agent (`/v1/decisions`), in-process CPU LayaRunner, structured generative fallback on the util LLM, and deterministic heuristic fallback. The Director never fails or blocks a roleplay turn.
+The Director SHALL evaluate decisions by walking a **stored, ordered pipeline** (`GET`/`PUT /llm/decision-pipeline`): up to 12 steps, each one of six kinds (`remote_laya`, `modal_laya`, `beam_laya`, `local_laya`, `generative_json`, `remote_decisions`), under an overall deadline, with the exhaustion policy (`on_exhausted: fail | heuristic`) as data. Under `"fail"` the Director **fails closed** (`ServiceUnavailableError`) rather than degrading; the deterministic keyword heuristic runs only as the pipeline's configured exhaustion policy. Each step stamps `engine_used` (`heuristic` for the keyword step).
 
-#### Scenario: Remote agent primary
+#### Scenario: Pipeline walks in order
 
-- **WHEN** a remote agent is configured and reachable with a `/v1/decisions` endpoint
-- **THEN** the Director uses it as tier 1 and stamps `engine_used` with the provider id
+- **WHEN** an early step returns a usable decision
+- **THEN** the Director uses it, stamps `engine_used` with that step's provider, and does not run later steps
 
-#### Scenario: Fallback to LayaRunner
+#### Scenario: Exhaustion fails closed
 
-- **WHEN** the remote agent is unavailable or not configured
-- **THEN** the Director falls back to the in-process CPU LayaRunner (or generative/util fallback when Laya is not installed)
+- **WHEN** every step fails/times out and `on_exhausted` is `"fail"`
+- **THEN** the Director raises `ServiceUnavailableError` and no turn proceeds on a guessed decision
 
-#### Scenario: Heuristic never blocks
+#### Scenario: Exhaustion may fall to the heuristic only when configured
 
-- **WHEN** all higher tiers are unavailable
-- **THEN** the Director still returns a deterministic heuristic decision so the turn proceeds
+- **WHEN** every step fails/times out and `on_exhausted` is `"heuristic"`
+- **THEN** the Director returns the deterministic heuristic decision (stamped `engine_used="heuristic"`) so the turn proceeds
 
 ### Requirement: 13-question decision rubric
 

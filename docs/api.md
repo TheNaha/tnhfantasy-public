@@ -153,6 +153,8 @@ query validation, so they are recorded once here.
   `keys`/`content`, prompt `name`/`text`/`category`/`favorite`, and
   collection `name`/`color` answer **422** for an explicit `null` on a
   NOT NULL column (`api/routes/world_vault/update_guards.reject_explicit_null`;
+  memory guards `content`+`importance`, scenario guards
+  `name`+`prompt_template`+`is_primary` — the two newest additions;
   prompt `tags: null` is the exception — nullable JSON, stored as-is).
   `PATCH /api/v2/chats/{chat_id}` drops such a null and reads it as "leave
   alone". `null` still clears a nullable column, and an omitted field is
@@ -224,7 +226,14 @@ alternates) can straddle a page boundary and appear in more than one page;
   status-predicated (terminal rows only) in the same statement, so a job
   claimed between the check and the delete is never wiped underneath the
   queue.
-- `POST /api/jobs/{job_id}/retry`: Retry a failed job.
+- `POST /api/jobs/{job_id}/retry`: Retry a failed job. The retry is
+  **atomically claimed**: claim + copy INSERT commit in one transaction,
+  so a double-click (or two tabs) converges on one job — the loser
+  receives the winner's `new_job_id` instead of enqueueing a second paid
+  copy. Only FAILED jobs retry (400 otherwise); the model is
+  re-validated (400). Loser detection uses a dialect-aware JSON lookup
+  on the diagnostics stamp, so visibility does not expire with job
+  volume.
 - `POST /api/jobs/validate`: Pre-flight validation for provider/model availability.
 - `GET /api/jobs/active`: List active (non-terminal) jobs.
 - `GET /api/jobs/queue`: Queue status and ETA hints.
@@ -459,6 +468,7 @@ pgvector-backed semantic knowledge entries (`LorebookEntry.embedding` is `Vector
 - `GET /api/v2/scenarios/{scenario_id}` — Fetch a scenario.
 - `PUT /api/v2/scenarios/{scenario_id}` — Update a scenario.
 - `DELETE /api/v2/scenarios/{scenario_id}` — Delete a scenario.
+- `group_id` groups greeting variants (create and update). Setting `is_primary` with a `group_id` demotes the group's current primary — on create as well as update; exactly one primary per group holds. Explicit `null` primary on update → **422** (see "Explicit null on update").
 
 ### LLM Config (`/api/v2/llm`)
 
@@ -614,6 +624,9 @@ Laya, so it can only be used by naming it. The LLM Studio marks those.
 - `PUT /api/v2/worlds/{world_id}` — Update a world.
 - `DELETE /api/v2/worlds/{world_id}` — Delete a world.
 - `GET /api/v2/worlds/{world_id}/dashboard` — Aggregate dashboard payload for one world (counts and recent activity across the pillars it contains).
+- `calendar` on create/update: an optional dict (`day_noun`, era/epoch, `hours_per_day`, `minutes_per_hour`, `phases` bands `{name, start_tick}`, optional `tick_phases`). Every `tick_phases` entry must be one of the calendar's phase names — otherwise **400**. The calendar normalises server-side (`resolve_calendar`); the tick is authoritative (see `docs/backend.md` → "Timelines and tick clocks").
+- The shared/freeform **bucket world** cannot be deleted (**400**); every other member table's `world_id` is NOT NULL (migrations 121/122), so a worldless entity reads as bucket membership, not as a missing FK.
+- Crossovers: `POST /api/v2/worlds/{id}/crossovers` grants a crossover `WorldEdge`; `GET /api/v2/worlds/{id}/crossovers` lists edges (`direction`, `other_world_id`, `other_world_name`); `DELETE /api/v2/worlds/{id}/crossovers/{edge_id}` revokes. `POST /api/v2/worlds/crossovers/timeline` mints a **new** World + timeline seeded by a deterministic snapshot merge (source clock wins, no LLM merge, newest-200 sealed-commit scan): bad `kind` or identical source/target worlds → **422**; no grant in either direction → **400**.
 
 ### Personas (`/api/v2/personas`)
 
@@ -652,6 +665,16 @@ TTS voices. Synthesis and voice design are `task_type="tts"` jobs routed to the 
   404'd, and threw. One wrong belief here, one broken test there — which is why
   `tests/test_e2e_endpoint_contract.py` now checks every endpoint the specs
   request against the real route table.
+
+### Timelines (first-class)
+
+Distinct from the Activity feed above: every Chat and Story owns one
+first-class append-only `Timeline` (commits = turns/beats/`world_tick`
+system commits; `docs/backend.md` → "Timelines and tick clocks").
+
+- `GET /api/v2/chats/{chat_id}/timeline` and `GET /api/v2/stories/{story_id}/timeline` — Spine payload: `{timeline{…calendar fields}, commits, forks, head_commit_id, head_seq, tip_commit_id, total_commits, truncated}`. `commits` is capped at the **newest 500** (`SPINE_COMMIT_LIMIT`); `total_commits`/`truncated` say when the list is partial — there are no pagination params yet. 404 when the chat/story (or its timeline) is unknown.
+- `POST /api/v2/timelines/{timeline_id}/rewind` `{commit_id}` — Move `head_commit_id` to that commit and restore its snapshot. Returns `{timeline_id, head_commit_id, snapshot_approximate}` (`snapshot_approximate` true when no exact ancestor snapshot existed). Rewind is **never destructive**: the abandoned future stays reachable as the tip, and a SYSTEM marker records the rewind in the transcript. Sending from a rewound HEAD auto-forks.
+- `POST /api/v2/stories/{story_id}/branches` `{beat_id, branch_name?}` — Fork a story at a beat: mints a **new Story row** + timeline continuing from that beat. (Chat forks live under Chats, §Chats above.)
 
 ### Gallery
 

@@ -18,7 +18,7 @@
 #   Via Traefik:  https://comfy.lan.thenaha.my.id  (Vite HMR over WSS)
 #   Direct:       http://localhost:5174              (Vite HMR over WS)
 #   Backend:      published on two named addresses by the BASE compose file —
-#                 `127.0.0.1:8002` and `${COMFY_BACKEND_BIND:-100.150.0.4}:8002`
+#                 `127.0.0.1:8002` and `${COMFY_BACKEND_BIND:-10.10.0.1}:8002`
 #                 — so `http://localhost:8002` works from the host. This
 #                 override adds no port of its own. From a shell inside the
 #                 stack: `docker compose exec backend_v2 curl -s localhost:8002/api/live`.

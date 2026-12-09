@@ -316,7 +316,7 @@ Two card shapes exist. A CHARACTER card describes one person in a setting: fill 
 Return exactly these keys:
 {
   "world_name": "The world's own name if the card gives one (e.g. the named realm in its premise); otherwise an evocative setting name. Never a card-title fragment.",
-  "world_description": "2-3 sentences: what this place is, its atmosphere, and the central tension that gives scenes stakes. State the world's operating rules (magic/tech/culture constraints) when the card states them.",
+  "world_description": "4-6 sentences: what this place is, its atmosphere and sensory texture, who holds power and wants what, the central tension that gives scenes stakes. State the world's operating rules (magic/tech/culture constraints) when the card states them. Longer is better than thin — spend the words.",
   "default_location": "Specific starting location name, taken from the opening greeting when it names one; a usable scene place, not a region or a title fragment.",
   "default_time": "Starting phase of the world's day-cycle: a plain time-of-day name (Dawn, Morning, Midday, Afternoon, Evening, Night). The owner sets the calendar; do not invent phases.",
   "character_mood": "Initial emotional state of the character (or, for a world card, the opening scene's prevailing mood).",
@@ -327,7 +327,7 @@ Return exactly these keys:
   "user_skills": ["Abilities the {{user}} figure plausibly brings, 2-4 items, drawn from the card's premise about them"],
   "inventory": ["Notable items the opening or card puts in play, 0-4 items; empty when nothing is named"],
   "secondary_npcs": [{"name": "Specific named figure from the card, its greetings, or its lorebook", "role": "Who they are and what they want in one clause", "relationship_status": "How they currently stand toward the scene/{{user}}", "affinity": "warm|neutral|hostile|wary"}],
-  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "One sentence: what happens there, who holds it", "tags": ["short lowercase tags"], "default_time": "Plain time-of-day name"}]
+  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "2-3 sentences: what happens there, who holds it, one sensory detail", "tags": ["short lowercase tags"], "default_time": "Plain time-of-day name"}]
 }
 
 Rules:

@@ -7,11 +7,15 @@ commit hashes here often do not resolve — treat them as labels).
 
 For the **current** state, in order:
 
-1. the newest maintenance audit — `docs/maintenance/audit-2026-12-06.md`;
-2. the newest documentation audit — `docs/.audit/docs-audit-2026-12-08.md`
-   (backend 4,660 passed / 14 failed / 7 skipped at HEAD `16adb6c8` — the
-   failures are stale tests against the 2026-12-07 dogfood/card changes;
-   frontend 2,195 / 258 files). The prior pass is
+1. the newest maintenance audit — `docs/maintenance/audit-2026-12-09.md`
+   (backend 4,726 passed / 7 skipped at its baseline `6e9005a4`; frontend
+   2,217 / 261 files; 313 paths, no API-doc drift);
+2. the newest documentation audit — `docs/.audit/docs-audit-2026-12-09.md`
+   (re-measured at HEAD `c36a1547`: backend 4,733 passed / 7 skipped,
+   frontend 2,221 / 262 files — the 12-08 audit's 14 stale-test failures
+   are fixed at HEAD). The prior passes are
+   `docs/.audit/docs-audit-2026-12-08.md` (4,660 / 14 failed / 7 skipped at
+   `16adb6c8`; frontend 2,195 / 258 files) and
    `docs/.audit/docs-audit-2026-12-07.md` (4,621 / 7 failed / 7 skipped at
    `7e773d28`; frontend 2,187 / 257 files);
 3. the "Verified state" section below (2026-11-01 numbers, kept for provenance);
@@ -64,7 +68,10 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 ## Verified state
 
 This table records the 2026-11-01 measurement, kept for provenance. The current
-measurement is in `docs/.audit/docs-audit-2026-12-08.md` (which supersedes the
+measurement is in `docs/.audit/docs-audit-2026-12-09.md` (backend 4,733 passed /
+7 skipped and frontend 2,221 / 262 files at HEAD `c36a1547`; it supersedes the
+12-08 measurement quoted next, whose 14 failures were stale tests now fixed.
+It supersedes the
 `docs/.audit/docs-audit-2026-12-07.md` numbers for the working tree): on the host
 (the same suite, Python 3.14), at HEAD `16adb6c8`, backend **4,660 passed, 14
 failed, 7 skipped** (4,681 collected, `pytest -q -n 2` in a clean worktree) —
@@ -1443,11 +1450,11 @@ The frontend serves on **:5174** (not 5173) and proxies `/api` and
 
 | I want to… | Look in |
 |---|---|
-| Know what's left to do | the newest audit's deferred/open sections (`docs/maintenance/audit-2026-12-06.md`), then this file |
+| Know what's left to do | the newest audit's deferred/open sections (`docs/maintenance/audit-2026-12-09.md`), then this file |
 | Understand the code | `AGENTS.md`, then `docs/architecture.md`, then the module itself |
 | Understand the product intent | `VISION.md` (each frontier marked with what has shipped) |
 | Understand a past decision | `docs/features/` and the dated audits (`docs/audit-2026-11-*.md`, `docs/maintenance/audit-2026-11-*.md`) |
-| See what the last audit found | `docs/maintenance/audit-2026-12-06.md` |
+| See what the last audit found | `docs/maintenance/audit-2026-12-09.md` |
 | Rebuild the frontend | `cd frontend_v2 && bun run build` |
 | Re-measure mobile after a layout change | `cd frontend_v2 && bun run test:e2e` |
 | See earlier audits | they are in git history only; this checkout starts at `docs/audit-2026-11-01.md`. Commit hashes cited in the older sections here may not resolve (history was rewritten) |

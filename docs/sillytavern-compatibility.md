@@ -68,12 +68,27 @@ the LLM/vision enrichment tiers remain World Architect's analyze/commit
 flow. A long, world-shaped description (a "world bible" packed into the
 character slot) is flagged in the import report (`looks_like_world`) with
 a World Architect callout — the import still succeeds as a character.
+World Architect's analyze pass additionally splits personality/scenario text
+packed into the description (`personality to most: …`, `[Scenario: …]`)
+back into the dedicated fields, then fills any still-sparse field —
+personality, scenario, world description, location descriptions, lorebook
+entries (when the card carries no embedded book), example dialogue — with
+one dedicated LLM call per field, budgeted from the resolved provider's
+output-token cap. Authored card text (description, system prompt, first
+message) is never rewritten; enrichment only fills gaps.
 
 **Cannot carry:** the expression image set, the voice model binding, world
-membership and its locations, the vault's lorebook library, the scene
-gallery, the chat history, and the memories. `GET /api/v2/characters/{id}/export/preview`
+membership in an *existing* world and its locations, the vault's lorebook
+library, the scene gallery, the chat history, and the memories. A card import
+cannot name or join an existing world — but it **mints/homes one**: import
+creates (or merges into) a world named for the card, stamps the greeting
+Scenarios' primary variant inside it, and stamps the embedded lorebook's
+`world_id`; a **bundle** import adopts the bundle's own world when the
+character would otherwise land in the shared bucket or as a bucket world's
+sole member. Locations still cannot be carried. `GET /api/v2/characters/{id}/export/preview`
 lists them for a given character, and the export menu shows that list before
-the download.
+the download. At send time, lorebook injection is **world-gated**: entries
+from other worlds (without a crossover grant) are filtered out.
 
 **The bundle** carries all of it, and imports back.
 

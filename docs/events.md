@@ -29,6 +29,10 @@ no frontend *subscriber*, or if a job payload breaks the shape it pins.
 | `JOB_FAILED` | `job.failed` | Terminal. |
 | `JOB_CANCELLED` | `job.cancelled` | Terminal. |
 
+Timeline rewind/fork and world ticks emit **no events** (there is no
+`EventType` for them) — clients refresh the spine by invalidation/poll
+(`docs/backend.md` → "Timelines and tick clocks").
+
 ### Provider events
 
 | EventType | Value | Meaning |

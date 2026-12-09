@@ -68,6 +68,9 @@ which is deliberate:
 - `direct_url` + `remote_comfy` → `DirectComfyEngine`
 - `openai_compat` + `ollama` → `OpenAICompatLLMEngine`
 - `modal_llm` (and legacy `modal_vllm`) → `ModalLlamaCPPEngine`
+- `RemoteLLMEngine` **subclasses** `OpenAICompatLLMEngine` (same wire
+  protocol; different credential envelope — see the structured-output
+  table below), and `DirectTTSEngine` subclasses `DirectComfyEngine`.
 
 `registry.py` also keeps a `_TYPE_ALIASES` table so older provider rows keep
 resolving: `modal_vllm`→`modal_llm`, `tts`→`modal_tts`,
@@ -113,6 +116,29 @@ healthy for images and could take it out of image rotation. `get_stats` had
 the mirror-image bug: it built its per-modality breakdown out of ONE
 modality's counters, so the three numbers it printed were the same number
 three times.
+
+### Structured output (`response_format`)
+
+Two backend jobs enqueue with a JSON schema (`STATE_UPDATER_SCHEMA`,
+`MEMORY_EXTRACTION_SCHEMA` — see `docs/backend.md` → "Structured
+output"). Whether the job is actually schema-constrained depends on the
+transport the load balancer picks:
+
+| LLM transport | Honours `response_format`? | Mechanism |
+|---|---|---|
+| OpenAI-compat (`openai_compat`/`ollama`) | ✅ | `response_format: {type: "json_schema", …}` + `tool_choice: "none"` |
+| Google | ✅ | `responseSchema` in generation config |
+| Remote (`remote_llm` → remote agent) | ✅ | inherits the OpenAI-compat sender; the agent proxies the request body verbatim, so it survives proxied llama.cpp too |
+| Modal (`modal_llm`) | ❌ dropped | the sampling dict never carries it; the app's `generate` signature has no slot for it |
+| Beam LLM | ❌ dropped | Beam payload is a request-field whitelist (`_payload`) |
+| Anthropic | ❌ dropped | the engine never reads `workflow["response_format"]` |
+
+The capability gate at submission blocks only a **known** `False`
+(`supports_json_schema`); unknown capability passes and the schema is
+silently unconstrained on the dropping transports. Plumbing
+`response_format` into the Modal app is a deployable-contract change
+(backend and app must deploy together) — flagged, not done
+(`docs/.audit/docs-audit-2026-12-09.md` §4).
 
 ### The Illustrator authors a spec, not a graph
 
