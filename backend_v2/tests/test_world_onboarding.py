@@ -636,3 +636,146 @@ class TestEnrichmentCuration:
         # A real role phrase keeps its head.
         assert _persona_title_from_role("a dimensional engineer who just arrived", "Astraea") == "Dimensional Engineer"
         assert _persona_title_from_role("guild tracker seeking the patron", "Lyra") == "Guild Tracker Seeking"
+
+
+class TestPackedDescriptionSplit:
+    """ST cards pack personality/scenario into description; fields stay empty."""
+
+    def test_recovers_labelled_personality_blocks(self):
+        from services.world_onboarding_service import _split_packed_description
+
+        desc = (
+            "Name: Velvet\nAge: 24\n"
+            "Personality to most: guarded, dry-humoured, slow to trust anyone.\n"
+            "Personality to {{user}}: unexpectedly gentle, teasing when cornered.\n"
+            "She runs a shuttered tea house at the edge of the night market."
+        )
+        personality, scenario = _split_packed_description(desc)
+        assert "guarded, dry-humoured" in personality
+        assert "unexpectedly gentle" in personality
+        assert scenario == ""
+
+    def test_recovers_bracketed_scenario(self):
+        from services.world_onboarding_service import _split_packed_description
+
+        desc = "A knight of the ash court. [Scenario: The court is meeting under a blood moon; loyalties are being tested.]"
+        personality, scenario = _split_packed_description(desc)
+        assert "blood moon" in scenario
+        assert personality == ""
+
+    def test_no_packing_returns_empty(self):
+        from services.world_onboarding_service import _split_packed_description
+
+        personality, scenario = _split_packed_description("A quiet astronomer who maps dead stars for a living guild.")
+        assert personality == ""
+        assert scenario == ""
+
+    def test_stops_block_at_next_label(self):
+        from services.world_onboarding_service import _split_packed_description
+
+        desc = "Traits: brave to a fault, allergic to ceremony.\nAppearance: tall, scarred knuckles, perpetual squint."
+        personality, _ = _split_packed_description(desc)
+        assert personality == "brave to a fault, allergic to ceremony."
+        assert "scarred" not in personality
+
+
+class TestFieldTokenBudget:
+    def test_budget_clamped_inside_window(self, session: Session):
+        from services.world_onboarding_service import _field_token_budget
+
+        budget = _field_token_budget(session, floor=800, cap=8192)
+        assert 800 <= budget <= 8192
+
+    def test_budget_floor_applies(self, session: Session):
+        from services.world_onboarding_service import _field_token_budget
+
+        assert _field_token_budget(session, floor=2000, cap=12288) >= 2000
+
+
+class TestEnrichmentFieldPasses:
+    """Per-field passes fill sparse fields only, failure-isolated."""
+
+    async def test_sparse_personality_filled_by_field_pass(self, session: Session, monkeypatch):
+        from services.world_onboarding_service import _synthesize_card_blueprint
+
+        async def fake_text(sess, *, kind, system_prompt, user_content, max_output_tokens=1200, timeout=25.0, **kw):
+            if "personality profile" in system_prompt:
+                return (
+                    "Velvet is guarded and dry-humoured with strangers, slow to trust but quick to tease once cornered. "
+                    "Beneath the shuttered tea house manners she wants the night market safe for people like her sister, "
+                    "and fears being known as the informant she once was.",
+                    "fake",
+                )
+            return (
+                "A rich scenario paragraph about the blood moon court and the loyalties being tested tonight.",
+                "fake",
+            )
+
+        async def fake_json(sess, *, kind, system_prompt, user_content, **kw):
+            return (None, "none")
+
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_text", fake_text)
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_json", fake_json)
+        blueprint = await _synthesize_card_blueprint(
+            session,
+            char_data={
+                "name": "Velvet",
+                "description": "A quiet tea-house keeper at the edge of the night market.",
+                "personality": "",
+                "scenario": "",
+                "first_mes": '*Velvet wipes a cup, not looking up.* "Closing soon."',
+                "mes_example": "",
+            },
+            avatar_bytes=None,
+            source_format="json",
+            use_vision=False,
+            existing_character_id=None,
+        )
+        char = blueprint["characters"][0]
+        assert "guarded and dry-humoured" in char["personality"]
+        assert len(char["scenario"]) > 50
+        assert blueprint["world"]["description"]
+
+    async def test_rich_fields_skip_field_passes(self, session: Session, monkeypatch):
+        from services.world_onboarding_service import _synthesize_card_blueprint
+
+        calls = []
+
+        async def spy_text(sess, *, kind, system_prompt, user_content, max_output_tokens=1200, timeout=25.0, **kw):
+            calls.append(system_prompt)
+            return ("should never be used " * 20, "fake")
+
+        async def fake_json(sess, *, kind, system_prompt, user_content, **kw):
+            return (
+                {
+                    "world_description": "x" * 400,
+                    "default_location": "The Night Market",
+                    "extra_locations": [
+                        {"name": "The Night Market", "description": "y" * 300, "tags": [], "default_time": "Night"},
+                    ],
+                },
+                "fake",
+            )
+
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_text", spy_text)
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_json", fake_json)
+        rich_personality = "Velvet is guarded, dry-humoured and slow to trust. " * 6
+        rich_scenario = "The night market at closing time, loyalties on the line. " * 6
+        blueprint = await _synthesize_card_blueprint(
+            session,
+            char_data={
+                "name": "Velvet",
+                "description": "A quiet tea-house keeper at the edge of the night market.",
+                "personality": rich_personality,
+                "scenario": rich_scenario,
+                "first_mes": '*Velvet wipes a cup.* "Closing soon."',
+                "mes_example": "<START>\n{{user}}: Hi.\n{{char}}: Evening.",
+            },
+            avatar_bytes=None,
+            source_format="json",
+            use_vision=False,
+            existing_character_id=None,
+        )
+        # Rich personality/scenario/world/location/mes_example: no field passes at all.
+        assert calls == []
+        assert blueprint["characters"][0]["personality"] == rich_personality.strip()

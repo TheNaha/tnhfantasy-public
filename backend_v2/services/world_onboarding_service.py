@@ -96,7 +96,7 @@ Two card shapes exist. A CHARACTER card describes one person in a setting: fill 
 Return exactly these keys:
 {
   "world_name": "The world's own name if the card gives one (e.g. the named realm in its premise); otherwise an evocative setting name. Never a card-title fragment.",
-  "world_description": "2-3 sentences: what this place is, its atmosphere, and the central tension that gives scenes stakes. State the world's operating rules (magic/tech/culture constraints) when the card states them.",
+  "world_description": "4-6 sentences: what this place is, its atmosphere and sensory texture, who holds power and wants what, the central tension that gives scenes stakes. State the world's operating rules (magic/tech/culture constraints) when the card states them. Longer is better than thin — spend the words.",
   "default_location": "Specific starting location name, taken from the opening greeting when it names one; a usable scene place, not a region or a title fragment.",
   "default_time": "Starting phase of the world's day-cycle: a plain time-of-day name (Dawn, Morning, Midday, Afternoon, Evening, Night). The owner sets the calendar; do not invent phases.",
   "character_mood": "Initial emotional state of the character (or, for a world card, the opening scene's prevailing mood).",
@@ -107,7 +107,7 @@ Return exactly these keys:
   "user_skills": ["Abilities the {{user}} figure plausibly brings, 2-4 items, drawn from the card's premise about them"],
   "inventory": ["Notable items the opening or card puts in play, 0-4 items; empty when nothing is named"],
   "secondary_npcs": [{"name": "Specific named figure from the card, its greetings, or its lorebook", "role": "Who they are and what they want in one clause", "relationship_status": "How they currently stand toward the scene/{{user}}", "affinity": "warm|neutral|hostile|wary"}],
-  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "One sentence: what happens there, who holds it", "tags": ["short lowercase tags"], "default_time": "Plain time-of-day name"}]
+  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "2-3 sentences: what happens there, who holds it, one sensory detail", "tags": ["short lowercase tags"], "default_time": "Plain time-of-day name"}]
 }
 
 Rules:
@@ -701,7 +701,7 @@ def _curate_locations(
         cleaned.append(
             {
                 "name": name[:75],
-                "description": desc[:400] or f"A place in {char_name}'s world.",
+                "description": desc[:900] or f"A place in {char_name}'s world.",
                 "tags": coerce_string_list(loc.get("tags")) or ["world location"],
                 "default_time": str(loc.get("default_time") or "").strip(),
                 "selected": True,
@@ -1189,6 +1189,134 @@ def _detect_and_extract_multi_characters(
     return None
 
 
+# --- Per-field enrichment --------------------------------------------------
+# SillyTavern cards pack personality and scenario INTO the description
+# ("personality to most: shy, distrustful…", "[Scenario: …]") while the
+# dedicated fields stay empty: 13/19 cards in the corpus audit had an
+# empty personality. The split below recovers that authored text
+# deterministically; the LLM field passes then fill whatever is still
+# missing, one call per field with a field-specific prompt, budgeted by
+# what the resolved provider/model can actually emit.
+
+_PACKED_PERSONALITY_RE = re.compile(
+    r"(?:^|\n)\s*(?:personality(?:\s+(?:to|with|around|toward|towards)\s+[^\n:]{1,30})?|traits?|temperament|de[meanour]+nour)\s*:\s*",
+    flags=re.IGNORECASE,
+)
+_PACKED_SCENARIO_RE = re.compile(
+    r"\[\s*Scenario\s*:\s*([^\]]+)\]",
+    flags=re.IGNORECASE,
+)
+
+
+def _split_packed_description(description: str) -> tuple[str, str]:
+    """Recover (personality, scenario) packed into an ST description.
+
+    Authored-text only (no invention): labelled trait blocks and bracketed
+    scenario scaffolding. Returns empty strings when nothing is packed.
+    The description itself is kept whole by callers — the traits remain
+    valid description content; duplication in the prompt is the safe side
+    of the trade against lossy subtraction.
+    """
+    text = str(description or "")
+    personality_parts: List[str] = []
+    for m in _PACKED_PERSONALITY_RE.finditer(text):
+        tail = text[m.end() :]
+        stop = re.search(r"\n\s*(?:[A-Za-z][^:\n]{1,30}:|sex\s*:|race\s*:|age\s*:|appearance\s*:)", tail)
+        block = tail[: stop.start()] if stop else tail.split("\n")[0]
+        block = block.strip().strip("[]")
+        if len(block) >= 12:
+            personality_parts.append(block)
+    scenario_parts = [m.group(1).strip() for m in _PACKED_SCENARIO_RE.finditer(text) if len(m.group(1).strip()) >= 20]
+    return "\n".join(personality_parts)[:2000], "\n".join(scenario_parts)[:2000]
+
+
+def _field_token_budget(session: Session, kind: str = "world_onboarding", *, floor: int = 800, cap: int = 8192) -> int:
+    """Output-token budget for an enrichment call, from the provider's own
+    resolved limits (`effective_limits` already clamps to the model's known
+    output cap). Hardcoded guesses are what truncated the blueprint pass
+    at 1800 tokens before; the provider's number is the contract."""
+    try:
+        from services.llm_config import effective_limits
+
+        budget = int(effective_limits(session, kind).get("max_output_tokens") or 0)
+    except Exception:
+        budget = 0
+    if budget <= 0:
+        budget = 2000
+    return max(floor, min(budget, cap))
+
+
+_FIELD_EVIDENCE_CAP = 4000
+
+
+def _field_evidence(char_name: str, description: str, personality: str, scenario_text: str, first_mes: str) -> str:
+    return (
+        f"Character: {char_name}\n"
+        f"Description: {(description or '')[:_FIELD_EVIDENCE_CAP]}\n"
+        f"Personality (may be empty): {(personality or '')[:1200]}\n"
+        f"Scenario (may be empty): {(scenario_text or '')[:1200]}\n"
+        f"Opening Greeting: {(first_mes or '')[:1500]}"
+    )
+
+
+_PERSONALITY_FIELD_PROMPT = (
+    "You distill a character card's personality into a rich personality profile for a living-world roleplay engine. "
+    "Write 3-5 sentences (more if the card supports it): core traits, how they present to strangers vs intimates, "
+    "speech habits and tells, wants and fears, and the contradictions that make them playable. Distill ONLY what the "
+    "card evidence supports — never contradict it, never invent a backstory. Plain prose, no markdown, no labels. "
+    "Return the profile text only."
+)
+_SCENARIO_FIELD_PROMPT = (
+    "You write the scenario (scene setup) for a character card entering a living-world roleplay engine. Write one "
+    "rich paragraph (3-6 sentences): where and when the story opens, {{user}}'s role in it as the card implies, the "
+    "central tension or hook, and what is at stake. Distill ONLY what the card evidence supports; expand implication "
+    "into concrete scene facts but never contradict the card. Plain prose, no markdown. Return the scenario text only."
+)
+_WORLD_DESCRIPTION_FIELD_PROMPT = (
+    "You describe a roleplay world for a living-world engine. Write 4-6 sentences: what this place is, its "
+    "atmosphere and sensory texture, who holds power and who wants what, the central tension that gives scenes "
+    "stakes, and the world's operating rules (magic/tech/culture constraints) when the card states them. Ground "
+    "every claim in the card evidence; invent only atmosphere, never facts that contradict the card. Plain prose, "
+    "no markdown. Return the description only."
+)
+_LOCATION_DETAIL_FIELD_PROMPT = (
+    "You describe one place in a roleplay world. Write 2-3 sentences: what happens there, who holds it or uses it, "
+    "and one sensory detail a writer can reuse. Ground it in the card evidence provided; invent texture, not "
+    "contradictions. Plain prose, no markdown. Return the description only."
+)
+_MES_EXAMPLE_FIELD_PROMPT = (
+    "You write example dialogue (<START> blocks) for a character card, matching the greeting's voice, tics, and "
+    "formatting exactly. Write 2 short exchanges: {{user}} speaks, then the character replies in voice (action in "
+    "asterisks if the greeting does that). Reuse names/places the card establishes. Return only the exchanges, "
+    "each block separated by <START>."
+)
+_LORE_SYNTHESIS_PROMPT = (
+    "You write codex lore entries for a roleplay world whose card carries no embedded lorebook. Return ONLY JSON: "
+    '{"entries": [{"keys": ["trigger", "words"], "category": "faction|place|rule|history|item|figure", '
+    '"content": "one standalone fact a scene can act on, 1-3 sentences"}]}. Write 3-6 entries grounded in the card '
+    "evidence: the world's operating rules, its factions or powers, its defining places, its stakes. Distill, "
+    "never contradict."
+)
+
+
+async def _run_field_text(session: Session, *, system_prompt: str, user_content: str, floor: int = 800) -> str:
+    """One prose field pass. Empty string on any failure — callers keep
+    their heuristic/empty fallback; a failed field never fails the import."""
+    budget = _field_token_budget(session, floor=floor)
+    try:
+        text, _engine = await _run_llm_text(
+            session,
+            kind="world_onboarding",
+            system_prompt=system_prompt,
+            user_content=user_content,
+            max_output_tokens=budget,
+            timeout=120.0,
+        )
+    except Exception:
+        return ""
+    return (text or "").strip()
+
+
 async def analyze_card_for_onboarding(
     session: Session,
     *,
@@ -1331,6 +1459,15 @@ async def _synthesize_card_blueprint(
     first_mes = str(char_data.get("first_mes") or "").strip()
     alternate_greetings = list(char_data.get("alternate_greetings") or [])
     character_book = char_data.get("character_book")
+    # Recover personality/scenario packed into the description (ST style)
+    # before anything reads those fields: 13/19 cards left them empty while
+    # the traits sat in the description all along.
+    if not personality or not scenario_text:
+        _packed_pers, _packed_scen = _split_packed_description(description)
+        if not personality and _packed_pers:
+            personality = _packed_pers
+        if not scenario_text and _packed_scen:
+            scenario_text = _packed_scen
 
     # 1. Optional Vision LLM pass on embedded avatar portrait
     vision_data, vision_used = await _analyze_avatar_with_vision(
@@ -1378,8 +1515,9 @@ async def _synthesize_card_blueprint(
         user_content=llm_user,
         # The comprehensive blueprint (world + NPCs + locations) runs past
         # 1800 output tokens on this provider; a truncated reply fails JSON
-        # parsing and silently degrades the whole pass to heuristics.
-        max_output_tokens=4000,
+        # parsing and silently degrades the whole pass to heuristics. Budget
+        # from the resolved provider/model cap instead of a hardcoded guess.
+        max_output_tokens=_field_token_budget(session, floor=2000, cap=12288),
         timeout=120.0,
     )
     llm_bp = llm_blueprint or {}
@@ -1476,7 +1614,7 @@ async def _synthesize_card_blueprint(
                 locations.append(
                     {
                         "name": str(eloc["name"]).strip()[:75],
-                        "description": str(eloc.get("description") or f"Region in {char_name}'s world.")[:400],
+                        "description": str(eloc.get("description") or f"Region in {char_name}'s world.")[:900],
                         "tags": eloc.get("tags") if isinstance(eloc.get("tags"), list) else ["world location"],
                         "default_time": str(eloc.get("default_time") or default_time),
                         "selected": True,
@@ -1567,6 +1705,76 @@ async def _synthesize_card_blueprint(
             ],
         }
 
+    # 4. Per-field enrichment: one LLM call per sparse field, field-specific
+    # prompt, provider-capped budget. Each pass is failure-isolated — a
+    # dead field keeps its heuristic/empty value and never fails the import.
+    _evidence = _field_evidence(char_name, description, personality, scenario_text, first_mes)
+    if not is_world_card and len(personality) < 120:
+        _filled = await _run_field_text(session, system_prompt=_PERSONALITY_FIELD_PROMPT, user_content=_evidence)
+        if len(_filled) > len(personality):
+            personality = _filled[:3000]
+    if len(scenario_text) < 120:
+        _filled = await _run_field_text(session, system_prompt=_SCENARIO_FIELD_PROMPT, user_content=_evidence)
+        if len(_filled) > len(scenario_text):
+            scenario_text = _filled[:3000]
+    if len(world_description) < 300:
+        _filled = await _run_field_text(session, system_prompt=_WORLD_DESCRIPTION_FIELD_PROMPT, user_content=_evidence)
+        if len(_filled) > len(world_description):
+            world_description = _filled[:3000]
+    # Location detail: curated rows whose heuristic/LLM one-liner carries
+    # almost nothing get a dedicated 2-3 sentence pass each (cap 6 rows).
+    _loc_enriched = 0
+    for _loc in locations:
+        if _loc_enriched >= 6:
+            break
+        if len(str(_loc.get("description") or "")) >= 180:
+            continue
+        _filled = await _run_field_text(
+            session,
+            system_prompt=_LOCATION_DETAIL_FIELD_PROMPT,
+            user_content=(f"Place: {_loc.get('name')}\nExisting note: {_loc.get('description') or ''}\n\n{_evidence}"),
+            floor=600,
+        )
+        if len(_filled) > len(str(_loc.get("description") or "")):
+            _loc["description"] = _filled[:900]
+            _loc_enriched += 1
+    # Lore synthesis: cards without an embedded book still deserve a codex.
+    if not lorebook_bp.get("entries"):
+        try:
+            _lore_parsed, _lore_engine = await _run_llm_json(
+                session,
+                kind="world_onboarding",
+                system_prompt=_LORE_SYNTHESIS_PROMPT,
+                user_content=_evidence,
+                max_output_tokens=_field_token_budget(session, floor=1200),
+                timeout=120.0,
+            )
+        except Exception:
+            _lore_parsed = None
+        _synth_entries = []
+        for _e in (_lore_parsed or {}).get("entries") or []:
+            if isinstance(_e, dict) and str(_e.get("content") or "").strip():
+                _synth_entries.append(
+                    {
+                        "keys": coerce_string_list(_e.get("keys")),
+                        "content": str(_e.get("content")).strip()[:1200],
+                        "enabled": True,
+                        "constant": False,
+                    }
+                )
+        if _synth_entries:
+            lorebook_bp = {
+                "create": True,
+                "name": f"{world_name} Lorebook",
+                "description": f"Synthesized codex entries for {world_name} from {char_name}'s card.",
+                "entries": _synth_entries[:6],
+            }
+    mes_example = str(char_data.get("mes_example") or "").strip()
+    if not mes_example:
+        _filled = await _run_field_text(session, system_prompt=_MES_EXAMPLE_FIELD_PROMPT, user_content=_evidence)
+        if _filled:
+            mes_example = _filled[:3000]
+
     initial_state_snapshot = {
         "character_mood": mood,
         "current_activity": activity,
@@ -1642,7 +1850,7 @@ async def _synthesize_card_blueprint(
                 "scenario": scenario_text,
                 "first_mes": first_mes,
                 "alternate_greetings": alternate_greetings,
-                "mes_example": char_data.get("mes_example") or "",
+                "mes_example": mes_example,
                 "system_prompt": char_data.get("system_prompt") or "",
                 "append_system_prompt": char_data.get("append_system_prompt") or "",
                 "creator_notes": char_data.get("creator_notes") or "",
