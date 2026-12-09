@@ -424,7 +424,11 @@ class BeamLLMEngine(_BeamLLMEngineBase):
     """Beam serverless LLM (a llama.cpp or vLLM endpoint behind the handler)."""
 
     ws_path = "/llm"
-    request_fields = ("messages",)
+    # `tools` must ride along: every LLM dispatch puts tools in the workflow
+    # payload, and the Beam app forwards them upstream (llama.cpp emits
+    # tool_calls it already parses). Without this, agentic turns routed to
+    # beam_llm silently degrade to plain prose (2026-12-10 B-31).
+    request_fields = ("messages", "tools")
     manages_model_files = True
     _MODEL_DIRS = ("models",)
 

@@ -86,6 +86,10 @@ ROLE_BY_KIND: Dict[str, str] = {
     "state_updater": "util",
     # World Architect & Onboarding Studio structured extraction jobs
     "world_onboarding": "util",
+    # Single-field enrichment (POST /enrich-field): a utility prose pass,
+    # like the blueprint fields. Registered explicitly — an unregistered
+    # kind silently routes to DEFAULT_ROLE ("rp"), the chat prose model.
+    "field_enrich": "util",
     "story_ingest": "util",
     "world_crossover": "util",
     "world_tick": "util",

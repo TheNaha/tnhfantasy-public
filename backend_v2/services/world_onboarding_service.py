@@ -2786,14 +2786,16 @@ async def enrich_individual_field(
         f"Current Content to Enrich:\n{current_value}"
     )
 
-    enriched_text, engine_used = await _run_llm_text(
+    # Routed through the shared field-enrichment path (provider-capped
+    # budget + one retry) instead of a hardcoded 1500-token budget and a
+    # single shot: the two implementations diverged until 2026-12-10 (I-13).
+    enriched_text = await _run_field_text(
         session,
-        kind="field_enrich",
         system_prompt=llm_system,
         user_content=llm_user,
-        max_output_tokens=1500,
-        temperature=0.4,
+        floor=800,
     )
+    engine_used = "llm" if enriched_text else "heuristic"
 
     if enriched_text and len(enriched_text.strip()) > 10:
         return {

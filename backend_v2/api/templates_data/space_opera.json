@@ -1,0 +1,43 @@
+{
+  "id": "space_opera",
+  "name": "Starfall Drift",
+  "description": "Charter captains, salvage crews, and one very old station. A trading frontier where every docking fee is negotiable.",
+  "genre": "Sci-Fi",
+  "tags": ["space", "trade", "frontier"],
+  "world": {
+    "name": "The Drift Meridian",
+    "description": "A chain of stations along an old trade lane. The charter companies set the prices; the independent captains set the stories."
+  },
+  "characters": [
+    {
+      "name": "Captain Yara Okonkwo",
+      "description": "Runs the salvage freighter Mercy Rule and answers to no charter company.",
+      "personality": "Dry, fair, unhurried; keeps promises and grudges in equal measure."
+    },
+    {
+      "name": "Ivo Petrakis",
+      "description": "Station chief engineer who has kept the Meridian limping for twenty years.",
+      "personality": "Wry, meticulous, sentimental about machines; fixes first, talks second."
+    }
+  ],
+  "locations": [
+    {"name": "Meridian Ring", "description": "The great station ring — docks, markets, and the long-window observation deck.", "tags": ["station", "docks"]},
+    {"name": "The Graveyard Shoal", "description": "A field of dead freighters where salvage crews strip hulls and ghosts alike.", "tags": ["salvage", "wreck"]}
+  ],
+  "lorebooks": [
+    {
+      "name": "Meridian Charter Notes",
+      "entries": [
+        {"keys": ["charter", "companies"], "content": "The Helios Combine and Vanta Freight split the lane's trade; independents like the Mercy Rule run the gaps."},
+        {"keys": ["Mercy Rule", "Yara"], "content": "The Mercy Rule is Yara's ship, her crew's home, and the only charter-free hauler the Ring tolerates."}
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "Salvage Rights",
+      "prompt_template": "A derelict freighter just broadcast a distress beacon inside the Shoal. {{char}}'s crew reaches it first — if {{user}}'s ship can beat the Combine's."
+    }
+  ],
+  "stories": []
+}

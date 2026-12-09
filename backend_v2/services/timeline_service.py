@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from core.entities import Chat, Location, Story, Timeline, TimelineCommit, World
@@ -668,6 +669,35 @@ def commits_of(session: Session, timeline: Timeline) -> list[TimelineCommit]:
             select(TimelineCommit).where(TimelineCommit.timeline_id == timeline.id).order_by(TimelineCommit.seq.asc())
         ).all()
     )
+
+
+def commit_count(session: Session, timeline: Timeline) -> int:
+    """Total commits on the timeline (COUNT query — no row materialization)."""
+    return int(
+        session.exec(
+            select(func.count(TimelineCommit.id)).where(TimelineCommit.timeline_id == timeline.id)
+        ).one()
+        or 0
+    )
+
+
+def latest_commits(session: Session, timeline: Timeline, limit: int) -> list[TimelineCommit]:
+    """The newest `limit` commits in seq order, fetched with a bounded query.
+
+    The spine renders from the head/tip, so capping at the SQL level (instead
+    of loading every commit and slicing in Python) keeps a years-long chat's
+    read O(limit) rather than O(history).
+    """
+    rows = list(
+        session.exec(
+            select(TimelineCommit)
+            .where(TimelineCommit.timeline_id == timeline.id)
+            .order_by(TimelineCommit.seq.desc())
+            .limit(limit)
+        ).all()
+    )
+    rows.reverse()
+    return rows
 
 
 def timeline_for_chat(session: Session, chat: Chat) -> Timeline | None:

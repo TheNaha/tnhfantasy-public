@@ -47,15 +47,20 @@ SPINE_COMMIT_LIMIT = 500
 
 
 def _timeline_payload(session: Session, timeline: Timeline) -> dict:
-    all_commits = timeline_service.commits_of(session, timeline)
-    total_commits = len(all_commits)
+    # Bounded at the SQL level (2026-12-10 I-10): the paginated payload used
+    # to load EVERY commit and slice the newest 500 in Python, so a
+    # years-old chat's read grew without bound behind a capped wire shape.
+    total_commits = timeline_service.commit_count(session, timeline)
     truncated = total_commits > SPINE_COMMIT_LIMIT
-    commits = all_commits[-SPINE_COMMIT_LIMIT:] if truncated else all_commits
-    # The head's seq from the FULL list: when HEAD is rewound far back on a
-    # long timeline it falls outside the capped window, and the spine
-    # header renders "rewound to #<seq>" — a missing head rendered
-    # literally "#undefined".
-    head_seq = next((c.seq for c in all_commits if c.id == timeline.head_commit_id), None)
+    commits = timeline_service.latest_commits(session, timeline, SPINE_COMMIT_LIMIT)
+    # The head's seq when HEAD is rewound far back on a long timeline it
+    # falls outside the capped window, and the spine header renders
+    # "rewound to #<seq>" — a missing head rendered literally "#undefined".
+    # One indexed lookup instead of scanning the full history.
+    head_seq = None
+    if timeline.head_commit_id:
+        head_commit = session.get(TimelineCommit, timeline.head_commit_id)
+        head_seq = head_commit.seq if head_commit is not None else None
     tip = commits[-1] if commits else None
     forks = session.exec(select(Timeline).where(Timeline.forked_from_timeline_id == timeline.id)).all()
     # One batched branch lookup for all forks instead of a get per fork.

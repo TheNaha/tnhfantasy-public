@@ -55,7 +55,7 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
         );
     }
 
-    const { timeline, commits = [], forks = [], head_commit_id: headId, head_seq: payloadHeadSeq, tip_commit_id: tipId } = query.data;
+    const { timeline, commits = [], forks = [], head_commit_id: headId, head_seq: payloadHeadSeq, tip_commit_id: tipId, total_commits: totalCommits, truncated } = query.data;
     // `head_seq` from the payload covers a head rewound outside the capped
     // commits window (previously rendered literally "#undefined").
     const headSeq = commits.find((c) => c.id === headId)?.seq ?? payloadHeadSeq;
@@ -122,6 +122,11 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
             <p className="text-xs text-gray-500 mb-3">
                 Begins {formatWorldClock(cal, timeline.start_day ?? 1, timeline.start_tick, timeline.start_phase)} · {timeline.start_location_label}
             </p>
+            {truncated && (
+                <p className="text-xs text-gray-500 mb-3" data-testid="timeline-spine-truncated">
+                    Showing the newest {commits.length} of {totalCommits} commits — earlier turns exist but are not in this window.
+                </p>
+            )}
 
             <div className="overflow-x-auto pb-1 custom-scrollbar" data-testid="timeline-spine-track">
                 <div className="flex items-start min-w-full w-max">

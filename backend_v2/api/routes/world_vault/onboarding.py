@@ -181,7 +181,10 @@ def list_world_templates():
     Each template includes world, characters, locations, lorebooks,
     scenarios, and stories pre-populated for a genre.
     """
-    template_dir = Path(__file__).resolve().parent.parent.parent / "data" / "templates"
+    # NOTE: `api/templates_data/`, not `api/data/templates/` — the repo-wide
+    # `data/` gitignore would keep the starter packs out of version control
+    # (which is how they stayed missing and always returned []).
+    template_dir = Path(__file__).resolve().parent.parent.parent / "templates_data"
     templates = []
     if template_dir.is_dir():
         for path in sorted(template_dir.glob("*.json")):

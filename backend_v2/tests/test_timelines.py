@@ -789,6 +789,28 @@ def test_fork_story_at_beat_exact_when_snapshot_present(session: Session, world:
     assert result["snapshot_approximate"] is False
 
 
+def test_latest_commits_matches_full_list_tail(session: Session, world: World):
+    """The bounded spine query must return exactly the newest N commits in
+    seq order — the same window the old load-all-then-slice produced
+    (2026-12-10 I-10)."""
+    chat = Chat(name="Bounded", world_id=world.id)
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    tl = timeline_service.create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name="Bounded")
+    session.commit()
+    for i in range(12):
+        timeline_service.append_commit(session, tl, kind="chat_turn", summary=f"turn {i}")
+    session.commit()
+
+    full = timeline_service.commits_of(session, tl)
+    tail = timeline_service.latest_commits(session, tl, 5)
+    assert [c.id for c in tail] == [c.id for c in full[-5:]]
+    assert timeline_service.commit_count(session, tl) == len(full)
+    # Limit above the total returns everything, in order.
+    assert [c.id for c in timeline_service.latest_commits(session, tl, 10_000)] == [c.id for c in full]
+
+
 def test_create_crossover_grant_race_returns_existing_edge():
     """Concurrent duplicate grants hit `idx_world_edge_unique`; the route
     check-then-inserts without catching IntegrityError and 500ed (B-31
