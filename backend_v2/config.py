@@ -22,6 +22,7 @@
 # - Sensible defaults for quick setup
 import copy
 import json
+import math
 import os
 from functools import lru_cache
 from typing import Any
@@ -1041,7 +1042,12 @@ def _number(section: str, key: str, value: Any) -> float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{section}.{key} must be a number")
-    return float(value)
+    number = float(value)
+    # nan passes both range comparisons below (all false), inf passes the
+    # lower bound and only trips an upper one — reject both outright.
+    if not math.isfinite(number):
+        raise ValueError(f"{section}.{key} must be finite")
+    return number
 
 
 def _check_range(section: str, key: str, value: Any, minimum: Any = None, maximum: Any = None) -> None:

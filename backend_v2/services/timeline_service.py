@@ -181,16 +181,16 @@ def advance_ticks(world, *, day: int, tick: int, minutes: int) -> tuple[int, int
     cal = resolve_calendar(world)
     try:
         cur_day = max(1, int(day))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         cur_day = 1
     try:
         cur_tick = int(tick)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         cur_tick = 0
     cur_tick = max(0, min(cur_tick, cal["ticks_per_day"] - 1))
     try:
         delta = int(minutes)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         delta = 0
     total = cur_tick + delta
     wraps, new_tick = divmod(total, cal["ticks_per_day"])
@@ -218,11 +218,11 @@ def format_clock_tick(world, day: int, tick: int) -> str:
     cal = resolve_calendar(world)
     try:
         cur_day = max(1, int(day))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         cur_day = 1
     try:
         cur_tick = int(tick)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         cur_tick = 0
     cur_tick = max(0, min(cur_tick, cal["ticks_per_day"] - 1))
 
@@ -284,13 +284,17 @@ def advance_clock(world, *, day: int, phase: str, steps: int = 1) -> tuple[int, 
     tick-in-band in the next band, so phase-only callers keep their exact
     old behavior while ticks stay authoritative underneath.
     """
+    try:
+        steps = int(steps)
+    except (TypeError, ValueError, OverflowError):
+        steps = 1
     if steps < 0:
         raise ValidationError("steps must be >= 0")
     cal = resolve_calendar(world)
     bands = cal["phases"]
     try:
         cur_day = max(1, int(day))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         cur_day = 1
     cleaned = _phase_candidate(phase) if isinstance(phase, str) else ""
     idx = next((i for i, b in enumerate(bands) if b["name"] == cleaned), 0)
@@ -394,7 +398,9 @@ def create_timeline(
         name=name or "",
         forked_from_timeline_id=forked_from_timeline_id,
         forked_from_commit_id=forked_from_commit_id,
-        start_day=start_day if isinstance(start_day, int) and start_day >= 1 else 1,
+        # Bounded to the PG INTEGER range: an unbounded start_day overflows
+        # on insert against Postgres (SQLite masks it).
+        start_day=start_day if isinstance(start_day, int) and 1 <= start_day <= 2_147_483_647 else 1,
         start_phase=_resolved_phase or DEFAULT_START_PHASE,
         start_tick=_resolved_tick,
         start_location_id=start_location_id,
@@ -479,7 +485,12 @@ def append_commit(
     """
     head = _head_commit(session, timeline)
     _world = session.get(World, timeline.world_id)
-    _clock_day = max(1, int(clock_day)) if clock_day is not None else None
+    try:
+        _clock_day = max(1, int(clock_day)) if clock_day is not None else None
+    except (TypeError, ValueError, OverflowError):
+        _clock_day = None
+    if _clock_day is not None and _clock_day > 2_147_483_647:
+        _clock_day = 2_147_483_647
     _clock_phase = snap_phase(_world, clock_phase) if clock_phase is not None else None
     _clock_tick = clock_tick if isinstance(clock_tick, int) else None
     if _clock_tick is not None:
@@ -553,7 +564,12 @@ def seal_commit(
         _seal_tl = session.get(Timeline, commit.timeline_id)
         _seal_world = session.get(World, _seal_tl.world_id) if _seal_tl is not None else None
     if clock_day is not None:
-        commit.clock_day = max(1, int(clock_day))
+        try:
+            _sealed_day = max(1, int(clock_day))
+        except (TypeError, ValueError, OverflowError):
+            _sealed_day = None
+        if _sealed_day is not None:
+            commit.clock_day = min(_sealed_day, 2_147_483_647)
     if isinstance(clock_tick, int):
         # Tick authoritative: phase label derives from it.
         commit.clock_tick = clock_tick

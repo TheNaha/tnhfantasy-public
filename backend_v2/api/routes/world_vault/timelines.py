@@ -351,7 +351,7 @@ def fork_story_at_beat(session: Session, story: Story, anchor_beat: StoryBeat, b
         "story": fork_story,
         "timeline": fork_timeline,
         "chapter_map": chapter_map,
-        "snapshot_approximate": False,
+        "snapshot_approximate": _anchor_snap is None,
     }
 
 

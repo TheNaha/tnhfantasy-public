@@ -540,8 +540,8 @@ class LoadBalancer:
                     caps = derive_capabilities(digest, provider.id)
                     _capability_cache[provider.id] = (now, caps)
                     return caps
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("capability_cache_probe_failed", provider_id=getattr(provider, "id", None), error=str(exc))
 
         try:
             from services.engines.engine_factory import get_engine

@@ -126,7 +126,7 @@ def coerce_int(value: Any, default: int) -> int:
     if isinstance(value, str):
         try:
             return int(float(value.strip()))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return default
     return default
 
@@ -1236,7 +1236,7 @@ def _apply_updater_result(
     cur_day = coerce_int(clock.get("day"), 1)
     try:
         day_delta = int(deltas.get("clock_day_delta") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         day_delta = 0
     if day_delta > 0:
         cur_day += day_delta
@@ -1403,7 +1403,7 @@ def _apply_updater_result(
                 "affinity": 50,
             }
             entry["status"] = t_status
-            if isinstance(r_up.get("affinity"), (int, float)):
+            if isinstance(r_up.get("affinity"), (int, float)) and r_up["affinity"] == r_up["affinity"] and abs(r_up["affinity"]) != float("inf"):
                 entry["affinity"] = max(0, min(100, int(r_up["affinity"])))
             rel_by_target[t_key] = entry
 
@@ -1459,7 +1459,7 @@ def _apply_updater_result(
     if "affinity_delta" in deltas and "character_affinity" not in locked and "affinity" not in locked:
         try:
             aff_delta = int(deltas.get("affinity_delta") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             aff_delta = 0
         aff_delta = max(-2, min(2, aff_delta))
         if aff_delta:

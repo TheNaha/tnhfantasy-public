@@ -283,8 +283,8 @@ def _role_for_kind(kind: str | None) -> str:
         role = get_router().role_for_kind(kind)
         if role in ROLE_NAMES:
             return role
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("role_for_kind_failed", kind=kind, error=str(exc))
     return "rp"
 
 
@@ -464,7 +464,7 @@ def can_provider_serve_model(provider: Any, model_id: str | None) -> bool:
             entry = get_router().registry.models.get(model)
             return bool(entry is not None and getattr(entry, "enabled", True))
         except Exception as exc:
-            logger.debug("can_provider_serve_model_registry_failed", error=str(exc))
+            logger.warning("can_provider_serve_model_registry_failed", error=str(exc))
             return False
     if declared:
         return model in declared
@@ -519,7 +519,7 @@ def _positive_int(value: Any) -> int | None:
         return None
     try:
         ivalue = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return ivalue if ivalue > 0 else None
 

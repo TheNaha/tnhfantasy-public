@@ -91,7 +91,7 @@ def embedding_file_exists(name: str) -> bool:
             if session.exec(stmt).first():
                 return True
     except Exception as exc:
-        logger.debug("embedding_resolve_failed", error=str(exc))
+        logger.warning("embedding_resolve_failed", error=str(exc))
 
     return False
 
@@ -147,7 +147,7 @@ def resolve_embedding_filename(name: str) -> str:
             if found:
                 return os.path.splitext(found)[0]
     except Exception as exc:
-        logger.debug("embedding_resolve_failed", error=str(exc))
+        logger.warning("embedding_resolve_failed", error=str(exc))
 
     return name
 

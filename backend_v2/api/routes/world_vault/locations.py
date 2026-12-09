@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
+import math
 import os
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
@@ -47,6 +48,16 @@ class LocationCreate(BaseModel):
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
 
+    @model_validator(mode="after")
+    def _finite_map_coords(self):
+        # float fields accept inf/nan by default; a map coordinate must be a
+        # real number (inf serialises to invalid JSON downstream).
+        for field in ("map_x", "map_y"):
+            value = getattr(self, field)
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"{field} must be finite")
+        return self
+
 
 class LocationUpdate(BaseModel):
     name: str | None = None
@@ -60,6 +71,16 @@ class LocationUpdate(BaseModel):
     # member, not in an array on the `worlds` row — see `services/
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
+
+    @model_validator(mode="after")
+    def _finite_map_coords(self):
+        # float fields accept inf/nan by default; a map coordinate must be a
+        # real number (inf serialises to invalid JSON downstream).
+        for field in ("map_x", "map_y"):
+            value = getattr(self, field)
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"{field} must be finite")
+        return self
 
     @model_validator(mode="after")
     def _reject_null_name(self):

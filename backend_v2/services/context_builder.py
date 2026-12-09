@@ -51,7 +51,7 @@ def default_context_budget(kind: str = "chat_reply", session=None, *, target=Non
         except Exception as exc:
             # A session was supplied but resolution failed: use the safe
             # default rather than sizing to a different (router) model.
-            logger.debug("resolver_context_budget_failed", kind=kind, error=str(exc))
+            logger.warning("resolver_context_budget_failed", kind=kind, error=str(exc))
             return DEFAULT_MAX_TOKENS
     try:
         from services.llm_router import get_router
@@ -62,7 +62,7 @@ def default_context_budget(kind: str = "chat_reply", session=None, *, target=Non
         if ctx > 0:
             return max(ctx - CONTEXT_OUTPUT_HEADROOM, 1024)
     except Exception as exc:
-        logger.debug("default_context_budget_failed", kind=kind, error=str(exc))
+        logger.warning("default_context_budget_failed", kind=kind, error=str(exc))
     return DEFAULT_MAX_TOKENS
 
 

@@ -188,7 +188,7 @@ async def _run_llm_completion(
     try:
         target = resolve_llm_target(kind, session)
     except Exception as exc:
-        logger.debug("world_onboarding_target_resolve_failed", kind=kind, error=str(exc))
+        logger.warning("world_onboarding_target_resolve_failed", kind=kind, error=str(exc))
         return None, "heuristic"
     provider_id = target.provider_id
     if not provider_id:
@@ -233,7 +233,7 @@ async def _run_llm_completion(
                 if content:
                     full_text = str(content)
             elif event_kind in ("failed", "error"):
-                logger.debug(
+                logger.warning(
                     "world_onboarding_llm_error_event",
                     kind=kind,
                     error=event.get("message") or event.get("error"),
@@ -252,7 +252,7 @@ async def _run_llm_completion(
         if cleaned:
             return cleaned, f"llm:{provider_id}:{model_id}"
     except Exception as exc:
-        logger.debug("world_onboarding_llm_fallback", kind=kind, error=str(exc))
+        logger.warning("world_onboarding_llm_fallback", kind=kind, error=str(exc))
 
     return None, "heuristic"
 
@@ -327,17 +327,7 @@ async def _analyze_avatar_with_vision(
     b64_img = base64.b64encode(avatar_bytes).decode("ascii")
     data_uri = f"data:image/png;base64,{b64_img}"
     blocks = app_config.get_system_prompt_blocks() or {}
-    system_prompt = blocks.get("vision_avatar_analysis") or (
-        "You are analyzing a character portrait for a living-world character record. Describe only what the image shows: "
-        "appearance, hair, eyes, expression, clothing, accessories, setting and light behind them. Return ONLY valid JSON with keys:\n"
-        "- visual_tags: array of 8-12 concise appearance tags a prompt writer can reuse (hair color/style, eye color, features, lighting)\n"
-        "- outfit_description: concise description of the outfit worn in the image (max 80 chars)\n"
-        '- wardrobe_presets: array of 2-3 objects `{"name": "...", "outfit": "...", "visual_tags": "..."}`\n'
-        "- inferred_location: backdrop/setting visible in the image (max 60 chars)\n"
-        "- inferred_time_of_day: lighting/time of day visible (e.g. 'Neon-lit Midnight', 'Golden Hour')\n"
-        "- inferred_mood: facial expression/demeanor (max 40 chars)\n"
-        "Do not invent features the image does not show."
-    )
+    system_prompt = blocks.get("vision_avatar_analysis") or app_config.DEFAULT_CONFIG["system_prompts"]["vision_avatar_analysis"]
     user_content = [
         {
             "type": "text",
@@ -2697,17 +2687,7 @@ async def extract_world_lore_section(
         }
 
     blocks = app_config.get_system_prompt_blocks() or {}
-    llm_system = blocks.get("world_lore_enrich") or (
-        "You are the World Lore Architect for a living world. From the character info, generate a cohesive setting "
-        "with an evocative name, a 2-3 sentence overview stating the world's central tension, 2-4 places where scenes "
-        "can actually happen, and 2-4 codex lore entries stated as standalone facts, as valid JSON:\n"
-        "{\n"
-        '  "world_name": "...",\n'
-        '  "world_description": "...",\n'
-        '  "locations": [{"name": "...", "description": "...", "tags": ["tag1"], "default_time": "..."}],\n'
-        '  "lore_entries": [{"keys": ["keyword1"], "content": "..."}]\n'
-        "}"
-    )
+    llm_system = blocks.get("world_lore_enrich") or app_config.DEFAULT_CONFIG["system_prompts"]["world_lore_enrich"]
     llm_user = (
         f"Character: {char_name}\n"
         f"Description: {description[:700]}\n"
@@ -3095,19 +3075,7 @@ async def generate_world_crossover(
     resident_names = ", ".join(r.name for r in residents) if residents else "local inhabitants"
 
     blocks = app_config.get_system_prompt_blocks() or {}
-    llm_system = blocks.get("world_crossover") or (
-        "You are the World Crossover Architect. Two worlds with different laws now share one timeline; keep both worlds' "
-        "rules true, state what the crossing costs, and name who in the destination notices first. Create the scenario "
-        "where character(s) from Origin World A arrive in Destination World B. Return ONLY valid JSON:\n"
-        "{\n"
-        '  "scenario_title": "Evocative title for the crossover",\n'
-        '  "scenario_description": "2-3 sentences explaining how their powers/tech interact with the destination world",\n'
-        '  "first_mes": "Rich 2-3 paragraph in-character opening scene of the arrival/encounter",\n'
-        '  "crossover_context": "Persistent world-rules note explaining Origin World vs Destination World physics/magic. Write as law, not flavor",\n'
-        '  "character_mood": "Shocked, alert, or intrigued",\n'
-        '  "current_activity": "Orienting after arriving in the new world"\n'
-        "}"
-    )
+    llm_system = blocks.get("world_crossover") or app_config.DEFAULT_CONFIG["system_prompts"]["world_crossover"]
     llm_user = (
         f"Archetype: {arch_info['label']} ({arch_info['summary']})\n"
         f"Traveler(s): {traveler_names} (Origin: {origin_world_name} — {origin_world_desc[:300]})\n"
@@ -4027,12 +3995,7 @@ def _compile_prepare(session: Session, chat_id: str):
     # Try novelizing via RP LLM if online; otherwise format as clean literary prose
     if raw_transcript:
         blocks = app_config.get_system_prompt_blocks() or {}
-        compile_prompt = blocks.get("story_compile") or (
-            "You are novelizing a lived stretch of roleplay into a story chapter. Preserve the beats that occurred, "
-            "in order, with consequences intact; render the chat house format as prose (actions woven into sentences, "
-            "dialogue kept); add no scenes the transcript does not contain. Return ONLY valid JSON: "
-            '`{"chapter_title": "...", "prose": "..."}`'
-        )
+        compile_prompt = blocks.get("story_compile") or app_config.DEFAULT_CONFIG["system_prompts"]["story_compile"]
     return {
         "chat": chat,
         "messages": messages,
@@ -4206,14 +4169,7 @@ def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str
     loc_names = [loc.name for loc in locations[:8]] or [f"{world.name} Hub"]
 
     blocks = app_config.get_system_prompt_blocks() or {}
-    tick_prompt = blocks.get("world_tick") or (
-        "You are simulating the off-screen life of a living world for one step of its calendar. Generate 2-4 concrete "
-        "off-screen events caused by what the world already contains (named characters, named places, standing tensions), "
-        "each with the rumor it leaves behind, at honest phase scale (no unearned catastrophes or rescues). "
-        "Return ONLY valid JSON:\n"
-        '`{"events": [{"actor": "...", "location": "...", "event": "...", "rumor": "..."}], "new_time_of_day": "...", "new_tick": <int or null>}` '
-        "new_tick is the exact minute-of-day the clock lands on within the world's day length (given in the user content); "
-    )
+    tick_prompt = blocks.get("world_tick") or app_config.DEFAULT_CONFIG["system_prompts"]["world_tick"]
     return {
         "world": world,
         "characters": characters,

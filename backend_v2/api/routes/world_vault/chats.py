@@ -1,6 +1,7 @@
 import copy
 import asyncio
 import json
+import math
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -302,6 +303,16 @@ class UpdateChatRequest(BaseModel):
     def _check_director_autonomy_level(cls, value: str | None) -> str | None:
         return _validate_autonomy_level(value)
 
+    @field_validator("temperature", "top_p", "frequency_penalty", "presence_penalty", "scene_graph_budget")
+    @classmethod
+    def _check_finite_samplers(cls, value: float | None) -> float | None:
+        # float fields accept inf/nan by default; sampler values flow
+        # verbatim into the provider workflow, where inf serialises to
+        # invalid strict JSON. Reject at the edge.
+        if value is not None and not math.isfinite(value):
+            raise ValueError("sampler values must be finite")
+        return value
+
 
 class NarrateRequest(BaseModel):
     """Optional per-message TTS voice override."""
@@ -343,7 +354,7 @@ class CreateChatRequest(BaseModel):
     # Timeline start (Step 3 of the timeline plan): resolved into the chat's
     # Timeline at creation; either may be omitted (defaults Day 1 / the
     # snapshot's seeded phase). Labels are arbitrary per-world vocabulary.
-    start_day: int | None = Field(default=None, ge=1)
+    start_day: int | None = Field(default=None, ge=1, le=2_147_483_647)
     start_phase: str | None = None
     # Minute-of-day under the world's tick calendar; when set it wins over
     # start_phase (the phase is derived from it) and is range-checked
@@ -1284,11 +1295,13 @@ def update_chat(
         if update_fields["authors_note_depth"] < 0 or update_fields["authors_note_depth"] > 100:
             raise ValidationError("authors_note_depth must be between 0 and 100")
     # A per-chat context budget is a *paid prompt size*. The global setting is
-    # range-checked (config.py:767, 1024–32768) but this per-chat override
-    # bypassed that check entirely and was returned verbatim by
+    # range-checked (config.py `_validate_config`, 1024–32768) but this per-chat
+    # override bypassed that check entirely and was returned verbatim by
     # `resolve_context_tokens`, so one PATCH could set it to 10**7 and every
     # subsequent send would carry the full 200-message window plus the full
-    # system block. Same bounds, same numbers, so the two cannot disagree.
+    # system block. Bounds differ by design: the global fallback feeds models
+    # of unknown window, a per-chat override is pinned to a named model
+    # (which may legitimately declare a 1M-token window).
     if "max_context_tokens" in update_fields and update_fields["max_context_tokens"] is not None:
         _tokens = update_fields["max_context_tokens"]
         if _tokens < 1024 or _tokens > 2000000:
