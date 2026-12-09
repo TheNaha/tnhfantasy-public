@@ -31,6 +31,13 @@ export default function MacroTextarea({
     // `value = ''` covers only undefined; a null from an API field would
     // throw in scanMacros/endsWith below. Normalize once here.
     const text = value ?? '';
+    // Callers pass fresh ctx literals every render; stabilize on the fields
+    // resolution reads so the backdrop memo isn't defeated per keystroke.
+    const stableCtx = useMemo(
+        () => ctx,
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [ctx?.char, ctx?.user, ctx?.persona, ctx?.original],
+    );
     const textareaRef = useRef(null);
     const backdropRef = useRef(null);
 
@@ -75,7 +82,7 @@ export default function MacroTextarea({
         let cursor = 0;
         spans.forEach((span, idx) => {
             if (span.start > cursor) out.push(text.slice(cursor, span.start));
-            const resolved = resolveMacroDisplay(span, ctx);
+            const resolved = resolveMacroDisplay(span, stableCtx);
             out.push(
                 <span
                     key={`${span.start}-${idx}`}
@@ -93,7 +100,7 @@ export default function MacroTextarea({
         });
         if (cursor < text.length) out.push(text.slice(cursor));
         return out;
-    }, [spans, text, ctx]);
+    }, [spans, text, stableCtx]);
 
     return (
         <div className={className}>

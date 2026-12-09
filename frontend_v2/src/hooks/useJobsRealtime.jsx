@@ -118,10 +118,15 @@ export function useJobsRealtime() {
         const unsubs = [];
 
         // 1. Job Created -> Prepend to active jobs list
-        unsubs.push(ws.on(ws.EventTypes.JOB_CREATED, (event) => {
+        unsubs.push(ws.on(ws.EventTypes.JOB_CREATED, async (event) => {
             const job = event.data?.job || event;
             if (!acceptSequence(event.sequence_number)) return;
             markEventReceived();
+            // Cancel in-flight fetches for the patch target first (F-25
+            // pattern, 2026-12-10 F-35): an interval refetch resolving after
+            // the patch would overwrite fresher realtime state with its
+            // older snapshot.
+            await queryClient.cancelQueries({ queryKey: ['jobs', 'active'] });
             queryClient.setQueryData(['jobs', 'active'], (old = []) => {
                 if (old.some(j => j.id === job.id)) return old;
                 return [job, ...old];
@@ -130,7 +135,7 @@ export function useJobsRealtime() {
         }));
 
         // 2. Job Progress/Updated -> Update in React Query
-        const handleUpdate = (event) => {
+        const handleUpdate = async (event) => {
             const job = event.data?.job || event;
             if (!acceptSequence(event.sequence_number)) return;
             markEventReceived();
@@ -148,6 +153,10 @@ export function useJobsRealtime() {
             // representation and the check can be a type check.
             if (!job.task_type) return;
 
+            // Cancel in-flight fetches before patching (F-35, same as above).
+            await queryClient.cancelQueries({ queryKey: ['jobs', job.id] });
+            await queryClient.cancelQueries({ queryKey: ['jobs', 'active'] });
+
             // Update the single source of truth
             queryClient.setQueryData(['jobs', job.id], (old) => old ? { ...old, ...job } : job);
 
@@ -162,7 +171,7 @@ export function useJobsRealtime() {
         unsubs.push(ws.on(ws.EventTypes.JOB_POST_PROCESSING, handleUpdate));
 
         // 3. Job Terminated -> Remove from active, update detail, invalidate gallery, show toast
-        const handleTermination = (event, type) => {
+        const handleTermination = async (event, type) => {
             const job = event.data?.job || event;
             if (!acceptSequence(event.sequence_number)) return;
             markEventReceived();
@@ -174,6 +183,10 @@ export function useJobsRealtime() {
             if (type === 'failed' || type === 'cancelled') {
                 queryClient.invalidateQueries({ queryKey: ['jobs', 'failed'] });
             }
+            // Same for the active/detail patches below: cancel in-flight
+            // fetches first (F-35) so a poll landing after the patch can't
+            // resurrect the just-terminated job in the list.
+            await queryClient.cancelQueries({ queryKey: ['jobs', 'active'] });
 
             queryClient.setQueryData(['jobs', 'active'], (old = []) => {
                 if (!Array.isArray(old)) return [];
@@ -217,6 +230,10 @@ export function useJobsRealtime() {
             }
 
             const updatedJob = enrichedTimings ? { ...job, timings: enrichedTimings } : job;
+
+            // The early cancel above covers ['jobs','active']; this one
+            // covers the detail patch.
+            await queryClient.cancelQueries({ queryKey: ['jobs', job.id] });
 
             queryClient.setQueryData(['jobs', job.id], (old) =>
                 old ? { ...old, ...updatedJob, preview: null } : { ...updatedJob, preview: null }

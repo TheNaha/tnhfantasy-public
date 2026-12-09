@@ -187,11 +187,12 @@ export default function BatchAutopopulateModal({ onClose }) {
         if (action === 'approve') {
             setProcessingId(modelId);
             try {
-                // `useAutopopulateModel` owns the POST and both invalidations.
-                // This modal used to invalidate *nothing*: it only removed the
-                // model from the pending list optimistically, so an approved
-                // write left the installed-model list showing the pre-write name,
-                // tags and stats.
+                // `useAutopopulateModel` owns the POST and both invalidations
+                // (the pending list included) — on success the model drops
+                // off the list via the refetch. This modal used to also
+                // remove the row itself, outside the try: a FAILED approval
+                // still deleted the row, so the model looked handled when
+                // it wasn't (2026-12-10 F-30).
                 await autopopulate.mutateAsync({ modelId, civitaiId });
                 toast.success('Metadata applied!');
             } catch (err) {
@@ -200,11 +201,6 @@ export default function BatchAutopopulateModal({ onClose }) {
                 setProcessingId(null);
             }
         }
-        
-        // Remove from list via optimistic update
-        queryClient.setQueryData(['autopopulate', 'pending'], (oldData) => {
-            return oldData ? oldData.filter(m => m.id !== modelId) : [];
-        });
     };
 
     const handleAutoPopulateAll = async () => {

@@ -316,8 +316,13 @@ function AccordionSection({
 }) {
     return (
         <div className="rounded-xl border border-white/5 bg-gray-900/40 overflow-hidden transition-colors hover:border-white/10">
-            <div className="flex items-center justify-between p-2.5 cursor-pointer select-none" onClick={onToggle}>
-                <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center justify-between p-2.5">
+                <button
+                    type="button"
+                    onClick={onToggle}
+                    aria-expanded={isOpen}
+                    className="flex items-center gap-2 min-w-0 cursor-pointer select-none flex-1 text-left rounded focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
+                >
                     {isOpen ? <ChevronDown size={14} className="text-gray-400 shrink-0" /> : <ChevronRight size={14} className="text-gray-500 shrink-0" />}
                     <span className="text-xs font-semibold text-gray-200 truncate">{title}</span>
                     {badge ? (
@@ -329,13 +334,14 @@ function AccordionSection({
                             ({count} {countLabel})
                         </span>
                     ) : null}
-                </div>
+                </button>
 
-                <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center gap-1.5 shrink-0 ml-2">
                     <button
                         type="button"
                         onClick={onCopy}
                         title="Copy content"
+                        aria-label={`Copy ${title} content`}
                         className="p-1 rounded hover:bg-white/10 text-gray-400 hover:text-white transition-colors"
                     >
                         {isCopied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
