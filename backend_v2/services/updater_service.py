@@ -852,27 +852,12 @@ def _resolve_updater_agent_prompt(
     return f"{rendered.strip()}{gate_note}\n\nOutput valid JSON only.", resolved.sampler_overrides()
 
 
-async def enqueue_state_updater_if_needed(
-    session: Session,
-    *,
-    chat_id: str,
-    character_id: Optional[str],
-    decision: DirectorDecisionResult,
-    job_service: Any,
-    force: bool = False,
-    pending_chain: Optional[Dict[str, Any]] = None,
-    branch_id: Optional[str] = None,
-) -> Optional[str]:
-    """Enqueue a background `state_updater` LLM job on the `util` role if gates fired.
+def _updater_read_phase(session: Session, chat_id: str, character_id: Optional[str], branch_id: Optional[str]):
+    """Sync read phase of `enqueue_state_updater_if_needed` (runs via run_db).
 
-    `branch_id` scopes the transcript to the thread the turn belongs to. The
-    read used to have no branch predicate at all, so on a forked chat the
-    Statekeeper was shown every branch's copy of the conversation interleaved
-    and wrote state deltas for a thread that never happened.
+    Returns `(chat, character, char_name, user_name, recent_lines)` or `None`
+    when there is nothing to enqueue for (no chat / no messages / no lines).
     """
-    if not force and not decision.should_run_updater:
-        return None
-
     chat = session.get(Chat, chat_id)
     if not chat:
         return None
@@ -901,6 +886,40 @@ async def enqueue_state_updater_if_needed(
 
     if not recent_lines:
         return None
+    return chat, character, char_name, user_name, recent_lines
+
+
+async def enqueue_state_updater_if_needed(
+    session: Session,
+    *,
+    chat_id: str,
+    character_id: Optional[str],
+    decision: DirectorDecisionResult,
+    job_service: Any,
+    force: bool = False,
+    pending_chain: Optional[Dict[str, Any]] = None,
+    branch_id: Optional[str] = None,
+) -> Optional[str]:
+    """Enqueue a background `state_updater` LLM job on the `util` role if gates fired.
+
+    `branch_id` scopes the transcript to the thread the turn belongs to. The
+    read used to have no branch predicate at all, so on a forked chat the
+    Statekeeper was shown every branch's copy of the conversation interleaved
+    and wrote state deltas for a thread that never happened.
+    """
+    if not force and not decision.should_run_updater:
+        return None
+
+    # Read phase offloaded (2026-12-10 B-40b): this function is awaited from
+    # async routes (evaluate, pipeline stages) and its session.get/exec
+    # reads blocked the event loop. The prompt build below is pure
+    # computation over the returned primitives.
+    from infrastructure.db_executor import run_db
+
+    read = await run_db(_updater_read_phase, session, chat_id, character_id, branch_id)
+    if read is None:
+        return None
+    chat, character, char_name, user_name, recent_lines = read
 
     triggered = list(decision.triggered_gates) if decision.triggered_gates else list(UPDATER_GATE_KEYS)
     prompt = build_state_updater_prompt(

@@ -3,6 +3,7 @@ from typing import Any
 from sqlmodel import Session
 
 from core.entities import ModelFile, ModelVersion
+from infrastructure.db_executor import run_db
 from infrastructure.logging import get_logger
 from infrastructure.repositories.model_repo_v2 import ModelRepositoryV2
 from services.model_downloader import ModelDownloader
@@ -109,7 +110,11 @@ class ModelCivitaiSyncService:
         from core.entities import ModelImage, ModelTag
         from services.external_model_service import ExternalModelService
 
-        model = self.repo.get_model(model_id)
+        # Leading read offloaded (2026-12-10 B-40a). The merge loop below
+        # interleaves DB writes with awaited community-image fetches on the
+        # same session, so it stays inline — splitting it is a restructure
+        # (audit §6, same class as N-2).
+        model = await run_db(self.repo.get_model, model_id)
         if not model:
             raise ValueError("Model not found")
 
@@ -378,8 +383,6 @@ class ModelCivitaiSyncService:
         Stage 4: Raw filename-based search
         """
 
-        from sqlmodel import select
-
         from services.external_model_service import ExternalModelService
         external = ExternalModelService()
 
@@ -388,15 +391,10 @@ class ModelCivitaiSyncService:
         seen_ids = set()
         exact_match_id = None
 
-        # Stage 0: Hash lookup
-        file_hashes = self.session.exec(
-            select(ModelFile.hash_sha256).where(
-                ModelFile.version_id.in_(
-                    select(ModelVersion.id).where(ModelVersion.model_id == model.id)
-                ),
-                ModelFile.hash_sha256 != None
-            )
-        ).all()
+        # Stage 0: Hash lookup. The query is a pure read chunk inside an
+        # async method whose awaits are HTTP — offloaded so a slow hash
+        # scan doesn't block the event loop (2026-12-10 B-40a).
+        file_hashes = await run_db(self._model_file_hashes, model.id)
 
         for file_hash in file_hashes:
             if not file_hash:
@@ -417,7 +415,7 @@ class ModelCivitaiSyncService:
 
         # Stage 1: Direct ID lookup from filenames (fastest path)
         # Note: Users often name files with CivitAI Version IDs, not Model IDs
-        extracted_id = self._extract_civitai_id_from_files(model)
+        extracted_id = await run_db(self._extract_civitai_id_from_files, model)
         if extracted_id:
             # First try as a version ID
             try:
@@ -531,28 +529,40 @@ class ModelCivitaiSyncService:
         scored.sort(key=lambda x: -x[0])
         return scored
 
+    def _model_file_hashes(self, model_id: int) -> list:
+        """Sync read chunk for `_search_civitai_scored` stage 0 (via run_db)."""
+        from sqlmodel import select
+
+        return self.session.exec(
+            select(ModelFile.hash_sha256).where(
+                ModelFile.version_id.in_(select(ModelVersion.id).where(ModelVersion.model_id == model_id)),
+                ModelFile.hash_sha256 != None
+            )
+        ).all()
+
+    def _model_filenames(self, model_id: int) -> list[str]:
+        """Sync read chunk for `search_civitai_candidates` (via run_db)."""
+        from sqlmodel import select
+
+        files = self.session.exec(
+            select(ModelFile).where(
+                ModelFile.version_id.in_(select(ModelVersion.id).where(ModelVersion.model_id == model_id))
+            )
+        ).all()
+        return [f.original_filename or f.storage_filename or "" for f in files]
+
     async def search_civitai_candidates(self, model_id: str) -> dict:
         """Search CivitAI for candidates matching an auto-discovered model.
         
         Returns model info and scored candidates without enriching the model.
         This is used by the frontend AutopopulateSelector to let users pick.
         """
-        model = self.repo.get_model(model_id)
+        # Read chunks offloaded (2026-12-10 B-40a): repo.get_model and the
+        # filename gather are sync DB work inside an async method.
+        model = await run_db(self.repo.get_model, model_id)
         if not model:
             raise ValueError("Model not found")
-
-        # Gather raw filenames for the UI
-        from sqlmodel import select
-        raw_filenames = []
-        files = self.session.exec(
-            select(ModelFile).where(
-                ModelFile.version_id.in_(
-                    select(ModelVersion.id).where(ModelVersion.model_id == model.id)
-                )
-            )
-        ).all()
-        for f in files:
-            raw_filenames.append(f.original_filename or f.storage_filename or "")
+        raw_filenames = await run_db(self._model_filenames, model.id)
 
         scored = await self._search_civitai_scored(model)
 

@@ -244,7 +244,7 @@ export function providerBadgeToneClass(stage) {
     return map[stage] || map.offline;
 }
 
-export function transportFromType(type) {
+function transportFromType(type) {
     const normalized = String(type || '').toLowerCase();
     if (normalized.startsWith('modal')) return 'modal';
     if (normalized.startsWith('beam')) return 'beam';

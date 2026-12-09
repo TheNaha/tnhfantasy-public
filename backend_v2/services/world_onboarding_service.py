@@ -691,8 +691,8 @@ def _curate_locations(
         cleaned.append(
             {
                 "name": name[:75],
-                "description": desc[:900] or f"A place in {char_name}'s world.",
-                "atmosphere": str(loc.get("atmosphere") or "").strip()[:300],
+                "description": desc[:_LOCATION_DESCRIPTION_CAP] or f"A place in {char_name}'s world.",
+                "atmosphere": str(loc.get("atmosphere") or "").strip()[:_ATMOSPHERE_CAP],
                 "tags": coerce_string_list(loc.get("tags")) or ["world location"],
                 "default_time": str(loc.get("default_time") or "").strip(),
                 "selected": True,
@@ -1291,12 +1291,49 @@ _LORE_SYNTHESIS_PROMPT = (
 )
 
 
+#: Field-length caps for enrichment output. Named once (2026-12-10 D-21):
+#: the literals were hand-copied at the atmosphere/description sites and
+#: drifted independently.
+_ATMOSPHERE_CAP = 300
+_LOCATION_DESCRIPTION_CAP = 900
+_ENRICHED_FIELD_CAP = 3000
+
+
+async def _enrich_if_sparse(
+    session: Session,
+    current: str,
+    *,
+    threshold: int,
+    prompt: str,
+    evidence: str,
+    skip: bool = False,
+) -> str:
+    """Run one field-enrichment pass when `current` is thinner than `threshold`.
+
+    The single fill-block shape the blueprint/card enrichment tails used to
+    repeat inline (2026-12-10 D-21): run `_run_field_text`, keep the result
+    only when it is longer than what we already have, cap it. `skip` covers
+    the world-card personality case (no body to dress).
+    """
+    if skip or len(current or "") >= threshold:
+        return current
+    filled = await _run_field_text(session, system_prompt=prompt, user_content=evidence)
+    if len(filled) > len(current or ""):
+        return filled[:_ENRICHED_FIELD_CAP]
+    return current
+
+
 async def _run_field_text(session: Session, *, system_prompt: str, user_content: str, floor: int = 800) -> str:
     """One prose field pass, retried once on an empty/whisper-thin reply.
 
     Empty string on total failure — callers keep their heuristic/empty
     fallback; a failed field never fails the import. The retry runs hotter
     (temperature 0.7) so a refusals-shaped first sample doesn't repeat.
+
+    Timeouts are NOT retried (2026-12-10 P-23): a timed-out paid call may
+    already have been billed upstream, and a second identical call is the
+    least likely to succeed. The empty result degrades to the caller's
+    heuristic as before.
     """
     budget = _field_token_budget(session, floor=floor)
     best = ""
@@ -1311,7 +1348,11 @@ async def _run_field_text(session: Session, *, system_prompt: str, user_content:
                 temperature=temperature,
                 timeout=120.0,
             )
-        except Exception:
+        except (TimeoutError, asyncio.TimeoutError):
+            logger.warning("field_text_timeout_no_retry", timeout=120.0)
+            break
+        except Exception as exc:
+            logger.warning("field_text_attempt_failed", temperature=temperature, error=str(exc))
             text = None
         candidate = (text or "").strip()
         if len(candidate) > len(best):
@@ -1631,8 +1672,8 @@ async def _synthesize_card_blueprint(
                 locations.append(
                     {
                         "name": str(eloc["name"]).strip()[:75],
-                        "description": str(eloc.get("description") or f"Region in {char_name}'s world.")[:900],
-                        "atmosphere": str(eloc.get("atmosphere") or "").strip()[:300],
+                        "description": str(eloc.get("description") or f"Region in {char_name}'s world.")[:_LOCATION_DESCRIPTION_CAP],
+                        "atmosphere": str(eloc.get("atmosphere") or "").strip()[:_ATMOSPHERE_CAP],
                         "tags": eloc.get("tags") if isinstance(eloc.get("tags"), list) else ["world location"],
                         "default_time": str(eloc.get("default_time") or default_time),
                         "selected": True,
@@ -1727,18 +1768,15 @@ async def _synthesize_card_blueprint(
     # prompt, provider-capped budget. Each pass is failure-isolated — a
     # dead field keeps its heuristic/empty value and never fails the import.
     _evidence = _field_evidence(char_name, description, personality, scenario_text, first_mes)
-    if not is_world_card and len(personality) < 120:
-        _filled = await _run_field_text(session, system_prompt=_PERSONALITY_FIELD_PROMPT, user_content=_evidence)
-        if len(_filled) > len(personality):
-            personality = _filled[:3000]
-    if len(scenario_text) < 120:
-        _filled = await _run_field_text(session, system_prompt=_SCENARIO_FIELD_PROMPT, user_content=_evidence)
-        if len(_filled) > len(scenario_text):
-            scenario_text = _filled[:3000]
-    if len(world_description) < 300:
-        _filled = await _run_field_text(session, system_prompt=_WORLD_DESCRIPTION_FIELD_PROMPT, user_content=_evidence)
-        if len(_filled) > len(world_description):
-            world_description = _filled[:3000]
+    personality = await _enrich_if_sparse(
+        session, personality, threshold=120, prompt=_PERSONALITY_FIELD_PROMPT, evidence=_evidence, skip=is_world_card
+    )
+    scenario_text = await _enrich_if_sparse(
+        session, scenario_text, threshold=120, prompt=_SCENARIO_FIELD_PROMPT, evidence=_evidence
+    )
+    world_description = await _enrich_if_sparse(
+        session, world_description, threshold=300, prompt=_WORLD_DESCRIPTION_FIELD_PROMPT, evidence=_evidence
+    )
     # Location detail: rows with a stub description OR no atmosphere get a
     # dedicated pass each (cap 6 rows). A rich description alone no longer
     # starves the atmosphere field.
@@ -1763,10 +1801,10 @@ async def _synthesize_card_blueprint(
                 _atmos_part = _s.split(":", 1)[1].strip()
         _improved = False
         if len(_desc_part) > len(str(_loc.get("description") or "")):
-            _loc["description"] = _desc_part[:900]
+            _loc["description"] = _desc_part[:_LOCATION_DESCRIPTION_CAP]
             _improved = True
         if _atmos_part:
-            _loc["atmosphere"] = _atmos_part[:300]
+            _loc["atmosphere"] = _atmos_part[:_ATMOSPHERE_CAP]
             _improved = True
         if _improved:
             _loc_enriched += 1
@@ -1806,9 +1844,9 @@ async def _synthesize_card_blueprint(
             }
     mes_example = str(char_data.get("mes_example") or "").strip()
     if not mes_example:
-        _filled = await _run_field_text(session, system_prompt=_MES_EXAMPLE_FIELD_PROMPT, user_content=_evidence)
-        if _filled:
-            mes_example = _filled[:3000]
+        mes_example = await _enrich_if_sparse(
+            session, mes_example, threshold=1, prompt=_MES_EXAMPLE_FIELD_PROMPT, evidence=_evidence
+        )
 
     initial_state_snapshot = {
         "character_mood": mood,
@@ -3320,7 +3358,7 @@ def commit_world_blueprint(
         loc = Location(
             name=lname[:100],
             description=loc_desc or None,
-            atmosphere=str(loc_bp.get("atmosphere") or "").strip()[:300] or None,
+            atmosphere=str(loc_bp.get("atmosphere") or "").strip()[:_ATMOSPHERE_CAP] or None,
             tags=coerce_string_list(loc_bp.get("tags")),
             world_id=world.id,
             created_at=now,

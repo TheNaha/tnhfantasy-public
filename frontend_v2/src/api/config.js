@@ -24,14 +24,6 @@ function safeStorageGet(key) {
     }
 }
 
-function safeStorageSet(key, value) {
-    try {
-        window.localStorage.setItem(key, value);
-    } catch {
-        // Storage unavailable (private mode / quota): the URL just doesn't persist.
-    }
-}
-
 // Get backend URL from environment or localStorage
 function getBackendUrl() {
     let url = DEFAULT_API_URL;
@@ -58,11 +50,4 @@ let _backendUrl = getBackendUrl();
 
 export function getApiUrl() {
     return _backendUrl;
-}
-
-export function setApiUrl(url) {
-    _backendUrl = url;
-    if (canUseBrowserStorage()) {
-        safeStorageSet('comfy_backend_url', url);
-    }
 }

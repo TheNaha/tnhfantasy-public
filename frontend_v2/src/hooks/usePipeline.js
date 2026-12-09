@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, API_V2_BASE } from '../api';
 
-export const PIPELINE_KEY = ['llm', 'pipeline'];
+const PIPELINE_KEY = ['llm', 'pipeline'];
 export const PIPELINE_QUESTIONS_KEY = ['llm', 'questions'];
 export const DIRECTOR_TRACES_KEY = (chatId) => ['llm', 'director-traces', chatId];
 

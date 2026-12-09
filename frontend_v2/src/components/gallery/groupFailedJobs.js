@@ -33,7 +33,7 @@ const UNASSIGNED_PROVIDER = '(unassigned)';
  * backend records. Anything unmapped falls back to the raw value so new server
  * side kinds still render instead of disappearing.
  */
-export const ERROR_TYPE_INFO = {
+const ERROR_TYPE_INFO = {
     no_providers: { label: 'No providers', hint: 'No enabled provider can run this workflow.' },
     providers_exhausted: { label: 'Providers exhausted', hint: 'Every provider was tried and failed.' },
     provider_error: { label: 'Provider error', hint: 'The provider rejected or crashed on this job.' },
