@@ -327,7 +327,7 @@ Return exactly these keys:
   "user_skills": ["Abilities the {{user}} figure plausibly brings, 2-4 items, drawn from the card's premise about them"],
   "inventory": ["Notable items the opening or card puts in play, 0-4 items; empty when nothing is named"],
   "secondary_npcs": [{"name": "Specific named figure from the card, its greetings, or its lorebook", "role": "Who they are and what they want in one clause", "relationship_status": "How they currently stand toward the scene/{{user}}", "affinity": "warm|neutral|hostile|wary"}],
-  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "2-3 sentences: what happens there, who holds it, one sensory detail", "tags": ["short lowercase tags"], "default_time": "Plain time-of-day name"}]
+  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "2-3 sentences: what happens there, who holds it, one sensory detail", "atmosphere": "One short sensory sentence: light, sound, smell, texture", "tags": ["short lowercase tags"], "default_time": "Plain time-of-day name"}]
 }
 
 Rules:

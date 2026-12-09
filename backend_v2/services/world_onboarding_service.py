@@ -107,7 +107,7 @@ Return exactly these keys:
   "user_skills": ["Abilities the {{user}} figure plausibly brings, 2-4 items, drawn from the card's premise about them"],
   "inventory": ["Notable items the opening or card puts in play, 0-4 items; empty when nothing is named"],
   "secondary_npcs": [{"name": "Specific named figure from the card, its greetings, or its lorebook", "role": "Who they are and what they want in one clause", "relationship_status": "How they currently stand toward the scene/{{user}}", "affinity": "warm|neutral|hostile|wary"}],
-  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "2-3 sentences: what happens there, who holds it, one sensory detail", "tags": ["short lowercase tags"], "default_time": "Plain time-of-day name"}]
+  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "2-3 sentences: what happens there, who holds it, one sensory detail", "atmosphere": "One short sensory sentence: light, sound, smell, texture", "tags": ["short lowercase tags"], "default_time": "Plain time-of-day name"}]
 }
 
 Rules:
@@ -702,6 +702,7 @@ def _curate_locations(
             {
                 "name": name[:75],
                 "description": desc[:900] or f"A place in {char_name}'s world.",
+                "atmosphere": str(loc.get("atmosphere") or "").strip()[:300],
                 "tags": coerce_string_list(loc.get("tags")) or ["world location"],
                 "default_time": str(loc.get("default_time") or "").strip(),
                 "selected": True,
@@ -1280,9 +1281,10 @@ _WORLD_DESCRIPTION_FIELD_PROMPT = (
     "no markdown. Return the description only."
 )
 _LOCATION_DETAIL_FIELD_PROMPT = (
-    "You describe one place in a roleplay world. Write 2-3 sentences: what happens there, who holds it or uses it, "
-    "and one sensory detail a writer can reuse. Ground it in the card evidence provided; invent texture, not "
-    "contradictions. Plain prose, no markdown. Return the description only."
+    "You describe one place in a roleplay world. Return exactly two lines:\n"
+    "DESCRIPTION: 2-3 sentences — what happens there, who holds it or uses it, one sensory detail.\n"
+    "ATMOSPHERE: one short sensory sentence (light, sound, smell, texture) a writer can reuse.\n"
+    "Ground both in the card evidence provided; invent texture, not contradictions. No markdown."
 )
 _MES_EXAMPLE_FIELD_PROMPT = (
     "You write example dialogue (<START> blocks) for a character card, matching the greeting's voice, tics, and "
@@ -1300,21 +1302,33 @@ _LORE_SYNTHESIS_PROMPT = (
 
 
 async def _run_field_text(session: Session, *, system_prompt: str, user_content: str, floor: int = 800) -> str:
-    """One prose field pass. Empty string on any failure — callers keep
-    their heuristic/empty fallback; a failed field never fails the import."""
+    """One prose field pass, retried once on an empty/whisper-thin reply.
+
+    Empty string on total failure — callers keep their heuristic/empty
+    fallback; a failed field never fails the import. The retry runs hotter
+    (temperature 0.7) so a refusals-shaped first sample doesn't repeat.
+    """
     budget = _field_token_budget(session, floor=floor)
-    try:
-        text, _engine = await _run_llm_text(
-            session,
-            kind="world_onboarding",
-            system_prompt=system_prompt,
-            user_content=user_content,
-            max_output_tokens=budget,
-            timeout=120.0,
-        )
-    except Exception:
-        return ""
-    return (text or "").strip()
+    best = ""
+    for temperature in (0.4, 0.7):
+        try:
+            text, _engine = await _run_llm_text(
+                session,
+                kind="world_onboarding",
+                system_prompt=system_prompt,
+                user_content=user_content,
+                max_output_tokens=budget,
+                temperature=temperature,
+                timeout=120.0,
+            )
+        except Exception:
+            text = None
+        candidate = (text or "").strip()
+        if len(candidate) > len(best):
+            best = candidate
+        if len(best) >= 120:
+            break
+    return best
 
 
 async def analyze_card_for_onboarding(
@@ -1520,6 +1534,19 @@ async def _synthesize_card_blueprint(
         max_output_tokens=_field_token_budget(session, floor=2000, cap=12288),
         timeout=120.0,
     )
+    if llm_blueprint is None:
+        # Truncated/malformed JSON (the classic provider-cap failure): one
+        # retry with a compact-output reminder before degrading to heuristics.
+        llm_blueprint, engine_used = await _run_llm_json(
+            session,
+            kind="world_onboarding",
+            system_prompt=llm_system,
+            user_content=llm_user
+            + "\n\nIMPORTANT: reply with compact JSON only — no markdown fences, no commentary, keep every string tight.",
+            max_output_tokens=_field_token_budget(session, floor=2000, cap=12288),
+            temperature=0.1,
+            timeout=120.0,
+        )
     llm_bp = llm_blueprint or {}
 
     # 3. Combine Vision + LLM + Heuristic fallbacks
@@ -1615,6 +1642,7 @@ async def _synthesize_card_blueprint(
                     {
                         "name": str(eloc["name"]).strip()[:75],
                         "description": str(eloc.get("description") or f"Region in {char_name}'s world.")[:900],
+                        "atmosphere": str(eloc.get("atmosphere") or "").strip()[:300],
                         "tags": eloc.get("tags") if isinstance(eloc.get("tags"), list) else ["world location"],
                         "default_time": str(eloc.get("default_time") or default_time),
                         "selected": True,
@@ -1721,13 +1749,14 @@ async def _synthesize_card_blueprint(
         _filled = await _run_field_text(session, system_prompt=_WORLD_DESCRIPTION_FIELD_PROMPT, user_content=_evidence)
         if len(_filled) > len(world_description):
             world_description = _filled[:3000]
-    # Location detail: curated rows whose heuristic/LLM one-liner carries
-    # almost nothing get a dedicated 2-3 sentence pass each (cap 6 rows).
+    # Location detail: rows with a stub description OR no atmosphere get a
+    # dedicated pass each (cap 6 rows). A rich description alone no longer
+    # starves the atmosphere field.
     _loc_enriched = 0
     for _loc in locations:
         if _loc_enriched >= 6:
             break
-        if len(str(_loc.get("description") or "")) >= 180:
+        if len(str(_loc.get("description") or "")) >= 180 and len(str(_loc.get("atmosphere") or "")) >= 40:
             continue
         _filled = await _run_field_text(
             session,
@@ -1735,8 +1764,21 @@ async def _synthesize_card_blueprint(
             user_content=(f"Place: {_loc.get('name')}\nExisting note: {_loc.get('description') or ''}\n\n{_evidence}"),
             floor=600,
         )
-        if len(_filled) > len(str(_loc.get("description") or "")):
-            _loc["description"] = _filled[:900]
+        _desc_part, _atmos_part = _filled, ""
+        for _line in _filled.splitlines():
+            _s = _line.strip()
+            if _s.upper().startswith("DESCRIPTION:"):
+                _desc_part = _s.split(":", 1)[1].strip()
+            elif _s.upper().startswith("ATMOSPHERE:"):
+                _atmos_part = _s.split(":", 1)[1].strip()
+        _improved = False
+        if len(_desc_part) > len(str(_loc.get("description") or "")):
+            _loc["description"] = _desc_part[:900]
+            _improved = True
+        if _atmos_part:
+            _loc["atmosphere"] = _atmos_part[:300]
+            _improved = True
+        if _improved:
             _loc_enriched += 1
     # Lore synthesis: cards without an embedded book still deserve a codex.
     if not lorebook_bp.get("entries"):
@@ -1760,6 +1802,9 @@ async def _synthesize_card_blueprint(
                         "content": str(_e.get("content")).strip()[:1200],
                         "enabled": True,
                         "constant": False,
+                        "category": str(_e.get("category") or "").strip() or None,
+                        "tags": coerce_string_list(_e.get("tags")),
+                        "secondary_keys": coerce_string_list(_e.get("secondary_keys")),
                     }
                 )
         if _synth_entries:
@@ -3274,6 +3319,9 @@ def commit_world_blueprint(
                     enabled=bool(entry.get("enabled", True)),
                     constant=bool(entry.get("constant", False)),
                     insertion_order=idx * 10,
+                    category=str(entry.get("category") or "").strip() or None,
+                    tags=coerce_string_list(entry.get("tags")),
+                    secondary_keys=coerce_string_list(entry.get("secondary_keys")),
                     created_at=now,
                     updated_at=now,
                 )
@@ -3302,7 +3350,7 @@ def commit_world_blueprint(
         loc = Location(
             name=lname[:100],
             description=loc_desc or None,
-            atmosphere=str(loc_bp.get("default_time") or loc_bp.get("atmosphere") or "").strip() or None,
+            atmosphere=str(loc_bp.get("atmosphere") or "").strip()[:300] or None,
             tags=coerce_string_list(loc_bp.get("tags")),
             world_id=world.id,
             created_at=now,

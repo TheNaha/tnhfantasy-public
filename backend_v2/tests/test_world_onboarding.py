@@ -751,7 +751,13 @@ class TestEnrichmentFieldPasses:
                     "world_description": "x" * 400,
                     "default_location": "The Night Market",
                     "extra_locations": [
-                        {"name": "The Night Market", "description": "y" * 300, "tags": [], "default_time": "Night"},
+                        {
+                            "name": "The Night Market",
+                            "description": "y" * 300,
+                            "atmosphere": "z" * 80,
+                            "tags": [],
+                            "default_time": "Night",
+                        },
                     ],
                 },
                 "fake",
@@ -779,3 +785,96 @@ class TestEnrichmentFieldPasses:
         # Rich personality/scenario/world/location/mes_example: no field passes at all.
         assert calls == []
         assert blueprint["characters"][0]["personality"] == rich_personality.strip()
+
+
+class TestEnrichmentRobustness:
+    async def test_field_text_retries_on_thin_reply(self, session: Session, monkeypatch):
+        from services.world_onboarding_service import _run_field_text
+
+        calls = {"n": 0}
+
+        async def flaky(
+            sess, *, kind, system_prompt, user_content, max_output_tokens=1200, temperature=0.4, timeout=25.0, **kw
+        ):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return ("too short", "fake")
+            return ("A properly long enriched field value that actually says something useful here.", "fake")
+
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_text", flaky)
+        out = await _run_field_text(session, system_prompt="sys", user_content="usr")
+        assert calls["n"] == 2
+        assert len(out) > 60
+
+    async def test_field_text_no_retry_when_rich(self, session: Session, monkeypatch):
+        from services.world_onboarding_service import _run_field_text
+
+        calls = {"n": 0}
+
+        async def rich(
+            sess, *, kind, system_prompt, user_content, max_output_tokens=1200, temperature=0.4, timeout=25.0, **kw
+        ):
+            calls["n"] += 1
+            return ("x" * 200, "fake")
+
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_text", rich)
+        out = await _run_field_text(session, system_prompt="sys", user_content="usr")
+        assert calls["n"] == 1
+        assert len(out) == 200
+
+    async def test_location_atmosphere_and_lore_metadata_flow(self, session: Session, monkeypatch):
+        from services.world_onboarding_service import _synthesize_card_blueprint
+
+        async def fake_text(
+            sess, *, kind, system_prompt, user_content, max_output_tokens=1200, temperature=0.4, timeout=25.0, **kw
+        ):
+            if "DESCRIPTION:" in system_prompt:
+                return (
+                    "DESCRIPTION: A cramped vault where the lamp's brass hoard is catalogued by lamplight tiers and guarded by bored djinn clerks.\n"
+                    "ATMOSPHERE: Hot brass, old paper, and the smell of dust sealed for a thousand years.",
+                    "fake",
+                )
+            return ("y" * 300, "fake")
+
+        async def fake_json(sess, *, kind, system_prompt, user_content, **kw):
+            if "codex lore" in system_prompt:
+                return (
+                    {
+                        "entries": [
+                            {
+                                "keys": ["lamp"],
+                                "category": "item",
+                                "tags": ["artifact"],
+                                "secondary_keys": ["brass lamp"],
+                                "content": "The lamp binds its holder with three wishes and one unavoidable debt.",
+                            }
+                        ]
+                    },
+                    "fake",
+                )
+            return (None, "none")
+
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_text", fake_text)
+        monkeypatch.setattr("services.world_onboarding_service._run_llm_json", fake_json)
+        blueprint = await _synthesize_card_blueprint(
+            session,
+            char_data={
+                "name": "Zahra",
+                "description": "A genie bound to a tarnished brass lamp in a vault beneath the dunes.",
+                "personality": "",
+                "scenario": "",
+                "first_mes": '*Smoke pours from the lamp.* "Three wishes. Choose wisely."',
+                "mes_example": "",
+            },
+            avatar_bytes=None,
+            source_format="json",
+            use_vision=False,
+            existing_character_id=None,
+        )
+        locs = blueprint["locations"]
+        assert any("lamp" in str(l.get("description", "")).lower() for l in locs)
+        assert any(str(l.get("atmosphere") or "").startswith("Hot brass") for l in locs)
+        entries = blueprint["lorebook"]["entries"]
+        assert entries and entries[0]["category"] == "item"
+        assert entries[0]["tags"] == ["artifact"]
+        assert entries[0]["secondary_keys"] == ["brass lamp"]
