@@ -263,19 +263,26 @@ class JobSubmissionService:
     def _find_existing_retry(self, original_job_id: str):
         """The newest job whose diagnostics stamp it as a retry of `job_id`.
 
-        Deliberately a bounded scan over recent jobs rather than a JSON
-        query: SQLite and Postgres spell JSON extraction differently, and
-        the retry race this serves is a human double-click, not a bulk
-        path. Returns None when no retry exists yet.
+        A dialect-aware JSON extraction (`->>` on Postgres,
+        `json_extract` on SQLite) instead of a bounded scan: the scan's
+        50-row window made a retry invisible once 50 newer jobs existed,
+        reopening the duplicate-copy hole for slow double-clicks. One
+        indexed-ish query either way; the table is user-scale.
         """
+        from sqlalchemy import func, text
+
         from services.job_service import JOB_DIAGNOSTICS_KEY
 
-        rows = self.session.exec(select(Job).order_by(Job.created_at.desc()).limit(50)).all()
-        for row in rows:
-            diag = (row.metadata_ or {}).get(JOB_DIAGNOSTICS_KEY) or {}
-            if diag.get("retry_of") == original_job_id:
-                return row
-        return None
+        dialect = self.session.bind.dialect.name if self.session.bind is not None else "sqlite"
+        if dialect == "postgresql":
+            predicate = text(
+                "metadata_->'diagnostics'->>'retry_of' = :retry_of"
+            ).bindparams(retry_of=original_job_id)
+        else:
+            predicate = func.json_extract(Job.metadata_, f"$.{JOB_DIAGNOSTICS_KEY}.retry_of") == original_job_id
+        return self.session.exec(
+            select(Job).where(predicate).order_by(Job.created_at.desc()).limit(1)
+        ).first()
 
     async def create_and_enqueue_job(
         self,

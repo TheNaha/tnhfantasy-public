@@ -369,7 +369,17 @@ export function useJobsRealtime() {
                 refreshServerState();
                 // Real (re)connection: catch up on events missed during the gap.
                 if (wasConnected || lastSequenceNumberRef.current > 0) {
-                    void replayMissedEvents();
+                    void replayMissedEvents().then(() => {
+                        // The replay is done; anything arriving now is live.
+                        // Resetting the watermark HERE (not before) is what
+                        // makes replay-after-restart work: if the backend
+                        // restarted, its counter reset to 0, so replayed (and
+                        // subsequent live) frames carry numbers BELOW our
+                        // old watermark and `acceptSequence` would drop
+                        // every one until the new counter climbs past it.
+                        // `refreshServerState` already re-synced the lists.
+                        lastSequenceNumberRef.current = 0;
+                    });
                 }
             } else {
                 connectedRef.current = false;

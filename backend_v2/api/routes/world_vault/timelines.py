@@ -47,11 +47,15 @@ SPINE_COMMIT_LIMIT = 500
 
 
 def _timeline_payload(session: Session, timeline: Timeline) -> dict:
-    commits = timeline_service.commits_of(session, timeline)
-    total_commits = len(commits)
+    all_commits = timeline_service.commits_of(session, timeline)
+    total_commits = len(all_commits)
     truncated = total_commits > SPINE_COMMIT_LIMIT
-    if truncated:
-        commits = commits[-SPINE_COMMIT_LIMIT:]
+    commits = all_commits[-SPINE_COMMIT_LIMIT:] if truncated else all_commits
+    # The head's seq from the FULL list: when HEAD is rewound far back on a
+    # long timeline it falls outside the capped window, and the spine
+    # header renders "rewound to #<seq>" — a missing head rendered
+    # literally "#undefined".
+    head_seq = next((c.seq for c in all_commits if c.id == timeline.head_commit_id), None)
     tip = commits[-1] if commits else None
     forks = session.exec(select(Timeline).where(Timeline.forked_from_timeline_id == timeline.id)).all()
     # One batched branch lookup for all forks instead of a get per fork.
@@ -124,6 +128,7 @@ def _timeline_payload(session: Session, timeline: Timeline) -> dict:
             for f in forks
         ],
         "head_commit_id": timeline.head_commit_id,
+        "head_seq": head_seq,
         "tip_commit_id": tip.id if tip else None,
         "total_commits": total_commits,
         "truncated": truncated,

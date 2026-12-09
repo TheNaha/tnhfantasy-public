@@ -97,7 +97,10 @@ def build_llm_workflow(
             from services.llm_router import get_router
 
             role_sampler = get_router().registry.role_sampler(get_router().role_for_kind(type_))
-        except Exception:
+        except Exception as exc:
+            # Session-less builds (tests, scripts): the registry sampler is
+            # a convenience default, so a failure just means no stamp.
+            logger.debug("llm_role_sampler_unavailable", type=type_, error=str(exc))
             role_sampler = {}
         if role_sampler:
             workflow.update(role_sampler)
@@ -171,8 +174,8 @@ def build_llm_workflow(
                     from services.llm_router import get_router
 
                     workflow["role"] = get_router().role_for_kind(type_)
-                except Exception:
-                    pass
+                except Exception as role_exc:
+                    logger.warning("llm_role_stamp_failed", type=type_, error=str(role_exc))
         else:
             from services.llm_router import get_router
 

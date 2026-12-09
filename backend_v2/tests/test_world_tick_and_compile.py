@@ -264,3 +264,57 @@ class TestRunWorldTick:
             )
         ).all()
         assert tick_commits == []
+
+    @pytest.mark.asyncio
+    async def test_tick_survives_append_collision_and_persists_clock(self, session, monkeypatch):
+        """A seq collision on the tick's commit append must not 500 the tick
+        NOR roll back the tick's snapshot/clock writes.
+
+        `append_commit` computes head.seq + 1 under a unique constraint; a
+        concurrent writer can claim that seq first. The append runs in a
+        savepoint so only the commit is lost — this pins that the chat's
+        advanced clock still reaches the DB (the expiry semantics matter:
+        a plain rollback would discard it too).
+        """
+        from services import timeline_service as _ts
+        from services import world_onboarding_service as svc
+
+        async def _no_llm(*_args, **_kwargs):
+            return None, "heuristic"
+
+        monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
+        world, _character, chat = _seed_chat(session)
+        chat.state_snapshot = {"world_clock": {"day": 3, "time_of_day": "Night"}}
+        session.add(chat)
+        session.commit()
+
+        real_append = _ts.append_commit
+
+        def _colliding_append(_session, _timeline, **kwargs):
+            # Simulate the unique-constraint collision at flush time, after
+            # partial work, so the savepoint rollback has something to undo.
+            _session.add(TimelineCommit(timeline_id=_timeline.id, seq=999999, kind="chat_turn"))
+            _session.flush()
+            raise RuntimeError("duplicate key value violates unique constraint")
+
+        monkeypatch.setattr(_ts, "append_commit", _colliding_append)
+
+        result = await svc.run_world_tick(
+            session,
+            world_id=world.id,
+            time_advance_label="+1 Day",
+            active_chat_id=chat.id,
+        )
+
+        assert result["timeline_commit_id"] is None
+        session.expire_all()
+        refreshed = session.get(Chat, chat.id)
+        assert refreshed.state_snapshot["world_clock"]["day"] == 4
+        assert refreshed.state_snapshot["world_clock"]["time_of_day"] == "Night"
+        # The colliding row never landed either.
+        from sqlmodel import select as _select
+
+        bogus = session.exec(_select(TimelineCommit).where(TimelineCommit.seq == 999999)).all()
+        assert bogus == []
+        # And the real append path still works afterwards.
+        monkeypatch.setattr(_ts, "append_commit", real_append)

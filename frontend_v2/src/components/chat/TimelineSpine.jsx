@@ -55,8 +55,10 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
         );
     }
 
-    const { timeline, commits = [], forks = [], head_commit_id: headId, tip_commit_id: tipId } = query.data;
-    const headSeq = commits.find((c) => c.id === headId)?.seq;
+    const { timeline, commits = [], forks = [], head_commit_id: headId, head_seq: payloadHeadSeq, tip_commit_id: tipId } = query.data;
+    // `head_seq` from the payload covers a head rewound outside the capped
+    // commits window (previously rendered literally "#undefined").
+    const headSeq = commits.find((c) => c.id === headId)?.seq ?? payloadHeadSeq;
     const isRewound = headId && tipId && headId !== tipId;
 
     const handleRewind = async (commit) => {

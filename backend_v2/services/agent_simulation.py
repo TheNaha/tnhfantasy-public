@@ -137,9 +137,11 @@ async def run_idle_simulation_tick(min_activity_age_minutes: int = IDLE_SIM_ACTI
 
             # The per-chat reads (last message, in-flight check, history)
             # are sync queries inside the async tick — offloaded as one
-            # unit so the loop doesn't stall per idle chat. Plain data
-            # crosses back; the ORM objects the later awaits need
-            # (`chat`, `characters`) stay on the loop's session.
+            # unit so the loop doesn't stall per idle chat. `_past`
+            # returns ORM Message objects across the thread boundary
+            # (sequential hand-off: the tick's commit expires them, and
+            # `build_chat_context_async` only reads fields afterwards);
+            # everything else crossing back is plain data.
             def _load_chat_inputs(_chat_id=chat.id):
                 _last = session.exec(
                     select(Message).where(Message.chat_id == _chat_id).order_by(Message.created_at.desc()).limit(1)
