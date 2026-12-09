@@ -2,7 +2,7 @@ import asyncio
 import time
 from datetime import datetime, timezone
 from typing import Any
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlmodel import Session, select
 
 from core.entities import Job, JobStatus, Provider
@@ -75,14 +75,24 @@ class JobSubmissionService:
         route read FAILED, checked, then enqueued, with no serialization.
         The claim here is a single conditional UPDATE of the original row —
         touch `updated_at` while it is still FAILED *at the timestamp we
-        read* — executed in one statement, so two concurrent retries
-        cannot both win. Only the claim winner proceeds to validate and
-        enqueue the copy; a loser is handed the winner's job (idempotent
-        retry) instead of paying twice. If validation or the enqueue
-        throws, the copy is deleted and the claim released by restoring
-        `updated_at`, leaving the original FAILED and retryable.
+        read* — and, critically, the claim and the copy's INSERT commit in
+        ONE transaction: no window exists where the claim is visible but
+        the copy is not, so a concurrent loser either blocks on the row
+        lock (Postgres) or finds the finished copy via the pre-check
+        below and is handed the winner's job (idempotent retry) instead
+        of paying twice. Model-availability validation runs BEFORE the
+        claim (a missing-models retry 400s without touching the row);
+        if the enqueue throws after the commit, the copy is deleted and
+        the claim released, leaving the original FAILED and retryable.
 
-        Returns `(job_to_report, original_job, claimed)`. Raises
+        Note: this creates the copy row directly rather than via
+        `create_and_enqueue_job` — that path commits the claim and the
+        copy separately, which is exactly the window closed here. The
+        row construction mirrors `JobService._create_job_sync` (typed
+        routing columns from metadata, slimmed below by the insert
+        itself being the only write).
+
+        Returns `(job_id_to_report, original_job_id, claimed)`. Raises
         `NotFoundError` for a missing job and `ValidationError` for a
         non-failed one.
         """
@@ -94,13 +104,15 @@ class JobSubmissionService:
             coerce_diagnostic_int,
         )
 
-        # --- Phase 1 (sync, in a thread): claim the original row. -------
-        # Plain data crosses the thread boundary; no ORM object does.
-        def _claim() -> tuple[str, Any, Any, Any, Any, Any]:
-            """Returns (outcome, workflow, metadata, task_type, expected_updated_at, claimed_at).
+        # --- Phase 1 (sync, in a thread): validate, claim, create — one
+        # transaction. Plain data crosses the thread boundary afterwards;
+        # no ORM object does. --------------------------------------------
+        def _claim_and_create() -> tuple[str, Any, Any]:
+            """Returns (outcome, new_job_id_or_winner_id, restore_stamp).
 
-            outcome is "won", "lost" (a concurrent retry already created
-            the copy — the copy's id rides out in `workflow`), or raises.
+            outcome is "won" (copy created; stamp rides out for the
+            enqueue-failure rollback) or "lost" (a concurrent retry
+            already created the copy). Raises otherwise.
             """
             session = self.session
             original = session.get(Job, job_id)
@@ -117,7 +129,18 @@ class JobSubmissionService:
             # the NEW value, so the second caller would claim again.)
             existing = self._find_existing_retry(job_id)
             if existing is not None:
-                return "lost", existing.id, None, None, None, None
+                return "lost", existing.id, None
+
+            # Model availability BEFORE the claim: a retry whose models
+            # went missing is a 400 and must not consume the claim.
+            required, availability = self.validate_workflow(original.workflow)
+            if required and not availability.valid:
+                raise MissingModelsError(
+                    required_models=required,
+                    global_missing=availability.global_missing,
+                    missing_by_provider=availability.missing_models,
+                    can_trigger_download=availability.can_trigger_download,
+                )
 
             expected_updated_at = original.updated_at
             claimed_at = datetime.now(timezone.utc)
@@ -136,13 +159,15 @@ class JobSubmissionService:
                 session.expire_all()
                 winner = self._find_existing_retry(job_id)
                 if winner is not None:
-                    return "lost", winner.id, None, None, None, None
+                    return "lost", winner.id, None
                 fresh = session.get(Job, job_id)
                 if fresh is None:
                     raise NotFoundError("Job", job_id)
                 raise ValidationError("Only failed jobs can be retried", field="status")
 
-            session.commit()
+            # Still in the claim's transaction: build and insert the copy
+            # NOW. Committing claim+copy together is what closes the
+            # window — a loser can never observe one without the other.
             session.expire_all()
             original = session.get(Job, job_id)
             assert original is not None
@@ -160,36 +185,62 @@ class JobSubmissionService:
             retry_count = coerce_diagnostic_int(diagnostics.get("retry_count")) + 1
             if diagnostics:
                 metadata[JOB_RETRY_ORIGIN_DIAGNOSTICS_KEY] = diagnostics
+            # Same slimming `_create_job_sync` applies on the normal path:
+            # the retry's metadata derives from the original's (already
+            # slimmed) block, but the diagnostics rewrite must not smuggle
+            # a fat model row back in.
+            from services.job_metadata import slim_model_metadata
+
+            metadata = slim_model_metadata(metadata) or {}
             metadata[JOB_DIAGNOSTICS_KEY] = {"retry_of": job_id, "retry_count": retry_count}
             metadata.setdefault("enqueued_at", time.time())
 
-            return "won", original.workflow, metadata, original.task_type, expected_updated_at, claimed_at
+            new_job = Job(
+                task_type=original.task_type,
+                workflow=original.workflow,
+                metadata_=metadata,
+                status=JobStatus.PENDING,
+            )
+            new_job.workspace = metadata.get("workspace")
+            new_job.character_id = metadata.get("character_id")
+            new_job.story_id = metadata.get("story_id")
+            new_job.source = metadata.get("source")
+            session.add(new_job)
+            session.commit()
+            session.refresh(new_job)
+            return "won", new_job.id, (expected_updated_at, claimed_at)
 
-        outcome, workflow, metadata, task_type, expected_updated_at, claimed_at = await asyncio.to_thread(_claim)
+        outcome, reported_job_id, restore_stamp = await asyncio.to_thread(_claim_and_create)
 
         if outcome == "lost":
-            # A concurrent retry won the claim and is creating/enqueued
-            # its copy; report that job instead of paying for a second.
-            logger.info("job_retry_already_claimed", original_job_id=job_id, winner_job_id=workflow)
-            return workflow, job_id, False
+            # A concurrent retry won the claim; report its job instead of
+            # paying for a second copy.
+            logger.info("job_retry_already_claimed", original_job_id=job_id, winner_job_id=reported_job_id)
+            return reported_job_id, job_id, False
 
-        assert workflow is not None and metadata is not None and task_type is not None
-
-        # --- Phase 2: the canonical submission path (validate + create
-        # + enqueue). On any failure, release the claim so the original
-        # stays retryable. ----------------------------------------------
-        from core.exceptions import MissingModelsError
-
+        # --- Phase 2: enqueue. On failure, delete the copy and release
+        # the claim so the original is retryable again. ------------------
+        expected_updated_at, claimed_at = restore_stamp
         try:
-            new_job = await self.create_and_enqueue_job(
-                workflow,
-                metadata,
-                preferred_provider_id=metadata.get("preferred_provider_id"),
-                task_type=task_type,
+            # task_type: recover from the new row (plain read, no ORM
+            # object crosses back).
+            def _task_type_of(_job_id):
+                row = self.session.get(Job, _job_id)
+                return row.task_type if row is not None else "image"
+
+            task_type = await asyncio.to_thread(_task_type_of, reported_job_id)
+            await queue_manager.enqueue(reported_job_id, task_type=task_type)
+        except Exception as exc:
+            logger.error(
+                "job_retry_enqueue_failed",
+                original_job_id=job_id,
+                new_job_id=reported_job_id,
+                error=str(exc),
             )
-        except (MissingModelsError, ValidationError):
-            def _release_claim():
+
+            def _rollback_retry():
                 session = self.session
+                session.execute(delete(Job).where(Job.id == reported_job_id))
                 session.execute(
                     update(Job)
                     .where(Job.id == job_id, Job.updated_at == claimed_at)
@@ -198,16 +249,16 @@ class JobSubmissionService:
                 )
                 session.commit()
 
-            await asyncio.to_thread(_release_claim)
+            await asyncio.to_thread(_rollback_retry)
             raise
 
         logger.info(
             "job_retried",
             original_job_id=job_id,
-            new_job_id=new_job.id,
+            new_job_id=reported_job_id,
             keep_provider=keep_provider,
         )
-        return new_job.id, job_id, True
+        return reported_job_id, job_id, True
 
     def _find_existing_retry(self, original_job_id: str):
         """The newest job whose diagnostics stamp it as a retry of `job_id`.

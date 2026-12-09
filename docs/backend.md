@@ -249,12 +249,12 @@ in the backend or the frontend reads it (flagged in the audit).
 
 ### Structured output
 
-`decision_schema` declares three JSON Schemas: `STATE_UPDATER_SCHEMA` (one
+`decision_schema` declares two JSON Schemas: `STATE_UPDATER_SCHEMA` (one
 property per field the Updater may write, derived from `GATE_FIELD_MAP` so the
-schema and the post-hoc filter cannot drift), `MEMORY_EXTRACTION_SCHEMA`, and
-`DIRECTOR_TIER3_SCHEMA`. The first two are passed as `response_format` when the
-Statekeeper or the memory-extraction job is enqueued; `DIRECTOR_TIER3_SCHEMA`
-currently has **no caller**.
+schema and the post-hoc filter cannot drift) and `MEMORY_EXTRACTION_SCHEMA`.
+Both are passed as `response_format` when the Statekeeper or the
+memory-extraction job is enqueued. (A third, `DIRECTOR_TIER3_SCHEMA`, had zero
+callers and was deleted in the 2026-12-09 maintenance pass.)
 
 `llm_workflow.build_llm_workflow` threads `response_format` into the workflow,
 and `OpenAICompatLLMEngine` sends it as

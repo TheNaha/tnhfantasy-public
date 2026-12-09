@@ -82,10 +82,10 @@ Provider server data follows a single path:
 
 1. `useProvidersPageData` fetches canonical provider records from `/api/v2/providers`.
    Its `isLoading` reflects the providers query only; load-balancer loading
-   is exposed separately as `isLoadBalancerLoading` (currently no JSX
-   consumer — the sidebar pill deliberately does not wait for the
+   is not surfaced (the sidebar pill deliberately does not wait for the
    load-balancer query; Layout shows Checking providers… /
-   Providers unavailable / counts).
+   Providers unavailable / counts; an `isLoadBalancerLoading` field existed
+   with no consumer and was deleted in the 2026-12-09 maintenance pass).
 2. The hook attaches one shared websocket subscription layer for provider, reconciliation, and model topics.
 3. `Layout` and the `Providers` page read from the same React Query cache instead of maintaining duplicate provider stores or duplicate websocket listeners.
 4. On websocket reconnect/refocus, `useJobsRealtime.refreshServerState`
