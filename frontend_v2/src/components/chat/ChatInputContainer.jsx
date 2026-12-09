@@ -11,6 +11,8 @@ import TokenMeter from './TokenMeter';
 import MentionPicker from '../story/MentionPicker';
 import { hasOpenEscapeDialog, useEscapeKey } from '../../hooks/useEscapeKey';
 import { formatTimeOfDay, formatWorldClock, resolveCalendar } from '../../utils/worldClock';
+import MacroText from '../common/MacroText';
+import { buildMacroCtx } from '../../utils/macroTokens';
 
 export default function ChatInputContainer({
     pendingAttachment, setPendingAttachment, activeChat, targetCharacterId,
@@ -65,6 +67,11 @@ export default function ChatInputContainer({
     const snapshot = activeChat?.state_snapshot || {};
     const actionChips = snapshot.last_director_decision?.suggested_action_chips || [];
     const hasState = Boolean(snapshot.location || snapshot.story_location || snapshot.time_of_day || snapshot.story_time || snapshot.mood || snapshot.character_mood || snapshot.outfit || snapshot.character_outfit || snapshot.relationship || snapshot.relationship_status);
+    const macroCtx = buildMacroCtx({
+        char: characters?.find((c) => c.id === (targetCharacterId || activeChat?.character_id))?.name || '',
+        user: activeChat?.persona_name || '',
+        persona: activeChat?.persona_description || '',
+    });
     const clockCal = resolveCalendar((worlds || []).find((w) => w.id === activeChat?.world_id) || null);
     const worldClockSnap = snapshot.world_clock && typeof snapshot.world_clock === 'object' ? snapshot.world_clock : null;
     const clockTick = worldClockSnap?.tick ?? null;
@@ -147,17 +154,17 @@ export default function ChatInputContainer({
                         )}
                         {snapshot.outfit && (
                             <span className="shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/10 border border-purple-500/20 text-purple-300">
-                                <Shirt size={9} /> {snapshot.outfit}
+                                <Shirt size={9} /> <MacroText text={snapshot.outfit} ctx={macroCtx} />
                             </span>
                         )}
                         {snapshot.mood && (
                             <span className="shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-300">
-                                <Smile size={9} /> {snapshot.mood}
+                                <Smile size={9} /> <MacroText text={snapshot.mood} ctx={macroCtx} />
                             </span>
                         )}
                         {(snapshot.relationship_status || snapshot.relationship) && (
                             <span className="shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-300">
-                                <Heart size={9} /> {snapshot.relationship_status || snapshot.relationship}
+                                <Heart size={9} /> <MacroText text={snapshot.relationship_status || snapshot.relationship} ctx={macroCtx} />
                             </span>
                         )}
                     </div>
@@ -180,13 +187,13 @@ export default function ChatInputContainer({
                             </button>
                         </div>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-3xs">
-                            <div><strong className="text-gray-500 block">Location</strong><span className="text-gray-200">{snapshot.story_location || snapshot.location || '—'}</span></div>
+                            <div><strong className="text-gray-500 block">Location</strong><span className="text-gray-200"><MacroText text={snapshot.story_location || snapshot.location} ctx={macroCtx} /></span></div>
                             <div><strong className="text-gray-500 block">Time</strong><span className="text-gray-200">{clockFullLabel}</span></div>
-                            <div><strong className="text-gray-500 block">Outfit</strong><span className="text-gray-200">{snapshot.character_outfit || snapshot.outfit || '—'}</span></div>
-                            <div><strong className="text-gray-500 block">Mood</strong><span className="text-gray-200">{snapshot.character_mood || snapshot.mood || '—'}</span></div>
-                            <div><strong className="text-gray-500 block">Relationship</strong><span className="text-gray-200">{snapshot.relationship_status || snapshot.relationship || '—'}</span></div>
+                            <div><strong className="text-gray-500 block">Outfit</strong><span className="text-gray-200"><MacroText text={snapshot.character_outfit || snapshot.outfit} ctx={macroCtx} /></span></div>
+                            <div><strong className="text-gray-500 block">Mood</strong><span className="text-gray-200"><MacroText text={snapshot.character_mood || snapshot.mood} ctx={macroCtx} /></span></div>
+                            <div><strong className="text-gray-500 block">Relationship</strong><span className="text-gray-200"><MacroText text={(snapshot.relationship_status || snapshot.relationship) || '—'} ctx={macroCtx} /></span></div>
                             {snapshot.inventory?.length > 0 && (
-                                <div><strong className="text-gray-500 block">Key Items</strong><span className="text-gray-200">{snapshot.inventory.map(i => i.name).join(', ')}</span></div>
+                                <div><strong className="text-gray-500 block">Key Items</strong><span className="text-gray-200"><MacroText text={snapshot.inventory.map(i => i.name).join(', ')} ctx={macroCtx} /></span></div>
                             )}
                         </div>
                     </div>

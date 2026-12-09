@@ -4,6 +4,8 @@ import { X, User, MessageSquare, ExternalLink } from 'lucide-react';
 import ModalOverlay from '../common/ModalOverlay';
 import { QueryErrorState } from '../common/QueryState';
 import { useChatsByCharacter } from '../../hooks/useChats';
+import MacroText from '../common/MacroText';
+import { buildMacroCtx } from '../../utils/macroTokens';
 
 function CharacterDetailsModal({ character, onClose }) {
     const navigate = useNavigate();
@@ -52,7 +54,7 @@ function CharacterDetailsModal({ character, onClose }) {
                         <div>
                             <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-2">Description</h4>
                             <div className="bg-gray-800/50 rounded-xl p-4 text-sm text-gray-300 leading-relaxed whitespace-pre-wrap">
-                                {character.description}
+                                <MacroText text={character.description} ctx={buildMacroCtx({ char: character.name })} />
                             </div>
                         </div>
                     )}
@@ -60,7 +62,7 @@ function CharacterDetailsModal({ character, onClose }) {
                         <div>
                             <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-2">Personality</h4>
                             <div className="bg-gray-800/50 rounded-xl p-4 text-sm text-gray-300 leading-relaxed whitespace-pre-wrap">
-                                {character.personality}
+                                <MacroText text={character.personality} ctx={buildMacroCtx({ char: character.name })} />
                             </div>
                         </div>
                     )}
@@ -68,7 +70,7 @@ function CharacterDetailsModal({ character, onClose }) {
                         <div>
                             <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-2">Scenario</h4>
                             <div className="bg-gray-800/50 rounded-xl p-4 text-sm text-gray-300 leading-relaxed whitespace-pre-wrap">
-                                {character.scenario}
+                                <MacroText text={character.scenario} ctx={buildMacroCtx({ char: character.name })} />
                             </div>
                         </div>
                     )}

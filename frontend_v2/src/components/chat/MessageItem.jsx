@@ -7,6 +7,7 @@ import {
 import { thumbUrl, assetUrl } from '../../utils/assetUrl';
 import { getAvatarUrl } from '../../hooks/useWorldVault';
 import TavernMessage from './TavernMessage';
+import MacroText from '../common/MacroText';
 import ContextTracePanel from './ContextTracePanel';
 import { useConfirmation } from '../../store/confirmationStore';
 
@@ -267,7 +268,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                             </div>
                         ) : (
                             <div className={clsx("px-3 sm:px-4 py-3 rounded-2xl text-sm leading-relaxed break-words", isNarrator ? "bg-purple-500/10 text-purple-100/90 border border-purple-500/20 rounded-tl-sm italic" : "bg-yellow-500/10 text-yellow-200/80 border border-yellow-500/15 rounded-tl-sm text-xs italic")}>
-                                <span className="whitespace-pre-wrap">{msg.content}</span>
+                                <span className="whitespace-pre-wrap"><MacroText text={msg.content} ctx={macroCtx} /></span>
                                 {msg.image_path && (
                                     <div className="mt-3">
                                         <img src={thumbUrl(msg.image_path)} alt="Attachment" loading="lazy" decoding="async" className="rounded-xl max-w-full h-auto border border-white/10 shadow-lg" />

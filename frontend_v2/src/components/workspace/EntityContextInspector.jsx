@@ -8,6 +8,8 @@ import {
 import { useLorebookEntries } from '../../hooks/useLorebooks';
 import { getAvatarUrl } from '../../hooks/useCharacters';
 import { selectActivatedEntries } from '../../utils/lorebookActivation';
+import MacroText from '../common/MacroText';
+import { buildMacroCtx } from '../../utils/macroTokens';
 
 const QUICK_LINKS = [
     { to: '/world-vault', label: 'World Vault', icon: Compass },
@@ -60,7 +62,7 @@ function EntryRow({ entry }) {
                             {entry._matchedKeys.join(', ')}
                         </p>
                     )}
-                    <p className="text-2xs text-gray-300 leading-snug line-clamp-3">{entry.content}</p>
+                    <p className="text-2xs text-gray-300 leading-snug line-clamp-3"><MacroText text={entry.content} ctx={buildMacroCtx({})} /></p>
                 </div>
             </div>
         </li>
@@ -312,7 +314,7 @@ export default function EntityContextInspector({
                                     <div className="min-w-0 flex-1">
                                         <p className="text-2xs text-gray-200 truncate">{character.name}</p>
                                         {character.description && (
-                                            <p className="text-2xs text-gray-500 truncate">{character.description}</p>
+                                            <p className="text-2xs text-gray-500 truncate"><MacroText text={character.description} ctx={buildMacroCtx({ char: character.name })} /></p>
                                         )}
                                     </div>
                                     {onEditCharacter && (!primaryCharacterId || primaryCharacterId === character.id) && (

@@ -22,6 +22,8 @@ import { useConfirmation } from '../store/confirmationStore';
 import RoleplayPageShell from '../components/RoleplayPageShell';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { QueryErrorState } from '../components/common/QueryState';
+import MacroText from '../components/common/MacroText';
+import { buildMacroCtx } from '../utils/macroTokens';
 
 export default function Lorebooks() {
     const [searchQuery, setSearchQuery] = useState('');
@@ -621,7 +623,7 @@ function EntryManagerModal({ lorebook, onClose }) {
                                                 ))}
                                             </div>
                                         )}
-                                        <p className="text-xs text-gray-200 whitespace-pre-wrap break-words">{entry.content}</p>
+                                        <p className="text-xs text-gray-200 whitespace-pre-wrap break-words"><MacroText text={entry.content} ctx={buildMacroCtx({})} /></p>
                                     </div>
                                     {/* Same defect as the lorebook card: a
                                         hover-revealed row is invisible on touch

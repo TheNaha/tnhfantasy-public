@@ -7,6 +7,8 @@ import {
 import { getAvatarUrl } from '../../hooks/useWorldVault';
 import { assetUrl } from '../../utils/assetUrl';
 import ModalOverlay from '../common/ModalOverlay';
+import MacroText from '../common/MacroText';
+import { buildMacroCtx } from '../../utils/macroTokens';
 export default function StageModeView({
     isOpen,
     onClose,
@@ -246,7 +248,7 @@ export default function StageModeView({
                         {/* Dialogue Prose */}
                         <div className="min-h-[60px] max-h-36 overflow-y-auto custom-scrollbar text-sm sm:text-base text-gray-100 leading-relaxed font-serif">
                             {currentMessage ? (
-                                <p className="whitespace-pre-wrap">{currentMessage.content}</p>
+                                <p className="whitespace-pre-wrap"><MacroText text={currentMessage.content} ctx={buildMacroCtx({ char: (characterMap.get(currentMessage.character_id)?.name) || linkedCharacter?.name || '', user: activeChat?.persona_name || '' })} /></p>
                             ) : (
                                 <p className="text-gray-500 italic">Dialogue appears here as the story unfolds. Begin below!</p>
                             )}

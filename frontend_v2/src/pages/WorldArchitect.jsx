@@ -1248,7 +1248,7 @@ export default function WorldArchitect() {
                                                 ))}
                                             </div>
                                             <p className="text-2xs text-gray-300 font-mono leading-relaxed line-clamp-3">
-                                                {entry.content}
+                                                <MacroText text={entry.content} ctx={buildMacroCtx({ char: blueprint.characters?.[0]?.name || '' })} />
                                             </p>
                                         </div>
                                     ))}

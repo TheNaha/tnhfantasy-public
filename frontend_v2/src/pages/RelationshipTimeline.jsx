@@ -8,6 +8,8 @@ import { api } from '../api/client';
 import { parseGalleryDate } from '../utils/dateTime';
 import EmptyState from '../components/EmptyState';
 import { QueryErrorState } from '../components/common/QueryState';
+import MacroText from '../components/common/MacroText';
+import { buildMacroCtx } from '../utils/macroTokens';
 
 /**
  * RelationshipTimeline — shows how the relationship between two characters
@@ -285,7 +287,7 @@ export default function RelationshipTimeline() {
                                                         : 'bg-blue-500/10 border border-blue-500/20 rounded-tl-none'
                                                 }`}
                                             >
-                                                {msg.content}
+                                                <MacroText text={msg.content} ctx={buildMacroCtx({ char: isCharA ? charA?.name : charB?.name })} />
                                             </div>
                                         </div>
                                     </div>
