@@ -162,6 +162,12 @@ class _BeamLLMEngineBase(BeamEngine):
             "voice",
             "speed",
             "stream",
+            # I-3: tool_choice must travel with tools — the app forwards
+            # it (defaulting "auto"), but the whitelist was dropping it,
+            # so forced/"none" tool_choice was unreachable on Beam. This
+            # is a pass-through key, NOT in request_fields: BeamTTS must
+            # not send it (its request_fields guard the LLM fields).
+            "tool_choice",
         ):
             if workflow.get(field) is not None:
                 payload[field] = workflow[field]
