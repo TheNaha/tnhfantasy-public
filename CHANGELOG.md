@@ -4,6 +4,33 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-10
+
+Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-10.md`.
+No source, config or test files were changed — documentation only (plus two
+doc-comment corrections, and the gitignored audit record, force-added).
+Baseline is HEAD `016678a2`, which adds per-field LLM enrichment for card
+imports (`08d97413`, `bdcf65ee`) and macro display chips across the vault
+(`f20b1d74`, `016678a2`) on top of the 12-09 code state.
+
+### Fixed
+- **Macro docs corrected** (`docs/frontend.md`, `docs/README.md`): macros
+  are no longer "classification-only" — fixed macros resolve for display
+  via `MacroText`/`buildMacroCtx` (raw token in the tooltip, rolled
+  macros dice-icon null-preview, unknown macros red warning chips);
+  prompt substitution stays server-side and storage keeps `{{char}}`.
+  Two stale comments in `macroTokens.js` / `MacroTextarea.jsx` corrected.
+- **World Architect enrichment documented** (`docs/backend.md` →
+  "World Architect analyze enrichment", `docs/api.md` §Worlds,
+  `docs/sillytavern-compatibility.md`): packed-split markers and caps,
+  per-field gates (120/120/300 chars; location 180+atmosphere-40, ≤6
+  rows), the 0.4→0.7 retry and blueprint compact-retry, `effective_limits`
+  budgets, lore `category/tags/secondary_keys` preservation.
+- **Pointers refreshed**: STATUS/AGENTS → the 2026-12-10 audit (backend
+  4,745/7, frontend 2,224/262 at HEAD `016678a2`); config.md
+  maxContextTokens §4 cite → the 12-10 record (four-surface disagreement
+  re-verified unchanged).
+
 ## [Unreleased] — 2026-12-09
 
 Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-09.md`.

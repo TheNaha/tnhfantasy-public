@@ -10,10 +10,12 @@ For the **current** state, in order:
 1. the newest maintenance audit — `docs/maintenance/audit-2026-12-09.md`
    (backend 4,726 passed / 7 skipped at its baseline `6e9005a4`; frontend
    2,217 / 261 files; 313 paths, no API-doc drift);
-2. the newest documentation audit — `docs/.audit/docs-audit-2026-12-09.md`
-   (re-measured at HEAD `c36a1547`: backend 4,733 passed / 7 skipped,
-   frontend 2,221 / 262 files — the 12-08 audit's 14 stale-test failures
-   are fixed at HEAD). The prior passes are
+2. the newest documentation audit — `docs/.audit/docs-audit-2026-12-10.md`
+   (re-measured at HEAD `016678a2`: backend 4,745 passed / 7 skipped,
+   frontend 2,224 / 262 files). The prior pass is
+   `docs/.audit/docs-audit-2026-12-09.md` (4,733 passed / 7 skipped,
+   frontend 2,221 / 262 files at HEAD `c36a1547` — its 14 stale-test
+   failures from the 12-08 audit are fixed at that HEAD), before it
    `docs/.audit/docs-audit-2026-12-08.md` (4,660 / 14 failed / 7 skipped at
    `16adb6c8`; frontend 2,195 / 258 files) and
    `docs/.audit/docs-audit-2026-12-07.md` (4,621 / 7 failed / 7 skipped at
@@ -68,8 +70,9 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 ## Verified state
 
 This table records the 2026-11-01 measurement, kept for provenance. The current
-measurement is in `docs/.audit/docs-audit-2026-12-09.md` (backend 4,733 passed /
-7 skipped and frontend 2,221 / 262 files at HEAD `c36a1547`; it supersedes the
+measurement is in `docs/.audit/docs-audit-2026-12-10.md` (backend 4,745 passed /
+7 skipped and frontend 2,224 / 262 files at HEAD `016678a2`; it supersedes the
+12-09 measurement of 4,733 / 2,221 at `c36a1547`, which superseded the
 12-08 measurement quoted next, whose 14 failures were stale tests now fixed.
 It supersedes the
 `docs/.audit/docs-audit-2026-12-07.md` numbers for the working tree): on the host

@@ -131,6 +131,43 @@ in a savepoint and logged `world_tick_commit_append_failed`, never
 500ing the tick), and the next send auto-forks. Timeline rewind/fork and
 world ticks emit **no events** — clients refresh by invalidation/poll.
 
+## World Architect analyze enrichment
+
+`world_onboarding_service._synthesize_card_blueprint` (behind
+`POST /world-vault/onboarding/analyze-card` and
+`analyze-existing-character`) never fails the import: every LLM pass keeps
+its heuristic/empty fallback on failure. The deterministic packed-split
+(`_split_packed_description`) runs first when personality or scenario is
+empty — `personality`/`traits:`/`temperament:`/`demeanour:` label lines and
+`[Scenario: …]` blocks are lifted into the dedicated fields (scenario kept if
+≥20 chars, caps 2000; the description itself is kept whole). Per-field prose
+passes (`_run_field_text`) then fill still-sparse fields, each with its own
+prompt and a budget from `effective_limits(session, "world_onboarding")`
+`max_output_tokens` clamped to floor/cap (≤0 or error → 2000):
+
+- **Gates:** personality <120 chars (non-world cards only), scenario <120,
+  world description <300, location row description <180 **or** atmosphere
+  <40 (≤6 improved rows; the pass returns `DESCRIPTION:`/`ATMOSPHERE:` lines,
+  description replaced only if longer, capped 900; atmosphere capped 300),
+  `mes_example` empty. Replacements are capped at 3000 chars.
+- **Retries:** prose passes run temp 0.4, retry once at 0.7 on an
+  empty/thin reply, keeping the longest and breaking at ≥120 chars. The
+  blueprint JSON retries once (temp 0.1, compact-output reminder) before
+  degrading to heuristics. The lore-synthesis JSON pass does not retry.
+- **Budgets:** blueprint floor 2000 / cap 12288; field passes floor 800 /
+  cap 8192 (locations 600, lore 1200).
+- **Lore synthesis** (only when the card carries no embedded book) creates a
+  `"{world} Lorebook"` with up to 6 entries (content capped 1200) and keeps
+  `category`/`tags`/`secondary_keys` through `commit_world_blueprint` into
+  `LorebookEntry`. Caveat: the synthesis prompt only asks for
+  keys/category/content, so `tags`/`secondary_keys` are almost always `[]`,
+  and embedded-book metadata is still dropped in the blueprint build
+  (`docs/.audit/docs-audit-2026-12-10.md` §4).
+
+This enrichment is World Architect-only (analyze/commit flow); a plain
+`POST /characters/import` stays deterministic-only. See
+`docs/sillytavern-compatibility.md` for the card-boundary view.
+
 ## Config
 
 Precedence (highest to lowest): `COMFY_*` environment variables > `config.json` (runtime-editable via the Settings UI, written atomically) > `DEFAULT_CONFIG` in `config.py`.

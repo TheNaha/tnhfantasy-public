@@ -2,10 +2,12 @@
  * Tavern macro scanning for chip rendering.
  *
  * Mirrors the backend expander (`services/chat_utils.py`:
- * `substitute_tavern_vars` + `KNOWN_MACROS`) for CLASSIFICATION only —
- * substitution still happens server-side at prompt-build. This scanner
- * finds top-level macro spans in authored text so editors/messages can
- * render them as chips instead of raw braces.
+ * `substitute_tavern_vars` + `KNOWN_MACROS`). The scanner classifies
+ * top-level macro spans in authored text so editors/messages can render
+ * them as chips instead of raw braces; `resolveMacroDisplay` additionally
+ * resolves FIXED macros (char/user/persona/time/date/newline/original)
+ * for DISPLAY only — prompt substitution still happens server-side at
+ * prompt-build, and storage keeps the raw `{{char}}` tokens.
  *
  * Nested macros (`{{random::{{char}}}}`) scan as ONE outer span; the
  * backend resolves inner-first at expansion time.

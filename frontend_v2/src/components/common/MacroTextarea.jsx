@@ -6,12 +6,12 @@ import { MACRO_CATALOG, resolveMacroDisplay, scanMacros } from '../../utils/macr
  * that renders the same text with chips. No contentEditable — the
  * textarea stays the single source of truth for value/caret/selection.
  *
- * Backdrop chips are sized to the RAW token text (invisible) with the
- * chip chrome painted around it, so line wrapping matches the textarea
- * exactly; the resolved value shows inside the chip paint via a
- * positioned overlay only when it fits the token width — otherwise the
- * chip paints the token itself. This keeps metrics identical to plain
- * text (the invariant that makes the overlay technique work).
+ * Backdrop spans render the RAW token text (invisible) with the chip
+ * chrome painted around it, so line wrapping matches the textarea
+ * exactly (the tooltip shows the resolved display value). Read surfaces
+ * that show resolved values use `MacroText` instead. This keeps metrics
+ * identical to plain text (the invariant that makes the overlay
+ * technique work).
  *
  * Props: { value, onChange, ctx, placeholder, rows, id, className, ariaLabel }
  */

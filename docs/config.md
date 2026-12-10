@@ -139,7 +139,7 @@ by editing `config.json`.
 
 | Leaf | Type | Default | Range / rule | Purpose |
 |---|---|---|---|---|
-| `maxContextTokens` | int | `4096` | 1024–32768 (`config.py` validation; the settings schema agrees). The **per-chat** `max_context_tokens` bound is still 1024–2000000 (`chats.py`) and the LLM Studio slider still goes to 2000000 — the four surfaces disagree; see `docs/.audit/docs-audit-2026-12-09.md` §4 | Global chat context budget. |
+| `maxContextTokens` | int | `4096` | 1024–32768 (`config.py` validation; the settings schema agrees). The **per-chat** `max_context_tokens` bound is still 1024–2000000 (`chats.py`) and the LLM Studio slider still goes to 2000000 — the four surfaces disagree; see `docs/.audit/docs-audit-2026-12-10.md` §4 | Global chat context budget. |
 | `temperature` | float | `0.8` | 0–2 | Default sampling temperature. |
 | `top_p` | float \| null | `null` | 0–1 | Nucleus sampling; `null` = engine default. |
 | `max_output_tokens` | int \| null | `null` | 1–131072 | Output cap; `null` = engine default. |

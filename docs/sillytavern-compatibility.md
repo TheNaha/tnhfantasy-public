@@ -69,13 +69,22 @@ flow. A long, world-shaped description (a "world bible" packed into the
 character slot) is flagged in the import report (`looks_like_world`) with
 a World Architect callout — the import still succeeds as a character.
 World Architect's analyze pass additionally splits personality/scenario text
-packed into the description (`personality to most: …`, `[Scenario: …]`)
-back into the dedicated fields, then fills any still-sparse field —
-personality, scenario, world description, location descriptions, lorebook
-entries (when the card carries no embedded book), example dialogue — with
-one dedicated LLM call per field, budgeted from the resolved provider's
-output-token cap. Authored card text (description, system prompt, first
-message) is never rewritten; enrichment only fills gaps.
+packed into the description (`personality to most: …`, `traits:`/`temperament:`/
+`demeanour:` lines, `[Scenario: …]`) back into the dedicated fields (only where
+the field is empty; the description itself is kept whole), then fills any
+still-sparse field — personality (non-world cards, <120 chars), scenario
+(<120), world description (<300), location rows (description <180 chars **or**
+atmosphere <40, at most 6 rows; the pass returns `DESCRIPTION:`/`ATMOSPHERE:`
+lines), lorebook entries (when the card carries no embedded book; synthesized
+entries keep `category`/`tags`/`secondary_keys` through commit), example
+dialogue (when empty) — with one dedicated LLM call per field, budgeted from
+`effective_limits.max_output_tokens` clamped to a per-field floor/cap (2000
+fallback). Prose passes retry once at temperature 0.7 on an empty/thin reply
+(break at ≥120 chars); the blueprint JSON itself retries once with a
+compact-output reminder before degrading to heuristics. Failures keep the
+heuristic/empty value and never fail the import. Authored card text
+(description, system prompt, first message) is never rewritten; enrichment
+only fills gaps.
 
 **Cannot carry:** the expression image set, the voice model binding, world
 membership in an *existing* world and its locations, the vault's lorebook
