@@ -105,14 +105,16 @@ def _get_enrichment_settings() -> Dict[str, Any]:
         temp = 0.35
     try:
         max_out = int(ai_cfg.get("enrichmentMaxOutputTokens", 4096))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: a hand-edited config with 1e999 loads as inf and
+        # int(inf) raises (B-4). `enrichmentAutoGenerateArt` was removed
+        # here (D-2): defined/validated/read but never acted on.
         max_out = 4096
     return {
         "depth": depth,
         "temperature": max(0.0, min(2.0, temp)),
         "max_output_tokens": max(512, min(32768, max_out)),
         "use_vision": bool(ai_cfg.get("enrichmentUseVision", True)),
-        "auto_generate_art": bool(ai_cfg.get("enrichmentAutoGenerateArt", False)),
     }
 
 
@@ -258,14 +260,22 @@ def _normalize_blueprint_calendar(
     if isinstance(raw_cal, dict) and raw_cal:
         patched_cal = dict(raw_cal)
         raw_phases = patched_cal.get("phases")
-        hours_per_day = int(patched_cal.get("hours_per_day") or 24)
-        minutes_per_hour = int(patched_cal.get("minutes_per_hour") or 60)
+        try:
+            hours_per_day = int(patched_cal.get("hours_per_day") or 24)
+        except (TypeError, ValueError, OverflowError):
+            hours_per_day = 24
+        try:
+            minutes_per_hour = int(patched_cal.get("minutes_per_hour") or 60)
+        except (TypeError, ValueError, OverflowError):
+            minutes_per_hour = 60
         if isinstance(raw_phases, list) and len(raw_phases) >= 2 and minutes_per_hour >= 30:
-            numeric_ticks = [
-                int(p["start_tick"])
-                for p in raw_phases
-                if isinstance(p, dict) and isinstance(p.get("start_tick"), (int, float))
-            ]
+            numeric_ticks = []
+            for _p in raw_phases:
+                if isinstance(_p, dict) and isinstance(_p.get("start_tick"), (int, float)):
+                    try:
+                        numeric_ticks.append(int(_p["start_tick"]))
+                    except (TypeError, ValueError, OverflowError):
+                        continue
             if numeric_ticks and 0 < max(numeric_ticks) < hours_per_day:
                 scaled_phases = []
                 for p in raw_phases:
@@ -2252,8 +2262,12 @@ async def _synthesize_card_blueprint(
             if len(_filled) > len(world_description):
                 world_description = _filled[:3000]
                 provenance["world_description"] = "enriched"
-        # Location detail: rows with a stub description, missing atmosphere, or
-        # missing image_prompt get a dedicated pass each (cap 6 rows).
+        # Location detail: rows with a stub description or missing
+        # atmosphere get a dedicated pass each (cap 6 rows). A missing
+        # image_prompt alone does NOT trigger a paid call (2026-12-11):
+        # _build_visual_prompts fills it deterministically from
+        # name+description+atmosphere, and gating the paid pass on it
+        # made every rich location enrich anyway (BE-3).
         _loc_enriched = 0
         _loc_prompt = _enrichment_prompt("onboarding_location_detail", _LOCATION_DETAIL_FIELD_PROMPT)
         for _loc in locations:
@@ -2262,7 +2276,6 @@ async def _synthesize_card_blueprint(
             if (
                 len(str(_loc.get("description") or "")) >= 180
                 and len(str(_loc.get("atmosphere") or "")) >= 40
-                and len(str(_loc.get("image_prompt") or "")) >= 25
             ):
                 continue
             _filled = await _run_field_text(
@@ -4053,7 +4066,7 @@ def commit_world_blueprint(
             continue
         try:
             travel_ticks = max(5, min(240, int(conn_bp.get("travel_ticks", 25))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             travel_ticks = 25
         terrain = str(conn_bp.get("terrain") or "route").strip()[:80]
         _safe_create_world_edge(
@@ -4706,7 +4719,6 @@ async def enrich_blueprint_stage(
 
     bp["completeness"] = _compute_blueprint_completeness(bp, {})
     return {"blueprint": bp, "stage": stage, "engine_used": engine_used}
-    session.commit()
 
 
 def ensure_canon_book(session: Session, world) -> Lorebook:

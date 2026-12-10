@@ -730,10 +730,22 @@ def _tts_request_from_workflow(workflow: dict) -> dict:
             voice = voice or inputs.get("voice") or inputs.get("speaker")
             language = language or inputs.get("language")
 
+    # CRIT-2: voice-design graphs link `voice` to another node, so the
+    # value is a [node_id, slot] list, and `.strip()` on it raised
+    # AttributeError. Flat transports cannot speak design graphs; fail
+    # legibly instead. Non-string text/language degrade to empty/None.
+    voice_value = voice if isinstance(voice, str) else None
+    if isinstance(voice, (list, tuple)):
+        from core.exceptions import ValidationError
+
+        raise ValidationError(
+            "This TTS transport cannot render a voice-design graph; "
+            "route voice-design jobs to a graph-capable engine (Modal TTS)."
+        )
     return {
-        "text": (text or "").strip(),
-        "voice": (voice or "").strip() or None,
-        "language": (language or "").strip() or None,
+        "text": (text.strip() if isinstance(text, str) else ""),
+        "voice": (voice_value.strip() or None) if voice_value else None,
+        "language": (language.strip() or None) if isinstance(language, str) else None,
     }
 
 

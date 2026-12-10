@@ -1775,17 +1775,14 @@ def infer_story_beat_gates(prose: str) -> List[str]:
     return gates
 
 
-async def enqueue_story_state_updater_if_needed(
-    session: Session,
-    *,
-    story_id: str,
-    chapter_id: Optional[str] = None,
-    beat_content: str = "",
-    job_service: Any,
-    commit_id: Optional[str] = None,
-    force: bool = False,
-) -> Optional[str]:
-    """Enqueue a background `state_updater` job on the `util` role for a Story beat."""
+def _story_updater_read_phase(session: Session, story_id: str, chapter_id: Optional[str], beat_content: str, force: bool):
+    """Sync read phase of `enqueue_story_state_updater_if_needed` (runs via run_db).
+
+    The story twin (2026-12-11 B-8): the chat twin's reads moved off the
+    event loop in B-40b, but this copy kept inline `session.get` calls and
+    is awaited on-loop from `_finalize_llm_job`. Returns a plain dict of
+    primitives, or `None` when there is nothing to enqueue.
+    """
     story = session.get(Story, story_id)
     if not story:
         return None
@@ -1817,20 +1814,56 @@ async def enqueue_story_state_updater_if_needed(
     char_ids = story.character_ids or []
     if char_ids:
         primary_char = session.get(Character, char_ids[0])
-    char_name = primary_char.name if primary_char else (story.title or "Protagonist")
-    user_name = story.persona_name or "Narrator"
 
     snap = snapshot_copy(getattr(story, "state_snapshot", None))
     clock = coerce_dict(snap.get("world_clock"))
+    return {
+        "story_title": story.title,
+        "persona_name": story.persona_name,
+        "char_name": primary_char.name if primary_char else (story.title or "Protagonist"),
+        "primary_char_id": primary_char.id if primary_char else None,
+        "available_expressions": list((getattr(primary_char, "expressions", None) or {}).keys()) if primary_char else None,
+        "snap": snap,
+        "clock_location": clock.get("location"),
+        "clock_time": clock.get("time_of_day"),
+        "recent_lines": recent_lines,
+        "triggered": triggered,
+    }
+
+
+async def enqueue_story_state_updater_if_needed(
+    session: Session,
+    *,
+    story_id: str,
+    chapter_id: Optional[str] = None,
+    beat_content: str = "",
+    job_service: Any,
+    commit_id: Optional[str] = None,
+    force: bool = False,
+) -> Optional[str]:
+    """Enqueue a background `state_updater` job on the `util` role for a Story beat."""
+    from infrastructure.db_executor import run_db
+
+    read = await run_db(_story_updater_read_phase, session, story_id, chapter_id, beat_content, force)
+    if read is None:
+        return None
+
+    char_name = read["char_name"]
+    user_name = read["persona_name"] or "Narrator"
+    triggered = read["triggered"]
+    snap = read["snap"]
+    recent_lines = read["recent_lines"]
+    primary_char_id = read["primary_char_id"]
+
     prompt = build_state_updater_prompt(
         character_name=char_name,
         user_name=user_name,
-        current_location=clock.get("location"),
-        current_time=clock.get("time_of_day"),
+        current_location=read["clock_location"],
+        current_time=read["clock_time"],
         state_snapshot=snap,
         recent_lines=recent_lines,
         triggered_gates=triggered,
-        available_expressions=list((getattr(primary_char, "expressions", None) or {}).keys()) if primary_char else None,
+        available_expressions=read["available_expressions"],
     )
 
     system_prompt, samplers = _resolve_updater_agent_prompt(
@@ -1850,7 +1883,7 @@ async def enqueue_story_state_updater_if_needed(
         ],
         type_="state_updater",
         story_id=story_id,
-        character_id=primary_char.id if primary_char else None,
+        character_id=primary_char_id,
         workspace="story",
         source="state_updater",
         model=resolve_llm_target("state_updater", session).model_id,
@@ -2014,12 +2047,16 @@ def _apply_story_updater_result(
     cur_day = coerce_int(clock.get("day"), 1)
     try:
         day_delta = int(deltas.get("clock_day_delta") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: `Infinity` arrives via json.loads (B-2 story twin).
         day_delta = 0
+    # Finite-but-huge deltas (1e308) would push the day past any sane
+    # bound; clamp to the PG INTEGER ceiling like the commit path does.
+    day_delta = max(0, min(day_delta, 2_147_483_647))
+    cur_day += day_delta
     if day_delta > 0:
-        cur_day += day_delta
         applied_fields.append("clock_day_delta")
-    clock["day"] = max(1, cur_day)
+    clock["day"] = max(1, min(cur_day, 2_147_483_647))
 
     _delta_tick = deltas.get("clock_tick")
     if isinstance(_delta_tick, int) and 0 <= _delta_tick < _clock_cal["ticks_per_day"]:
@@ -2127,7 +2164,11 @@ def _apply_story_updater_result(
             entry = rel_by_target.get(key) or {"target_name": t_name, "target_type": "character", "affinity": 50}
             if r_up.get("status"):
                 entry["status"] = str(r_up["status"]).strip()
-            if isinstance(r_up.get("affinity"), (int, float)):
+            if (
+                isinstance(r_up.get("affinity"), (int, float))
+                and r_up["affinity"] == r_up["affinity"]
+                and abs(r_up["affinity"]) != float("inf")
+            ):
                 entry["affinity"] = max(0, min(100, int(r_up["affinity"])))
             rel_by_target[key] = entry
         snapshot["relationships"] = list(rel_by_target.values())

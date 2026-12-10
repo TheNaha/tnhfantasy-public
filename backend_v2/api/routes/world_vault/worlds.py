@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 from pydantic import field_validator
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
@@ -696,8 +696,11 @@ def delete_crossover(
 class WorldArtGenerateRequest(BaseModel):
     art_kind: str = "cover"  # "cover" | "map"
     prompt: str | None = None
-    width: int = 1280
-    height: int = 720
+    checkpoint: str | None = None
+    # Bounds (B-6): the old handler passed these straight into a workflow
+    # builder; unbounded values reached provider payloads unchecked.
+    width: int = Field(default=1280, ge=64, le=4096)
+    height: int = Field(default=720, ge=64, le=4096)
 
 
 @router.post("/{world_id}/generate-art")
@@ -731,24 +734,24 @@ async def generate_world_art(
                 "cinematic fantasy environment art, atmospheric lighting, painterly detail, no text"
             )
     prompt_text = (req.prompt if req and req.prompt else default_prompt).strip()
-    width = req.width if req else 1280
-    height = req.height if req else 720
 
-    from api.deps import get_job_service
-    from services.comfy_workflows import build_t2i_workflow
-    from services.job_queue import queue_manager
+    # Submission goes through submit_image_job like the sibling location
+    # route. The previous body imported services.comfy_workflows, which
+    # never existed — every call 500'd before doing any work (CRIT-1).
+    # Completion is handled by world_integration_service._handle_world_art
+    # via the "world_art" source metadata below.
+    from services.image_submission import submit_image_job
 
-    job_service = get_job_service(session)
-    workflow = build_t2i_workflow(prompt=prompt_text, width=width, height=height)
-    metadata = {
-        "source": "world_art",
-        "world_id": world.id,
-        "art_kind": art_kind,
-        "prompt": prompt_text,
-    }
-    job = await job_service.create_job(task_type="image", workflow=workflow, metadata=metadata)
-    await queue_manager.enqueue(job.id, task_type="image")
-    return {"job_id": job.id, "world_id": world.id, "art_kind": art_kind, "prompt": prompt_text}
+    job = await submit_image_job(
+        session,
+        prompt=prompt_text,
+        checkpoint=(req.checkpoint if req else None),
+        filename_prefix="WorldArt",
+        source="world_art",
+        workspace="world",
+        extra_metadata={"world_id": world.id, "art_kind": art_kind, "prompt": prompt_text},
+    )
+    return {"job_id": job.id, "status": "queued", "world_id": world.id, "art_kind": art_kind, "prompt": prompt_text}
 
 
 @router.get("/{world_id}/presence")

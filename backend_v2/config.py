@@ -192,7 +192,9 @@ DEFAULT_CONFIG = {
         "enrichmentTemperature": 0.35,
         "enrichmentMaxOutputTokens": 4096,
         "enrichmentUseVision": True,
-        "enrichmentAutoGenerateArt": False,
+        # NOTE: `enrichmentAutoGenerateArt` removed 2026-12-11 (D-2): it was
+        # defined/validated/read but nothing ever acted on it, and the FE
+        # never exposed it. Re-add with its behaviour, not before.
     },
     "system_prompts": {
         # --- Roleplay & Core Dialogue ---
@@ -1027,7 +1029,6 @@ SECTION_LEAF_ALLOW_LISTS: dict[str, frozenset[str]] = {
             "enrichmentTemperature",
             "enrichmentMaxOutputTokens",
             "enrichmentUseVision",
-            "enrichmentAutoGenerateArt",
         }
     ),
     "generator": frozenset({"default_checkpoint", "preview_method", "live_preview"}),
@@ -1238,7 +1239,6 @@ def _validate_config(config: dict[str, Any]) -> None:
         _check_range("ai", "enrichmentTemperature", ai.get("enrichmentTemperature"), minimum=0, maximum=2)
         _check_range("ai", "enrichmentMaxOutputTokens", ai.get("enrichmentMaxOutputTokens"), minimum=512, maximum=32768)
         _check_bool("ai", "enrichmentUseVision", ai.get("enrichmentUseVision"))
-        _check_bool("ai", "enrichmentAutoGenerateArt", ai.get("enrichmentAutoGenerateArt"))
 
     if "generator" in config:
         generator = _section_body(config, "generator")

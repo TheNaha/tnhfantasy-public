@@ -101,11 +101,21 @@ def resolve_world_presence(
     loc_by_name = {loc.name.strip().lower(): loc for loc in locations if loc.name}
     overrides = {}
     if isinstance(state_snapshot, dict) and isinstance(state_snapshot.get("npc_whereabouts"), dict):
-        overrides = {
-            str(k).strip().lower(): str(v).strip()
-            for k, v in state_snapshot["npc_whereabouts"].items()
-            if str(k).strip() and str(v).strip()
-        }
+        for _k, _v in state_snapshot["npc_whereabouts"].items():
+            _name = str(_k).strip().lower()
+            if not _name:
+                continue
+            # The world tick writes dicts ({location/station, day, phase});
+            # older/hand-written state uses bare strings. Accept both —
+            # stringifying the dict (the old code) produced a repr that
+            # never matched a location name, silently disabling the
+            # override for every tick-written whereabouts entry (B-1).
+            if isinstance(_v, dict):
+                _loc = str(_v.get("location") or _v.get("station") or "").strip()
+            else:
+                _loc = str(_v or "").strip()
+            if _loc:
+                overrides[_name] = _loc
 
     by_location: dict[str, list[dict[str, Any]]] = {loc.id: [] for loc in locations}
     roaming: list[dict[str, Any]] = []
@@ -210,12 +220,17 @@ def compute_travel_path(
     if to_location_id not in loc_map:
         raise NotFoundError("Location", to_location_id)
 
+    # Filter to this world's edges at the SQL level (the dashboard route
+    # does the same); loading every connects_to edge in the DB and
+    # filtering in Python pulls other worlds' rows for nothing (I-2).
     edges = list(
         session.exec(
             select(WorldEdge).where(
                 WorldEdge.source_entity_type == "location",
                 WorldEdge.target_entity_type == "location",
                 WorldEdge.relation_type == CONNECTS_TO_RELATION,
+                WorldEdge.source_entity_id.in_(list(loc_map)),
+                WorldEdge.target_entity_id.in_(list(loc_map)),
             )
         ).all()
     )
@@ -229,7 +244,7 @@ def compute_travel_path(
         meta = edge.edge_metadata if isinstance(edge.edge_metadata, dict) else {}
         try:
             cost = max(1, int(meta.get("travel_ticks") or DEFAULT_TRAVEL_TICKS))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             cost = DEFAULT_TRAVEL_TICKS
         label = edge.label or meta.get("terrain") or "path"
         adj[src].append((dst, cost, label))
@@ -313,7 +328,11 @@ def execute_world_travel(
     clock = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
 
     cal = timeline_service.resolve_calendar(world)
-    cur_day = int(clock.get("day") or (head.clock_day if head else None) or timeline.start_day or 1)
+    from services.updater_service import coerce_int
+
+    cur_day = coerce_int(
+        clock.get("day") or (head.clock_day if head else None) or timeline.start_day or 1, 1
+    )
     if isinstance(clock.get("tick"), int):
         cur_tick = clock["tick"]
     elif head and isinstance(head.clock_tick, int):

@@ -382,7 +382,10 @@ class TestWorldOwnership:
         session.commit()
 
         body = client.get(f"/api/v2/worlds/{world.id}/dashboard").json()
-        assert body["chats"] == [{"id": chat.id, "name": "c"}]
+        # Exact-dict assertion updated in lockstep with the dashboard
+        # payload's additive character_id/timeline_id (WorldHub consumes
+        # both; 0bf1b455) — the membership invariant under test is unchanged.
+        assert body["chats"] == [{"id": chat.id, "name": "c", "character_id": None, "timeline_id": None}]
 
     def test_a_chat_can_be_moved_between_worlds(self, client, session):
         first = World(name="A")
@@ -401,7 +404,9 @@ class TestWorldOwnership:
         session.expire_all()
         assert session.get(Chat, chat.id).world_id == second.id
         assert client.get(f"/api/v2/worlds/{first.id}/dashboard").json()["chats"] == []
-        assert client.get(f"/api/v2/worlds/{second.id}/dashboard").json()["chats"] == [{"id": chat.id, "name": "c"}]
+        assert client.get(f"/api/v2/worlds/{second.id}/dashboard").json()["chats"] == [
+            {"id": chat.id, "name": "c", "character_id": None, "timeline_id": None}
+        ]
 
     def test_an_empty_string_buckets(self, client, session):
         """Membership is mandatory now: an explicit empty world lands the chat
@@ -489,7 +494,9 @@ class TestWorldOwnership:
         assert client.put(f"/api/v2/stories/{story.id}", json={"world_id": second.id}).status_code == 200
         session.expire_all()
         assert session.get(Story, story.id).world_id == second.id
-        assert client.get(f"/api/v2/worlds/{second.id}/dashboard").json()["stories"] == [{"id": story.id, "title": "s"}]
+        assert client.get(f"/api/v2/worlds/{second.id}/dashboard").json()["stories"] == [
+            {"id": story.id, "title": "s", "timeline_id": None}
+        ]
 
     def test_a_story_patch_without_world_id_leaves_it_alone(self, client, session):
         """`world_id` is deliberately outside the story's `allowed` set; a plain

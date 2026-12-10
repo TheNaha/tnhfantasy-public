@@ -176,7 +176,7 @@ class CreateStoryRequest(BaseModel):
     persona_id: str | None = None
     persona_name: str | None = None
     persona_description: str | None = None
-    start_day: int | None = Field(default=None, ge=1)
+    start_day: int | None = Field(default=None, ge=1, le=2_147_483_647)
     start_phase: str | None = None
     start_tick: int | None = Field(default=None, ge=0)
     start_location_id: str | None = None
@@ -233,7 +233,7 @@ class UpdateStoryRequest(BaseModel):
         # IntegrityError (500) on an unauthenticated route.
         reject_explicit_null(
             self,
-            ("title", "character_ids", "lorebook_ids", "location_ids", "is_archived"),
+            ("title", "character_ids", "lorebook_ids", "location_ids", "is_archived", "statekeeper_enabled"),
         )
         return self
 

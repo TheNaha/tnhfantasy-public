@@ -1005,7 +1005,9 @@ def build_system_prompt_sections(
                         }
                     )
         except Exception as _pres_exc:
-            logger.debug("living_world_presence_prompt_skipped: %s", str(_pres_exc))
+            # Behaviour-changing fallback (B-9): the whole Present-at
+            # section vanishes from prompts until this is fixed.
+            logger.warning("living_world_presence_prompt_skipped: %s", str(_pres_exc))
 
     if state_snapshot and isinstance(state_snapshot, dict):
         snap_lines: list[str] = []
