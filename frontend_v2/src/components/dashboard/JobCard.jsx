@@ -63,10 +63,14 @@ const JobCard = memo(function JobCard({ job: initialJob, onClick, onDelete }) {
     const [previewCleared, setPreviewCleared] = useState(false);
     const hasPreview = Boolean(job.preview && !previewCleared);
 
-    const handleClearPreview = useCallback((e) => {
+    const handleClearPreview = useCallback(async (e) => {
         e.stopPropagation();
         setPreviewCleared(true);
         if (job.id) {
+            // F-2 (F-35 class): cancel before patching so an in-flight
+            // refetch of either fetched key cannot restore the preview.
+            await queryClient.cancelQueries({ queryKey: ['jobs', job.id] });
+            await queryClient.cancelQueries({ queryKey: ['jobs', 'active'] });
             queryClient.setQueryData(['jobs', job.id], (old) => old ? { ...old, preview: null } : old);
             queryClient.setQueryData(['jobs', 'active'], (old = []) => {
                 if (!Array.isArray(old)) return old;

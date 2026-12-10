@@ -89,7 +89,12 @@ function CandidateSelector({ model, candidatesData, onDecision }) {
                     return (
                         <div
                             key={cm.id}
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`${isSelected ? 'Selected' : 'Select'} ${cm.name}`}
+                            aria-pressed={isSelected}
                             onClick={() => setManualSelectedId(cm.id)}
+                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setManualSelectedId(cm.id); } }}
                             className={`shrink-0 w-48 p-2 rounded cursor-pointer border flex flex-col gap-2 ${isSelected ? 'border-blue-500 bg-blue-500/10' : 'border-gray-700 bg-gray-800 hover:border-gray-500'}`}
                         >
                             {imageUrl && (

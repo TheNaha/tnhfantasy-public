@@ -93,9 +93,11 @@ export default function DecisionTraceTab() {
                                 key={trace.id}
                                 className="rounded-2xl border border-white/10 bg-gray-900/60 overflow-hidden shadow-lg transition-all"
                             >
-                                <div
+                                <button
+                                    type="button"
+                                    aria-expanded={expandedTraceId === trace.id}
                                     onClick={() => toggleExpand(trace.id)}
-                                    className="p-4 flex items-center justify-between gap-4 cursor-pointer hover:bg-white/5 transition-colors"
+                                    className="w-full text-left p-4 flex items-center justify-between gap-4 cursor-pointer hover:bg-white/5 transition-colors"
                                 >
                                     <div className="flex items-center gap-3">
                                         <span className={clsx(
@@ -147,7 +149,7 @@ export default function DecisionTraceTab() {
                                         <span className="text-2xs font-mono text-gray-500">{dateStr}</span>
                                         {isExpanded ? <ChevronUp size={16} className="text-gray-400" /> : <ChevronDown size={16} className="text-gray-400" />}
                                     </div>
-                                </div>
+                                </button>
 
                                 {isExpanded && (
                                     <div className="p-4 border-t border-white/5 bg-black/30 space-y-3 animate-in fade-in duration-150">

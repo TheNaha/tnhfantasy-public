@@ -31,11 +31,11 @@ export default function TensionMeter({
             aria-label="Scene tension"
             data-testid="tension-meter"
         >
-            <span className={clsx('inline-flex items-center gap-1 font-semibold shrink-0', compact ? 'text-[10px]' : 'text-xs', current.text)}>
+            <span className={clsx('inline-flex items-center gap-1 font-semibold shrink-0', compact ? 'text-2xs' : 'text-xs', current.text)}>
                 <Flame size={compact ? 11 : 13} className="shrink-0" />
                 {!compact && <span>Tension</span>}
                 <span className="font-mono">{numeric}/5</span>
-                {!compact && <span className="text-[11px] opacity-80">· {current.label}</span>}
+                {!compact && <span className="text-2xs opacity-80">· {current.label}</span>}
             </span>
             <div className={clsx('flex items-center', compact ? 'gap-0.5' : 'gap-1 flex-1 max-w-[160px]')}>
                 {LEVELS.map((lvl) => {

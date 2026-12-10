@@ -496,7 +496,7 @@ describe('LLMStudio Page', () => {
         renderStudio();
         fireEvent.click(screen.getByRole('button', { name: /Inference & Runtime/i }));
 
-        expect(await screen.findByText(/27 Prompts/i)).toBeInTheDocument();
+        expect(await screen.findByText(/34 Prompts/i)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /Story Sandbox/i })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /World Vault & Memory/i })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /Character Creator/i })).toBeInTheDocument();
@@ -518,7 +518,7 @@ describe('LLMStudio Page', () => {
         renderStudio();
         fireEvent.click(screen.getByRole('button', { name: /Inference & Runtime/i }));
 
-        expect(await screen.findByText(/27 Prompts/i)).toBeInTheDocument();
+        expect(await screen.findByText(/34 Prompts/i)).toBeInTheDocument();
 
         const searchInput = screen.getByPlaceholderText(/Search prompts or variables/i);
         fireEvent.change(searchInput, { target: { value: 'magic_prompt' } });
@@ -543,7 +543,7 @@ describe('LLMStudio Page', () => {
             </QueryClientProvider>
         );
         fireEvent.click(screen.getByRole('button', { name: /Inference & Runtime/i }));
-        expect(await screen.findByText(/27 Prompts/i)).toBeInTheDocument();
+        expect(await screen.findByText(/34 Prompts/i)).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: /Save Prompts/i }));
 

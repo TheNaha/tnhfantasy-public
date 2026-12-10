@@ -1,4 +1,4 @@
-import { memo, useState, useRef, useEffect } from 'react';
+import { memo, useMemo, useState, useRef, useEffect } from 'react';
 import clsx from 'clsx';
 import {
     Activity, Check, ChevronLeft, ChevronRight, ChevronDown, Clock, Loader2, MapPin,
@@ -25,11 +25,13 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
     }, [voiceMenuOpen]);
 
     const hasVoices = Array.isArray(voices) && voices.length > 0;
-    const macroCtx = {
+    // F-3: memoised so `memo(TavernMessage)` is not defeated by a fresh
+    // object identity on every MessageItem render.
+    const macroCtx = useMemo(() => ({
         char: linkedCharacter?.name || activeChat?.character_name || '',
         user: activeChat?.persona_name || 'User',
         persona: activeChat?.persona_description || '',
-    };
+    }), [linkedCharacter?.name, activeChat?.character_name, activeChat?.persona_name, activeChat?.persona_description]);
 
     const meta = msg.message_metadata || {};
     const isNarrator = msg.kind === 'narrator' || meta.source === 'narrator';

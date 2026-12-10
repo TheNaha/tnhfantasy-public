@@ -522,7 +522,9 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
                         activeTab === 'memories' ? 'hidden' : ''
                     }`}>
                         <div className="flex items-center gap-4">
-                            <div 
+                            <button
+                                type="button"
+                                aria-label="Upload character avatar"
                                 className="relative w-20 h-20 rounded-full bg-gradient-to-br from-blue-500/20 to-purple-500/20 border border-white/10 flex items-center justify-center shrink-0 cursor-pointer group overflow-hidden"
                                 onClick={() => avatarInputRef.current?.click()}
                             >
@@ -536,7 +538,7 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
                                 <div className="absolute inset-0 bg-black/50 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
                                     <Upload size={20} className="text-white" />
                                 </div>
-                            </div>
+                            </button>
                             <input type="file" ref={avatarInputRef} aria-label="Character avatar image" className="hidden" accept="image/*" onChange={handleFileChange} />
                             
                             <div className="flex-1 space-y-3">

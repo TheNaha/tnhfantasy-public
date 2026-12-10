@@ -420,7 +420,7 @@ export default function WorldHub() {
                                                     type="button"
                                                     onClick={() => handleGenerateLocationArt(selectedLocation)}
                                                     disabled={generatingLocId === selectedLocation.id}
-                                                    className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/30 text-[11px] font-semibold text-cyan-200 shrink-0"
+                                                    className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/30 text-2xs font-semibold text-cyan-200 shrink-0"
                                                 >
                                                     {generatingLocId === selectedLocation.id ? 'Queuing…' : 'Generate Art'}
                                                 </button>
@@ -434,7 +434,7 @@ export default function WorldHub() {
                                                 <p className="text-xs text-gray-300 leading-relaxed">{selectedLocation.description}</p>
                                             )}
                                             <div>
-                                                <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-400 mb-2">
+                                                <div className="text-2xs font-semibold uppercase tracking-wider text-gray-400 mb-2">
                                                     Present during {presence?.phase || cal.phases[0]?.name}
                                                 </div>
                                                 {(presence?.by_location?.[selectedLocation.id] || []).length > 0 ? (
@@ -457,7 +457,7 @@ export default function WorldHub() {
                                                                 )}
                                                                 <div className="min-w-0">
                                                                     <div className="text-xs font-semibold text-white truncate">{npc.name}</div>
-                                                                    <div className="text-[11px] text-gray-400 truncate">{npc.activity}</div>
+                                                                    <div className="text-2xs text-gray-400 truncate">{npc.activity}</div>
                                                                 </div>
                                                             </div>
                                                         ))}
@@ -500,14 +500,14 @@ export default function WorldHub() {
                                             )}
                                             <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/30 to-transparent" />
                                             {char.presence_kind && (
-                                                <span className="absolute top-3 left-3 px-2 py-0.5 rounded-full bg-gray-950/75 border border-white/15 text-[10px] uppercase tracking-wider text-cyan-300">
+                                                <span className="absolute top-3 left-3 px-2 py-0.5 rounded-full bg-gray-950/75 border border-white/15 text-2xs uppercase tracking-wider text-cyan-300">
                                                     {char.presence_kind}
                                                 </span>
                                             )}
                                             <div className="absolute bottom-3 left-4 right-4">
                                                 <h3 className="text-base font-bold text-white truncate">{char.name}</h3>
                                                 {char.default_location && (
-                                                    <div className="text-[11px] text-gray-300 flex items-center gap-1">
+                                                    <div className="text-2xs text-gray-300 flex items-center gap-1">
                                                         <MapPin size={11} className="text-cyan-400" /> {char.default_location}
                                                     </div>
                                                 )}
@@ -518,11 +518,11 @@ export default function WorldHub() {
                                                 {char.summary || char.description || 'No description yet.'}
                                             </p>
                                             <div className="space-y-1.5">
-                                                <div className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold">
+                                                <div className="text-2xs uppercase tracking-wider text-gray-500 font-semibold">
                                                     Daily Routine ({(char.schedule || []).length} slots)
                                                 </div>
                                                 {(char.schedule || []).slice(0, 3).map((slot, i) => (
-                                                    <div key={i} className="text-[11px] text-gray-300 flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1 rounded-lg">
+                                                    <div key={i} className="text-2xs text-gray-300 flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1 rounded-lg">
                                                         <span className="text-cyan-300 font-medium shrink-0">{slot.phase}</span>
                                                         <span className="truncate text-gray-400">{slot.location_name || slot.activity}</span>
                                                     </div>

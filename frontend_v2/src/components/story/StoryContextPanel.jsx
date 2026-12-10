@@ -112,7 +112,7 @@ export default React.memo(function StoryContextPanel({
                                 <h4 className="text-xs font-semibold text-cyan-300 uppercase tracking-widest flex items-center gap-1.5">
                                     <Clock size={12} className="shrink-0" /> World State
                                 </h4>
-                                <label className="flex items-center gap-1.5 text-[11px] text-gray-400 cursor-pointer select-none">
+                                <label className="flex items-center gap-1.5 text-2xs text-gray-400 cursor-pointer select-none">
                                     <input
                                         type="checkbox"
                                         checked={statekeeperOn}
@@ -154,28 +154,28 @@ export default React.memo(function StoryContextPanel({
                                 {(snap.character_mood || snap.current_activity || snap.weather) && (
                                     <div className="flex flex-wrap gap-1.5 pt-1">
                                         {snap.character_mood && (
-                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/20 text-[11px] text-purple-200">
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/20 text-2xs text-purple-200">
                                                 <Activity size={10} /> {snap.character_mood}
                                             </span>
                                         )}
                                         {snap.weather && (
-                                            <span className="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/20 text-[11px] text-sky-200">
+                                            <span className="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/20 text-2xs text-sky-200">
                                                 {snap.weather}
                                             </span>
                                         )}
                                     </div>
                                 )}
                                 {snap.current_activity && (
-                                    <p className="text-[11px] text-gray-400 line-clamp-2">{snap.current_activity}</p>
+                                    <p className="text-2xs text-gray-400 line-clamp-2">{snap.current_activity}</p>
                                 )}
                                 {inv.length > 0 && (
                                     <div className="pt-1">
-                                        <div className="text-[10px] uppercase tracking-wider text-gray-500 flex items-center gap-1 mb-1">
+                                        <div className="text-2xs uppercase tracking-wider text-gray-500 flex items-center gap-1 mb-1">
                                             <Package size={10} /> Inventory
                                         </div>
                                         <div className="flex flex-wrap gap-1">
                                             {inv.slice(0, 8).map((item, idx) => (
-                                                <span key={`${item}-${idx}`} className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-[11px] text-gray-300">
+                                                <span key={`${item}-${idx}`} className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-2xs text-gray-300">
                                                     {typeof item === 'string' ? item : item?.name || JSON.stringify(item)}
                                                 </span>
                                             ))}
@@ -184,9 +184,9 @@ export default React.memo(function StoryContextPanel({
                                 )}
                                 {rels.length > 0 && (
                                     <div className="pt-1 space-y-1">
-                                        <div className="text-[10px] uppercase tracking-wider text-gray-500">Relationships</div>
+                                        <div className="text-2xs uppercase tracking-wider text-gray-500">Relationships</div>
                                         {rels.slice(0, 4).map((rel, idx) => (
-                                            <div key={`${rel.target_name}-${idx}`} className="flex items-center justify-between gap-2 text-[11px] text-gray-300">
+                                            <div key={`${rel.target_name}-${idx}`} className="flex items-center justify-between gap-2 text-2xs text-gray-300">
                                                 <span className="font-medium truncate">{rel.target_name}</span>
                                                 <span className="text-gray-400 truncate max-w-[60%]">{rel.status}</span>
                                             </div>
@@ -194,7 +194,7 @@ export default React.memo(function StoryContextPanel({
                                     </div>
                                 )}
                                 {!formattedClock && !wc.location && !snap.character_mood && (
-                                    <p className="text-[11px] text-gray-500">Statekeeper updates the world clock, location, mood, and inventory as you continue the story.</p>
+                                    <p className="text-2xs text-gray-500">Statekeeper updates the world clock, location, mood, and inventory as you continue the story.</p>
                                 )}
                             </div>
                             {onStartChat && (

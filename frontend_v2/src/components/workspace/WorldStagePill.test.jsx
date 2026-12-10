@@ -1,8 +1,20 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import WorldStagePill from './WorldStagePill';
+
+function renderPill(ui) {
+    const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
+    });
+    return render(
+        <QueryClientProvider client={queryClient}>
+            <MemoryRouter>{ui}</MemoryRouter>
+        </QueryClientProvider>,
+    );
+}
 
 const mockGet = vi.hoisted(() => vi.fn());
 const mockPost = vi.hoisted(() => vi.fn());
@@ -54,21 +66,19 @@ describe('WorldStagePill', () => {
     it('renders formatted clock & location and opens live travel/time/NPC popover', async () => {
         const onMentionCharacter = vi.fn();
 
-        render(
-            <MemoryRouter>
-                <WorldStagePill
-                    worldId="world-1"
-                    worlds={[{ id: 'world-1', name: 'Aedros' }]}
-                    timelineId="tl-1"
-                    locationId="loc-1"
-                    locationLabel="Harbor Square"
-                    stateSnapshot={{
-                        weather: 'Light rain',
-                        world_clock: { day: 2, tick: 1080, time_of_day: 'Evening' },
-                    }}
-                    onMentionCharacter={onMentionCharacter}
-                />
-            </MemoryRouter>
+        renderPill(
+            <WorldStagePill
+                worldId="world-1"
+                worlds={[{ id: 'world-1', name: 'Aedros' }]}
+                timelineId="tl-1"
+                locationId="loc-1"
+                locationLabel="Harbor Square"
+                stateSnapshot={{
+                    weather: 'Light rain',
+                    world_clock: { day: 2, tick: 1080, time_of_day: 'Evening' },
+                }}
+                onMentionCharacter={onMentionCharacter}
+            />,
         );
 
         const trigger = screen.getByTestId('world-stage-pill');

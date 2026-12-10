@@ -34,11 +34,16 @@ import { dirname, join } from 'node:path';
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(SRC, p), 'utf8');
 
-/** The entity name is the only thing identifying the row. */
+/** The entity name is the only thing identifying the row. The class-list
+ * anchor is the clamp itself, not the weight utilities around it: the
+ * living-world restyle changed `font-semibold` to `font-bold text-base`
+ * on Worlds/Locations (2026-12-11), which broke the old anchored regex
+ * while the invariant held — and Locations had in fact regressed to
+ * `line-clamp-1`, which the restored anchor now catches. */
 const NAME_ELEMENTS = [
-    ['pages/Worlds.jsx', /<h3 className="font-semibold text-white ([^"]*)">\{world\.name\}/],
-    ['pages/Lorebooks.jsx', /<h3 className="font-medium text-white ([^"]*)">\{lb\.name\}/],
-    ['pages/Locations.jsx', /<h3 className="font-semibold text-white ([^"]*)">\{location\.name\}/],
+    ['pages/Worlds.jsx', /<h3 className="([^"]*)">\{world\.name\}/],
+    ['pages/Lorebooks.jsx', /<h3 className="([^"]*)">\{lb\.name\}/],
+    ['pages/Locations.jsx', /<h3 className="([^"]*)">\{location\.name\}/],
 ];
 
 describe('entity names are legible on a phone, not truncated to a stub', () => {

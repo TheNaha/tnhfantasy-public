@@ -127,14 +127,16 @@ const QueueVisualization = memo(function QueueVisualization({ onJobClick }) {
 
                                 {/* Pending jobs */}
                                 {pendingJobs.map((job) => (
-                                    <div
+                                    <button
                                         key={job.id}
+                                        type="button"
+                                        aria-label={`Pending job ${job.position}: ${job.prompt || 'Pending'}`}
                                         className="h-full bg-gray-700 border-l-2 border-gray-600 flex items-center justify-center cursor-pointer hover:bg-gray-600 transition-colors min-w-[50px] flex-1"
                                         onClick={() => onJobClick?.(job.id)}
                                         title={job.prompt || 'Pending...'}
                                     >
                                         <span className="text-xs text-gray-400">#{job.position}</span>
-                                    </div>
+                                    </button>
                                 ))}
                             </div>
 

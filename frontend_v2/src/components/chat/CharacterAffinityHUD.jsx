@@ -209,13 +209,11 @@ export default function CharacterAffinityHUD() {
                         <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-pink-500/10 border border-pink-500/25 text-pink-200 text-3xs font-medium min-w-0 max-w-[230px] shadow-sm">
                             <Heart size={11} className="text-pink-400 shrink-0 fill-pink-500/30" />
                             <span className="font-bold text-pink-300 uppercase tracking-wider shrink-0 hidden xl:inline">Dynamic:</span>
+                            {/* The adjacent pencil button is the keyboard path;
+                                the text itself is display-only (F-1). */}
                             <span
-                                className="truncate cursor-pointer hover:underline min-w-0"
-                                title={`Relationship: ${relationshipStatus} (Click to edit)`}
-                                onClick={() => {
-                                    setRelationshipDraft(relationshipStatus);
-                                    setIsEditingRelationship(true);
-                                }}
+                                className="truncate min-w-0"
+                                title={`Relationship: ${relationshipStatus}`}
                             >
                                 <MacroText text={relationshipStatus} ctx={macroCtx} />
                             </span>

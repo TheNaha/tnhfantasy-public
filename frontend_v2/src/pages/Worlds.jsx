@@ -268,7 +268,11 @@ function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub }) {
     return (
         <motion.div
             layout
+            role="button"
+            tabIndex={0}
+            aria-label={`Open ${world.name}`}
             onClick={() => onOpen(world)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(world); } }}
             className="rounded-2xl border border-white/10 bg-gray-900/60 hover:bg-gray-800/70 hover:border-cyan-400/30 transition-all group cursor-pointer overflow-hidden flex flex-col"
         >
             <div className="relative h-32 w-full overflow-hidden bg-gradient-to-br from-slate-800 via-indigo-950/70 to-cyan-950/60">
@@ -297,7 +301,7 @@ function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub }) {
                         <button
                             type="button"
                             onClick={(e) => { e.stopPropagation(); onOpenHub(); }}
-                            className="shrink-0 px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/35 text-[11px] font-semibold text-cyan-200 backdrop-blur transition-colors"
+                            className="shrink-0 px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/35 text-2xs font-semibold text-cyan-200 backdrop-blur transition-colors"
                         >
                             World Hub
                         </button>

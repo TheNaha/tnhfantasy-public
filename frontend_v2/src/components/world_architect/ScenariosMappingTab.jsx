@@ -154,8 +154,11 @@ export default function ScenariosMappingTab({
                                         {sc.is_primary ? 'Default Opening' : 'Set as Default'}
                                     </button>
 
-                                    <div
-                                        className="flex items-center gap-2 cursor-pointer min-w-0"
+                                    <button
+                                        type="button"
+                                        aria-expanded={isExpanded}
+                                        aria-label={`Toggle scenario ${sc.title || `Scenario ${idx + 1}`} details`}
+                                        className="flex items-center gap-2 cursor-pointer min-w-0 text-left"
                                         onClick={() => toggleExpand(sc.id)}
                                     >
                                         <span className="text-xs font-bold text-gray-100 truncate">
@@ -164,7 +167,7 @@ export default function ScenariosMappingTab({
                                         <span className="text-2xs text-gray-500 font-mono shrink-0">
                                             ({sc.location_name || 'Location'}, {sc.story_time || 'Evening'})
                                         </span>
-                                    </div>
+                                    </button>
                                 </div>
 
                                 <div className="flex items-center gap-2 shrink-0">

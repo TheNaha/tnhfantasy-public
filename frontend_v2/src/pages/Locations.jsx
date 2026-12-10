@@ -308,7 +308,7 @@ export default function Locations() {
                                         {imgSrc ? 'Regenerate Art' : 'Generate Art'}
                                     </button>
                                     <div className="absolute inset-x-3.5 bottom-2.5 flex items-center justify-between gap-2">
-                                        <h3 className="font-bold text-white text-base line-clamp-1 drop-shadow">{location.name}</h3>
+                                        <h3 className="font-bold text-white text-base line-clamp-2 sm:truncate drop-shadow">{location.name}</h3>
                                         <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
                                             <button
                                                 onClick={() => handleEdit(location)}
