@@ -374,9 +374,18 @@ export function useJobsRealtime() {
             }
         };
 
-        unsubs.push(ws.on(ws.EventTypes.JOB_COMPLETED, (e) => handleTermination(e, 'completed')));
-        unsubs.push(ws.on(ws.EventTypes.JOB_FAILED, (e) => handleTermination(e, 'failed')));
-        unsubs.push(ws.on(ws.EventTypes.JOB_CANCELLED, (e) => handleTermination(e, 'cancelled')));
+        // The termination handler is async (cancelQueries guards); catch at
+        // dispatch so a rejection can't surface as an unhandled rejection
+        // and silently skip the toasts/invalidations (2026-12-10 review).
+        // The promise is RETURNED (not just caught) so awaiters — tests —
+        // actually wait for completion.
+        const dispatchTermination = (type) => (e) =>
+            handleTermination(e, type).catch((err) => {
+                console.warn(`[useJobsRealtime] ${type} handler failed:`, err?.message || err);
+            });
+        unsubs.push(ws.on(ws.EventTypes.JOB_COMPLETED, dispatchTermination('completed')));
+        unsubs.push(ws.on(ws.EventTypes.JOB_FAILED, dispatchTermination('failed')));
+        unsubs.push(ws.on(ws.EventTypes.JOB_CANCELLED, dispatchTermination('cancelled')));
         // Connection events
         unsubs.push(ws.on('connection', (data) => {
             if (data.connected) {

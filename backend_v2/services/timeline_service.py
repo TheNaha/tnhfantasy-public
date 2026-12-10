@@ -28,6 +28,9 @@ from sqlmodel import Session, select
 
 from core.entities import Chat, Location, Story, Timeline, TimelineCommit, World
 from core.exceptions import ValidationError
+from infrastructure.logging import get_logger
+
+logger = get_logger("timeline_service")
 
 DEFAULT_START_PHASE = "Evening"
 DEFAULT_START_LOCATION_LABEL = "Starting Scene"
@@ -488,7 +491,10 @@ def append_commit(
     _world = session.get(World, timeline.world_id)
     try:
         _clock_day = max(1, int(clock_day)) if clock_day is not None else None
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, OverflowError) as exc:
+        # Tolerant by contract (B-32) — but a garbage clock_day here means a
+        # caller bug; say so instead of silently storing None.
+        logger.debug("append_commit_bad_clock_day", clock_day=repr(clock_day), error=str(exc))
         _clock_day = None
     if _clock_day is not None and _clock_day > 2_147_483_647:
         _clock_day = 2_147_483_647
@@ -567,7 +573,8 @@ def seal_commit(
     if clock_day is not None:
         try:
             _sealed_day = max(1, int(clock_day))
-        except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError, OverflowError) as exc:
+            logger.debug("seal_commit_bad_clock_day", clock_day=repr(clock_day), error=str(exc))
             _sealed_day = None
         if _sealed_day is not None:
             commit.clock_day = min(_sealed_day, 2_147_483_647)
