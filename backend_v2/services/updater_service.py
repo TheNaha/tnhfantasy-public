@@ -1818,7 +1818,6 @@ def _story_updater_read_phase(session: Session, story_id: str, chapter_id: Optio
     snap = snapshot_copy(getattr(story, "state_snapshot", None))
     clock = coerce_dict(snap.get("world_clock"))
     return {
-        "story_title": story.title,
         "persona_name": story.persona_name,
         "char_name": primary_char.name if primary_char else (story.title or "Protagonist"),
         "primary_char_id": primary_char.id if primary_char else None,

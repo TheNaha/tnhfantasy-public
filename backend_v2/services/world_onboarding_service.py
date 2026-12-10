@@ -1780,6 +1780,12 @@ async def _enrich_if_sparse(
     return current, False
 
 
+# Cap for LLM-authored per-location image prompts. The deterministic
+# filler in _build_visual_prompts uses a tighter bound; both were `[:500]`
+# vs `[:450]` literals before this constant (2026-12-11 review nit).
+_LOCATION_IMAGE_PROMPT_CAP = 500
+
+
 def _apply_location_detail(loc: Dict[str, Any], filled: str, *, require_longer_desc: bool = True) -> bool:
     """Apply a DESCRIPTION:/ATMOSPHERE:/IMAGE_PROMPT: field-pass reply to a location row.
 
@@ -1787,26 +1793,40 @@ def _apply_location_detail(loc: Dict[str, Any], filled: str, *, require_longer_d
     an improvement) and the `visual_prompts` stage (atmosphere only fills
     an empty slot; image_prompt always refreshes). Returns True when any
     field changed, so the caller can count the pass against its cap.
+
+    Description semantics (2026-12-11 review): in the main pass a reply
+    WITHOUT a `DESCRIPTION:` label counts as a bare description (the
+    whole text replaces when longer). In the visual stage
+    (`require_longer_desc=False`) only an explicit, non-empty labelled
+    description replaces — otherwise the raw reply (ATMOSPHERE:/
+    IMAGE_PROMPT: lines included) would overwrite a curated description
+    with labelled debris.
     """
     desc_part, atmos_part, img_part = filled, "", ""
+    label_seen = False
     for line in filled.splitlines():
         s = line.strip()
         upper = s.upper()
         if upper.startswith("DESCRIPTION:"):
             desc_part = s.split(":", 1)[1].strip()
+            label_seen = True
         elif upper.startswith("ATMOSPHERE:"):
             atmos_part = s.split(":", 1)[1].strip()
         elif upper.startswith("IMAGE_PROMPT:"):
             img_part = s.split(":", 1)[1].strip()
     improved = False
-    if desc_part and (not require_longer_desc or len(desc_part) > len(str(loc.get("description") or ""))):
+    if require_longer_desc:
+        if desc_part and len(desc_part) > len(str(loc.get("description") or "")):
+            loc["description"] = desc_part[:_LOCATION_DESCRIPTION_CAP]
+            improved = True
+    elif label_seen and desc_part:
         loc["description"] = desc_part[:_LOCATION_DESCRIPTION_CAP]
         improved = True
     if atmos_part and (require_longer_desc or not loc.get("atmosphere")):
         loc["atmosphere"] = atmos_part[:_ATMOSPHERE_CAP]
         improved = True
     if img_part:
-        loc["image_prompt"] = img_part[:500]
+        loc["image_prompt"] = img_part[:_LOCATION_IMAGE_PROMPT_CAP]
         improved = True
     return improved
 

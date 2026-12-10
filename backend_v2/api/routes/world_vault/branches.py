@@ -239,7 +239,10 @@ def _resolve_anchor_commit(session: Session, chat, timeline, anchor: Message):
                 (Message.created_at < anchor.created_at)
                 | ((Message.created_at == anchor.created_at) & (Message.id < anchor.id)),
             )
-            .order_by(Message.created_at.desc(), Message.id.desc())
+            # seq DESC tiebreak: two commits can reference one message
+            # (sealed + genesis-shadow); the newest commit on that
+            # message is the live one (2026-12-11 review).
+            .order_by(Message.created_at.desc(), Message.id.desc(), TC.seq.desc())
             .limit(1)
         ).first()
         if commit is None:

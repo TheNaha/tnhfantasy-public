@@ -277,10 +277,8 @@ async def generate_location_image(
     req = request or GenerateLocationImageRequest()
     inputs = await run_db(_location_image_inputs, session, location_id, req)
     if inputs is None:
-        # Re-read through the repo dependency so the 404 matches every
-        # other route in this module; the offloaded phase already
-        # established absence, so this is a formality.
-        get_or_404(location_repo.get(location_id), "Location", location_id)
+        # The offloaded phase established absence; raise directly (the
+        # old sync re-read on the event loop was redundant — review nit).
         raise NotFoundError("Location", location_id)
     prompt, checkpoint, loc_id, world_id = inputs
     job = await submit_image_job(

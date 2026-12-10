@@ -85,7 +85,7 @@ export default function WorldStagePill({
     // `world`/`cal` need the dashboard, and curPhase/curTick derive from
     // the calendar — so resolve the calendar from the dashboard world
     // first, then derive the phase/tick the presence query keys on.
-    const { data: dashboard } = useWorldDashboard(open ? worldId : null);
+    const { data: dashboard, isError: dashboardError } = useWorldDashboard(open ? worldId : null);
     const world = useMemo(
         () => (worlds || []).find((w) => w?.id === worldId) || dashboard?.world || null,
         [worlds, worldId, dashboard?.world],
@@ -93,8 +93,16 @@ export default function WorldStagePill({
     const cal = useMemo(() => resolveCalendar(world), [world]);
     const resolvedPhase = curPhase || cal.phases?.[0]?.name || 'Evening';
     const resolvedTick = typeof wc.tick === 'number' ? wc.tick : tickOfPhase(cal, resolvedPhase);
-    const { data: presence, isFetching: presenceFetching } = useWorldPresence(open ? worldId : null, resolvedTick);
-    const loadingData = open && (!dashboard || presenceFetching);
+    // Presence is keyed by the resolved tick, which needs the calendar;
+    // until the world is known (props or dashboard) the tick would come
+    // from the default calendar and key a wrong-tick fetch (review nit).
+    const calendarKnown = Boolean(world || dashboard);
+    const { data: presence, isFetching: presenceFetching } = useWorldPresence(
+        open && worldId && calendarKnown ? worldId : null,
+        resolvedTick,
+    );
+    // Settle on error too, or a failed dashboard leaves the spinner forever.
+    const loadingData = open && !dashboardError && (!dashboard || presenceFetching);
     // Downstream clock math reads the resolved phase/tick.
     const displayPhase = resolvedPhase;
     const displayTick = resolvedTick;
