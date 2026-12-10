@@ -121,6 +121,26 @@ def test_npc_schedule_presence_and_prompt_injection(client, session):
     names = {p["name"] for p in market_override}
     assert {"Captain Vane", "Mina"} <= names
 
+    # B-1 (2026-12-11): the world tick writes DICT whereabouts
+    # ({location|station, day, phase}); the resolver must accept that
+    # shape, not just hand-written strings — stringifying the dict
+    # produced a repr key that never matched any location.
+    market_dict = resolve_present_characters(
+        session,
+        world.id,
+        market.id,
+        tick=540,
+        state_snapshot={
+            "npc_whereabouts": {
+                "Captain Vane": {"location": "Spice Market", "day": 2, "phase": "Morning"}
+            }
+        },
+    )
+    dict_names = {p["name"] for p in market_dict}
+    assert "Captain Vane" in dict_names
+    captain_entry = next(p for p in market_dict if p["name"] == "Captain Vane")
+    assert captain_entry.get("source") == "override"
+
     # HTTP endpoint GET /api/v2/worlds/{world_id}/presence
     pres_resp = client.get(f"/api/v2/worlds/{world.id}/presence?tick=1100")
     assert pres_resp.status_code == 200, pres_resp.text

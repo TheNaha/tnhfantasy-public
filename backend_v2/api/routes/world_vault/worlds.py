@@ -749,6 +749,8 @@ async def generate_world_art(
         filename_prefix="WorldArt",
         source="world_art",
         workspace="world",
+        width=(req.width if req else 1280),
+        height=(req.height if req else 720),
         extra_metadata={"world_id": world.id, "art_kind": art_kind, "prompt": prompt_text},
     )
     return {"job_id": job.id, "status": "queued", "world_id": world.id, "art_kind": art_kind, "prompt": prompt_text}
