@@ -251,6 +251,14 @@ async def _run_llm_completion(
         cleaned = full_text.strip()
         if cleaned:
             return cleaned, f"llm:{provider_id}:{model_id}"
+    except (TimeoutError, asyncio.TimeoutError) as exc:
+        # Timeouts get a distinct label (2026-12-10 P-23/C13) WITHOUT breaking
+        # the never-raises contract of _run_llm_text/_run_llm_json: retrying
+        # callers (_run_field_text) can tell "timed out" from "empty reply"
+        # — a timed-out paid call may already be billed, and retrying it
+        # doubles the cost for the least-likely-fixable failure.
+        logger.warning("world_onboarding_llm_timeout", kind=kind, error=str(exc))
+        return None, "timeout"
     except Exception as exc:
         logger.warning("world_onboarding_llm_fallback", kind=kind, error=str(exc))
 
@@ -1339,7 +1347,7 @@ async def _run_field_text(session: Session, *, system_prompt: str, user_content:
     best = ""
     for temperature in (0.4, 0.7):
         try:
-            text, _engine = await _run_llm_text(
+            text, engine = await _run_llm_text(
                 session,
                 kind="world_onboarding",
                 system_prompt=system_prompt,
@@ -1348,12 +1356,15 @@ async def _run_field_text(session: Session, *, system_prompt: str, user_content:
                 temperature=temperature,
                 timeout=120.0,
             )
-        except (TimeoutError, asyncio.TimeoutError):
-            logger.warning("field_text_timeout_no_retry", timeout=120.0)
-            break
         except Exception as exc:
             logger.warning("field_text_attempt_failed", temperature=temperature, error=str(exc))
             text = None
+            engine = None
+        if engine == "timeout":
+            # P-23: no retry on timeout — the paid call may already be
+            # billed upstream; a second identical call doubles the cost.
+            logger.warning("field_text_timeout_no_retry", timeout=120.0)
+            break
         candidate = (text or "").strip()
         if len(candidate) > len(best):
             best = candidate
