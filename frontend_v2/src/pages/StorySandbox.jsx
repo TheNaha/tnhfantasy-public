@@ -1208,7 +1208,14 @@ export default function StorySandbox() {
 
     const handleBatchVariations = useCallback(() => {
         if (!lastIllustrationPrompt) return;
-        sessionStorage.setItem('tnhfantasy_batch_prompt', lastIllustrationPrompt);
+        // Blocked sessionStorage must not strand the button (2026-12-10
+        // F-33): warn and still navigate — the batch page opens blank
+        // instead of the click doing nothing.
+        try {
+            sessionStorage.setItem('tnhfantasy_batch_prompt', lastIllustrationPrompt);
+        } catch {
+            toast.error('Could not hand the prompt to Batch Generate (browser storage unavailable).');
+        }
         navigate('/batch-generate');
     }, [lastIllustrationPrompt, navigate]);
 

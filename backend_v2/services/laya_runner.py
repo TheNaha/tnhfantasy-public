@@ -44,7 +44,10 @@ class LayaRunner:
             import laya  # noqa: F401
 
             return True
-        except Exception:
+        except Exception as exc:
+            # Optional dependency: absence is expected on most hosts, so this
+            # stays debug — but a broken import is distinguishable in logs.
+            logger.debug("laya_import_failed", error=str(exc))
             return False
 
     def resolve_repo_or_path(self, model_id: str) -> str:
@@ -61,8 +64,8 @@ class LayaRunner:
             reg = get_router().registry
             if model_id in reg.models and reg.models[model_id].repo:
                 return reg.models[model_id].repo
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("laya_registry_lookup_failed", model_id=model_id, error=str(exc))
         return _MODEL_REPO_BY_ID.get(model_id, model_id)
 
     def _ensure_loaded(self, model_id: str) -> tuple[Any, Any]:

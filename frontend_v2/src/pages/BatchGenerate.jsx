@@ -188,12 +188,19 @@ export default function BatchGenerate() {
     const [activePresetName, setActivePresetName] = useState(null);
     const [prompts, setPrompts] = useState(() => [...PRESETS.character_sheet.prompts]);
     const [basePrompt, setBasePrompt] = useState(() => {
+        // Guarded (2026-12-10 F-33): a bare sessionStorage read in a useState
+        // initializer throws during render when storage is blocked and the
+        // ErrorBoundary takes the whole page. Fall back to blank.
         if (typeof window !== 'undefined') {
-            const stored = sessionStorage.getItem('tnhfantasy_batch_prompt');
-            if (stored) {
-                sessionStorage.removeItem('tnhfantasy_batch_prompt');
+            try {
+                const stored = sessionStorage.getItem('tnhfantasy_batch_prompt');
+                if (stored) {
+                    sessionStorage.removeItem('tnhfantasy_batch_prompt');
+                }
+                return stored || '';
+            } catch {
+                return '';
             }
-            return stored || '';
         }
         return '';
     });

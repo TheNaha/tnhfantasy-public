@@ -83,9 +83,11 @@ function mountWithGallery() {
     );
 }
 
-function completeImageJob(metadata) {
-    act(() => {
-        handlers.get('job.completed')({
+async function completeImageJob(metadata) {
+    // Awaited (2026-12-10 F-35): the termination handler is async since it
+    // awaits cancelQueries before patching — assertions must run after it.
+    await act(async () => {
+        await handlers.get('job.completed')({
             data: { job: { id: 'job-1', task_type: 'image', metadata } },
             sequence_number: 1,
         });
@@ -102,28 +104,28 @@ beforeEach(() => {
 });
 
 describe('comic panel completion', () => {
-    it('refreshes the gallery but does not announce the image', () => {
+    it('refreshes the gallery but does not announce the image', async () => {
         mountWithGallery();
 
-        completeImageJob({ source: 'comic_panel' });
+        await completeImageJob({ source: 'comic_panel' });
 
         expect(refetchNewestGalleryPage).toHaveBeenCalled();
         expect(toast.success).not.toHaveBeenCalled();
     });
 
-    it('still announces an ordinary image job', () => {
+    it('still announces an ordinary image job', async () => {
         mountWithGallery();
 
-        completeImageJob({ prompt: 'a knight' });
+        await completeImageJob({ prompt: 'a knight' });
 
         expect(toast.success).toHaveBeenCalled();
     });
 
-    it('still announces the completion when the gallery auto-refresh is off', () => {
+    it('still announces the completion when the gallery auto-refresh is off', async () => {
         settingsState.settings.gallery.autoRefreshOnJobComplete = false;
         mountWithGallery();
 
-        completeImageJob({ prompt: 'a knight' });
+        await completeImageJob({ prompt: 'a knight' });
 
         expect(refetchNewestGalleryPage).not.toHaveBeenCalled();
         // The setting governs the grid, not the notification. The handler used
@@ -131,10 +133,10 @@ describe('comic panel completion', () => {
         expect(toast.success).toHaveBeenCalled();
     });
 
-    it('does not refresh for the export job itself', () => {
+    it('does not refresh for the export job itself', async () => {
         mountWithGallery();
 
-        completeImageJob({ source: 'comic_export' });
+        await completeImageJob({ source: 'comic_export' });
 
         expect(refetchNewestGalleryPage).not.toHaveBeenCalled();
         expect(toast.success).not.toHaveBeenCalled();
@@ -143,12 +145,12 @@ describe('comic panel completion', () => {
 
 
 describe('expression generation completion', () => {
-    it('invalidates the character readers so the new expression appears', () => {
+    it('invalidates the character readers so the new expression appears', async () => {
         mountWithGallery();
         const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
 
-        act(() => {
-            handlers.get('job.completed')({
+        await act(async () => {
+            await handlers.get('job.completed')({
                 data: {
                     job: {
                         id: 'expr-1',

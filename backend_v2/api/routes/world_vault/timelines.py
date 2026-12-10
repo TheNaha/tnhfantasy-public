@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlmodel import Session, select
-
+from sqlalchemy import func
 from api.deps import get_session
 from core.entities import (
     Chat,
@@ -47,27 +47,41 @@ SPINE_COMMIT_LIMIT = 500
 
 
 def _timeline_payload(session: Session, timeline: Timeline, *, before_seq: int | None = None) -> dict:
-    all_commits = timeline_service.commits_of(session, timeline)
-    total_commits = len(all_commits)
-    # Backward paging: `before_seq` windows to the SPINE_COMMIT_LIMIT commits
-    # strictly older than that seq, so the UI can walk a long spine back
-    # without the payload growing. Default (no cursor) is the newest window,
-    # exactly as before.
+    # Bounded at the SQL level (2026-12-10 I-10 merged with backward paging):
+    # the payload used to load EVERY commit and slice the newest 500 in
+    # Python. `before_seq` windows to the SPINE_COMMIT_LIMIT commits strictly
+    # older than that seq so the spine can page back; the default (no
+    # cursor) is the newest window. Both fetches are SQL-bounded.
+    total_commits = timeline_service.commit_count(session, timeline)
     if before_seq is not None:
-        window_source = [c for c in all_commits if c.seq < before_seq]
+        window_total = int(
+            session.exec(
+                select(func.count(TimelineCommit.id)).where(
+                    TimelineCommit.timeline_id == timeline.id,
+                    TimelineCommit.seq < before_seq,
+                )
+            ).one()
+            or 0
+        )
+        commits = timeline_service.commits_before(session, timeline, before_seq, SPINE_COMMIT_LIMIT)
     else:
-        window_source = all_commits
-    truncated = len(window_source) > SPINE_COMMIT_LIMIT
-    commits = window_source[-SPINE_COMMIT_LIMIT:] if truncated else window_source
-    has_older = truncated or len(window_source) > len(commits)
-    # The head's seq from the FULL list: when HEAD is rewound far back on a
-    # long timeline it falls outside the capped window, and the spine
-    # header renders "rewound to #<seq>" — a missing head rendered
-    # literally "#undefined".
-    head_seq = next((c.seq for c in all_commits if c.id == timeline.head_commit_id), None)
-    # Tip from the FULL list, like head_seq: an older window's last commit
-    # is not the tip, and `isRewound` compares head against tip.
-    tip = all_commits[-1] if all_commits else None
+        window_total = total_commits
+        commits = timeline_service.latest_commits(session, timeline, SPINE_COMMIT_LIMIT)
+    truncated = total_commits > SPINE_COMMIT_LIMIT
+    has_older = window_total > len(commits)
+    # The head's seq when HEAD is rewound far back on a long timeline it
+    # falls outside the capped window, and the spine header renders
+    # "rewound to #<seq>" — a missing head rendered literally "#undefined".
+    # One indexed lookup instead of scanning the full history.
+    head_seq = None
+    if timeline.head_commit_id:
+        head_commit = session.get(TimelineCommit, timeline.head_commit_id)
+        head_seq = head_commit.seq if head_commit is not None else None
+    # Tip describes the whole timeline, not the window: an older page's last
+    # commit is not the tip, and `isRewound` compares head against tip.
+    tip = (
+        timeline_service.tip_commit(session, timeline) if before_seq is not None else (commits[-1] if commits else None)
+    )
     forks = session.exec(select(Timeline).where(Timeline.forked_from_timeline_id == timeline.id)).all()
     # One batched branch lookup for all forks instead of a get per fork.
     fork_chat_ids = [f.chat_id for f in forks if f.chat_id]
@@ -431,7 +445,7 @@ def fork_story_at_beat(session: Session, story: Story, anchor_beat: StoryBeat, b
         "story": fork_story,
         "timeline": fork_timeline,
         "chapter_map": chapter_map,
-        "snapshot_approximate": False,
+        "snapshot_approximate": _anchor_snap is None,
     }
 
 

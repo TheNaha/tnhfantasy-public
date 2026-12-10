@@ -72,8 +72,8 @@ def get_db_pool_size() -> int:
             from infrastructure.db_executor import default_pool_size
 
             return default_pool_size()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("db_pool_size_probe_failed", error=str(exc))
     return DB_POOL_SIZE + DB_MAX_OVERFLOW
 DB_POOL_TIMEOUT = _positive_int_env("COMFY_DB_POOL_TIMEOUT", 30)
 # Recycle below the usual 1h/infra limit so a long-lived pool never hands out a

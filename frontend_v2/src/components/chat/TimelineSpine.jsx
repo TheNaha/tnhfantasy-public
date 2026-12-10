@@ -64,7 +64,7 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
         );
     }
 
-    const { timeline, commits: windowCommits = [], forks = [], head_commit_id: headId, head_seq: payloadHeadSeq, tip_commit_id: tipId, has_older: hasOlder = false } = query.data;
+    const { timeline, commits: windowCommits = [], forks = [], head_commit_id: headId, head_seq: payloadHeadSeq, tip_commit_id: tipId, has_older: hasOlder = false, total_commits: totalCommits, truncated } = query.data;
     // Older pages fetched via "Load earlier commits" stick to the left of
     // the newest window; dedupe by id in case a refetch overlaps.
     const commits = [...earlier, ...windowCommits].filter((c, i, arr) => arr.findIndex((x) => x.id === c.id) === i);
@@ -183,6 +183,11 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
                 >
                     <History size={12} /> {loadingEarlier ? 'Loading earlier commits…' : 'Load earlier commits'}
                 </button>
+            )}
+            {truncated && earlier.length === 0 && (
+                <p className="text-xs text-gray-500 mb-3" data-testid="timeline-spine-truncated">
+                    Showing the newest {commits.length} of {totalCommits} commits — earlier turns exist; use Load earlier commits to page back.
+                </p>
             )}
 
             <div className="overflow-x-auto pb-1 custom-scrollbar" data-testid="timeline-spine-track">

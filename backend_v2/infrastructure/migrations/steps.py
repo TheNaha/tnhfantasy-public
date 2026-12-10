@@ -7067,7 +7067,7 @@ def _migration_128_tick_clock(conn) -> bool:
         def _pos(key, default, lo, hi):
             try:
                 value = int(cal.get(key))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return default
             return value if lo <= value <= hi else default
 
@@ -7097,7 +7097,7 @@ def _migration_128_tick_clock(conn) -> bool:
                     name = name.strip()
                     try:
                         start = int(entry.get("start_tick"))
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         continue
                     start = max(0, min(start, ticks - 1))
                 else:

@@ -32,6 +32,7 @@ from core.exceptions import NotFoundError
 from core.exceptions import ValidationError
 from services.world_ownership import MEMBER_TABLES, detach_world, members_of
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 router = APIRouter()
@@ -78,10 +79,18 @@ def _validate_tick_phases(calendar: dict | None) -> None:
         phases = ["Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"]
     if not isinstance(raw, (list, tuple)):
         raise ValidationError("calendar.tick_phases must be a list of phase labels")
+    # Canonical `phases` entries are band dicts ({name, start_tick}); compare
+    # names so a stored band-dict calendar validates against string labels
+    # (and vice versa) instead of dict-vs-string equality.
+    phase_names = [
+        entry["name"] if isinstance(entry, dict) and isinstance(entry.get("name"), str) else entry
+        for entry in phases
+    ]
     for entry in raw:
-        if entry not in phases:
+        name = entry["name"] if isinstance(entry, dict) and isinstance(entry.get("name"), str) else entry
+        if name not in phase_names:
             raise ValidationError(
-                f"calendar.tick_phases entry {entry!r} is not in this world's calendar phases {list(phases)!r}"
+                f"calendar.tick_phases entry {entry!r} is not in this world's calendar phases {phase_names!r}"
             )
 
 
@@ -316,7 +325,16 @@ def create_crossover(
         label=(payload.note or "").strip() or f"Crossover from {source.name}",
     )
     session.add(edge)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        # Concurrent duplicate grant hit the unique index (idx_world_edge_unique):
+        # return the existing edge instead of surfacing a 500.
+        session.rollback()
+        existing = crossover_grant(session, source.id, target.id)
+        if existing is not None:
+            return existing
+        raise
     session.refresh(edge)
     return edge
 

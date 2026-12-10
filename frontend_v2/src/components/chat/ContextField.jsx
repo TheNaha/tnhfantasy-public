@@ -27,6 +27,21 @@ function ContextField({
     const [editing, setEditing] = useState(false);
     const [localValue, setLocalValue] = useState(value || '');
     const inputRef = useRef(null);
+    const macroWrapRef = useRef(null);
+
+    // Focus the editor on entering edit mode. The plain branch focuses its
+    // <input> via inputRef; the macro branch has no inputRef (MacroTextarea
+    // owns its textarea), so focus its textarea — previously a no-op there.
+    const focusEditor = () => {
+        setTimeout(() => {
+            if (inputRef.current) {
+                inputRef.current.focus();
+                return;
+            }
+            const ta = macroWrapRef.current?.querySelector('textarea');
+            ta?.focus();
+        }, 0);
+    };
 
     useEffect(() => { if (!editing) setLocalValue(value || ''); }, [value, editing]);
 
@@ -44,7 +59,7 @@ function ContextField({
         <>
             {editing ? (
                 macroCtx ? (
-                    <div>
+                    <div ref={macroWrapRef}>
                         <MacroTextarea
                             value={localValue}
                             onChange={setLocalValue}
@@ -75,16 +90,18 @@ function ContextField({
                 />
                 )
             ) : (
-                <div
-                    onClick={() => { setEditing(true); setTimeout(() => inputRef.current?.focus(), 0); }}
-                    className="group cursor-pointer rounded-lg px-3 py-1.5 -mx-3 hover:bg-white/5 transition-colors flex items-center justify-between gap-2 min-h-[32px]"
+                <button
+                    type="button"
+                    onClick={() => { setEditing(true); focusEditor(); }}
+                    aria-label={`Edit ${fieldLabel || label}`}
+                    className="group cursor-pointer rounded-lg px-3 py-1.5 -mx-3 hover:bg-white/5 transition-colors flex items-center justify-between gap-2 min-h-[32px] w-full text-left"
                     title={value || placeholder}
                 >
                     <span className={clsx("text-sm truncate", value ? "text-gray-200" : "text-gray-500 italic")}>
                         {macroCtx && value ? <MacroText text={value} ctx={macroCtx} /> : (value || placeholder)}
                     </span>
                     <Edit2 size={12} className="shrink-0 text-gray-500 opacity-0 group-hover:opacity-100 transition-opacity" />
-                </div>
+                </button>
             )}
         </>
     );

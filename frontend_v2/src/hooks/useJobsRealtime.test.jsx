@@ -90,7 +90,9 @@ describe('useJobsRealtime failure cache invalidation', () => {
         await waitFor(() => expect(handlers.has('job.completed')).toBe(true));
 
         invalidate.mockClear();
-        handlers.get('job.completed')({
+        // Awaited: the termination handler is async since the cancelQueries
+        // guard landed (2026-12-10 F-35) — invalidations run after the await.
+        await handlers.get('job.completed')({
             data: {
                 job: {
                     id: 'job-voice',
@@ -115,7 +117,7 @@ describe('useJobsRealtime failure cache invalidation', () => {
         await waitFor(() => expect(handlers.has('job.completed')).toBe(true));
 
         invalidate.mockClear();
-        handlers.get('job.completed')({
+        await handlers.get('job.completed')({
             data: {
                 job: {
                     id: 'job-avatar',

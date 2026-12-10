@@ -164,9 +164,12 @@ export function useActiveChatStreams(chatId) {
         initialData: [],
         enabled: !!chatId,
         // We mutate this cache manually via setStreamingJob/clearStreamingJob,
-        // so it must never auto-refetch or garbage-collect while mounted.
+        // so it must never auto-refetch while mounted. gcTime stays finite
+        // (30 min — longer than any plausible reply): Infinity retained one
+        // empty entry per chat ever opened for the whole session
+        // (2026-12-10 F-39).
         staleTime: Infinity,
-        gcTime: Infinity,
+        gcTime: 30 * 60 * 1000,
         retry: false,
     });
 

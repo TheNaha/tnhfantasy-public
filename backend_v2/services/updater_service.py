@@ -129,7 +129,7 @@ def coerce_int(value: Any, default: int) -> int:
     if isinstance(value, str):
         try:
             return int(float(value.strip()))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return default
     return default
 
@@ -876,27 +876,12 @@ def _resolve_updater_agent_prompt(
     return f"{rendered.strip()}{gate_note}\n\nOutput valid JSON only.", resolved.sampler_overrides()
 
 
-async def enqueue_state_updater_if_needed(
-    session: Session,
-    *,
-    chat_id: str,
-    character_id: Optional[str],
-    decision: DirectorDecisionResult,
-    job_service: Any,
-    force: bool = False,
-    pending_chain: Optional[Dict[str, Any]] = None,
-    branch_id: Optional[str] = None,
-) -> Optional[str]:
-    """Enqueue a background `state_updater` LLM job on the `util` role if gates fired.
+def _updater_read_phase(session: Session, chat_id: str, character_id: Optional[str], branch_id: Optional[str]):
+    """Sync read phase of `enqueue_state_updater_if_needed` (runs via run_db).
 
-    `branch_id` scopes the transcript to the thread the turn belongs to. The
-    read used to have no branch predicate at all, so on a forked chat the
-    Statekeeper was shown every branch's copy of the conversation interleaved
-    and wrote state deltas for a thread that never happened.
+    Returns `(chat, character, char_name, user_name, recent_lines)` or `None`
+    when there is nothing to enqueue for (no chat / no messages / no lines).
     """
-    if not force and not decision.should_run_updater:
-        return None
-
     chat = session.get(Chat, chat_id)
     if not chat:
         return None
@@ -925,6 +910,40 @@ async def enqueue_state_updater_if_needed(
 
     if not recent_lines:
         return None
+    return chat, character, char_name, user_name, recent_lines
+
+
+async def enqueue_state_updater_if_needed(
+    session: Session,
+    *,
+    chat_id: str,
+    character_id: Optional[str],
+    decision: DirectorDecisionResult,
+    job_service: Any,
+    force: bool = False,
+    pending_chain: Optional[Dict[str, Any]] = None,
+    branch_id: Optional[str] = None,
+) -> Optional[str]:
+    """Enqueue a background `state_updater` LLM job on the `util` role if gates fired.
+
+    `branch_id` scopes the transcript to the thread the turn belongs to. The
+    read used to have no branch predicate at all, so on a forked chat the
+    Statekeeper was shown every branch's copy of the conversation interleaved
+    and wrote state deltas for a thread that never happened.
+    """
+    if not force and not decision.should_run_updater:
+        return None
+
+    # Read phase offloaded (2026-12-10 B-40b): this function is awaited from
+    # async routes (evaluate, pipeline stages) and its session.get/exec
+    # reads blocked the event loop. The prompt build below is pure
+    # computation over the returned primitives.
+    from infrastructure.db_executor import run_db
+
+    read = await run_db(_updater_read_phase, session, chat_id, character_id, branch_id)
+    if read is None:
+        return None
+    chat, character, char_name, user_name, recent_lines = read
 
     triggered = list(decision.triggered_gates) if decision.triggered_gates else list(UPDATER_GATE_KEYS)
     prompt = build_state_updater_prompt(
@@ -1260,7 +1279,7 @@ def _apply_updater_result(
     cur_day = coerce_int(clock.get("day"), 1)
     try:
         day_delta = int(deltas.get("clock_day_delta") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         day_delta = 0
     if day_delta > 0:
         cur_day += day_delta
@@ -1427,7 +1446,7 @@ def _apply_updater_result(
                 "affinity": 50,
             }
             entry["status"] = t_status
-            if isinstance(r_up.get("affinity"), (int, float)):
+            if isinstance(r_up.get("affinity"), (int, float)) and r_up["affinity"] == r_up["affinity"] and abs(r_up["affinity"]) != float("inf"):
                 entry["affinity"] = max(0, min(100, int(r_up["affinity"])))
             rel_by_target[t_key] = entry
 
@@ -1483,7 +1502,7 @@ def _apply_updater_result(
     if "affinity_delta" in deltas and "character_affinity" not in locked and "affinity" not in locked:
         try:
             aff_delta = int(deltas.get("affinity_delta") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             aff_delta = 0
         aff_delta = max(-2, min(2, aff_delta))
         if aff_delta:

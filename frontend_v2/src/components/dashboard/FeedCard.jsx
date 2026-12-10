@@ -176,7 +176,19 @@ const FeedCard = memo(function FeedCard({
   const metadata = cachedMeta || item.metadata;
 
   const ensureMetadata = useCallback(async () => {
-    if (metadata) return metadata;
+    // A warm cache entry older than the 5-minute staleTime must not
+    // short-circuit: `getQueryData` is non-reactive and never consults
+    // staleTime, so a file rewritten at the same path kept its first-seen
+    // metadata for the whole session (2026-12-10 F-31 — the failure F-26
+    // bounded re-entering through the warm cache). Age-check via query
+    // state; embedded `item.metadata` has no query state and still wins.
+    if (cachedMeta) {
+      const state = queryClient.getQueryState(['metadata', itemPath]);
+      const age = state?.dataUpdatedAt ? Date.now() - state.dataUpdatedAt : 0;
+      if (age < 5 * 60 * 1000) return cachedMeta;
+    } else if (metadata) {
+      return metadata;
+    }
     try {
       const data = await queryClient.fetchQuery({
         queryKey: ['metadata', itemPath],
@@ -190,7 +202,7 @@ const FeedCard = memo(function FeedCard({
       if (error instanceof ApiError && error.status === 404) return null;
       throw error;
     }
-  }, [metadata, itemPath, metadataEndpoint, queryClient]);
+  }, [cachedMeta, metadata, itemPath, metadataEndpoint, queryClient]);
 
   const loadImageBlob = useCallback(async () => {
     const controller = new AbortController();

@@ -14,7 +14,7 @@
  */
 
 /** The metadata object for an asset, tolerating both spellings. */
-export function getAssetMetadata(asset) {
+function getAssetMetadata(asset) {
     if (!asset) return null;
     return asset.metadata ?? asset.metadata_ ?? null;
 }

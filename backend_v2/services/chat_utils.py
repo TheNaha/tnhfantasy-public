@@ -52,7 +52,7 @@ def resolve_context_tokens(chat, session=None, kind: str = "chat_reply") -> int:
                 entity["max_context_tokens"] = chat.max_context_tokens
             return int(effective_limits(session, kind, pin=pin, entity_samplers=entity)["context_budget"])
         except Exception as exc:
-            logger.debug("effective_context_tokens_failed", error=str(exc))
+            logger.warning("effective_context_tokens_failed", error=str(exc))
     if getattr(chat, "max_context_tokens", None) and chat.max_context_tokens > 0:
         return chat.max_context_tokens
     try:
@@ -64,7 +64,7 @@ def resolve_context_tokens(chat, session=None, kind: str = "chat_reply") -> int:
         if val and int(val) > 0:
             return int(val)
     except Exception as exc:
-        logger.debug("max_context_tokens_config_parse_failed", error=str(exc))
+        logger.warning("max_context_tokens_config_parse_failed", error=str(exc))
     return _DEFAULT_CONTEXT_TOKENS
 
 
@@ -77,7 +77,7 @@ def history_row_limit(budget: int) -> int:
     """
     try:
         return 200 if int(budget) <= 32768 else 5000
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 200
 
 

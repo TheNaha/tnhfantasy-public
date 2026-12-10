@@ -83,7 +83,7 @@ def _as_int(value: Any) -> int | None:
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -194,7 +194,8 @@ def _registry_entry(model_id: str) -> dict | None:
         from services.llm_router import get_router
 
         entry = get_router().registry.models.get(model_id)
-    except Exception:
+    except Exception as exc:
+        logger.warning("capability_registry_lookup_failed", model_id=model_id, error=str(exc))
         return None
     if entry is None:
         return None

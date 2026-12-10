@@ -696,3 +696,249 @@ def test_append_time_jump_refuses_rewound_timeline(session, world: World):
 
     with pytest.raises(ValidationError):
         timeline_service.append_time_jump(session, tl, day=9, phase="Night")
+# --- 2026-12-10 B-32/B-33/B-34/B-35/B-36 regression tests -------------------
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan"), "inf", "two", None])
+def test_advance_ticks_never_raises_on_bad_inputs(world: World, bad):
+    """`advance_ticks`/`format_clock_tick` promised tolerant coercion but only
+    caught TypeError/ValueError — `int(float("inf"))` raises OverflowError and
+    broke every clock consumer (B-32)."""
+    assert timeline_service.advance_ticks(world, day=bad, tick=0, minutes=0) == (1, 0)
+    assert timeline_service.advance_ticks(world, day=1, tick=bad, minutes=0)[1] == 0
+    assert timeline_service.advance_ticks(world, day=1, tick=0, minutes=bad) == (1, 0)
+    rendered = timeline_service.format_clock_tick(world, bad, bad)
+    assert isinstance(rendered, str) and rendered
+
+
+def test_advance_clock_coerces_bad_steps(world: World):
+    """`advance_clock` never coerced `steps`: a float raised TypeError, `inf`
+    raised OverflowError (B-32)."""
+    day, phase = timeline_service.advance_clock(world, day=1, phase="Dawn", steps=float("inf"))
+    assert day >= 1 and isinstance(phase, str)
+    day, _ = timeline_service.advance_clock(world, day=1, phase="Dawn", steps=1.0)
+    assert day >= 1
+
+
+def test_validate_tick_phases_accepts_band_dict_phases(world: World):
+    """Band dicts are the canonical stored `phases` shape; `_validate_tick_phases`
+    compared string labels against raw dicts and 400ed legitimate calendars
+    (B-33)."""
+    from core.exceptions import ValidationError
+
+    from api.routes.world_vault.worlds import _validate_tick_phases
+
+    band_calendar = {
+        "phases": [{"name": "Dawn", "start_tick": 0}, {"name": "Night", "start_tick": 100}],
+        "tick_phases": ["Dawn", "Night"],
+    }
+    _validate_tick_phases(band_calendar)  # must not raise
+    with pytest.raises(ValidationError):
+        _validate_tick_phases({**band_calendar, "tick_phases": ["Noon"]})
+
+
+def test_create_chat_request_bounds_start_day():
+    """`start_day = 10**20` overflowed the PG INTEGER column at insert (B-35)."""
+    from pydantic import ValidationError as PydanticValidationError
+
+    from api.routes.world_vault.chats import CreateChatRequest
+
+    with pytest.raises(PydanticValidationError):
+        CreateChatRequest(start_day=10**20)
+    assert CreateChatRequest(start_day=1).start_day == 1
+
+
+def test_create_timeline_clamps_huge_start_day(session: Session, world: World):
+    chat = Chat(name="Wide day", world_id=world.id)
+    session.add(chat)
+    session.commit()
+    tl = timeline_service.create_timeline(
+        session, world_id=world.id, kind="chat", chat_id=chat.id, name="Wide day", start_day=10**20
+    )
+    assert tl.start_day == 1
+
+
+def test_sampler_and_map_fields_reject_non_finite():
+    """Float fields accepted inf/nan; sampler values flow verbatim into the
+    provider workflow where inf serialises to invalid strict JSON (B-36)."""
+    from pydantic import ValidationError as PydanticValidationError
+
+    from api.routes.world_vault.chats import UpdateChatRequest
+    from api.routes.world_vault.locations import LocationCreate, LocationUpdate
+
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(PydanticValidationError):
+            UpdateChatRequest(temperature=bad)
+        with pytest.raises(PydanticValidationError):
+            LocationCreate(name="Peak", map_x=bad)
+        with pytest.raises(PydanticValidationError):
+            LocationUpdate(map_x=bad)
+    assert UpdateChatRequest(temperature=0.7).temperature == 0.7
+    assert LocationCreate(name="Peak", map_x=1.5).map_x == 1.5
+
+
+def test_config_number_rejects_non_finite():
+    """`_check_range` let nan through (both comparisons false) and inf past
+    one-sided bounds (B-36)."""
+    from config import _number
+
+    for bad in (float("inf"), float("-inf"), float("nan")):
+        with pytest.raises(ValueError):
+            _number("ai", "maxContextTokens", bad)
+    assert _number("ai", "maxContextTokens", 4096) == 4096.0
+    assert _number("ai", "maxContextTokens", None) is None
+
+
+def test_coerce_int_string_branch_never_raises_on_inf():
+    """`coerce_int("inf")` raised OverflowError while the float branch was
+    guarded — a stored `{"day": "inf"}` clock broke every tick (B-32)."""
+    from services.updater_service import coerce_int
+
+    assert coerce_int("inf", 7) == 7
+    assert coerce_int("-inf", 7) == 7
+    assert coerce_int("inf", 7) is not None
+    assert coerce_int(float("inf"), 7) == 7
+    assert coerce_int("3", 7) == 3
+
+
+def test_fork_story_at_beat_reports_approximate_without_snapshot(session: Session, world: World):
+    """`fork_story_at_beat` hardcoded `snapshot_approximate: False` even when
+    the anchor had no snapshot at all (B-34); clients could not distinguish an
+    exact fork from an empty-state one."""
+    from api.routes.world_vault.timelines import fork_story_at_beat
+
+    story = Story(title="Fork me", world_id=world.id, memory="m")
+    session.add(story)
+    session.commit()
+    session.refresh(story)
+    tl = timeline_service.create_timeline(
+        session, world_id=world.id, kind="story", story_id=story.id, name=story.title
+    )
+    session.commit()
+    chapter = StoryChapter(story_id=story.id, chapter_number=1, title="C1", content="")
+    session.add(chapter)
+    session.commit()
+    session.refresh(chapter)
+    beat = StoryBeat(chapter_id=chapter.id, position=0, role="narrator", content="Opening.")
+    session.add(beat)
+    session.commit()
+    session.refresh(beat)
+    # Anchor commit WITHOUT any state_snapshot (a bare story_beat).
+    timeline_service.append_commit(session, tl, kind="story_beat", beat_id=beat.id, sealed=True)
+    session.commit()
+
+    result = fork_story_at_beat(session, story, beat)
+    assert result["snapshot_approximate"] is True
+
+
+def test_fork_story_at_beat_exact_when_snapshot_present(session: Session, world: World):
+    from api.routes.world_vault.timelines import fork_story_at_beat
+
+    story = Story(title="Fork exact", world_id=world.id, memory="m")
+    session.add(story)
+    session.commit()
+    session.refresh(story)
+    tl = timeline_service.create_timeline(
+        session, world_id=world.id, kind="story", story_id=story.id, name=story.title
+    )
+    session.commit()
+    chapter = StoryChapter(story_id=story.id, chapter_number=1, title="C1", content="")
+    session.add(chapter)
+    session.commit()
+    session.refresh(chapter)
+    beat = StoryBeat(chapter_id=chapter.id, position=0, role="narrator", content="Opening.")
+    session.add(beat)
+    session.commit()
+    session.refresh(beat)
+    lived = {"world_clock": {"day": 1, "time_of_day": "Dawn", "location": "Keep"}}
+    timeline_service.append_commit(
+        session,
+        tl,
+        kind="story_beat",
+        beat_id=beat.id,
+        snapshot_after={"memory": "m", "state_snapshot": lived},
+        sealed=True,
+    )
+    session.commit()
+
+    result = fork_story_at_beat(session, story, beat)
+    assert result["snapshot_approximate"] is False
+
+
+def test_latest_commits_matches_full_list_tail(session: Session, world: World):
+    """The bounded spine query must return exactly the newest N commits in
+    seq order — the same window the old load-all-then-slice produced
+    (2026-12-10 I-10)."""
+    chat = Chat(name="Bounded", world_id=world.id)
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    tl = timeline_service.create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name="Bounded")
+    session.commit()
+    for i in range(12):
+        timeline_service.append_commit(session, tl, kind="chat_turn", summary=f"turn {i}")
+    session.commit()
+
+    full = timeline_service.commits_of(session, tl)
+    tail = timeline_service.latest_commits(session, tl, 5)
+    assert [c.id for c in tail] == [c.id for c in full[-5:]]
+    assert timeline_service.commit_count(session, tl) == len(full)
+    # Limit above the total returns everything, in order.
+    assert [c.id for c in timeline_service.latest_commits(session, tl, 10_000)] == [c.id for c in full]
+
+
+def test_create_crossover_grant_race_returns_existing_edge():
+    """Concurrent duplicate grants hit `idx_world_edge_unique`; the route
+    check-then-inserts without catching IntegrityError and 500ed (B-31
+    companion finding). The handler now rolls back and returns the edge."""
+    from unittest.mock import patch
+
+    from sqlalchemy.exc import IntegrityError
+
+    from api.routes.world_vault.worlds import CrossoverCreate, create_crossover
+    from core.entities import WorldEdge
+
+    class _Repo:
+        def __init__(self, entity):
+            self._entity = entity
+
+        def get(self, _id):
+            return self._entity
+
+    source = World(name="Origin")
+    existing = WorldEdge(
+        source_entity_type="world",
+        source_entity_id="src",
+        target_entity_type="world",
+        target_entity_id="dst",
+        relation_type="crossover",
+        label="Crossover from Origin",
+    )
+    calls = {"n": 0}
+
+    def fake_grant(_session, _src, _dst):
+        calls["n"] += 1
+        return existing if calls["n"] > 1 else None
+
+    class _Session:
+        def add(self, _edge):
+            pass
+
+        def commit(self):
+            raise IntegrityError("INSERT", {}, Exception("dup"))
+
+        def rollback(self):
+            pass
+
+        def refresh(self, _edge):
+            pass
+
+    with patch("services.world_ownership.crossover_grant", side_effect=fake_grant):
+        result = create_crossover(
+            "src",
+            CrossoverCreate(target_world_id="dst"),
+            session=_Session(),
+            world_repo=_Repo(source),
+        )
+    # The repos return the same stub object; assert the existing edge came back.
+    assert result is existing

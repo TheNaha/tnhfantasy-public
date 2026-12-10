@@ -1,0 +1,43 @@
+{
+  "id": "high_fantasy",
+  "name": "High Fantasy Realm",
+  "description": "A sword-and-sorcery kingdom of guilds, old gods, and a throne under threat. Characters, places, lore, and a starter scenario — all editable.",
+  "genre": "Fantasy",
+  "tags": ["magic", "kingdom", "quests"],
+  "world": {
+    "name": "The Sundered Kingdom",
+    "description": "A mountain kingdom where the old dragon-throne stands empty. Guilds hoard magic, wild roads breed unrest, and every village keeps one eye on the passes."
+  },
+  "characters": [
+    {
+      "name": "Kaelen Thorne",
+      "description": "A hedge-knight turned road-warden who answers trouble with a blade and questions later.",
+      "personality": "Gruff, loyal, dry-witted; trusts deeds over oaths."
+    },
+    {
+      "name": "Isolde Vane",
+      "description": "Court mage who trades secrets as currency and never gives one away twice.",
+      "personality": "Poised, calculating, quietly kind; keeps a ledger of favors."
+    }
+  ],
+  "locations": [
+    {"name": "Emberfall Keep", "description": "The capital fortress, scarred by the last dragon war.", "tags": ["capital", "fortress"]},
+    {"name": "The Gildedmarket", "description": "A bazaar where anything can be bought — including trouble.", "tags": ["market", "city"]}
+  ],
+  "lorebooks": [
+    {
+      "name": "Realm Codex",
+      "entries": [
+        {"keys": ["dragon throne", "Throne"], "content": "The empty dragon-throne has stood vacant for thirty years; whoever seats it claims the old compact with the wyrms."},
+        {"keys": ["guilds", "mages guild"], "content": "The Mages' Guild licenses every spell cast within the realm and fines unlicensed work double."}
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "The Empty Throne",
+      "prompt_template": "A summons arrives at Emberfall Keep: the council meets at dawn to name a heir — or a usurper. {{char}} waits in the throne room when {{user}} arrives."
+    }
+  ],
+  "stories": []
+}

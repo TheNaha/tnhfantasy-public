@@ -115,7 +115,8 @@ describe('useJobsRealtime honours gallery.autoRefreshOnJobComplete', () => {
         setAutoRefresh(true);
         await mount();
 
-        handlers.get('job.completed')(COMPLETED_IMAGE_JOB);
+        // Awaited: the handler is async since the cancelQueries guard (F-35).
+        await handlers.get('job.completed')(COMPLETED_IMAGE_JOB);
 
         expect(refetchNewestGalleryPage).toHaveBeenCalled();
     });
@@ -124,7 +125,7 @@ describe('useJobsRealtime honours gallery.autoRefreshOnJobComplete', () => {
         setAutoRefresh(false);
         await mount();
 
-        handlers.get('job.completed')(COMPLETED_IMAGE_JOB);
+        await handlers.get('job.completed')(COMPLETED_IMAGE_JOB);
 
         expect(refetchNewestGalleryPage).not.toHaveBeenCalled();
     });

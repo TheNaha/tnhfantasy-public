@@ -1767,7 +1767,7 @@ export default function LLMStudio() {
                                         aria-label="Global fallback context tokens"
                                         type="range"
                                         min="1024"
-                                        max="2000000"
+                                        max="32768"
                                         step="1024"
                                         value={aiSettings.maxContextTokens ?? 4096}
                                         disabled={aiSettings.maxContextTokens == null}

@@ -15,6 +15,14 @@ import { MACRO_LABELS, resolveMacroDisplay, scanMacros } from '../../utils/macro
  * Props: { text, ctx {user, char, persona, original, now} }
  */
 export default function MacroText({ text, ctx = {} }) {
+    // Callers pass fresh `buildMacroCtx({...})` literals every render, which
+    // would defeat the useMemo below (chips rebuilt per parent render).
+    // Stabilize on the fields resolution actually reads.
+    const stableCtx = useMemo(
+        () => ctx,
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [ctx?.char, ctx?.user, ctx?.persona, ctx?.original],
+    );
     const nodes = useMemo(() => {
         if (!text) return [];
         const spans = scanMacros(text);
@@ -24,13 +32,13 @@ export default function MacroText({ text, ctx = {} }) {
         spans.forEach((span, idx) => {
             if (span.start > cursor) out.push(text.slice(cursor, span.start));
             out.push(
-                <MacroChip key={`${span.start}-${idx}`} span={span} ctx={ctx} />,
+                <MacroChip key={`${span.start}-${idx}`} span={span} ctx={stableCtx} />,
             );
             cursor = span.end;
         });
         if (cursor < text.length) out.push(text.slice(cursor));
         return out;
-    }, [text, ctx]);
+    }, [text, stableCtx]);
 
     if (!text) return null;
     return <>{nodes}</>;

@@ -559,7 +559,9 @@ async def _notify_cross_process(event_type: EventType, job_data: dict[str, Any])
         await asyncio.to_thread(_notify_sync, payload)
     except Exception as exc:
         # Never let a cross-process notify failure break the local event path.
-        logger.debug("cross_process_notify_failed", channel=CROSS_PROCESS_EVENT_CHANNEL, error=str(exc))
+        # Warning (not debug): with UVICORN_WORKERS>1 the other processes
+        # silently miss this event — a behaviour-changing fallback.
+        logger.warning("cross_process_notify_failed", channel=CROSS_PROCESS_EVENT_CHANNEL, error=str(exc))
 
 
 #: Identifies this process in cross-process NOTIFY payloads. The NOTIFY

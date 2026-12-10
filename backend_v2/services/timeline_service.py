@@ -23,10 +23,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from core.entities import Chat, Location, Story, Timeline, TimelineCommit, World
 from core.exceptions import ValidationError
+from infrastructure.logging import get_logger
+
+logger = get_logger("timeline_service")
 
 DEFAULT_START_PHASE = "Evening"
 DEFAULT_START_LOCATION_LABEL = "Starting Scene"
@@ -181,16 +185,16 @@ def advance_ticks(world, *, day: int, tick: int, minutes: int) -> tuple[int, int
     cal = resolve_calendar(world)
     try:
         cur_day = max(1, int(day))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         cur_day = 1
     try:
         cur_tick = int(tick)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         cur_tick = 0
     cur_tick = max(0, min(cur_tick, cal["ticks_per_day"] - 1))
     try:
         delta = int(minutes)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         delta = 0
     total = cur_tick + delta
     wraps, new_tick = divmod(total, cal["ticks_per_day"])
@@ -218,11 +222,11 @@ def format_clock_tick(world, day: int, tick: int) -> str:
     cal = resolve_calendar(world)
     try:
         cur_day = max(1, int(day))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         cur_day = 1
     try:
         cur_tick = int(tick)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         cur_tick = 0
     cur_tick = max(0, min(cur_tick, cal["ticks_per_day"] - 1))
 
@@ -284,13 +288,17 @@ def advance_clock(world, *, day: int, phase: str, steps: int = 1) -> tuple[int, 
     tick-in-band in the next band, so phase-only callers keep their exact
     old behavior while ticks stay authoritative underneath.
     """
+    try:
+        steps = int(steps)
+    except (TypeError, ValueError, OverflowError):
+        steps = 1
     if steps < 0:
         raise ValidationError("steps must be >= 0")
     cal = resolve_calendar(world)
     bands = cal["phases"]
     try:
         cur_day = max(1, int(day))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         cur_day = 1
     cleaned = _phase_candidate(phase) if isinstance(phase, str) else ""
     idx = next((i for i, b in enumerate(bands) if b["name"] == cleaned), 0)
@@ -395,7 +403,9 @@ def create_timeline(
         name=name or "",
         forked_from_timeline_id=forked_from_timeline_id,
         forked_from_commit_id=forked_from_commit_id,
-        start_day=start_day if isinstance(start_day, int) and start_day >= 1 else 1,
+        # Bounded to the PG INTEGER range: an unbounded start_day overflows
+        # on insert against Postgres (SQLite masks it).
+        start_day=start_day if isinstance(start_day, int) and 1 <= start_day <= 2_147_483_647 else 1,
         start_phase=_resolved_phase or DEFAULT_START_PHASE,
         start_tick=_resolved_tick,
         start_location_id=start_location_id,
@@ -421,7 +431,9 @@ def create_timeline(
         parent_commit_ids=[],
         kind="system",
         summary=GENESIS_SUMMARY,
-        snapshot_after=_copy.deepcopy(initial_snapshot) if isinstance(initial_snapshot, dict) and initial_snapshot else None,
+        snapshot_after=_copy.deepcopy(initial_snapshot)
+        if isinstance(initial_snapshot, dict) and initial_snapshot
+        else None,
         clock_day=timeline.start_day,
         clock_phase=timeline.start_phase,
         clock_tick=timeline.start_tick,
@@ -483,7 +495,15 @@ def append_commit(
     """
     head = _head_commit(session, timeline)
     _world = session.get(World, timeline.world_id)
-    _clock_day = max(1, int(clock_day)) if clock_day is not None else None
+    try:
+        _clock_day = max(1, int(clock_day)) if clock_day is not None else None
+    except (TypeError, ValueError, OverflowError) as exc:
+        # Tolerant by contract (B-32) — but a garbage clock_day here means a
+        # caller bug; say so instead of silently storing None.
+        logger.debug("append_commit_bad_clock_day", clock_day=repr(clock_day), error=str(exc))
+        _clock_day = None
+    if _clock_day is not None and _clock_day > 2_147_483_647:
+        _clock_day = 2_147_483_647
     _clock_phase = snap_phase(_world, clock_phase) if clock_phase is not None else None
     _clock_tick = clock_tick if isinstance(clock_tick, int) else None
     if _clock_tick is not None:
@@ -557,7 +577,13 @@ def seal_commit(
         _seal_tl = session.get(Timeline, commit.timeline_id)
         _seal_world = session.get(World, _seal_tl.world_id) if _seal_tl is not None else None
     if clock_day is not None:
-        commit.clock_day = max(1, int(clock_day))
+        try:
+            _sealed_day = max(1, int(clock_day))
+        except (TypeError, ValueError, OverflowError) as exc:
+            logger.debug("seal_commit_bad_clock_day", clock_day=repr(clock_day), error=str(exc))
+            _sealed_day = None
+        if _sealed_day is not None:
+            commit.clock_day = min(_sealed_day, 2_147_483_647)
     if isinstance(clock_tick, int):
         # Tick authoritative: phase label derives from it.
         commit.clock_tick = clock_tick
@@ -665,6 +691,54 @@ def commits_of(session: Session, timeline: Timeline) -> list[TimelineCommit]:
             select(TimelineCommit).where(TimelineCommit.timeline_id == timeline.id).order_by(TimelineCommit.seq.asc())
         ).all()
     )
+
+
+def commit_count(session: Session, timeline: Timeline) -> int:
+    """Total commits on the timeline (COUNT query — no row materialization)."""
+    return int(
+        session.exec(select(func.count(TimelineCommit.id)).where(TimelineCommit.timeline_id == timeline.id)).one() or 0
+    )
+
+
+def latest_commits(session: Session, timeline: Timeline, limit: int) -> list[TimelineCommit]:
+    """The newest `limit` commits in seq order, fetched with a bounded query.
+
+    The spine renders from the head/tip, so capping at the SQL level (instead
+    of loading every commit and slicing in Python) keeps a years-long chat's
+    read O(limit) rather than O(history).
+    """
+    rows = list(
+        session.exec(
+            select(TimelineCommit)
+            .where(TimelineCommit.timeline_id == timeline.id)
+            .order_by(TimelineCommit.seq.desc())
+            .limit(limit)
+        ).all()
+    )
+    rows.reverse()
+    return rows
+
+
+def commits_before(session: Session, timeline: Timeline, before_seq: int, limit: int) -> list[TimelineCommit]:
+    """The newest `limit` commits strictly older than `before_seq`, in seq order.
+
+    Bounded twin of `latest_commits` for the spine's backward paging: the
+    "Load earlier commits" window is fetched with `seq < before_seq` at the
+    SQL level instead of materializing the whole history and slicing it.
+    """
+    rows = list(
+        session.exec(
+            select(TimelineCommit)
+            .where(
+                TimelineCommit.timeline_id == timeline.id,
+                TimelineCommit.seq < before_seq,
+            )
+            .order_by(TimelineCommit.seq.desc())
+            .limit(limit)
+        ).all()
+    )
+    rows.reverse()
+    return rows
 
 
 def timeline_for_chat(session: Session, chat: Chat) -> Timeline | None:
@@ -923,13 +997,13 @@ def _check_merge_cross_world(session: Session, target: Timeline, source: Timelin
         crossover_grant(session, source.world_id, target.world_id) is None
         and crossover_grant(session, target.world_id, source.world_id) is None
     ):
-        raise ValidationError(
-            "Cross-world merge requires an active crossover grant between the two worlds."
-        )
+        raise ValidationError("Cross-world merge requires an active crossover grant between the two worlds.")
     return True
 
 
-def _reconcile_snapshots(target_snap: dict, source_snap: dict, *, strategy: str = "target_wins") -> tuple[dict, dict, list[dict]]:
+def _reconcile_snapshots(
+    target_snap: dict, source_snap: dict, *, strategy: str = "target_wins"
+) -> tuple[dict, dict, list[dict]]:
     import copy as _copy
 
     merged = _copy.deepcopy(target_snap)
@@ -1043,7 +1117,9 @@ def preview_timeline_merge(
     s_state = _extract_lived_state(s_commit_snap or getattr(s_owner, "state_snapshot", None))
 
     merged, diff, conflicts = _reconcile_snapshots(t_state, s_state, strategy=strategy)
-    suggested_summary = f"Merged '{source_timeline.name or 'branch'}' (#{src_commit.seq}) into '{target_timeline.name or 'timeline'}'"
+    suggested_summary = (
+        f"Merged '{source_timeline.name or 'branch'}' (#{src_commit.seq}) into '{target_timeline.name or 'timeline'}'"
+    )
 
     return {
         "target_timeline_id": target_timeline.id,

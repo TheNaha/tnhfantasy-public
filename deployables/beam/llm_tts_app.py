@@ -248,6 +248,13 @@ async def llm_socket(websocket: WebSocket):
         return
 
     body: Dict[str, Any] = {"model": payload.get("model"), "messages": messages, "stream": True}
+    # Tools were dropped here until 2026-12-10 (B-31): the backend now sends
+    # them, and the delta loop below already reassembles tool_calls. A
+    # non-list value is a producer bug — drop it rather than forwarding a
+    # malformed body upstream (400 + burned retry).
+    if isinstance(payload.get("tools"), list) and payload["tools"]:
+        body["tools"] = payload["tools"]
+        body["tool_choice"] = payload.get("tool_choice") or "auto"
     for backend_key, upstream_key in _SAMPLER_KEYS.items():
         if payload.get(backend_key) is not None:
             body[upstream_key] = payload[backend_key]

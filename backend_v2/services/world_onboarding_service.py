@@ -617,7 +617,7 @@ async def _run_llm_completion(
     try:
         target = resolve_llm_target(kind, session)
     except Exception as exc:
-        logger.debug("world_onboarding_target_resolve_failed", kind=kind, error=str(exc))
+        logger.warning("world_onboarding_target_resolve_failed", kind=kind, error=str(exc))
         return None, "heuristic"
     provider_id = target.provider_id
     if not provider_id:
@@ -662,7 +662,7 @@ async def _run_llm_completion(
                 if content:
                     full_text = str(content)
             elif event_kind in ("failed", "error"):
-                logger.debug(
+                logger.warning(
                     "world_onboarding_llm_error_event",
                     kind=kind,
                     error=event.get("message") or event.get("error"),
@@ -680,8 +680,16 @@ async def _run_llm_completion(
         cleaned = full_text.strip()
         if cleaned:
             return cleaned, f"llm:{provider_id}:{model_id}"
+    except (TimeoutError, asyncio.TimeoutError) as exc:
+        # Timeouts get a distinct label (2026-12-10 P-23/C13) WITHOUT breaking
+        # the never-raises contract of _run_llm_text/_run_llm_json: retrying
+        # callers (_run_field_text) can tell "timed out" from "empty reply"
+        # — a timed-out paid call may already be billed, and retrying it
+        # doubles the cost for the least-likely-fixable failure.
+        logger.warning("world_onboarding_llm_timeout", kind=kind, error=str(exc))
+        return None, "timeout"
     except Exception as exc:
-        logger.debug("world_onboarding_llm_fallback", kind=kind, error=str(exc))
+        logger.warning("world_onboarding_llm_fallback", kind=kind, error=str(exc))
 
     return None, "heuristic"
 
@@ -756,17 +764,7 @@ async def _analyze_avatar_with_vision(
     b64_img = base64.b64encode(avatar_bytes).decode("ascii")
     data_uri = f"data:image/png;base64,{b64_img}"
     blocks = app_config.get_system_prompt_blocks() or {}
-    system_prompt = blocks.get("vision_avatar_analysis") or (
-        "You are analyzing a character portrait for a living-world character record. Describe only what the image shows: "
-        "appearance, hair, eyes, expression, clothing, accessories, setting and light behind them. Return ONLY valid JSON with keys:\n"
-        "- visual_tags: array of 8-12 concise appearance tags a prompt writer can reuse (hair color/style, eye color, features, lighting)\n"
-        "- outfit_description: concise description of the outfit worn in the image (max 80 chars)\n"
-        '- wardrobe_presets: array of 2-3 objects `{"name": "...", "outfit": "...", "visual_tags": "..."}`\n'
-        "- inferred_location: backdrop/setting visible in the image (max 60 chars)\n"
-        "- inferred_time_of_day: lighting/time of day visible (e.g. 'Neon-lit Midnight', 'Golden Hour')\n"
-        "- inferred_mood: facial expression/demeanor (max 40 chars)\n"
-        "Do not invent features the image does not show."
-    )
+    system_prompt = blocks.get("vision_avatar_analysis") or app_config.DEFAULT_CONFIG["system_prompts"]["vision_avatar_analysis"]
     user_content = [
         {
             "type": "text",
@@ -1130,8 +1128,8 @@ def _curate_locations(
         cleaned.append(
             {
                 "name": name[:75],
-                "description": desc[:900] or f"A place in {char_name}'s world.",
-                "atmosphere": str(loc.get("atmosphere") or "").strip()[:300],
+                "description": desc[:_LOCATION_DESCRIPTION_CAP] or f"A place in {char_name}'s world.",
+                "atmosphere": str(loc.get("atmosphere") or "").strip()[:_ATMOSPHERE_CAP],
                 "tags": coerce_string_list(loc.get("tags")) or ["world location"],
                 "default_time": str(loc.get("default_time") or "").strip(),
                 "selected": True,
@@ -1730,18 +1728,55 @@ _LORE_SYNTHESIS_PROMPT = (
 )
 
 
+#: Field-length caps for enrichment output. Named once (2026-12-10 D-21):
+#: the literals were hand-copied at the atmosphere/description sites and
+#: drifted independently.
+_ATMOSPHERE_CAP = 300
+_LOCATION_DESCRIPTION_CAP = 900
+_ENRICHED_FIELD_CAP = 3000
+
+
+async def _enrich_if_sparse(
+    session: Session,
+    current: str,
+    *,
+    threshold: int,
+    prompt: str,
+    evidence: str,
+    skip: bool = False,
+) -> str:
+    """Run one field-enrichment pass when `current` is thinner than `threshold`.
+
+    The single fill-block shape the blueprint/card enrichment tails used to
+    repeat inline (2026-12-10 D-21): run `_run_field_text`, keep the result
+    only when it is longer than what we already have, cap it. `skip` covers
+    the world-card personality case (no body to dress).
+    """
+    if skip or len(current or "") >= threshold:
+        return current
+    filled = await _run_field_text(session, system_prompt=prompt, user_content=evidence)
+    if len(filled) > len(current or ""):
+        return filled[:_ENRICHED_FIELD_CAP]
+    return current
+
+
 async def _run_field_text(session: Session, *, system_prompt: str, user_content: str, floor: int = 800) -> str:
     """One prose field pass, retried once on an empty/whisper-thin reply.
 
     Empty string on total failure — callers keep their heuristic/empty
     fallback; a failed field never fails the import. The retry runs hotter
     (temperature 0.7) so a refusals-shaped first sample doesn't repeat.
+
+    Timeouts are NOT retried (2026-12-10 P-23): a timed-out paid call may
+    already have been billed upstream, and a second identical call is the
+    least likely to succeed. The empty result degrades to the caller's
+    heuristic as before.
     """
     budget = _field_token_budget(session, floor=floor)
     best = ""
     for temperature in (0.4, 0.7):
         try:
-            text, _engine = await _run_llm_text(
+            text, engine = await _run_llm_text(
                 session,
                 kind="world_onboarding",
                 system_prompt=system_prompt,
@@ -1750,8 +1785,15 @@ async def _run_field_text(session: Session, *, system_prompt: str, user_content:
                 temperature=temperature,
                 timeout=120.0,
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("field_text_attempt_failed", temperature=temperature, error=str(exc))
             text = None
+            engine = None
+        if engine == "timeout":
+            # P-23: no retry on timeout — the paid call may already be
+            # billed upstream; a second identical call doubles the cost.
+            logger.warning("field_text_timeout_no_retry", timeout=120.0)
+            break
         candidate = (text or "").strip()
         if len(candidate) > len(best):
             best = candidate
@@ -2080,8 +2122,8 @@ async def _synthesize_card_blueprint(
                 locations.append(
                     {
                         "name": str(eloc["name"]).strip()[:75],
-                        "description": str(eloc.get("description") or f"Region in {char_name}'s world.")[:900],
-                        "atmosphere": str(eloc.get("atmosphere") or "").strip()[:300],
+                        "description": str(eloc.get("description") or f"Region in {char_name}'s world.")[:_LOCATION_DESCRIPTION_CAP],
+                        "atmosphere": str(eloc.get("atmosphere") or "").strip()[:_ATMOSPHERE_CAP],
                         "tags": eloc.get("tags") if isinstance(eloc.get("tags"), list) else ["world location"],
                         "default_time": str(eloc.get("default_time") or default_time),
                         "image_prompt": str(eloc.get("image_prompt") or "").strip()[:500],
@@ -3288,17 +3330,7 @@ async def extract_world_lore_section(
         }
 
     blocks = app_config.get_system_prompt_blocks() or {}
-    llm_system = blocks.get("world_lore_enrich") or (
-        "You are the World Lore Architect for a living world. From the character info, generate a cohesive setting "
-        "with an evocative name, a 2-3 sentence overview stating the world's central tension, 2-4 places where scenes "
-        "can actually happen, and 2-4 codex lore entries stated as standalone facts, as valid JSON:\n"
-        "{\n"
-        '  "world_name": "...",\n'
-        '  "world_description": "...",\n'
-        '  "locations": [{"name": "...", "description": "...", "tags": ["tag1"], "default_time": "..."}],\n'
-        '  "lore_entries": [{"keys": ["keyword1"], "content": "..."}]\n'
-        "}"
-    )
+    llm_system = blocks.get("world_lore_enrich") or app_config.DEFAULT_CONFIG["system_prompts"]["world_lore_enrich"]
     llm_user = (
         f"Character: {char_name}\n"
         f"Description: {description[:700]}\n"
@@ -3397,14 +3429,16 @@ async def enrich_individual_field(
         f"Current Content to Enrich:\n{current_value}"
     )
 
-    enriched_text, engine_used = await _run_llm_text(
+    # Routed through the shared field-enrichment path (provider-capped
+    # budget + one retry) instead of a hardcoded 1500-token budget and a
+    # single shot: the two implementations diverged until 2026-12-10 (I-13).
+    enriched_text = await _run_field_text(
         session,
-        kind="field_enrich",
         system_prompt=llm_system,
         user_content=llm_user,
-        max_output_tokens=1500,
-        temperature=0.4,
+        floor=800,
     )
+    engine_used = "llm" if enriched_text else "heuristic"
 
     if enriched_text and len(enriched_text.strip()) > 10:
         return {
@@ -3686,19 +3720,7 @@ async def generate_world_crossover(
     resident_names = ", ".join(r.name for r in residents) if residents else "local inhabitants"
 
     blocks = app_config.get_system_prompt_blocks() or {}
-    llm_system = blocks.get("world_crossover") or (
-        "You are the World Crossover Architect. Two worlds with different laws now share one timeline; keep both worlds' "
-        "rules true, state what the crossing costs, and name who in the destination notices first. Create the scenario "
-        "where character(s) from Origin World A arrive in Destination World B. Return ONLY valid JSON:\n"
-        "{\n"
-        '  "scenario_title": "Evocative title for the crossover",\n'
-        '  "scenario_description": "2-3 sentences explaining how their powers/tech interact with the destination world",\n'
-        '  "first_mes": "Rich 2-3 paragraph in-character opening scene of the arrival/encounter",\n'
-        '  "crossover_context": "Persistent world-rules note explaining Origin World vs Destination World physics/magic. Write as law, not flavor",\n'
-        '  "character_mood": "Shocked, alert, or intrigued",\n'
-        '  "current_activity": "Orienting after arriving in the new world"\n'
-        "}"
-    )
+    llm_system = blocks.get("world_crossover") or app_config.DEFAULT_CONFIG["system_prompts"]["world_crossover"]
     llm_user = (
         f"Archetype: {arch_info['label']} ({arch_info['summary']})\n"
         f"Traveler(s): {traveler_names} (Origin: {origin_world_name} — {origin_world_desc[:300]})\n"
@@ -3990,7 +4012,7 @@ def commit_world_blueprint(
         loc = Location(
             name=lname[:100],
             description=loc_desc or None,
-            atmosphere=str(loc_bp.get("atmosphere") or "").strip()[:300] or None,
+            atmosphere=str(loc_bp.get("atmosphere") or "").strip()[:_ATMOSPHERE_CAP] or None,
             tags=coerce_string_list(loc_bp.get("tags")),
             image_prompt=img_prompt,
             map_x=float(map_x) if map_x is not None else None,
@@ -4907,12 +4929,7 @@ def _compile_prepare(session: Session, chat_id: str):
     # Try novelizing via RP LLM if online; otherwise format as clean literary prose
     if raw_transcript:
         blocks = app_config.get_system_prompt_blocks() or {}
-        compile_prompt = blocks.get("story_compile") or (
-            "You are novelizing a lived stretch of roleplay into a story chapter. Preserve the beats that occurred, "
-            "in order, with consequences intact; render the chat house format as prose (actions woven into sentences, "
-            "dialogue kept); add no scenes the transcript does not contain. Return ONLY valid JSON: "
-            '`{"chapter_title": "...", "prose": "..."}`'
-        )
+        compile_prompt = blocks.get("story_compile") or app_config.DEFAULT_CONFIG["system_prompts"]["story_compile"]
     return {
         "chat": chat,
         "messages": messages,
@@ -5102,14 +5119,7 @@ def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str
             loc_names.append(c.name)
 
     blocks = app_config.get_system_prompt_blocks() or {}
-    tick_prompt = blocks.get("world_tick") or (
-        "You are simulating the off-screen life of a living world for one step of its calendar. Generate 2-4 concrete "
-        "off-screen events caused by what the world already contains (named characters, named places, standing tensions), "
-        "each with the rumor it leaves behind, at honest phase scale (no unearned catastrophes or rescues). "
-        "Return ONLY valid JSON:\n"
-        '`{"events": [{"actor": "...", "location": "...", "event": "...", "rumor": "..."}], "new_time_of_day": "...", "new_tick": <int or null>}` '
-        "new_tick is the exact minute-of-day the clock lands on within the world's day length (given in the user content); "
-    )
+    tick_prompt = blocks.get("world_tick") or app_config.DEFAULT_CONFIG["system_prompts"]["world_tick"]
     return {
         "world": world,
         "characters": characters,

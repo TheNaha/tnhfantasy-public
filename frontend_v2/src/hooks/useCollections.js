@@ -8,6 +8,7 @@ import {
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { reportError } from './useWorldVaultResource';
 import useStore from '../store/useStore';
+import { safeGetItem, safeSetItem } from '../utils/safeStorage';
 
 const MIGRATION_KEY = 'comfy-collections-migrated';
 const OLD_STORAGE_KEY = 'comfy-storage';
@@ -34,12 +35,14 @@ function invalidateAllCollections(queryClient) {
 // deliberately NOT inside the query function, so the (already-completed)
 // migration can't re-trigger on every collection refetch.
 export async function migrateLegacyCollections() {
-    const migrated = localStorage.getItem(MIGRATION_KEY);
+    // Guarded storage (2026-12-10 F-34): bare localStorage threw when storage
+    // was blocked, and the catch below's own setItem could throw again.
+    const migrated = safeGetItem(MIGRATION_KEY);
     if (migrated === 'true' || migrated === 'failed') return;
 
-    const oldData = localStorage.getItem(OLD_STORAGE_KEY);
+    const oldData = safeGetItem(OLD_STORAGE_KEY);
     if (!oldData) {
-        localStorage.setItem(MIGRATION_KEY, 'true');
+        safeSetItem(MIGRATION_KEY, 'true');
         return;
     }
 
@@ -56,10 +59,10 @@ export async function migrateLegacyCollections() {
             }));
             await importCollections(collectionsToMigrate);
         }
-        localStorage.setItem(MIGRATION_KEY, 'true');
+        safeSetItem(MIGRATION_KEY, 'true');
     } catch (e) {
         console.warn('[Store] Collection migration failed:', e);
-        localStorage.setItem(MIGRATION_KEY, 'failed');
+        safeSetItem(MIGRATION_KEY, 'failed');
     }
 }
 

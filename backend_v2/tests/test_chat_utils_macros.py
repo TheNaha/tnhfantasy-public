@@ -227,3 +227,28 @@ class TestLinkEmbeddedLorebook:
     def test_empty_embedded_id_ignored(self):
         char = SimpleNamespace(embedded_lorebook_id=None)
         assert link_embedded_lorebook(["lb-a"], char) == ["lb-a"]
+
+
+class TestFrontendMacroKindParity:
+    """`KNOWN_MACRO_KINDS` (macroTokens.js) is a hand-kept copy of the
+    backend `KNOWN_MACROS` — the backend comment explicitly warns against
+    exactly that. Parity test instead (2026-12-10 D-22): the two sets must
+    agree, or a macro classifies as a chip on one side and expands (or
+    warns) differently on the other."""
+
+    def test_frontend_macro_kinds_match_backend(self):
+        import re
+        from pathlib import Path
+
+        from services.chat_utils import KNOWN_MACROS
+
+        js_path = Path(__file__).resolve().parents[2] / "frontend_v2" / "src" / "utils" / "macroTokens.js"
+        source = js_path.read_text()
+        match = re.search(r"KNOWN_MACRO_KINDS\s*=\s*new Set\(\[(.*?)\]\)", source, re.DOTALL)
+        assert match, "KNOWN_MACRO_KINDS set literal not found in macroTokens.js"
+        frontend_kinds = set(re.findall(r"'([a-z]+)'", match.group(1)))
+        assert frontend_kinds == set(KNOWN_MACROS), (
+            f"frontend macro kinds drifted from backend KNOWN_MACROS: "
+            f"only-frontend={sorted(frontend_kinds - set(KNOWN_MACROS))} "
+            f"only-backend={sorted(set(KNOWN_MACROS) - frontend_kinds)}"
+        )

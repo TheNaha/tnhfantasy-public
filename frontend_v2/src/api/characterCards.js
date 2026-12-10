@@ -19,7 +19,7 @@ import { CARD_MAX_BYTES, assertUploadAllowed } from './upload';
 export { CARD_MAX_BYTES };
 
 /** Extensions accepted by the card import endpoint. */
-export const CARD_FILE_EXTENSIONS = ['png', 'json', 'charx'];
+const CARD_FILE_EXTENSIONS = ['png', 'json', 'charx'];
 
 /** Value for the `accept` attribute of the card file input. */
 export const CARD_ACCEPT = '.png,.json,.charx,image/png,application/json,application/zip';
