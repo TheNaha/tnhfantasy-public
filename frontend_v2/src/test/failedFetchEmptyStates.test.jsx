@@ -208,9 +208,12 @@ describe('NewChatModal — a failed lorebook fetch is not an empty lorebook shel
     // reached after three clicks of sunk effort.
     function renderLorebookStep(props) {
         const utils = renderInRouter(
-            <NewChatModal characters={[]} lorebooks={[]} onCreate={() => {}} onClose={() => {}} {...props} />
+            <NewChatModal characters={[]} lorebooks={[]} locations={[{ id: 'loc-1', name: 'The Docks' }]} onCreate={() => {}} onClose={() => {}} {...props} />
         );
+        // The living-world start gate: confirm the clock, then a location.
+        fireEvent.click(screen.getByTestId('new-chat-confirm-clock'));
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        fireEvent.click(screen.getByRole('radio', { name: /The Docks/i }));
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         return utils;

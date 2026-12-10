@@ -186,6 +186,19 @@ describe('Worlds hook — the route it actually calls', () => {
 
         await waitFor(() => expect(mockApi.get).toHaveBeenCalledWith('/api/v2/worlds/world-1/dashboard', expect.objectContaining({ signal: expect.anything() })));
     });
+
+    it('reads world timelines from the lanes route', async () => {
+        const { useWorldTimelines } = await import('../hooks/useWorlds');
+        const queryClient = makeClient();
+        const { renderHook } = await import('@testing-library/react');
+        const { createElement } = await import('react');
+
+        renderHook(() => useWorldTimelines('world-1'), {
+            wrapper: ({ children }) => createElement(QueryClientProvider, { client: queryClient }, children),
+        });
+
+        await waitFor(() => expect(mockApi.get).toHaveBeenCalledWith('/api/v2/worlds/world-1/timelines', expect.objectContaining({ signal: expect.anything() })));
+    });
 });
 
 describe('Worlds page', () => {

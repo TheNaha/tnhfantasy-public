@@ -4,8 +4,11 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
     Sparkles, Upload, FileText, Globe2, Users, MapPin, BookOpen, Shield, Clock,
     Check, Plus, ArrowRight, Loader2, Eye, Wand2, Layers, Compass, Shirt, User,
-    Lock, Unlock, Tag, Heart, Trash2, RotateCcw, MessageSquare, GitBranch
+    Lock, Unlock, Tag, Heart, Trash2, RotateCcw, MessageSquare, GitBranch, Sliders, Cpu
 } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { api } from '../api';
+import { settingsApi } from '../api/settingsApi';
 import {
     useCharacters,
     useWorlds,
@@ -84,10 +87,129 @@ export default function WorldArchitect() {
     const enrichFieldMut = useEnrichField();
     const ingestStoryChainedMut = useIngestStoryChained();
 
-    // Card Onboarding State
+    // Card Onboarding State (supports single card OR multi-card batch queue)
     const [cardFile, setCardFile] = useState(null);
+    const [batchFiles, setBatchFiles] = useState([]);
+    const [batchItems, setBatchItems] = useState([]);
+    const [isBatchRunning, setIsBatchRunning] = useState(false);
+    const [batchLaunchChats, setBatchLaunchChats] = useState(true);
     const [selectedExistingCharId, setSelectedExistingCharId] = useState(preselectedCharId);
     const [useVision, setUseVision] = useState(true);
+
+    // Import & Enrichment LLM Settings (persisted to config.json `ai.enrichment*`)
+    const [showEnrichSettings, setShowEnrichSettings] = useState(false);
+    const [enrichDepth, setEnrichDepth] = useState('balanced');
+    const [enrichTemp, setEnrichTemp] = useState(0.35);
+    const [enrichMaxTokens, setEnrichMaxTokens] = useState(4096);
+    const [savingEnrichSettings, setSavingEnrichSettings] = useState(false);
+    const [enrichingStage, setEnrichingStage] = useState(null);
+
+    useEffect(() => {
+        let mounted = true;
+        settingsApi.get().then((res) => {
+            if (!mounted) return;
+            const ai = res?.config?.ai || res?.ai || {};
+            if (ai.enrichmentDepth) setEnrichDepth(ai.enrichmentDepth);
+            if (typeof ai.enrichmentTemperature === 'number') setEnrichTemp(ai.enrichmentTemperature);
+            if (typeof ai.enrichmentMaxOutputTokens === 'number') setEnrichMaxTokens(ai.enrichmentMaxOutputTokens);
+            if (typeof ai.enrichmentUseVision === 'boolean') setUseVision(ai.enrichmentUseVision);
+        }).catch(() => {});
+        return () => { mounted = false; };
+    }, []);
+
+    const handleSaveEnrichSettings = async () => {
+        setSavingEnrichSettings(true);
+        try {
+            await settingsApi.update({
+                ai: {
+                    enrichmentDepth: enrichDepth,
+                    enrichmentTemperature: Number(enrichTemp),
+                    enrichmentMaxOutputTokens: Number(enrichMaxTokens),
+                    enrichmentUseVision: Boolean(useVision),
+                },
+            });
+            toast.success('Import & Enrichment LLM settings saved');
+        } catch (err) {
+            toast.error(err?.message || 'Failed to save enrichment settings');
+        } finally {
+            setSavingEnrichSettings(false);
+        }
+    };
+
+    const handleRunBatchImport = async () => {
+        if (!batchFiles.length || isBatchRunning) return;
+        setIsBatchRunning(true);
+        setErrorMsg('');
+        const initialQueue = batchFiles.map((f, idx) => ({
+            id: `${idx}-${f.name}`,
+            name: f.name,
+            file: f,
+            status: 'pending',
+            worldName: '',
+            completeness: null,
+            error: '',
+        }));
+        setBatchItems(initialQueue);
+
+        // Process up to 3 cards concurrently so large batches enrich quickly
+        // without overwhelming the LLM provider; commits still auto-merge worlds
+        // cleanly on the backend.
+        let cursor = 0;
+        const concurrency = Math.min(3, initialQueue.length);
+        const runWorker = async () => {
+            while (cursor < initialQueue.length) {
+                const i = cursor;
+                cursor += 1;
+                const item = initialQueue[i];
+                setBatchItems((prev) =>
+                    prev.map((row, idx) => (idx === i ? { ...row, status: 'analyzing', error: '' } : row))
+                );
+                try {
+                    const bp = await analyzeCard.mutateAsync({ file: item.file, useVision });
+                    const score = bp?.completeness?.score ?? null;
+                    const wName = bp?.world?.name || 'World';
+                    setBatchItems((prev) =>
+                        prev.map((row, idx) =>
+                            idx === i ? { ...row, status: 'committing', worldName: wName, completeness: score } : row
+                        )
+                    );
+                    await commitBlueprintMut.mutateAsync({
+                        ...bp,
+                        world: { ...(bp.world || {}), auto_merge_by_name: true },
+                        launch_chat: batchLaunchChats,
+                        launch_story: false,
+                    });
+                    setBatchItems((prev) =>
+                        prev.map((row, idx) => (idx === i ? { ...row, status: 'done' } : row))
+                    );
+                } catch (err) {
+                    setBatchItems((prev) =>
+                        prev.map((row, idx) =>
+                            idx === i ? { ...row, status: 'failed', error: err?.message || 'Import failed' } : row
+                        )
+                    );
+                }
+            }
+        };
+        await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+        setIsBatchRunning(false);
+    };
+
+    const handleReEnrichStage = async (stage) => {
+        if (!blueprint || enrichingStage) return;
+        setEnrichingStage(stage);
+        try {
+            const res = await api.post('/api/v2/world-vault/onboarding/enrich-stage', { stage, blueprint }, { timeout: 300000 });
+            if (res?.blueprint) {
+                setBlueprint(res.blueprint);
+                toast.success(`Re-enriched ${stage} stage`);
+            }
+        } catch (err) {
+            toast.error(err?.message || `Failed to enrich ${stage}`);
+        } finally {
+            setEnrichingStage(null);
+        }
+    };
 
     // Document / Story Ingestion State
     const [docFile, setDocFile] = useState(null);
@@ -627,69 +749,246 @@ export default function WorldArchitect() {
 
             {/* TAB 1: CARD UPLOAD FORM (SHOWN WHEN NO BLUEPRINT LOADED) */}
             {activeTab === 'card' && !blueprint && (
-                <form onSubmit={handleAnalyzeCard} className="glass-panel rounded-2xl p-5 border border-white/10 space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-2">
-                            <label className="block text-xs font-bold uppercase tracking-wider text-gray-300">
-                                Upload SillyTavern Card (.png, .json, .charx)
-                            </label>
-                            <input
-                                type="file"
-                                accept=".png,.json,.charx"
-                                onChange={(e) => {
-                                    setCardFile(e.target.files?.[0] || null);
-                                    if (e.target.files?.[0]) setSelectedExistingCharId('');
-                                }}
-                                className="w-full text-xs text-gray-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/20 file:text-emerald-300 hover:file:bg-emerald-500/30 bg-gray-900/70 border border-white/10 rounded-xl p-2"
-                            />
+                <div className="space-y-4">
+                    {/* Collapsible Import & Enrichment LLM Settings Bar */}
+                    <div className="glass-panel rounded-2xl border border-white/10 overflow-hidden">
+                        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 bg-gray-900/60">
+                            <div className="flex items-center gap-2 text-xs">
+                                <Sliders size={14} className="text-amber-400" />
+                                <span className="font-bold text-gray-200">Enrichment LLM Settings</span>
+                                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-3xs font-semibold uppercase">
+                                    {enrichDepth}
+                                </span>
+                                <span className="text-gray-500 hidden sm:inline">
+                                    · T={enrichTemp} · {enrichMaxTokens} tok · Vision {useVision ? 'On' : 'Off'}
+                                </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => navigate('/llm-studio')}
+                                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-2xs text-gray-300 flex items-center gap-1"
+                                >
+                                    <Cpu size={12} className="text-violet-300" />
+                                    Model &amp; Prompts
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowEnrichSettings((v) => !v)}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-2xs font-semibold text-amber-200"
+                                >
+                                    {showEnrichSettings ? 'Hide' : 'Configure'}
+                                </button>
+                            </div>
                         </div>
-
-                        <div className="space-y-2">
-                            <label className="block text-xs font-bold uppercase tracking-wider text-gray-300">
-                                Or Expand an Existing Character Into a Full World
-                            </label>
-                            <select
-                                value={selectedExistingCharId}
-                                onChange={(e) => {
-                                    setSelectedExistingCharId(e.target.value);
-                                    if (e.target.value) setCardFile(null);
-                                }}
-                                className="w-full bg-gray-900/80 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-gray-200 focus:outline-none focus:border-emerald-500/50"
-                            >
-                                <option value="">— Select existing character —</option>
-                                {characters.map((c) => (
-                                    <option key={c.id} value={c.id}>
-                                        {c.name}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
+                        {showEnrichSettings && (
+                            <div className="p-4 border-t border-white/5 grid grid-cols-1 sm:grid-cols-4 gap-3 bg-gray-950/50 text-xs">
+                                <div className="space-y-1">
+                                    <label className="text-2xs uppercase tracking-wider text-gray-400 font-semibold">Enrichment Depth</label>
+                                    <select
+                                        value={enrichDepth}
+                                        onChange={(e) => setEnrichDepth(e.target.value)}
+                                        className="w-full bg-gray-900 border border-white/10 rounded-lg px-2.5 py-1.5 text-gray-200"
+                                    >
+                                        <option value="fast">Fast (1 pass)</option>
+                                        <option value="balanced">Balanced (Calendar + Graph + Gaps)</option>
+                                        <option value="deep">Deep (+ Secondary NPC Cast)</option>
+                                    </select>
+                                </div>
+                                <div className="space-y-1">
+                                    <label className="text-2xs uppercase tracking-wider text-gray-400 font-semibold">Temperature ({enrichTemp})</label>
+                                    <input
+                                        type="range"
+                                        min="0"
+                                        max="1.2"
+                                        step="0.05"
+                                        value={enrichTemp}
+                                        onChange={(e) => setEnrichTemp(parseFloat(e.target.value))}
+                                        className="w-full accent-amber-400"
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <label className="text-2xs uppercase tracking-wider text-gray-400 font-semibold">Max Output Tokens</label>
+                                    <input
+                                        type="number"
+                                        min={512}
+                                        max={32768}
+                                        step={256}
+                                        value={enrichMaxTokens}
+                                        onChange={(e) => setEnrichMaxTokens(parseInt(e.target.value, 10) || 4096)}
+                                        className="w-full bg-gray-900 border border-white/10 rounded-lg px-2.5 py-1.5 text-gray-200"
+                                    />
+                                </div>
+                                <div className="flex items-end">
+                                    <button
+                                        type="button"
+                                        onClick={handleSaveEnrichSettings}
+                                        disabled={savingEnrichSettings}
+                                        className="w-full px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-gray-950 font-bold disabled:opacity-50"
+                                    >
+                                        {savingEnrichSettings ? 'Saving…' : 'Save Settings'}
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/5">
-                        <label className="flex items-center gap-2 cursor-pointer text-xs text-gray-300">
-                            <input
-                                type="checkbox"
-                                checked={useVision}
-                                onChange={(e) => setUseVision(e.target.checked)}
-                                className="accent-emerald-500"
-                            />
-                            <Eye size={14} className="text-pink-400" />
-                            <span>
-                                Use <b>Vision LLM</b> on embedded portrait to extract visual tags, wardrobe presets &amp; backdrop
-                            </span>
-                        </label>
+                    <form onSubmit={handleAnalyzeCard} className="glass-panel rounded-2xl p-5 border border-white/10 space-y-4">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div className="space-y-2">
+                                <label className="block text-xs font-bold uppercase tracking-wider text-gray-300">
+                                    Upload SillyTavern Card(s) (.png, .json, .charx)
+                                </label>
+                                <input
+                                    type="file"
+                                    multiple
+                                    accept=".png,.json,.charx"
+                                    data-testid="card-upload-input"
+                                    onChange={(e) => {
+                                        const files = Array.from(e.target.files || []);
+                                        if (files.length > 1) {
+                                            setBatchFiles(files);
+                                            setBatchItems([]);
+                                            setCardFile(null);
+                                            setSelectedExistingCharId('');
+                                        } else {
+                                            setBatchFiles([]);
+                                            setBatchItems([]);
+                                            setCardFile(files[0] || null);
+                                            if (files[0]) setSelectedExistingCharId('');
+                                        }
+                                    }}
+                                    className="w-full text-xs text-gray-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/20 file:text-emerald-300 hover:file:bg-emerald-500/30 bg-gray-900/70 border border-white/10 rounded-xl p-2"
+                                />
+                                <p className="text-2xs text-gray-500">
+                                    Select one card to inspect and edit its blueprint, or select multiple cards to batch-enrich into living worlds.
+                                </p>
+                            </div>
 
-                        <button
-                            type="submit"
-                            disabled={isAnalyzing}
-                            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg disabled:opacity-50"
-                        >
-                            {isAnalyzing ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                            Analyze &amp; Launch Dual-Pane Ingestion Manager
-                        </button>
-                    </div>
-                </form>
+                            <div className="space-y-2">
+                                <label className="block text-xs font-bold uppercase tracking-wider text-gray-300">
+                                    Or Expand an Existing Character Into a Full World
+                                </label>
+                                <select
+                                    value={selectedExistingCharId}
+                                    onChange={(e) => {
+                                        setSelectedExistingCharId(e.target.value);
+                                        if (e.target.value) {
+                                            setCardFile(null);
+                                            setBatchFiles([]);
+                                        }
+                                    }}
+                                    className="w-full bg-gray-900/80 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-gray-200 focus:outline-none focus:border-emerald-500/50"
+                                >
+                                    <option value="">— Select existing character —</option>
+                                    {characters.map((c) => (
+                                        <option key={c.id} value={c.id}>
+                                            {c.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/5">
+                            <label className="flex items-center gap-2 cursor-pointer text-xs text-gray-300">
+                                <input
+                                    type="checkbox"
+                                    checked={useVision}
+                                    onChange={(e) => setUseVision(e.target.checked)}
+                                    className="accent-emerald-500"
+                                />
+                                <Eye size={14} className="text-pink-400" />
+                                <span>
+                                    Use <b>Vision LLM</b> on embedded portrait to extract visual tags, wardrobe presets &amp; backdrop
+                                </span>
+                            </label>
+
+                            {batchFiles.length > 1 ? (
+                                <div className="flex items-center gap-3">
+                                    <label className="flex items-center gap-1.5 text-xs text-gray-300 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={batchLaunchChats}
+                                            onChange={(e) => setBatchLaunchChats(e.target.checked)}
+                                            className="accent-emerald-500"
+                                        />
+                                        Create Turn-0 chats
+                                    </label>
+                                    <button
+                                        type="button"
+                                        data-testid="batch-import-start"
+                                        onClick={handleRunBatchImport}
+                                        disabled={isBatchRunning}
+                                        className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg disabled:opacity-50"
+                                    >
+                                        {isBatchRunning ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                                        {isBatchRunning
+                                            ? `Importing (${batchItems.filter((x) => x.status === 'done' || x.status === 'failed').length}/${batchFiles.length})…`
+                                            : `Batch Enrich & Import ${batchFiles.length} Cards`}
+                                    </button>
+                                </div>
+                            ) : (
+                                <button
+                                    type="submit"
+                                    disabled={isAnalyzing}
+                                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg disabled:opacity-50"
+                                >
+                                    {isAnalyzing ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                                    Analyze &amp; Launch Dual-Pane Ingestion Manager
+                                </button>
+                            )}
+                        </div>
+
+                        {/* Live Batch Import Progress Queue */}
+                        {batchItems.length > 0 && (
+                            <div className="mt-3 pt-3 border-t border-white/10 space-y-2" data-testid="batch-import-queue">
+                                <div className="flex items-center justify-between text-xs">
+                                    <span className="font-bold text-gray-200">
+                                        Batch Progress: {batchItems.filter((x) => x.status === 'done').length} succeeded · {batchItems.filter((x) => x.status === 'failed').length} failed / {batchItems.length}
+                                    </span>
+                                    {!isBatchRunning && (
+                                        <button
+                                            type="button"
+                                            onClick={() => navigate('/worlds')}
+                                            className="text-cyan-300 hover:text-cyan-200 font-semibold flex items-center gap-1"
+                                        >
+                                            View Worlds <ArrowRight size={13} />
+                                        </button>
+                                    )}
+                                </div>
+                                <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1 custom-scrollbar">
+                                    {batchItems.map((item) => (
+                                        <div
+                                            key={item.id}
+                                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-gray-900/80 border border-white/5 text-xs"
+                                        >
+                                            <div className="min-w-0 flex-1">
+                                                <div className="truncate font-medium text-gray-200">{item.name}</div>
+                                                {item.worldName && (
+                                                    <div className="text-2xs text-gray-400 truncate">
+                                                        World: <span className="text-emerald-300">{item.worldName}</span>
+                                                        {item.completeness != null && ` · ${item.completeness}% complete`}
+                                                    </div>
+                                                )}
+                                                {item.error && <div className="text-2xs text-red-400 truncate">{item.error}</div>}
+                                            </div>
+                                            <span className={clsx(
+                                                'px-2 py-0.5 rounded-full text-3xs font-bold uppercase shrink-0',
+                                                item.status === 'done' && 'bg-emerald-500/20 text-emerald-300',
+                                                item.status === 'failed' && 'bg-red-500/20 text-red-300',
+                                                (item.status === 'analyzing' || item.status === 'committing') && 'bg-amber-500/20 text-amber-300',
+                                                item.status === 'pending' && 'bg-white/5 text-gray-500'
+                                            )}>
+                                                {item.status}
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                    </form>
+                </div>
             )}
 
             {/* TAB 2: DOCUMENT / STORY FORM (SHOWN WHEN NO BLUEPRINT LOADED) */}
@@ -818,7 +1117,7 @@ export default function WorldArchitect() {
                                 </div>
                             )}
 
-                            {/* Telemetry Chips */}
+                            {/* Telemetry Chips + Genesis Completeness */}
                             <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/5 text-2xs text-gray-400">
                                 <span>Cast: <b className="text-white">{blueprint.characters?.length || 0}</b></span>
                                 <span>•</span>
@@ -826,7 +1125,25 @@ export default function WorldArchitect() {
                                 <span>•</span>
                                 <span>Locations: <b className="text-white">{blueprint.locations?.length || 0}</b></span>
                                 <span>•</span>
+                                <span>Routes: <b className="text-white">{blueprint.location_connections?.length || 0}</b></span>
+                                <span>•</span>
                                 <span>Lore: <b className="text-white">{blueprint.lorebook?.entries?.length || 0}</b></span>
+                                {blueprint.characters?.[0]?.presence_kind && (
+                                    <>
+                                        <span>•</span>
+                                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-semibold uppercase">
+                                            {blueprint.characters[0].presence_kind}
+                                        </span>
+                                    </>
+                                )}
+                                {blueprint.completeness && (
+                                    <>
+                                        <span>•</span>
+                                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold">
+                                            Genesis {blueprint.completeness.score}% ({blueprint.completeness.populated_count}/{blueprint.completeness.total_count})
+                                        </span>
+                                    </>
+                                )}
                                 {lockedFields.length > 0 && (
                                     <>
                                         <span>•</span>
@@ -835,6 +1152,21 @@ export default function WorldArchitect() {
                                         </span>
                                     </>
                                 )}
+                            </div>
+                            {/* Per-Stage Re-Enrichment Actions */}
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-3xs">
+                                <span className="text-gray-500 mr-1">Re-enrich stage:</span>
+                                {['calendar', 'schedules', 'locations', 'visual_prompts', 'lore'].map((stg) => (
+                                    <button
+                                        key={stg}
+                                        type="button"
+                                        disabled={Boolean(enrichingStage)}
+                                        onClick={() => handleReEnrichStage(stg)}
+                                        className="px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 disabled:opacity-50"
+                                    >
+                                        {enrichingStage === stg ? 'Running…' : stg.replace('_', ' ')}
+                                    </button>
+                                ))}
                             </div>
                         </div>
 

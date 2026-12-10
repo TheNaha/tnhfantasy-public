@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     rewindMutate: vi.fn(),
     forkChatMutate: vi.fn(),
     forkStoryMutate: vi.fn(),
+    timeJumpMutate: vi.fn(),
     confirm: vi.fn(async () => true),
 }));
 
@@ -31,7 +32,10 @@ vi.mock('../../hooks/useTimeline', () => ({
     useRewindTimeline: () => ({ mutate: mocks.rewindMutate }),
     useForkChat: () => ({ mutate: mocks.forkChatMutate }),
     useForkStory: () => ({ mutate: mocks.forkStoryMutate }),
+    useTimeJump: () => ({ mutate: mocks.timeJumpMutate, isPending: false }),
 }));
+
+vi.mock('../../api', () => ({ api: { get: vi.fn(async () => ({ commits: [], has_older: false })) } }));
 
 vi.mock('../../store/confirmationStore', () => ({
     useConfirmation: () => ({ confirm: mocks.confirm }),
@@ -101,5 +105,19 @@ describe('TimelineSpine', () => {
         fireEvent.click(rewindBtn);
         await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
         expect(mocks.rewindMutate).not.toHaveBeenCalled();
+    });
+
+    it('records a time jump with day, phase and note', async () => {
+        renderSpine();
+        fireEvent.click(screen.getByRole('button', { name: /Time jump/i }));
+        fireEvent.change(screen.getByLabelText('Jump day'), { target: { value: '12' } });
+        fireEvent.change(screen.getByLabelText('Jump phase'), { target: { value: 'Night' } });
+        fireEvent.change(screen.getByLabelText('Jump note'), { target: { value: 'Three winters later' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Jump' }));
+        await waitFor(() => expect(mocks.timeJumpMutate).toHaveBeenCalled());
+        const [args] = mocks.timeJumpMutate.mock.calls[0];
+        expect(args.day).toBe(12);
+        expect(args.phase).toBe('Night');
+        expect(args.summary).toBe('Three winters later');
     });
 });

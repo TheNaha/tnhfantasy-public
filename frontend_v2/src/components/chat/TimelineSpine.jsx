@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { GitBranch, Rewind, CircleDot } from 'lucide-react';
+import { GitBranch, Rewind, CircleDot, History, TimerReset } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useChatTimeline, useStoryTimeline, useRewindTimeline, useForkChat, useForkStory } from '../../hooks/useTimeline';
+import { useChatTimeline, useStoryTimeline, useRewindTimeline, useForkChat, useForkStory, useTimeJump } from '../../hooks/useTimeline';
 import { QueryErrorState } from '../common/QueryState';
 import { useConfirmation } from '../../store/confirmationStore';
 import { calendarFromTimeline, formatWorldClock } from '../../utils/worldClock';
+import { api } from '../../api';
 
 /**
  * TimelineSpine — one lived trajectory, left to right.
@@ -22,12 +23,20 @@ import { calendarFromTimeline, formatWorldClock } from '../../utils/worldClock';
  */
 export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
     const isChat = kind === 'chat';
+    const [loadingEarlier, setLoadingEarlier] = useState(false);
     const query = isChat ? useChatTimeline(ownerId) : useStoryTimeline(ownerId); // eslint-disable-line react-hooks/rules-of-hooks
     const { confirm } = useConfirmation();
     const rewind = useRewindTimeline();
     const forkChat = useForkChat();
     const forkStory = useForkStory();
+    const timeJump = useTimeJump();
     const [selected, setSelected] = useState(null);
+    const [earlier, setEarlier] = useState([]);
+    const [jumpOpen, setJumpOpen] = useState(false);
+    const [jumpDay, setJumpDay] = useState('');
+    const [jumpPhase, setJumpPhase] = useState('');
+    const [jumpSummary, setJumpSummary] = useState('');
+    const [hasOlderMore, setHasOlderMore] = useState(true);
 
     if (!ownerId) return null;
     if (query.isLoading) {
@@ -55,7 +64,10 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
         );
     }
 
-    const { timeline, commits = [], forks = [], head_commit_id: headId, head_seq: payloadHeadSeq, tip_commit_id: tipId } = query.data;
+    const { timeline, commits: windowCommits = [], forks = [], head_commit_id: headId, head_seq: payloadHeadSeq, tip_commit_id: tipId, has_older: hasOlder = false } = query.data;
+    // Older pages fetched via "Load earlier commits" stick to the left of
+    // the newest window; dedupe by id in case a refetch overlaps.
+    const commits = [...earlier, ...windowCommits].filter((c, i, arr) => arr.findIndex((x) => x.id === c.id) === i);
     // `head_seq` from the payload covers a head rewound outside the capped
     // commits window (previously rendered literally "#undefined").
     const headSeq = commits.find((c) => c.id === headId)?.seq ?? payloadHeadSeq;
@@ -99,6 +111,45 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
         });
     };
 
+    // "Load earlier commits": fetch the window strictly older than the
+    // oldest commit shown and prepend it to the local page list. Direct
+    // fetch (not the query hook) so the newest window stays mounted.
+    const handleLoadEarlier = async () => {
+        const oldest = commits[0];
+        if (!oldest || loadingEarlier) return;
+        setLoadingEarlier(true);
+        try {
+            const path = isChat ? `/api/v2/chats/${ownerId}/timeline` : `/api/v2/stories/${ownerId}/timeline`;
+            const page = await api.get(`${path}?before_seq=${oldest.seq}`);
+            setEarlier((prev) => [...(page?.commits || []), ...prev]);
+            if (!page?.has_older) setHasOlderMore(false);
+        } catch (e) {
+            toast.error(`Could not load earlier commits: ${e.message}`);
+        } finally {
+            setLoadingEarlier(false);
+        }
+    };
+
+    const handleTimeJump = () => {
+        const day = Number(jumpDay);
+        if (!Number.isInteger(day) || day < 1) {
+            toast.error('Jump day must be a whole day (1 or later).');
+            return;
+        }
+        timeJump.mutate(
+            { timelineId: timeline.id, day, phase: jumpPhase || null, summary: jumpSummary.trim() || null },
+            {
+                onSuccess: () => {
+                    toast.success('Time jump recorded');
+                    setJumpOpen(false);
+                    setJumpSummary('');
+                    query.refetch();
+                },
+                onError: (e) => toast.error(`Time jump failed: ${e.message}`),
+            }
+        );
+    };
+
     const cal = calendarFromTimeline(timeline);
 
     const clockLabel = (c) => {
@@ -122,6 +173,17 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
             <p className="text-xs text-gray-500 mb-3">
                 Begins {formatWorldClock(cal, timeline.start_day ?? 1, timeline.start_tick, timeline.start_phase)} · {timeline.start_location_label}
             </p>
+            {(hasOlder || (hasOlderMore && earlier.length > 0)) && (
+                <button
+                    type="button"
+                    onClick={handleLoadEarlier}
+                    disabled={loadingEarlier}
+                    data-testid="timeline-load-earlier"
+                    className="mb-2 flex items-center gap-1.5 text-xs text-cyan-300 hover:text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/20 rounded-lg px-2.5 py-1.5 disabled:opacity-40"
+                >
+                    <History size={12} /> {loadingEarlier ? 'Loading earlier commits…' : 'Load earlier commits'}
+                </button>
+            )}
 
             <div className="overflow-x-auto pb-1 custom-scrollbar" data-testid="timeline-spine-track">
                 <div className="flex items-start min-w-full w-max">
@@ -141,9 +203,11 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
                                     className="flex flex-col items-center gap-1 shrink-0 group"
                                 >
                                     <span className={`block w-3.5 h-3.5 rounded-full border-2 transition-colors ${
-                                        isHead ? 'border-cyan-300 bg-cyan-400 shadow-[0_0_0_3px_rgba(34,211,238,0.25)]'
-                                        : commit.seq > (headSeq ?? 0) ? 'border-white/30 bg-white/20'
-                                        : 'border-white/40 bg-gray-600 group-hover:bg-gray-500'
+                                        commit.kind === 'time_jump'
+                                            ? 'border-violet-300 bg-violet-400 shadow-[0_0_0_3px_rgba(167,139,250,0.25)]'
+                                            : isHead ? 'border-cyan-300 bg-cyan-400 shadow-[0_0_0_3px_rgba(34,211,238,0.25)]'
+                                            : commit.seq > (headSeq ?? 0) ? 'border-white/30 bg-white/20'
+                                            : 'border-white/40 bg-gray-600 group-hover:bg-gray-500'
                                     } ${isSelected ? 'ring-2 ring-white/40' : ''}`} />
                                     <span className={`text-xs leading-tight whitespace-nowrap ${isHead ? 'text-cyan-300 font-semibold' : 'text-gray-500'}`}>
                                         #{commit.seq}
@@ -191,6 +255,24 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
                 <p className="text-xs text-amber-300/80 mt-2">
                     HEAD is behind the tip — your next message continues on a fork, this future stays as-is.
                 </p>
+            )}
+
+            {!isRewound && (
+                <div className="mt-3" data-testid="timeline-time-jump">
+                    {!jumpOpen ? (
+                        <button type="button" onClick={() => setJumpOpen(true)} className="flex items-center gap-1.5 text-xs text-violet-300 hover:text-violet-200 bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/20 rounded-lg px-2.5 py-1.5">
+                            <TimerReset size={12} /> Time jump…
+                        </button>
+                    ) : (
+                        <div className="flex items-end gap-2 flex-wrap rounded-xl border border-violet-500/20 bg-violet-500/5 px-3 py-2">
+                            <label className="text-xs text-gray-400">{cal.day_noun || 'Day'}<input type="number" min="1" aria-label="Jump day" value={jumpDay} onChange={(e) => setJumpDay(e.target.value)} className="ml-2 w-20 bg-gray-800/60 border border-white/10 rounded-lg px-2 py-1.5 text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-violet-500/50" /></label>
+                            <label className="text-xs text-gray-400">Phase<select aria-label="Jump phase" value={jumpPhase} onChange={(e) => setJumpPhase(e.target.value)} className="ml-2 bg-gray-800/60 border border-white/10 rounded-lg px-2 py-1.5 text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-violet-500/50"><option value="">Keep time of day</option>{(cal.phases || []).map((p) => (<option key={p.name} value={p.name}>{p.name}</option>))}</select></label>
+                            <label className="flex-1 min-w-[160px] text-xs text-gray-400">Note<input type="text" aria-label="Jump note" value={jumpSummary} onChange={(e) => setJumpSummary(e.target.value)} placeholder="Three winters later…" className="ml-2 w-full bg-gray-800/60 border border-white/10 rounded-lg px-2 py-1.5 text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-violet-500/50" /></label>
+                            <button type="button" onClick={handleTimeJump} disabled={timeJump.isPending} className="text-xs font-medium text-violet-200 hover:text-white bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/30 rounded-lg px-3 py-1.5 disabled:opacity-40">{timeJump.isPending ? 'Jumping…' : 'Jump'}</button>
+                            <button type="button" onClick={() => setJumpOpen(false)} className="text-xs text-gray-400 hover:text-white px-2 py-1.5">Cancel</button>
+                        </div>
+                    )}
+                </div>
             )}
 
             {forks.length > 0 && (

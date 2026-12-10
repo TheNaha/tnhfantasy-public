@@ -184,6 +184,14 @@ DEFAULT_CONFIG = {
         # now exists and is exposed in Settings. Set false to make the cost zero
         # at the price of memories not accumulating.
         "memoryExtractionEnabled": True,
+        # --- World Architect & Tavern-Card Enrichment Settings ---
+        # Controls how aggressively imported SillyTavern cards are expanded
+        # into living worlds (calendar, location graph, NPC schedules, art prompts).
+        "enrichmentDepth": "balanced",  # "fast" | "balanced" | "deep"
+        "enrichmentTemperature": 0.35,
+        "enrichmentMaxOutputTokens": 4096,
+        "enrichmentUseVision": True,
+        "enrichmentAutoGenerateArt": False,
     },
     "system_prompts": {
         # --- Roleplay & Core Dialogue ---
@@ -307,35 +315,68 @@ Extract (1 to 5 items maximum, one concise sentence each):
 
 Never extract: greetings and small talk; emotions of the current beat (mood is live state, not memory); anything either party could not have learned in this exchange; dialogue restated as fact. When in doubt, extract nothing. A false memory does more damage than a missing one.
 Output ONLY a JSON array of strings. If nothing qualifies, output [].""",
-        "world_onboarding": """You are the World Architect for a living-world roleplay engine. A world here is not a backdrop: it has its own calendar (an arbitrary day-count and named phases of day), places, factions, and people whose lives continue off-screen. From the character card below, synthesize a cohesive World Blueprint as a single JSON object.
+        "world_onboarding": """You are the World Architect for a living-world roleplay engine. A world here is not a backdrop: it has its own calendar (an arbitrary day-count and named phases of day), spatial places connected by travel times, factions, and people whose lives continue off-screen. From the character card below, synthesize a cohesive World Blueprint as a single JSON object.
 
 Read the card as evidence, in this order of trust: (1) facts the card states outright — names, places, factions, rules, the opening scene; (2) the embedded lorebook entries and their trigger keys; (3) the greeting(s), which show where the story actually opens; (4) your own invention, only to fill a gap the card leaves. Prefer the card's own names and terms over synonyms of your choosing. Never contradict the card. If the card states a starting place or time, use it verbatim; do not echo fragments of the card's title or author tags as places.
 
-Two card shapes exist. A CHARACTER card describes one person in a setting: fill every key; character_mood, character_outfit and current_activity describe that person at Turn 0. A WORLD card describes a setting that impersonates its inhabitants (its description says so, or it has no person-shaped personality): there is no single outfit or mood, so set character_outfit to the scene's dominant dress or regalia if the opening implies one, else "" — and put the detail instead into world_description, extra_locations and secondary_npcs, naming the figures the opening or lorebook actually introduces.
+Three card shapes (`presence_kind`) exist:
+- `"person"`: one living character in a setting — fill every key; character_mood, character_outfit, current_activity, and character_schedule describe that person at Turn 0.
+- `"entity"`: a non-living actor (terminal/UI, ship AI, deity, spirit, artifact) that does not wear clothes or commute like a human — set character_outfit to "" unless implied, and keep schedule entries station-bound.
+- `"place"`: a world-bible or setting card that impersonates its inhabitants — set character_outfit to the scene's dominant dress or regalia if implied else "", and invest detail into world_description, calendar, extra_locations, location_connections, and secondary_npcs.
 
 Return exactly these keys:
 {
+  "presence_kind": "person|entity|place",
+  "card_summary": "1-2 clean, evocative sentences introducing the character or world for a visual card — zero raw prompt directives, zero {{user}}/{{char}} brackets, zero meta instructions.",
   "world_name": "The world's own name if the card gives one (e.g. the named realm in its premise); otherwise an evocative setting name. Never a card-title fragment.",
   "world_description": "4-6 sentences: what this place is, its atmosphere and sensory texture, who holds power and wants what, the central tension that gives scenes stakes. State the world's operating rules (magic/tech/culture constraints) when the card states them. Longer is better than thin — spend the words.",
+  "calendar": {
+    "day_noun": "Day (or Cycle, Sol, Bell-Day, etc. matching the genre)",
+    "era_name": "Evocative era name if fantasy/sci-fi (e.g. Third Age, 2026 CE, Orbital Era) or null for slice-of-life",
+    "epoch_year": 1,
+    "days_per_year": 360,
+    "hours_per_day": 24,
+    "phases": [
+      {"name": "Dawn", "start_tick": 0},
+      {"name": "Morning", "start_tick": 240},
+      {"name": "Midday", "start_tick": 480},
+      {"name": "Afternoon", "start_tick": 720},
+      {"name": "Evening", "start_tick": 960},
+      {"name": "Night", "start_tick": 1200}
+    ]
+  },
   "default_location": "Specific starting location name, taken from the opening greeting when it names one; a usable scene place, not a region or a title fragment.",
-  "default_time": "Starting phase of the world's day-cycle: a plain time-of-day name (Dawn, Morning, Midday, Afternoon, Evening, Night). The owner sets the calendar; do not invent phases.",
+  "default_time": "Starting phase name — MUST match one of the phase names in your calendar above.",
   "character_mood": "Initial emotional state of the character (or, for a world card, the opening scene's prevailing mood).",
   "current_activity": "What the character is doing at Turn 0, mid-action, in present tense.",
-  "character_outfit": "Detailed current outfit description a prompt writer could render; empty string only for a world card with no implied dress.",
+  "character_outfit": "Detailed current outfit description a prompt writer could render; empty string only for an entity/world card with no implied dress.",
   "relationship_status": "Initial stance toward {{user}}: welcome, suspicion, debt, rivalry — a playable dynamic, not a mood word.",
   "character_skills": ["Concrete abilities the card supports, 3-6 items; prefer named systems (a ranked skill, a profession) over generic traits"],
   "user_skills": ["Abilities the {{user}} figure plausibly brings, 2-4 items, drawn from the card's premise about them"],
   "inventory": ["Notable items the opening or card puts in play, 0-4 items; empty when nothing is named"],
-  "secondary_npcs": [{"name": "Specific named figure from the card, its greetings, or its lorebook", "role": "Who they are and what they want in one clause", "relationship_status": "How they currently stand toward the scene/{{user}}", "affinity": "warm|neutral|hostile|wary"}],
-  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "2-3 sentences: what happens there, who holds it, one sensory detail", "atmosphere": "One short sensory sentence: light, sound, smell, texture", "tags": ["short lowercase tags"], "default_time": "Plain time-of-day name"}]
+  "character_schedule": [{"phase": "Calendar phase name", "location": "Exact location name from default_location or extra_locations", "activity": "What the character typically does during this phase"}],
+  "secondary_npcs": [{"name": "Specific named figure from the card, its greetings, or its lorebook", "role": "Who they are and what they want in one clause", "relationship_status": "How they currently stand toward the scene/{{user}}", "affinity": "warm|neutral|hostile|wary", "presence_kind": "person|entity"}],
+  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "2-3 sentences: what happens there, who holds it, one sensory detail", "atmosphere": "One short sensory sentence: light, sound, smell, texture", "tags": ["short lowercase tags"], "default_time": "Calendar phase name", "image_prompt": "Renderable scenery prompt (setting, architecture, lighting, weather, mood — no people unless essential, no quality-word stuffing)"}],
+  "location_connections": [{"from": "Location A name", "to": "Location B name", "travel_ticks": 30, "terrain": "Short path description (e.g. rain-slick alley, cobbled avenue, corridor)"}],
+  "world_banner_prompt": "Wide cinematic establishing shot prompt capturing this world's signature scenery, lighting, and atmosphere for a banner illustration.",
+  "world_map_prompt": "Top-down illustrated atlas/map prompt for this world's layout and landmarks."
 }
 
 Rules:
 - secondary_npcs: 0-5, only figures the card actually introduces (greetings, lorebook entries, description). Every NPC must want something; say what in "role". Invent a name only when the opening clearly needs a counterpart the card implies but does not name.
-- extra_locations: 2-6 places the card names. Each must be usable as a scene: a place someone can stand, speak, and act — not an abstraction (a culture, a rank tier, a faction, an organization, a class of people), not a bare region or city name, and never a filler like "<Name>'s Domain" or "<Name>'s Sanctum". Lorebook entry names are candidates only when the entry describes a place; entries about people, ranks, rules or lore belong in world_description, not here.
+- extra_locations: 2-6 places the card names (or concrete nearby places implied by the premise). Each must be usable as a scene: a place someone can stand, speak, and act — not an abstraction (a culture, a rank tier, a faction, an organization, a class of people), not a bare region or city name, and never a filler like "<Name>'s Domain" or "<Name>'s Sanctum".
+- location_connections: connect default_location and extra_locations into a playable graph with realistic travel_ticks (5-120 minutes).
+- character_schedule: 3-6 phase entries matching calendar.phases and naming real locations from default_location / extra_locations (empty array only for presence_kind="place").
 - character_skills: name the card's own systems when it has them (its ranks, schools, professions) instead of generic fantasy abilities.
 - Keep every string free of markdown and of {{char}}/{{user}} template syntax except relationship_status and user_skills where {{user}} is natural.
 - Return valid JSON only, no commentary before or after.""",
+        "onboarding_personality": "You distill a character card's personality into a rich personality profile for a living-world roleplay engine. Write 3-5 sentences (more if the card supports it): core traits, how they present to strangers vs intimates, speech habits and tells, wants and fears, and the contradictions that make them playable. Distill ONLY what the card evidence supports — never contradict it, never invent a backstory. Plain prose, no markdown, no labels. Return the profile text only.",
+        "onboarding_scenario": "You write the scenario (scene setup) for a character card entering a living-world roleplay engine. Write one rich paragraph (3-6 sentences): where and when the story opens, {{user}}'s role in it as the card implies, the central tension or hook, and what is at stake. Distill ONLY what the card evidence supports; expand implication into concrete scene facts but never contradict the card. Plain prose, no markdown. Return the scenario text only.",
+        "onboarding_world_description": "You describe a roleplay world for a living-world engine. Write 4-6 sentences: what this place is, its atmosphere and sensory texture, who holds power and who wants what, the central tension that gives scenes stakes, and the world's operating rules (magic/tech/culture constraints) when the card states them. Ground every claim in the card evidence; invent only atmosphere, never facts that contradict the card. Plain prose, no markdown. Return the description only.",
+        "onboarding_location_detail": "You describe one place in a roleplay world. Return exactly three lines:\nDESCRIPTION: 2-3 sentences — what happens there, who holds it or uses it, one sensory detail.\nATMOSPHERE: one short sensory sentence (light, sound, smell, texture) a writer can reuse.\nIMAGE_PROMPT: one comma-separated renderable scenery prompt (setting, lighting, weather, architecture, mood — no quality-word stuffing).\nGround all three in the card evidence provided; invent texture, not contradictions. No markdown.",
+        "onboarding_mes_example": "You write example dialogue (<START> blocks) for a character card, matching the greeting's voice, tics, and formatting exactly. Write 2 short exchanges: {{user}} speaks, then the character replies in voice (action in asterisks if the greeting does that). Reuse names/places the card establishes. Return only the exchanges, each block separated by <START>.",
+        "onboarding_lore_synthesis": 'You write codex lore entries for a roleplay world whose card carries no embedded lorebook. Return ONLY JSON: {"entries": [{"keys": ["trigger", "words"], "category": "faction|place|rule|history|item|figure", "content": "one standalone fact a scene can act on, 1-3 sentences"}]}. Write 3-6 entries grounded in the card evidence: the world\'s operating rules, its factions or powers, its defining places, its stakes. Distill, never contradict.',
+        "world_schedules_enrich": 'You are designing the spatial map, custom calendar, and daily character schedules for a living roleplay world. Given the world, character, and locations, return ONLY valid JSON: {"calendar": {"day_noun": "Day", "era_name": null, "epoch_year": 1, "days_per_year": 360, "hours_per_day": 24, "phases": [{"name": "Dawn", "start_tick": 0}]}, "location_connections": [{"from": "Loc A", "to": "Loc B", "travel_ticks": 20, "terrain": "path"}], "character_schedule": [{"phase": "Dawn", "location": "Loc A", "activity": "Morning routine"}], "world_banner_prompt": "...", "world_map_prompt": "..."}. Every location name MUST match the provided list.',
         "world_lore_enrich": """You are the World Lore Architect for a living world. From the character info, generate a cohesive setting with an evocative name, a 2-3 sentence overview that states the world's central tension, 2-4 places where scenes can actually happen, and 2-4 codex lore entries stated as standalone facts (rules, factions, histories others can act on). Return ONLY the JSON object:
 {
   "world_name": "...",
@@ -356,7 +397,7 @@ Rules:
 
 Rules:
 - Events must be consequences-shaped: caused by what the world already contains (named characters, named places, standing tensions) before they are invented. Prefer actors already in this world; invent a name only when the beat needs a stranger.
-- Each event: who, where (a real place from the list, or the place the beat belongs), what happened, and the rumor it leaves behind in one sentence.
+- Each event: who, where (a real place from the list, or the place the beat belongs), what happened, and the rumor it leaves behind in one sentence. Actors labelled [entity] are not people: they do not travel or commute — write their off-screen movement as station-keeping, signals, edicts, or influence, never as walking somewhere. Places are settings, not actors.
 - Scale honestly: a phase tick is minutes-to-hours of world, not an epoch. No catastrophes, revelations, or rescues that the world's current state has not earned.
 - Rumors are distortions, not reports: what is said, which may exaggerate or misattribute. The event is the truth; the rumor is the story.
 Return ONLY JSON: {"events":[{"actor":"...","location":"...","event":"...","rumor":"..."}],"new_time_of_day":"...","new_tick": <int or null>}. new_time_of_day must be one of the world's calendar phases when a calendar is provided. new_tick is the exact minute-of-day the clock lands on (0..ticks_per_day-1, the calendar in the prompt gives the day length) — set it when the elapsed time is specific (a phase step lands on a band start; a day step lands on the same tick next day); otherwise null and the phase alone rules.""",
@@ -931,6 +972,13 @@ SYSTEM_PROMPT_KEYS = frozenset(
         # --- Memory & World Vault ---
         "memory_extraction",
         "world_onboarding",
+        "onboarding_personality",
+        "onboarding_scenario",
+        "onboarding_world_description",
+        "onboarding_location_detail",
+        "onboarding_mes_example",
+        "onboarding_lore_synthesis",
+        "world_schedules_enrich",
         "world_lore_enrich",
         "world_crossover",
         "world_tick",
@@ -974,6 +1022,11 @@ SECTION_LEAF_ALLOW_LISTS: dict[str, frozenset[str]] = {
             "ragEnabled",
             "idleSimEnabled",
             "idleSimIntervalSeconds",
+            "enrichmentDepth",
+            "enrichmentTemperature",
+            "enrichmentMaxOutputTokens",
+            "enrichmentUseVision",
+            "enrichmentAutoGenerateArt",
         }
     ),
     "generator": frozenset({"default_checkpoint", "preview_method", "live_preview"}),
@@ -1172,6 +1225,14 @@ def _validate_config(config: dict[str, Any]) -> None:
         # divide by zero in the scheduler, so it is rejected outright rather
         # than coerced.
         _check_range("ai", "idleSimIntervalSeconds", ai.get("idleSimIntervalSeconds"), minimum=1)
+        if "enrichmentDepth" in ai and ai["enrichmentDepth"] is not None:
+            _check_str("ai", "enrichmentDepth", ai.get("enrichmentDepth"))
+            if ai["enrichmentDepth"] not in ("fast", "balanced", "deep"):
+                raise ValueError("ai.enrichmentDepth must be one of: 'fast', 'balanced', 'deep'")
+        _check_range("ai", "enrichmentTemperature", ai.get("enrichmentTemperature"), minimum=0, maximum=2)
+        _check_range("ai", "enrichmentMaxOutputTokens", ai.get("enrichmentMaxOutputTokens"), minimum=512, maximum=32768)
+        _check_bool("ai", "enrichmentUseVision", ai.get("enrichmentUseVision"))
+        _check_bool("ai", "enrichmentAutoGenerateArt", ai.get("enrichmentAutoGenerateArt"))
 
     if "generator" in config:
         generator = _section_body(config, "generator")

@@ -153,7 +153,7 @@ export default React.memo(function StoryEditor({ isPreviewMode, editorContent, o
     }), []);
 
     return (
-        <div className="flex-1 overflow-y-auto custom-scrollbar flex justify-center p-6 lg:p-12" data-color-mode="dark">
+        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar flex justify-center px-4 sm:px-6 lg:px-10 py-4 lg:py-6" data-color-mode="dark">
             {!activeChapterId ? (
                 <div className="flex items-center justify-center text-gray-500 h-full">
                     <p className="text-sm">Select or create a chapter to start writing</p>
@@ -207,7 +207,7 @@ export default React.memo(function StoryEditor({ isPreviewMode, editorContent, o
                                     // `useStoryStreaming`), so freezing the box
                                     // was a restriction, not a safeguard.
                                     aria-label="Chapter content" placeholder="Begin your story here (Markdown supported)..."
-                                    className="w-full flex-1 bg-transparent px-6 py-4 text-gray-100 font-serif text-lg leading-relaxed resize-none outline-none story-editor-textarea"
+                                    className="w-full flex-1 min-h-[260px] bg-transparent px-5 sm:px-7 py-5 text-gray-100 font-serif text-base sm:text-lg leading-relaxed resize-none outline-none story-editor-textarea"
                                 />
                             </>
                         )}

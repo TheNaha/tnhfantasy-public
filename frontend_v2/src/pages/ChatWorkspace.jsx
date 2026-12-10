@@ -26,8 +26,10 @@ import EmptyState from '../components/EmptyState';
 import StageModeView from '../components/chat/StageModeView';
 import { ChatWorkspaceProvider, useChatWorkspace } from '../contexts/ChatWorkspaceContext';
 import { useLocations } from '../hooks/useLocations';
+import { useWorldTimelines } from '../hooks/useWorlds';
 import ModalOverlay from '../components/common/ModalOverlay';
 import InspectorShell from '../components/common/InspectorShell';
+import { assetUrl } from '../utils/assetUrl';
 
 export default function ChatWorkspace() {
     return (
@@ -88,8 +90,42 @@ function ChatWorkspaceLayout() {
         chatCollection = null, handleSaveImageToCollection = () => {}, collectionsList = [],
         avatarModalSrc = null, setAvatarModalSrc = () => {}, contextCollapsed = false, setContextCollapsed = () => {},
         timelineVisible = false, selectChat = () => {}, inspectorTab = 'state', setInspectorTab = () => {},
+        contextPanelTab = 'scene', setContextPanelTab = () => {}, openContextTab = () => {},
+        setMessage = () => {}, textareaRef = { current: null },
         queryErrors = {},
     } = context || {};
+    // The wizard's "continue a timeline" strip: lanes of the preseeded
+    // world, mapped to the modal's prop shape and filtered there by the
+    // selected character. Bucket lanes when no world was preseeded.
+    const bucketWorldId = (worlds || []).find((w) => w?.is_shared_bucket)?.id || null;
+    const { data: worldTimelinesData } = useWorldTimelines(newChatPreseed?.worldId || bucketWorldId);
+    const existingTimelines = (worldTimelinesData?.timelines || [])
+        .filter((t) => t.chat_id)
+        .map((t) => ({
+            chat_id: t.chat_id,
+            character_id: t.character_id || null,
+            world_id: t.world_id || newChatPreseed?.worldId || bucketWorldId || null,
+            name: t.name,
+            start_day: t.start_day,
+            start_phase: t.start_phase,
+            start_tick: t.start_tick,
+            commit_count: t.commit_count,
+            head_summary: t.head?.summary || t.tip?.summary || null,
+        }));
+    const handleResumeChat = useCallback((chatId) => {
+        setShowNewChatModal(false);
+        selectChat(chatId);
+        setMobileTab('chat');
+    }, [selectChat, setMobileTab, setShowNewChatModal]);
+
+    const handleMentionCharacter = useCallback((char) => {
+        if (!char?.name) return;
+        setMessage((prev) => {
+            const prefix = prev ? `${prev.trimEnd()} ` : '';
+            return `${prefix}@${char.name} `;
+        });
+        setTimeout(() => textareaRef.current?.focus(), 0);
+    }, [setMessage, textareaRef]);
 
     const closeScenesModal = useCallback(() => setShowScenesModal(false), [setShowScenesModal]);
     const closeAvatarViewer = useCallback(() => setAvatarModalSrc(null), [setAvatarModalSrc]);
@@ -132,6 +168,17 @@ function ChatWorkspaceLayout() {
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [setShowNewChatModal]);
 
+    const activeLocationObj = locations.find((l) => l.id === context?.activeChat?.location_id) || null;
+    const activeBackdropUrl = activeLocationObj?.image_path
+        ? (activeLocationObj.image_path.startsWith('/static') ? activeLocationObj.image_path : assetUrl(activeLocationObj.image_path))
+        : null;
+    const phaseLower = String(context?.activeChat?.state_snapshot?.world_clock?.time_of_day || context?.activeChat?.story_time || '').toLowerCase();
+    const phaseTintClass = phaseLower.includes('night')
+        ? 'from-indigo-950/90 via-[#0B0E14]/88 to-[#0B0E14]/95'
+        : phaseLower.includes('dawn') || phaseLower.includes('evening') || phaseLower.includes('dusk')
+            ? 'from-amber-950/70 via-[#0B0E14]/85 to-[#0B0E14]/95'
+            : 'from-slate-900/75 via-[#0B0E14]/85 to-[#0B0E14]/95';
+
     return (
         <motion.div 
             className="h-full flex flex-col bg-[#0B0E14] overflow-hidden font-sans"
@@ -142,12 +189,23 @@ function ChatWorkspaceLayout() {
             <div className="flex flex-1 flex-row min-h-0 overflow-hidden">
                 <ChatSidebar {...context} />
                 
-                <div className={clsx("flex-col min-w-0 bg-[#0B0E14] relative flex-1 lg:flex-auto", mobileTab === 'chat' ? "flex" : "hidden lg:flex")}>
+                <div className={clsx("flex-col min-w-0 bg-[#0B0E14] relative flex-1 lg:flex-auto overflow-hidden", mobileTab === 'chat' ? "flex" : "hidden lg:flex")}>
+                    {activeBackdropUrl && (
+                        <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
+                            <img
+                                src={activeBackdropUrl}
+                                alt=""
+                                className="w-full h-full object-cover opacity-20 scale-105 blur-[2px] transition-opacity duration-700"
+                            />
+                            <div className={clsx("absolute inset-0 bg-gradient-to-b", phaseTintClass)} />
+                        </div>
+                    )}
                     <ChatWorkspaceHeader
                         {...context}
                         onSearchChange={(q) => setMessageSearch(q)}
                         isStageMode={isStageMode}
                         onToggleStageMode={() => setIsStageMode(v => !v)}
+                        onMentionCharacter={handleMentionCharacter}
                     />
 
                     {activeChatId && <CharacterAffinityHUD />}
@@ -216,7 +274,10 @@ function ChatWorkspaceLayout() {
                         )}
                     </div>
                     
-                    <ChatInputContainer {...context} />
+                    <ChatInputContainer
+                        {...context}
+                        onOpenFullSettings={() => openContextTab('generation')}
+                    />
                 </div>
                 
                 <InspectorShell
@@ -232,7 +293,11 @@ function ChatWorkspaceLayout() {
                 >
                     {{
                         state: activeChatId ? (
-                            <ChatContextPanel activeChatId={activeChatId} />
+                            <ChatContextPanel
+                                activeChatId={activeChatId}
+                                activeTab={contextPanelTab}
+                                onTabChange={setContextPanelTab}
+                            />
                         ) : (
                             <div className="p-6 text-center text-sm text-gray-500">
                                 Select a chat to view context
@@ -275,6 +340,8 @@ function ChatWorkspaceLayout() {
                         onClose={closeNewChatWizard}
                         initialWorldId={newChatPreseed?.worldId || null}
                         initialCharacterId={newChatPreseed?.characterId || null}
+                        existingTimelines={existingTimelines}
+                        onResumeChat={handleResumeChat}
                     />
                 )}
                 {showCharacterDetails && (

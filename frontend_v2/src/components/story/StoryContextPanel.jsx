@@ -1,13 +1,15 @@
 import React, { useContext, useMemo } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
-import { ImageIcon, X, Layers, Check, Settings, Book, Calendar, Tag, PenTool, Edit2, Plus, MapPin, Eye, Target, Sparkles } from 'lucide-react';
+import { ImageIcon, X, Layers, Check, Settings, Book, Calendar, Tag, PenTool, Edit2, Plus, MapPin, Eye, Target, Sparkles, Clock, MessageSquare, Activity, Package } from 'lucide-react';
 import clsx from 'clsx';
 import { assetUrl } from '../../utils/assetUrl';
 import { parseGalleryDate } from '../../utils/dateTime';
+import { formatWorldClock, resolveCalendar } from '../../utils/worldClock';
 import SamplingControls from '../common/SamplingControls';
 import { QueryErrorState } from '../common/QueryState';
 import EntityContextInspector from '../workspace/EntityContextInspector';
 import WorldLinkRow from '../workspace/WorldLinkRow';
+import TensionMeter from '../workspace/TensionMeter';
 import TimelineSpine from '../chat/TimelineSpine';
 import StoryOutlinePanel from './StoryOutlinePanel';
 import ModelPicker from '../llm/ModelPicker';
@@ -17,6 +19,7 @@ import { useConfirmation } from '../../store/confirmationStore';
 import { grantCrossover } from '../../hooks/useWorlds';
 
 export default React.memo(function StoryContextPanel({
+    activeTab = 'all', // 'all' | 'state' | 'cast' | 'ai' | 'timeline'
     activeStory,
     activeChapter,
     characters,
@@ -38,7 +41,9 @@ export default React.memo(function StoryContextPanel({
     onEditLocation,
     onOpenRevisions,
     onSnapshotChapter,
-    isSnapshotting
+    isSnapshotting,
+    onStartChat,
+    isStartingChat = false,
 }) {
     const lorebookContextText = useMemo(
         () => [activeStory?.memory, activeChapter?.content].filter(Boolean).join('\n'),
@@ -66,40 +71,146 @@ export default React.memo(function StoryContextPanel({
         return onUpdateStory(data);
     };
 
+    const showTab = (tabId) => activeTab === 'all' || activeTab === tabId;
+
     return (
         <>
-            <div className="lg:hidden absolute top-3 right-4 z-50">
-                <button onClick={onClose} aria-label="Close story context" className="p-2 bg-gray-800 rounded-full text-white">
-                    <X size={16} />
-                </button>
-            </div>
-            <div className="h-16 border-b border-white/5 flex items-center px-4 shrink-0 bg-gray-900/60 backdrop-blur-md">
-                <h3 className="font-semibold text-gray-200 flex items-center gap-2">
-                    <ImageIcon size={16} className="text-indigo-400" />
-                    Story Context
-                </h3>
-            </div>
-            
+            {activeTab === 'all' && (
+                <>
+                    <div className="lg:hidden absolute top-3 right-4 z-50">
+                        <button onClick={onClose} aria-label="Close story context" className="p-2 bg-gray-800 rounded-full text-white">
+                            <X size={16} />
+                        </button>
+                    </div>
+                    <div className="h-16 border-b border-white/5 flex items-center px-4 shrink-0 bg-gray-900/60 backdrop-blur-md">
+                        <h3 className="font-semibold text-gray-200 flex items-center gap-2">
+                            <ImageIcon size={16} className="text-indigo-400" />
+                            Story Context
+                        </h3>
+                    </div>
+                </>
+            )}
+
             <div className="flex-1 overflow-y-auto p-4 custom-scrollbar space-y-4">
-                <EntityContextInspector
-                    title="Entity Inspector"
-                    subtitle="What this story currently feeds the model"
-                    characters={characters}
-                    characterIds={activeStory?.character_ids || []}
-                    lorebooks={lorebooks}
-                characterLorebookLinks={characters.flatMap(c => (c.lorebook_ids || []).map(lorebookId => ({ lorebookId, characterName: c.name })))}
-                    lorebookIds={activeStory?.lorebook_ids || []}
-                    locations={locations}
-                    locationIds={activeStory?.location_ids || []}
-                    contextText={lorebookContextText}
-                    onEditCharacter={onEditCharacter}
-                    onEditLorebook={onEditLorebook}
-                    onEditLocation={onEditLocation}
-                    extraLinks={[
-                        { to: '/activity', label: 'Activity', icon: Calendar },
-                        { to: '/world-graph', label: 'Relationships', icon: Layers },
-                    ]}
-                />
+                {/* TAB 1: WORLD & STATE */}
+                <div className={clsx("space-y-4", !showTab('state') && "hidden")}>
+                {(() => {
+                    const snap = activeStory?.state_snapshot && typeof activeStory.state_snapshot === 'object' ? activeStory.state_snapshot : {};
+                    const wc = snap.world_clock && typeof snap.world_clock === 'object' ? snap.world_clock : {};
+                    const activeWorld = (worlds || []).find((w) => w.id === activeStory?.world_id) || null;
+                    const worldCal = resolveCalendar(activeWorld);
+                    const formattedClock = (wc.day || wc.tick != null || wc.time_of_day)
+                        ? formatWorldClock(worldCal, wc.day || 1, wc.tick ?? null, wc.time_of_day)
+                        : null;
+                    const inv = Array.isArray(snap.inventory) ? snap.inventory : [];
+                    const rels = Array.isArray(snap.relationships) ? snap.relationships : [];
+                    const statekeeperOn = activeStory?.statekeeper_enabled !== false;
+                    const tension = Number(snap.scene_tension ?? 2);
+                    return (
+                        <div className="glass-panel p-4 rounded-xl border border-cyan-500/15 bg-gradient-to-b from-cyan-950/20 to-gray-900/40 space-y-3" data-testid="story-world-state-card">
+                            <div className="flex items-center justify-between gap-2">
+                                <h4 className="text-xs font-semibold text-cyan-300 uppercase tracking-widest flex items-center gap-1.5">
+                                    <Clock size={12} className="shrink-0" /> World State
+                                </h4>
+                                <label className="flex items-center gap-1.5 text-[11px] text-gray-400 cursor-pointer select-none">
+                                    <input
+                                        type="checkbox"
+                                        checked={statekeeperOn}
+                                        onChange={(e) => gatedUpdateStory({ statekeeper_enabled: e.target.checked })}
+                                        className="accent-cyan-500 rounded"
+                                    />
+                                    Statekeeper
+                                </label>
+                            </div>
+
+                            {/* Interactive 5-Segment Scene Tension Meter */}
+                            <div className="space-y-1">
+                                <div className="flex items-center justify-between text-3xs uppercase tracking-wider text-gray-400 font-semibold">
+                                    <span>Scene Tension</span>
+                                    <span className="font-mono text-amber-300">{tension}/5</span>
+                                </div>
+                                <TensionMeter
+                                    value={tension}
+                                    onChange={(nextLevel) => gatedUpdateStory({
+                                        state_snapshot: { ...snap, scene_tension: nextLevel },
+                                    })}
+                                    showLabel={false}
+                                />
+                            </div>
+
+                            <div className="space-y-1.5 text-xs text-gray-300">
+                                {formattedClock && (
+                                    <div className="flex items-center gap-1.5 text-cyan-200/90 font-medium">
+                                        <Clock size={12} className="shrink-0 text-cyan-400" />
+                                        <span className="truncate">{formattedClock}</span>
+                                    </div>
+                                )}
+                                {wc.location && (
+                                    <div className="flex items-center gap-1.5 text-gray-200">
+                                        <MapPin size={12} className="shrink-0 text-emerald-400" />
+                                        <span className="truncate">{wc.location}</span>
+                                    </div>
+                                )}
+                                {(snap.character_mood || snap.current_activity || snap.weather) && (
+                                    <div className="flex flex-wrap gap-1.5 pt-1">
+                                        {snap.character_mood && (
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/20 text-[11px] text-purple-200">
+                                                <Activity size={10} /> {snap.character_mood}
+                                            </span>
+                                        )}
+                                        {snap.weather && (
+                                            <span className="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/20 text-[11px] text-sky-200">
+                                                {snap.weather}
+                                            </span>
+                                        )}
+                                    </div>
+                                )}
+                                {snap.current_activity && (
+                                    <p className="text-[11px] text-gray-400 line-clamp-2">{snap.current_activity}</p>
+                                )}
+                                {inv.length > 0 && (
+                                    <div className="pt-1">
+                                        <div className="text-[10px] uppercase tracking-wider text-gray-500 flex items-center gap-1 mb-1">
+                                            <Package size={10} /> Inventory
+                                        </div>
+                                        <div className="flex flex-wrap gap-1">
+                                            {inv.slice(0, 8).map((item, idx) => (
+                                                <span key={`${item}-${idx}`} className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-[11px] text-gray-300">
+                                                    {typeof item === 'string' ? item : item?.name || JSON.stringify(item)}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                                {rels.length > 0 && (
+                                    <div className="pt-1 space-y-1">
+                                        <div className="text-[10px] uppercase tracking-wider text-gray-500">Relationships</div>
+                                        {rels.slice(0, 4).map((rel, idx) => (
+                                            <div key={`${rel.target_name}-${idx}`} className="flex items-center justify-between gap-2 text-[11px] text-gray-300">
+                                                <span className="font-medium truncate">{rel.target_name}</span>
+                                                <span className="text-gray-400 truncate max-w-[60%]">{rel.status}</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                                {!formattedClock && !wc.location && !snap.character_mood && (
+                                    <p className="text-[11px] text-gray-500">Statekeeper updates the world clock, location, mood, and inventory as you continue the story.</p>
+                                )}
+                            </div>
+                            {onStartChat && (
+                                <button
+                                    type="button"
+                                    onClick={onStartChat}
+                                    disabled={isStartingChat}
+                                    className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-xs font-semibold text-cyan-200 transition-colors disabled:opacity-50"
+                                >
+                                    <MessageSquare size={13} />
+                                    {isStartingChat ? 'Opening Chat Mode…' : 'Open in Chat Mode'}
+                                </button>
+                            )}
+                        </div>
+                    );
+                })()}
 
                 <WorldLinkRow
                     worldId={activeStory?.world_id}
@@ -107,8 +218,6 @@ export default React.memo(function StoryContextPanel({
                     onChange={(next) => gatedUpdateStory({ world_id: next })}
                     queryErrors={queryErrors}
                 />
-
-                <TimelineSpine kind="story" ownerId={activeStory?.id} />
 
                 {/* `Story.scenario_id` is written by Scenarios → Apply and was
                     read by nothing in the UI, so a scenario applied to a story
@@ -191,6 +300,80 @@ export default React.memo(function StoryContextPanel({
                     isSnapshotting={isSnapshotting}
                     chaptersError={queryErrors.chapters?.error}
                     onRetryChapters={queryErrors.chapters?.refetch}
+                />
+
+                <div className="glass-panel p-4 rounded-xl border border-white/5">
+                    <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-2">
+                        <Book size={14} /> Story Info
+                    </h4>
+                    <div className="space-y-3 text-xs text-gray-400">
+                        <p>Chapters: {chapters?.length || 0}</p>
+                        <div className="flex items-center justify-between gap-2">
+                            <p>Status: {activeStory?.is_archived ? 'Archived' : 'Active'}</p>
+                            <button
+                                onClick={() => gatedUpdateStory({ is_archived: !activeStory?.is_archived })}
+                                disabled={!activeStory}
+                                className={clsx(
+                                    "text-2xs font-medium px-1.5 py-0.5 rounded transition-colors",
+                                    activeStory?.is_archived
+                                        ? "bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                                        : "bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
+                                )}
+                                title={activeStory?.is_archived ? 'Restore this story to Active' : 'Archive this story'}
+                            >
+                                {activeStory?.is_archived ? 'Unarchive' : 'Archive'}
+                            </button>
+                        </div>
+                        {activeStory?.created_at && (
+                            <p className="flex items-center gap-1">
+                                <Calendar size={10} className="text-gray-600" />
+                                Created: {parseGalleryDate(activeStory.created_at).toLocaleDateString()}
+                            </p>
+                        )}
+                    </div>
+                </div>
+
+                {/* Description */}
+                <div className="glass-panel p-4 rounded-xl border border-white/5">
+                    <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">
+                        Description
+                    </label>
+                    <textarea
+                        key={`story-description-${activeStory?.id || 'none'}`}
+                        defaultValue={activeStory?.description || ''}
+                        onBlur={(e) => {
+                            const value = e.target.value.trim() || null;
+                            if (value !== (activeStory?.description || null)) {
+                                gatedUpdateStory({ description: value });
+                            }
+                        }}
+                        aria-label="Story description" placeholder="A brief description of this story world..."
+                        rows={3}
+                        className="w-full bg-gray-800/50 border border-gray-700/50 rounded-lg px-3 py-2 text-sm text-gray-200 placeholder-gray-500 focus:outline-none focus:border-purple-500/50 resize-none"
+                    />
+                </div>
+                </div>
+
+                {/* TAB 2: CAST, LORE & GALLERY */}
+                <div className={clsx("space-y-4", !showTab('cast') && "hidden")}>
+                <EntityContextInspector
+                    title="Entity Inspector"
+                    subtitle="What this story currently feeds the model"
+                    characters={characters}
+                    characterIds={activeStory?.character_ids || []}
+                    lorebooks={lorebooks}
+                    characterLorebookLinks={characters.flatMap(c => (c.lorebook_ids || []).map(lorebookId => ({ lorebookId, characterName: c.name })))}
+                    lorebookIds={activeStory?.lorebook_ids || []}
+                    locations={locations}
+                    locationIds={activeStory?.location_ids || []}
+                    contextText={lorebookContextText}
+                    onEditCharacter={onEditCharacter}
+                    onEditLorebook={onEditLorebook}
+                    onEditLocation={onEditLocation}
+                    extraLinks={[
+                        { to: '/activity', label: 'Activity', icon: Calendar },
+                        { to: '/world-graph', label: 'Relationships', icon: Layers },
+                    ]}
                 />
 
                 <div className="glass-panel p-4 rounded-xl border border-white/5">
@@ -393,6 +576,10 @@ export default React.memo(function StoryContextPanel({
                         </div>
                     )}
                 </div>
+                </div>
+
+                {/* TAB 3: AI MODEL & STYLE */}
+                <div className={clsx("space-y-4", !showTab('ai') && "hidden")}>
                  <div className="bg-gray-800/50 p-4 rounded-xl border border-gray-700/50 space-y-4">
                      <div className="flex items-center gap-2 mb-2">
                          <Settings size={16} className="text-gray-400" />
@@ -521,36 +708,6 @@ export default React.memo(function StoryContextPanel({
                           )}
                       </div>
                  </div>
-                <div className="glass-panel p-4 rounded-xl border border-white/5">
-                    <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-2">
-                        <Book size={14} /> Story Info
-                    </h4>
-                    <div className="space-y-3 text-xs text-gray-400">
-                        <p>Chapters: {chapters?.length || 0}</p>
-                        <div className="flex items-center justify-between gap-2">
-                            <p>Status: {activeStory?.is_archived ? 'Archived' : 'Active'}</p>
-                            <button
-                                onClick={() => gatedUpdateStory({ is_archived: !activeStory?.is_archived })}
-                                disabled={!activeStory}
-                                className={clsx(
-                                    "text-2xs font-medium px-1.5 py-0.5 rounded transition-colors",
-                                    activeStory?.is_archived
-                                        ? "bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                                        : "bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
-                                )}
-                                title={activeStory?.is_archived ? 'Restore this story to Active' : 'Archive this story'}
-                            >
-                                {activeStory?.is_archived ? 'Unarchive' : 'Archive'}
-                            </button>
-                        </div>
-                        {activeStory?.created_at && (
-                            <p className="flex items-center gap-1">
-                                <Calendar size={10} className="text-gray-600" />
-                                Created: {parseGalleryDate(activeStory.created_at).toLocaleDateString()}
-                            </p>
-                        )}
-                    </div>
-                </div>
 
                 {/* Genre */}
                 <div className="glass-panel p-4 rounded-xl border border-white/5">
@@ -614,30 +771,10 @@ export default React.memo(function StoryContextPanel({
                     </div>
                 </div>
 
-                {/* Description */}
-                <div className="glass-panel p-4 rounded-xl border border-white/5">
-                    <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">
-                        Description
-                    </label>
-                    <textarea
-                        key={`story-description-${activeStory?.id || 'none'}`}
-                        defaultValue={activeStory?.description || ''}
-                        onBlur={(e) => {
-                            const value = e.target.value.trim() || null;
-                            if (value !== (activeStory?.description || null)) {
-                                gatedUpdateStory({ description: value });
-                            }
-                        }}
-                        aria-label="Story description" placeholder="A brief description of this story world..."
-                        rows={3}
-                        className="w-full bg-gray-800/50 border border-gray-700/50 rounded-lg px-3 py-2 text-sm text-gray-200 placeholder-gray-500 focus:outline-none focus:border-purple-500/50 resize-none"
-                    />
-                </div>
-
                 {/* Memory / Author's Note */}
                 <div className="glass-panel p-4 rounded-xl border border-white/5">
                     <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                        <PenTool size={12} className="text-amber-400" /> Memory (Author's Note)
+                        <PenTool size={12} className="text-amber-400" /> Memory (Author&apos;s Note)
                     </label>
                     <textarea
                         key={`story-memory-${activeStory?.id || 'none'}`}
@@ -653,6 +790,12 @@ export default React.memo(function StoryContextPanel({
                         className="w-full bg-gray-800/50 border border-gray-700/50 rounded-lg px-3 py-2 text-sm text-gray-200 placeholder-gray-500 focus:outline-none focus:border-amber-500/50 resize-none"
                     />
                     <p className="text-xs text-gray-500 mt-1">Injected into every story continuation prompt.</p>
+                </div>
+                </div>
+
+                {/* TAB 4: TIMELINE */}
+                <div className={clsx("space-y-4", !showTab('timeline') && "hidden")}>
+                    <TimelineSpine kind="story" ownerId={activeStory?.id} />
                 </div>
             </div>
         </>

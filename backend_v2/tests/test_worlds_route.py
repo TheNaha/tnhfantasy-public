@@ -75,9 +75,10 @@ class TestWorldCRUD:
         # Character: the member's own PUT.
         resp = client.put(f"/api/v2/characters/{char.id}", json={"world_id": world["id"]})
         assert resp.status_code == 200, resp.text
-        assert client.get(f"/api/v2/worlds/{world['id']}/dashboard").json()["characters"] == [
-            {"id": char.id, "name": "Aria"}
-        ]
+        dashboard_characters = client.get(f"/api/v2/worlds/{world['id']}/dashboard").json()["characters"]
+        # Dashboard character briefs carry the living-world fields WorldHub
+        # renders (presence/summary/schedule); membership is the id+name pair.
+        assert [(c["id"], c["name"]) for c in dashboard_characters] == [(char.id, "Aria")]
 
         listed = client.get("/api/v2/worlds").json()
         mine = next(w for w in listed if w["id"] == world["id"])
@@ -133,10 +134,13 @@ class TestWorldDashboard:
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["world"]["name"] == "Camp"
-        assert body["characters"] == [{"id": char.id, "name": "Aria"}]
-        assert body["stories"] == [{"id": story.id, "title": "The Long Road"}]
-        assert body["chats"] == [{"id": chat.id, "name": "Aria's Chat"}]
-        assert body["locations"] == [{"id": loc.id, "name": "Mistvale"}]
+        # Briefs carry living-world extras (stories/chats gained timeline_id,
+        # characters presence/schedule, locations atmosphere/image/tags);
+        # membership is asserted on the identity fields.
+        assert [(c["id"], c["name"]) for c in body["characters"]] == [(char.id, "Aria")]
+        assert [(s["id"], s["title"]) for s in body["stories"]] == [(story.id, "The Long Road")]
+        assert [(c["id"], c["name"]) for c in body["chats"]] == [(chat.id, "Aria's Chat")]
+        assert [(l["id"], l["name"]) for l in body["locations"]] == [(loc.id, "Mistvale")]
         assert body["lorebooks"] == []
         assert body["scenarios"] == []
         assert body["voices"] == []
@@ -156,3 +160,62 @@ class TestWorldDashboard:
 
     def test_dashboard_missing_world_404(self, client):
         assert client.get("/api/v2/worlds/nope/dashboard").status_code == 404
+
+
+class TestWorldTimelines:
+    def test_lists_lanes_with_head_tip_and_character(self, client, session):
+        """World lanes carry start/head/tip + the chat's character link.
+
+        The new-chat wizard's "your timelines with X" strip filters by
+        character_id, which only the owning Chat row knows — the lane must
+        expose it.
+        """
+        from services import timeline_service
+
+        world = client.post("/api/v2/worlds", json={"name": "LaneWorld"}).json()
+        char = Character(name="Aria", world_id=world["id"])
+        session.add(char)
+        session.commit()
+        session.refresh(char)
+        chat = Chat(name="Lane chat", character_id=char.id, world_id=world["id"])
+        session.add(chat)
+        session.commit()
+        session.refresh(chat)
+        tl = timeline_service.create_timeline(
+            session,
+            world_id=world["id"],
+            kind="chat",
+            chat_id=chat.id,
+            name="Lane chat",
+            start_day=2,
+            start_phase="Dawn",
+        )
+        timeline_service.append_commit(
+            session, tl, kind="chat_turn", clock_day=2, clock_phase="Morning", summary="met the ferry"
+        )
+        session.commit()
+
+        resp = client.get(f"/api/v2/worlds/{world['id']}/timelines")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["world_id"] == world["id"]
+        assert len(body["timelines"]) == 1
+        lane = body["timelines"][0]
+        assert lane["chat_id"] == chat.id
+        assert lane["character_id"] == char.id
+        assert lane["start_day"] == 2
+        assert lane["start_phase"] == "Dawn"
+        assert lane["commit_count"] == 2
+        assert lane["tip"]["seq"] == 2
+        assert lane["tip"]["summary"] == "met the ferry"
+        assert lane["head"]["id"] == lane["tip"]["id"]
+        assert lane["forked_from_timeline_id"] is None
+
+    def test_empty_world_has_no_lanes(self, client):
+        world = client.post("/api/v2/worlds", json={"name": "EmptyLanes"}).json()
+        resp = client.get(f"/api/v2/worlds/{world['id']}/timelines")
+        assert resp.status_code == 200
+        assert resp.json()["timelines"] == []
+
+    def test_missing_world_404(self, client):
+        assert client.get("/api/v2/worlds/nope/timelines").status_code == 404

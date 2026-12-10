@@ -4,13 +4,18 @@ import { QUERY_KEYS, buildQueryKey } from '../constants/queryKeys';
 import { invalidateVaultAggregates, reportError } from './useWorldVaultResource';
 import { CHAT_LIST_KEY, CHAT_DETAIL_KEY } from './useChats';
 
+// LLM-driven card/document enrichment + vision passes can legitimately take
+// 60–180s on cloud LLM providers; do not let the default 30s client timeout
+// abort a live World Architect synthesis mid-flight.
+const ONBOARDING_LLM_TIMEOUT_MS = 300000;
+
 export const useAnalyzeCardOnboarding = () => {
     return useMutation({
         mutationFn: async ({ file, useVision = true }) => {
             const formData = new FormData();
             formData.append('file', file);
             formData.append('use_vision', String(useVision));
-            return api.post('/api/v2/world-vault/onboarding/analyze-card', formData);
+            return api.post('/api/v2/world-vault/onboarding/analyze-card', formData, { timeout: ONBOARDING_LLM_TIMEOUT_MS });
         },
         onError: (error) => reportError('analyze card onboarding', error),
     });
@@ -21,7 +26,7 @@ export const useAnalyzeExistingCharacterOnboarding = () => {
         mutationFn: ({ characterId, useVision = true }) =>
             api.post(`/api/v2/world-vault/onboarding/analyze-character/${characterId}`, {
                 use_vision: useVision,
-            }),
+            }, { timeout: ONBOARDING_LLM_TIMEOUT_MS }),
         onError: (error) => reportError('analyze existing character onboarding', error),
     });
 };
@@ -34,12 +39,12 @@ export const useAnalyzeDocumentOnboarding = () => {
                 formData.append('file', file);
                 if (rawText) formData.append('raw_text', rawText);
                 if (title) formData.append('title', title);
-                return api.post('/api/v2/world-vault/onboarding/analyze-document', formData);
+                return api.post('/api/v2/world-vault/onboarding/analyze-document', formData, { timeout: ONBOARDING_LLM_TIMEOUT_MS });
             }
             return api.post('/api/v2/world-vault/onboarding/analyze-story-text', {
                 raw_text: rawText || '',
                 title: title || null,
-            });
+            }, { timeout: ONBOARDING_LLM_TIMEOUT_MS });
         },
         onError: (error) => reportError('analyze document onboarding', error),
     });
@@ -65,7 +70,7 @@ export const useCommitWorldBlueprint = () => {
     const queryClient = useQueryClient();
     return useMutation({
         mutationFn: (blueprint) =>
-            api.post('/api/v2/world-vault/onboarding/commit', blueprint),
+            api.post('/api/v2/world-vault/onboarding/commit', blueprint, { timeout: ONBOARDING_LLM_TIMEOUT_MS }),
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS) });
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
@@ -206,7 +211,7 @@ export const useVisualizeInventoryItem = () => {
 export const useExtractScenarios = () => {
     return useMutation({
         mutationFn: (payload) =>
-            api.post('/api/v2/world-vault/onboarding/extract-scenarios', payload),
+            api.post('/api/v2/world-vault/onboarding/extract-scenarios', payload, { timeout: ONBOARDING_LLM_TIMEOUT_MS }),
         onError: (error) => reportError('extract scenarios', error),
     });
 };
@@ -214,7 +219,7 @@ export const useExtractScenarios = () => {
 export const useExtractVisualTags = () => {
     return useMutation({
         mutationFn: (payload) =>
-            api.post('/api/v2/world-vault/onboarding/extract-visual-tags', payload),
+            api.post('/api/v2/world-vault/onboarding/extract-visual-tags', payload, { timeout: ONBOARDING_LLM_TIMEOUT_MS }),
         onError: (error) => reportError('extract visual tags', error),
     });
 };
@@ -222,7 +227,7 @@ export const useExtractVisualTags = () => {
 export const useExtractStatekeeper = () => {
     return useMutation({
         mutationFn: (payload) =>
-            api.post('/api/v2/world-vault/onboarding/extract-statekeeper', payload),
+            api.post('/api/v2/world-vault/onboarding/extract-statekeeper', payload, { timeout: ONBOARDING_LLM_TIMEOUT_MS }),
         onError: (error) => reportError('extract statekeeper', error),
     });
 };
@@ -230,7 +235,7 @@ export const useExtractStatekeeper = () => {
 export const useExtractWorldLore = () => {
     return useMutation({
         mutationFn: (payload) =>
-            api.post('/api/v2/world-vault/onboarding/extract-world-lore', payload),
+            api.post('/api/v2/world-vault/onboarding/extract-world-lore', payload, { timeout: ONBOARDING_LLM_TIMEOUT_MS }),
         onError: (error) => reportError('extract world lore', error),
     });
 };
@@ -238,7 +243,7 @@ export const useExtractWorldLore = () => {
 export const useEnrichField = () => {
     return useMutation({
         mutationFn: (payload) =>
-            api.post('/api/v2/world-vault/onboarding/enrich-field', payload),
+            api.post('/api/v2/world-vault/onboarding/enrich-field', payload, { timeout: ONBOARDING_LLM_TIMEOUT_MS }),
         onError: (error) => reportError('enrich field', error),
     });
 };
@@ -246,7 +251,7 @@ export const useEnrichField = () => {
 export const useIngestStoryChained = () => {
     return useMutation({
         mutationFn: (payload) =>
-            api.post('/api/v2/world-vault/onboarding/ingest-story-chained', payload),
+            api.post('/api/v2/world-vault/onboarding/ingest-story-chained', payload, { timeout: ONBOARDING_LLM_TIMEOUT_MS }),
         onError: (error) => reportError('ingest story chained', error),
     });
 };

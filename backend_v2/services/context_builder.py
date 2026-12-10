@@ -968,6 +968,45 @@ def build_system_prompt_sections(
             }
         )
 
+    # Living World NPC Presence: inject characters scheduled at the current
+    # location for the active world clock tick/phase.
+    _active_loc_id = location_id or (location_ids[0] if isinstance(location_ids, list) and location_ids else None)
+    if session is not None and _active_loc_id:
+        try:
+            _loc_row = session.get(Location, _active_loc_id)
+            if _loc_row is not None and _loc_row.world_id:
+                from services.living_world_service import resolve_present_characters
+
+                _wc = (
+                    state_snapshot.get("world_clock")
+                    if isinstance(state_snapshot, dict) and isinstance(state_snapshot.get("world_clock"), dict)
+                    else {}
+                )
+                _present = resolve_present_characters(
+                    session,
+                    _loc_row.world_id,
+                    _loc_row.id,
+                    tick=_wc.get("tick") if isinstance(_wc.get("tick"), int) else None,
+                    phase=_wc.get("time_of_day") or story_time,
+                    state_snapshot=state_snapshot if isinstance(state_snapshot, dict) else None,
+                )
+                if _present:
+                    _phase_lbl = _wc.get("time_of_day") or story_time or "Now"
+                    _lines = [
+                        f"- {p['name']}: {p['activity']}" if p.get("activity") else f"- {p['name']}"
+                        for p in _present[:10]
+                    ]
+                    sections.append(
+                        {
+                            "key": "world_presence",
+                            "label": f"Present at {_loc_row.name} ({_phase_lbl})",
+                            "content": f"[Present at {_loc_row.name} ({_phase_lbl})]\n" + "\n".join(_lines),
+                            "source": "living_world",
+                        }
+                    )
+        except Exception as _pres_exc:
+            logger.debug("living_world_presence_prompt_skipped: %s", str(_pres_exc))
+
     if state_snapshot and isinstance(state_snapshot, dict):
         snap_lines: list[str] = []
         clock = state_snapshot.get("world_clock")
@@ -1012,6 +1051,19 @@ def build_system_prompt_sections(
             snap_lines.append(f"Held Items / Inventory: {', '.join(str(x) for x in inv)}")
         if state_snapshot.get("scene_summary"):
             snap_lines.append(f"Scene Summary: {state_snapshot['scene_summary']}")
+        # Off-screen whereabouts recorded by living-world ticks: only people
+        # get a location (entities keep a station), so render both shapes.
+        whereabouts = state_snapshot.get("npc_whereabouts")
+        if isinstance(whereabouts, dict) and whereabouts:
+            wb_parts = []
+            for actor, info in whereabouts.items():
+                if not isinstance(info, dict):
+                    continue
+                place = info.get("location") or info.get("station")
+                if place:
+                    wb_parts.append(f"{actor}@{place}")
+            if wb_parts:
+                snap_lines.append("Off-screen whereabouts: " + ", ".join(wb_parts))
         if state_snapshot.get("emotional_tone"):
             snap_lines.append(f"Emotional Tone: {state_snapshot['emotional_tone']}")
         if state_snapshot.get("scene_tension") is not None:
@@ -2204,6 +2256,13 @@ def story_context_kwargs(
 
     primary_character_id = overrides.get("character_id") or (story_char_ids[0] if story_char_ids else None)
 
+    story_snapshot = overrides.get("state_snapshot")
+    if story_snapshot is None and isinstance(getattr(story, "state_snapshot", None), dict) and story.state_snapshot:
+        story_snapshot = story.state_snapshot
+    _story_wc = story_snapshot.get("world_clock") if isinstance(story_snapshot, dict) and isinstance(story_snapshot.get("world_clock"), dict) else {}
+    story_location = overrides.get("story_location") or _story_wc.get("location")
+    story_time = overrides.get("story_time") or _story_wc.get("time_of_day")
+
     kwargs: dict[str, Any] = {
         "lorebook_ids": (lorebook_ids if (lorebook_ids or explicit_lorebooks is not None) else None),
         "location_ids": location_ids or None,
@@ -2214,6 +2273,9 @@ def story_context_kwargs(
         "story_pov": story.pov,
         "story_scenario": story_scenario,
         "story_character_ids": story_char_ids or None,
+        "story_location": story_location,
+        "story_time": story_time,
+        "state_snapshot": story_snapshot,
         "world_name": world_name,
         "world_description": world_description,
         "system_prompt_override": system_prompt_override,

@@ -4,10 +4,13 @@ import clsx from 'clsx';
 import {
     Heart, Sparkles, Shield, Eye, Smile, Flame, CloudRain,
     Package, Shirt, ChevronDown, ChevronUp, User,
-    Lock, Unlock, Edit3, Check, X
+    Lock, Unlock, Edit3, Check, X, Cloud
 } from 'lucide-react';
 import { useChatWorkspace } from '../../contexts/ChatWorkspaceContext';
 import { getAvatarUrl } from '../../hooks/useWorldVault';
+import MacroText from '../common/MacroText';
+import { buildMacroCtx } from '../../utils/macroTokens';
+import TensionMeter from '../workspace/TensionMeter';
 
 const MOOD_CONFIG = {
     warm_affectionate: {
@@ -65,6 +68,7 @@ export default function CharacterAffinityHUD() {
     const [expanded, setExpanded] = useState(false);
     const [isEditingRelationship, setIsEditingRelationship] = useState(false);
     const [relationshipDraft, setRelationshipDraft] = useState('');
+    const [moodMenuOpen, setMoodMenuOpen] = useState(false);
 
     const snapshot = activeChat?.state_snapshot || {};
 
@@ -95,6 +99,10 @@ export default function CharacterAffinityHUD() {
 
     const lockedFields = snapshot.locked_fields || [];
     const isRelationshipLocked = lockedFields.includes('relationship_status') || lockedFields.includes('relationship');
+    const isMoodLocked = lockedFields.includes('character_mood') || lockedFields.includes('mood');
+    const sceneTension = snapshot.scene_tension ?? 2;
+    const weather = snapshot.weather || null;
+    const physicalCondition = snapshot.physical_condition || snapshot.condition || null;
 
     const toggleLockRelationship = () => {
         if (!handleChatUpdate) return;
@@ -103,6 +111,36 @@ export default function CharacterAffinityHUD() {
             : [...lockedFields, 'relationship_status', 'relationship'];
         const nextSnapshot = { ...snapshot, locked_fields: nextLocked };
         handleChatUpdate({ state_snapshot: nextSnapshot });
+    };
+
+    const toggleLockMood = () => {
+        if (!handleChatUpdate) return;
+        const nextLocked = isMoodLocked
+            ? lockedFields.filter(f => f !== 'character_mood' && f !== 'mood')
+            : [...lockedFields, 'character_mood', 'mood'];
+        handleChatUpdate({ state_snapshot: { ...snapshot, locked_fields: nextLocked } });
+    };
+
+    const selectMood = (moodKey) => {
+        if (!handleChatUpdate) return;
+        handleChatUpdate({
+            state_snapshot: {
+                ...snapshot,
+                character_mood: moodKey,
+                mood: MOOD_CONFIG[moodKey]?.label || moodKey,
+            },
+        });
+        setMoodMenuOpen(false);
+    };
+
+    const handleTensionChange = (nextTension) => {
+        if (!handleChatUpdate) return;
+        handleChatUpdate({
+            state_snapshot: {
+                ...snapshot,
+                scene_tension: nextTension,
+            },
+        });
     };
 
     const saveRelationship = () => {
@@ -116,13 +154,18 @@ export default function CharacterAffinityHUD() {
         setIsEditingRelationship(false);
     };
 
+    const macroCtx = useMemo(
+        () => buildMacroCtx({ char: linkedCharacter?.name || '', user: activeChat?.persona_name || 'User' }),
+        [linkedCharacter?.name, activeChat?.persona_name]
+    );
+
     if (!activeChat || (!linkedCharacter && !activeChat?.character_id)) return null;
 
     return (
-        <div className="relative border-b border-white/5 bg-gradient-to-r from-gray-900/90 via-gray-900/80 to-gray-950/90 backdrop-blur-md px-3 sm:px-4 py-2 text-xs select-none z-10 transition-all">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                {/* Left: Character Info, Affinity Bar & Floating Delta */}
-                <div className="flex items-center gap-3 min-w-0 flex-1">
+        <div className="relative border-b border-white/5 bg-gradient-to-r from-gray-900/90 via-gray-900/80 to-gray-950/90 backdrop-blur-md px-3 sm:px-4 py-1.5 text-xs select-none z-10 transition-all">
+            <div className="flex flex-nowrap items-center justify-between gap-2 min-w-0">
+                {/* Left: Character Info, Dynamic Relationship & Interactive Mood */}
+                <div className="flex flex-nowrap items-center gap-2 min-w-0 flex-1">
                     {/* Character Mini Avatar */}
                     <div className="relative shrink-0">
                         <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-tr from-pink-500/30 via-purple-500/20 to-blue-500/30 border border-white/15 overflow-hidden flex items-center justify-center shadow-inner">
@@ -142,7 +185,7 @@ export default function CharacterAffinityHUD() {
 
                     {/* Dynamic Relationship Badge */}
                     {isEditingRelationship ? (
-                        <div className="flex items-center gap-1 bg-gray-800/90 border border-pink-500/40 rounded-full px-2 py-0.5">
+                        <div className="flex items-center gap-1 bg-gray-800/90 border border-pink-500/40 rounded-full px-2 py-0.5 min-w-0">
                             <input
                                 type="text"
                                 value={relationshipDraft}
@@ -153,28 +196,28 @@ export default function CharacterAffinityHUD() {
                                 }}
                                 autoFocus
                                 placeholder="Relationship dynamic..."
-                                className="bg-transparent text-xs text-pink-200 placeholder-gray-500 focus:outline-none w-36 sm:w-44"
+                                className="bg-transparent text-xs text-pink-200 placeholder-gray-500 focus:outline-none w-32 sm:w-44"
                             />
-                            <button onClick={saveRelationship} className="text-emerald-400 hover:text-emerald-300 p-0.5" title="Save dynamic">
+                            <button type="button" onClick={saveRelationship} className="text-emerald-400 hover:text-emerald-300 p-0.5" title="Save dynamic">
                                 <Check size={11} />
                             </button>
-                            <button onClick={() => setIsEditingRelationship(false)} className="text-gray-400 hover:text-white p-0.5" title="Cancel">
+                            <button type="button" onClick={() => setIsEditingRelationship(false)} className="text-gray-400 hover:text-white p-0.5" title="Cancel">
                                 <X size={11} />
                             </button>
                         </div>
                     ) : (
-                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-pink-500/10 border border-pink-500/25 text-pink-200 text-3xs font-medium max-w-[240px] shadow-sm">
+                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-pink-500/10 border border-pink-500/25 text-pink-200 text-3xs font-medium min-w-0 max-w-[230px] shadow-sm">
                             <Heart size={11} className="text-pink-400 shrink-0 fill-pink-500/30" />
-                            <span className="font-bold text-pink-300 uppercase tracking-wider shrink-0 hidden xs:inline">Dynamic:</span>
+                            <span className="font-bold text-pink-300 uppercase tracking-wider shrink-0 hidden xl:inline">Dynamic:</span>
                             <span
-                                className="truncate cursor-pointer hover:underline"
+                                className="truncate cursor-pointer hover:underline min-w-0"
                                 title={`Relationship: ${relationshipStatus} (Click to edit)`}
                                 onClick={() => {
                                     setRelationshipDraft(relationshipStatus);
                                     setIsEditingRelationship(true);
                                 }}
                             >
-                                {relationshipStatus}
+                                <MacroText text={relationshipStatus} ctx={macroCtx} />
                             </span>
                             <button
                                 type="button"
@@ -203,31 +246,93 @@ export default function CharacterAffinityHUD() {
                         </div>
                     )}
 
-                    {/* Mood Badge */}
-                    <div className={clsx(
-                        "hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-3xs font-medium shadow-sm shrink-0",
-                        moodConfig.color
-                    )}>
-                        <moodConfig.icon size={11} />
-                        <span className="truncate max-w-[130px]">{moodConfig.label}</span>
+                    {/* Interactive Mood Picker Badge */}
+                    <div className="relative hidden sm:block shrink-0">
+                        <button
+                            type="button"
+                            onClick={() => setMoodMenuOpen((v) => !v)}
+                            className={clsx(
+                                "flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-3xs font-medium shadow-sm transition-colors hover:brightness-110",
+                                moodConfig.color
+                            )}
+                            title="Click to shift or lock character mood"
+                            aria-expanded={moodMenuOpen}
+                        >
+                            <moodConfig.icon size={11} />
+                            <span className="truncate max-w-[125px]">{moodConfig.label}</span>
+                            {isMoodLocked && <Lock size={9} className="text-amber-300 shrink-0" />}
+                        </button>
+                        {moodMenuOpen && (
+                            <>
+                                <div className="fixed inset-0 z-30" onClick={() => setMoodMenuOpen(false)} />
+                                <div className="absolute left-0 top-full mt-1.5 w-60 rounded-xl bg-gray-900/95 backdrop-blur-xl border border-white/10 shadow-2xl p-2 z-40 space-y-1.5">
+                                    <div className="flex items-center justify-between px-1.5 pb-1 border-b border-white/5">
+                                        <span className="text-3xs font-bold uppercase tracking-wider text-gray-400">Shift Mood</span>
+                                        <button
+                                            type="button"
+                                            onClick={toggleLockMood}
+                                            className={clsx(
+                                                "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-3xs font-medium transition-colors",
+                                                isMoodLocked ? "bg-amber-500/20 text-amber-300" : "bg-white/5 text-gray-400 hover:text-white"
+                                            )}
+                                            title={isMoodLocked ? "Unlock mood" : "Lock mood against AI drift"}
+                                        >
+                                            {isMoodLocked ? <Lock size={9} /> : <Unlock size={9} />}
+                                            <span>{isMoodLocked ? 'Locked' : 'Lock'}</span>
+                                        </button>
+                                    </div>
+                                    <div className="grid grid-cols-1 gap-1">
+                                        {Object.entries(MOOD_CONFIG).map(([key, cfg]) => {
+                                            const Icon = cfg.icon;
+                                            const active = rawMoodKey === key;
+                                            return (
+                                                <button
+                                                    key={key}
+                                                    type="button"
+                                                    onClick={() => selectMood(key)}
+                                                    className={clsx(
+                                                        "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-2xs transition-colors border",
+                                                        active
+                                                            ? cfg.color
+                                                            : "border-transparent text-gray-300 hover:bg-white/5"
+                                                    )}
+                                                >
+                                                    <Icon size={12} className="shrink-0" />
+                                                    <span className="truncate">{cfg.label}</span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            </>
+                        )}
                     </div>
 
                     {/* Expression Badge (Neutral/normal suppressed) */}
                     {!isNeutralExpression && expression && (
-                        <div className="hidden md:flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-300 text-3xs shrink-0">
+                        <div className="hidden lg:flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-300 text-3xs shrink-0">
                             <Sparkles size={10} className="text-amber-400" />
                             <span className="capitalize truncate max-w-[100px]">{expression}</span>
                         </div>
                     )}
                 </div>
 
-                {/* Right: Quick Items, Activity & Expand Toggle */}
-                <div className="flex items-center gap-2 shrink-0">
+                {/* Right: Compact Tension Meter, Inventory Pills & Expand Toggle */}
+                <div className="flex flex-nowrap items-center gap-2 shrink-0">
+                    {/* Compact 5-Segment Tension Meter */}
+                    <div className="hidden md:flex items-center">
+                        <TensionMeter
+                            compact
+                            value={sceneTension}
+                            onChange={handleChatUpdate ? handleTensionChange : undefined}
+                        />
+                    </div>
+
                     {/* Inventory Pills */}
                     {inventoryItems.length > 0 && (
-                        <div className="hidden lg:flex items-center gap-1 mr-1">
+                        <div className="hidden xl:flex items-center gap-1">
                             <Package size={11} className="text-indigo-400 shrink-0" />
-                            <div className="flex items-center gap-1 max-w-[180px] overflow-hidden">
+                            <div className="flex items-center gap-1 max-w-[165px] overflow-hidden">
                                 {inventoryItems.slice(0, 2).map((item, idx) => (
                                     <span
                                         key={idx}
@@ -250,7 +355,9 @@ export default function CharacterAffinityHUD() {
                     <button
                         type="button"
                         onClick={() => setExpanded(v => !v)}
-                        className="flex items-center gap-1 px-2 py-1 rounded-lg text-3xs text-gray-400 hover:text-white hover:bg-white/5 border border-white/5 transition-colors"
+                        aria-label="Toggle character status"
+                        aria-expanded={expanded}
+                        className="flex items-center gap-1 px-2 py-1 rounded-lg text-3xs text-gray-400 hover:text-white hover:bg-white/5 border border-white/5 transition-colors shrink-0"
                         title={expanded ? "Hide character status" : "View character status & inventory"}
                     >
                         <span>{expanded ? "Less" : "Status"}</span>
@@ -277,7 +384,7 @@ export default function CharacterAffinityHUD() {
                                     Relationship &amp; Dynamic
                                 </div>
                                 <div className="text-gray-200 font-medium leading-relaxed">
-                                    {relationshipStatus}
+                                    <MacroText text={relationshipStatus} ctx={macroCtx} />
                                 </div>
                                 <div className="text-gray-400 flex items-center gap-1">
                                     <span>Current Mood:</span>
@@ -304,6 +411,20 @@ export default function CharacterAffinityHUD() {
                                     <span className="text-gray-500 block">Current Action:</span>
                                     <span className="text-gray-200">{currentActivity || 'Engaged in conversation'}</span>
                                 </div>
+                                {(weather || physicalCondition) && (
+                                    <div className="flex flex-wrap gap-1.5 pt-1 border-t border-white/5">
+                                        {weather && (
+                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20 text-sky-300">
+                                                <Cloud size={10} /> {weather}
+                                            </span>
+                                        )}
+                                        {physicalCondition && (
+                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-300">
+                                                {physicalCondition}
+                                            </span>
+                                        )}
+                                    </div>
+                                )}
                             </div>
 
                             {/* Inventory & Possessions */}

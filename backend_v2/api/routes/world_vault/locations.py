@@ -40,6 +40,7 @@ class LocationCreate(BaseModel):
     atmosphere: str | None = None
     tags: list[str] | None = None
     image_path: str | None = None
+    image_prompt: str | None = None
     map_x: float | None = None
     map_y: float | None = None
     # Which World this entity belongs to. Ownership of record lives on the
@@ -54,6 +55,7 @@ class LocationUpdate(BaseModel):
     atmosphere: str | None = None
     tags: list[str] | None = None
     image_path: str | None = None
+    image_prompt: str | None = None
     map_x: float | None = None
     map_y: float | None = None
     # Which World this entity belongs to. Ownership of record lives on the
@@ -205,6 +207,47 @@ async def upload_location_image(location_id: str, file: UploadFile = File(...)):
 
     await asyncio.to_thread(_save_location_image, location_id, image_path)
     return {"message": "Image uploaded", "image_path": image_path}
+
+
+class GenerateLocationImageRequest(BaseModel):
+    prompt: str | None = None
+    checkpoint: str | None = None
+
+
+@router.post("/{location_id}/generate-image")
+async def generate_location_image(
+    location_id: str,
+    request: GenerateLocationImageRequest | None = None,
+    session: Session = Depends(get_session),
+    location_repo: LocationRepository = Depends(get_location_repo),
+):
+    """Queue a ComfyUI scene illustration job for this Location using its `image_prompt` or description."""
+    from services.image_submission import submit_image_job
+    from services.model_availability_service import ModelAvailabilityService
+
+    location = get_or_404(location_repo.get(location_id), "Location", location_id)
+    req = request or GenerateLocationImageRequest()
+    prompt = (req.prompt or "").strip() or (location.image_prompt or "").strip()
+    if not prompt:
+        parts = [
+            location.name,
+            (location.description or "")[:220],
+            (location.atmosphere or "")[:160],
+            ", ".join(location.tags or []),
+            "wide establishing environmental illustration, atmospheric lighting, no text",
+        ]
+        prompt = ", ".join(p for p in parts if p)
+    checkpoint = req.checkpoint or ModelAvailabilityService(session).resolve_checkpoint()
+    job = await submit_image_job(
+        session,
+        prompt=prompt,
+        checkpoint=checkpoint,
+        filename_prefix="LocationScene",
+        source="location_image",
+        workspace="world",
+        extra_metadata={"location_id": location.id, "world_id": location.world_id},
+    )
+    return {"job_id": job.id, "status": "queued", "location_id": location.id, "prompt": prompt}
 
 
 def _require_location(location_id: str) -> None:

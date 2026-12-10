@@ -46,25 +46,35 @@ router = APIRouter()
 SPINE_COMMIT_LIMIT = 500
 
 
-def _timeline_payload(session: Session, timeline: Timeline) -> dict:
+def _timeline_payload(session: Session, timeline: Timeline, *, before_seq: int | None = None) -> dict:
     all_commits = timeline_service.commits_of(session, timeline)
     total_commits = len(all_commits)
-    truncated = total_commits > SPINE_COMMIT_LIMIT
-    commits = all_commits[-SPINE_COMMIT_LIMIT:] if truncated else all_commits
+    # Backward paging: `before_seq` windows to the SPINE_COMMIT_LIMIT commits
+    # strictly older than that seq, so the UI can walk a long spine back
+    # without the payload growing. Default (no cursor) is the newest window,
+    # exactly as before.
+    if before_seq is not None:
+        window_source = [c for c in all_commits if c.seq < before_seq]
+    else:
+        window_source = all_commits
+    truncated = len(window_source) > SPINE_COMMIT_LIMIT
+    commits = window_source[-SPINE_COMMIT_LIMIT:] if truncated else window_source
+    has_older = truncated or len(window_source) > len(commits)
     # The head's seq from the FULL list: when HEAD is rewound far back on a
     # long timeline it falls outside the capped window, and the spine
     # header renders "rewound to #<seq>" — a missing head rendered
     # literally "#undefined".
     head_seq = next((c.seq for c in all_commits if c.id == timeline.head_commit_id), None)
-    tip = commits[-1] if commits else None
+    # Tip from the FULL list, like head_seq: an older window's last commit
+    # is not the tip, and `isRewound` compares head against tip.
+    tip = all_commits[-1] if all_commits else None
     forks = session.exec(select(Timeline).where(Timeline.forked_from_timeline_id == timeline.id)).all()
     # One batched branch lookup for all forks instead of a get per fork.
     fork_chat_ids = [f.chat_id for f in forks if f.chat_id]
     branch_by_chat: dict[str, str | None] = {}
     if fork_chat_ids:
         branch_by_chat = {
-            c.id: c.active_branch_id
-            for c in session.exec(select(Chat).where(Chat.id.in_(fork_chat_ids))).all()
+            c.id: c.active_branch_id for c in session.exec(select(Chat).where(Chat.id.in_(fork_chat_ids))).all()
         }
     world = session.get(World, timeline.world_id) if timeline.world_id else None
     cal = timeline_service.resolve_calendar(world)
@@ -132,29 +142,31 @@ def _timeline_payload(session: Session, timeline: Timeline) -> dict:
         "tip_commit_id": tip.id if tip else None,
         "total_commits": total_commits,
         "truncated": truncated,
+        "has_older": has_older,
+        "oldest_seq": commits[0].seq if commits else None,
     }
 
 
 @router.get("/chats/{chat_id}/timeline")
-def get_chat_timeline(chat_id: str, session: Session = Depends(get_session)):
+def get_chat_timeline(chat_id: str, before_seq: int | None = None, session: Session = Depends(get_session)):
     chat = session.get(Chat, chat_id)
     if not chat:
         raise NotFoundError("Chat", chat_id)
     timeline = timeline_service.timeline_for_chat(session, chat)
     if timeline is None:
         raise NotFoundError("Timeline", chat_id)
-    return _timeline_payload(session, timeline)
+    return _timeline_payload(session, timeline, before_seq=before_seq)
 
 
 @router.get("/stories/{story_id}/timeline")
-def get_story_timeline(story_id: str, session: Session = Depends(get_session)):
+def get_story_timeline(story_id: str, before_seq: int | None = None, session: Session = Depends(get_session)):
     story = session.get(Story, story_id)
     if not story:
         raise NotFoundError("Story", story_id)
     timeline = timeline_service.timeline_for_story(session, story)
     if timeline is None:
         raise NotFoundError("Timeline", story_id)
-    return _timeline_payload(session, timeline)
+    return _timeline_payload(session, timeline, before_seq=before_seq)
 
 
 class RewindRequest(BaseModel):
@@ -220,6 +232,74 @@ def rewind_timeline(timeline_id: str, data: RewindRequest, session: Session = De
         "timeline_id": timeline.id,
         "head_commit_id": target.id,
         "snapshot_approximate": approximate,
+    }
+
+
+class TimeJumpRequest(BaseModel):
+    day: int
+    tick: int | None = None
+    phase: str | None = None
+    location_label: str | None = None
+    location_id: str | None = None
+    summary: str | None = None
+
+
+@router.post("/timelines/{timeline_id}/time-jump")
+def time_jump(timeline_id: str, data: TimeJumpRequest, session: Session = Depends(get_session)):
+    """Set the timeline's clock to an explicit (day, tick/phase).
+
+    In-fiction time travel/skip: appends a sealed `time_jump` commit and
+    rewrites the chat's live clock to match. Any direction is allowed
+    (backwards past the tip included); a rewound timeline is refused —
+    see `timeline_service.append_time_jump`. A system marker records the
+    jump in a chat transcript.
+    """
+    from datetime import datetime as _dt
+
+    timeline = session.get(Timeline, timeline_id)
+    if not timeline:
+        raise NotFoundError("Timeline", timeline_id)
+    commit = timeline_service.append_time_jump(
+        session,
+        timeline,
+        day=data.day,
+        tick=data.tick,
+        phase=data.phase,
+        location_label=data.location_label.strip() if data.location_label else None,
+        location_id=data.location_id,
+        summary=data.summary.strip() if data.summary and data.summary.strip() else None,
+    )
+    chat = session.get(Chat, timeline.chat_id) if timeline.chat_id else None
+    if chat is not None:
+        session.add(
+            Message(
+                chat_id=chat.id,
+                role=MessageRole.SYSTEM,
+                kind=MessageKind.SYSTEM,
+                content=f"— time jump: {commit.summary or commit.kind} —",
+                message_metadata={
+                    "timeline_time_jump": {
+                        "commit_id": commit.id,
+                        "seq": commit.seq,
+                        "clock_day": commit.clock_day,
+                        "clock_tick": commit.clock_tick,
+                        "clock_phase": commit.clock_phase,
+                    }
+                },
+            )
+        )
+    timeline.updated_at = _dt.now(timezone.utc)
+    session.add(timeline)
+    session.commit()
+    return {
+        "timeline_id": timeline.id,
+        "commit_id": commit.id,
+        "seq": commit.seq,
+        "kind": commit.kind,
+        "clock_day": commit.clock_day,
+        "clock_phase": commit.clock_phase,
+        "clock_tick": commit.clock_tick,
+        "summary": commit.summary,
     }
 
 
@@ -374,3 +454,86 @@ def create_story_branch(story_id: str, data: CreateStoryBranchRequest, session: 
         "timeline_id": result["timeline"].id,
         "snapshot_approximate": result["snapshot_approximate"],
     }
+
+
+class TravelRequest(BaseModel):
+    destination_location_id: str
+
+
+@router.post("/timelines/{timeline_id}/travel")
+def travel_timeline(
+    timeline_id: str,
+    req: TravelRequest,
+    session: Session = Depends(get_session),
+):
+    """Travel along the world's location graph, advancing the timeline's clock and returning present NPCs."""
+    timeline = session.get(Timeline, timeline_id)
+    if not timeline:
+        raise NotFoundError("Timeline", timeline_id)
+    from services.living_world_service import execute_world_travel
+
+    return execute_world_travel(
+        session,
+        timeline,
+        destination_location_id=req.destination_location_id,
+    )
+
+
+class MergeTimelineRequest(BaseModel):
+    source_timeline_id: str
+    source_commit_id: str | None = None
+    strategy: str = "target_wins"
+    summary: str | None = None
+    record_canon: bool = True
+
+
+@router.post("/timelines/{timeline_id}/merge/preview")
+def preview_merge_timeline(
+    timeline_id: str,
+    req: MergeTimelineRequest,
+    session: Session = Depends(get_session),
+):
+    """Preview state diff and conflicts before merging `source_timeline_id` into `timeline_id`."""
+    target = session.get(Timeline, timeline_id)
+    if not target:
+        raise NotFoundError("Timeline", timeline_id)
+    source = session.get(Timeline, req.source_timeline_id)
+    if not source:
+        raise NotFoundError("Timeline", req.source_timeline_id)
+    src_commit = session.get(TimelineCommit, req.source_commit_id) if req.source_commit_id else None
+    if req.source_commit_id and (src_commit is None or src_commit.timeline_id != source.id):
+        raise NotFoundError("TimelineCommit", req.source_commit_id)
+    return timeline_service.preview_timeline_merge(
+        session,
+        target,
+        source_timeline=source,
+        source_commit=src_commit,
+        strategy=req.strategy,
+    )
+
+
+@router.post("/timelines/{timeline_id}/merge")
+def merge_timeline(
+    timeline_id: str,
+    req: MergeTimelineRequest,
+    session: Session = Depends(get_session),
+):
+    """Create a two-parent merge commit bringing `source_timeline_id` into `timeline_id`."""
+    target = session.get(Timeline, timeline_id)
+    if not target:
+        raise NotFoundError("Timeline", timeline_id)
+    source = session.get(Timeline, req.source_timeline_id)
+    if not source:
+        raise NotFoundError("Timeline", req.source_timeline_id)
+    src_commit = session.get(TimelineCommit, req.source_commit_id) if req.source_commit_id else None
+    if req.source_commit_id and (src_commit is None or src_commit.timeline_id != source.id):
+        raise NotFoundError("TimelineCommit", req.source_commit_id)
+    return timeline_service.execute_timeline_merge(
+        session,
+        target,
+        source_timeline=source,
+        source_commit=src_commit,
+        strategy=req.strategy,
+        summary=req.summary,
+        record_canon=req.record_canon,
+    )

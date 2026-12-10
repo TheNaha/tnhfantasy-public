@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Plus, Edit3, Trash2, Search, Globe2, X, MessageSquare, BookOpen, MapPin, Users, ChevronRight, AlertTriangle, Wand2 } from 'lucide-react';
+import { Plus, Edit3, Trash2, Search, Globe2, X, MessageSquare, BookOpen, MapPin, Users, ChevronRight, AlertTriangle, Wand2, GitBranch, CircleDot, History } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -11,16 +11,18 @@ import {
     useWorldDashboard,
     useWorldCrossovers,
     useDeleteCrossover,
+    useWorldTimelines,
 } from '../hooks/useWorlds';
 import EmptyState from '../components/EmptyState';
 import { useConfirmation } from '../store/confirmationStore';
 import RoleplayPageShell from '../components/RoleplayPageShell';
 import CalendarStripEditor from '../components/chat/CalendarStripEditor';
-import { resolveCalendar } from '../utils/worldClock';
+import { resolveCalendar, formatWorldClock } from '../utils/worldClock';
 import ModalOverlay from '../components/common/ModalOverlay';
 import MacroText from '../components/common/MacroText';
 import MacroTextarea from '../components/common/MacroTextarea';
 import { buildMacroCtx } from '../utils/macroTokens';
+import { assetUrl } from '../utils/assetUrl';
 
 const FORM_FIELDS = [
     { key: 'name', label: 'Name', type: 'text', required: true, placeholder: 'World name' },
@@ -228,6 +230,7 @@ export default function Worlds() {
                             onEdit={handleEdit}
                             onDelete={handleDelete}
                             onOpen={setSelectedWorld}
+                            onOpenHub={() => navigate(`/worlds/${world.id}`)}
                         />
                     ))}
                 </div>
@@ -259,71 +262,74 @@ export default function Worlds() {
     );
 }
 
-function WorldCard({ world, onEdit, onDelete, onOpen }) {
+function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub }) {
     const cal = resolveCalendar(world);
+    const coverSrc = world.cover_image_path ? assetUrl(world.cover_image_path) : null;
     return (
         <motion.div
             layout
             onClick={() => onOpen(world)}
-            className="p-5 rounded-xl border border-white/10 bg-gray-800/40 hover:bg-gray-800/60 hover:border-white/20 transition-all group cursor-pointer"
+            className="rounded-2xl border border-white/10 bg-gray-900/60 hover:bg-gray-800/70 hover:border-cyan-400/30 transition-all group cursor-pointer overflow-hidden flex flex-col"
         >
-            <div className="flex items-start justify-between mb-3">
-                <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-500/20 to-blue-500/20 border border-white/10 flex items-center justify-center shrink-0">
-                        <Globe2 size={20} className="text-cyan-400" />
+            <div className="relative h-32 w-full overflow-hidden bg-gradient-to-br from-slate-800 via-indigo-950/70 to-cyan-950/60">
+                {coverSrc ? (
+                    <img src={coverSrc} alt={world.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+                ) : (
+                    <div className="absolute inset-0 opacity-40 bg-[radial-gradient(circle_at_25%_25%,rgba(34,211,238,0.35),transparent_55%),radial-gradient(circle_at_80%_75%,rgba(168,85,247,0.3),transparent_50%)]" />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/40 to-transparent" />
+                <div className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                    <button onClick={(e) => { e.stopPropagation(); onOpen(world); }} className="p-1.5 bg-gray-950/70 backdrop-blur text-gray-300 hover:text-cyan-300 rounded-lg border border-white/10" title="Open">
+                        <ChevronRight size={13} />
+                    </button>
+                    <button onClick={(e) => { e.stopPropagation(); onEdit(world); }} className="p-1.5 bg-gray-950/70 backdrop-blur text-gray-300 hover:text-white rounded-lg border border-white/10" title="Edit">
+                        <Edit3 size={13} />
+                    </button>
+                    <button onClick={(e) => { e.stopPropagation(); onDelete(world); }} className="p-1.5 bg-gray-950/70 backdrop-blur text-gray-300 hover:text-red-400 rounded-lg border border-white/10" title="Delete">
+                        <Trash2 size={13} />
+                    </button>
+                </div>
+                <div className="absolute bottom-2.5 left-4 right-4 flex items-end justify-between gap-2">
+                    <div className="min-w-0">
+                        <h3 className="font-bold text-base text-white line-clamp-2 sm:truncate drop-shadow">{world.name}</h3>
                     </div>
-                    <div className="min-w-0 flex-1">
-                        {/* `line-clamp-2 sm:truncate`, not `truncate`: a world's
-                            name is how you tell two worlds apart, and `truncate`
-                            gave it 78px of a 312px card on a phone — "Coherence
-                            smoke" lost 44% of itself. Truncation is only
-                            acceptable from `sm:` up, where the card is wide
-                            enough to show the name in full. */}
-                        <h3 className="font-semibold text-white line-clamp-2 sm:truncate">{world.name}</h3>
-                        {world.description && (
-                            <p className="text-xs text-gray-400 mt-0.5 line-clamp-2"><MacroText text={world.description} ctx={buildMacroCtx({})} /></p>
+                    {onOpenHub && (
+                        <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); onOpenHub(); }}
+                            className="shrink-0 px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/35 text-[11px] font-semibold text-cyan-200 backdrop-blur transition-colors"
+                        >
+                            World Hub
+                        </button>
+                    )}
+                </div>
+            </div>
+            <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                {world.description && (
+                    <p className="text-xs text-gray-400 line-clamp-2"><MacroText text={world.description} ctx={buildMacroCtx({})} /></p>
+                )}
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-3 text-xs text-gray-400">
+                        {world.counts?.Character > 0 && (
+                            <span className="flex items-center gap-1"><Users size={12} className="text-purple-400" /> {world.counts.Character}</span>
+                        )}
+                        {world.counts?.Story > 0 && (
+                            <span className="flex items-center gap-1"><BookOpen size={12} className="text-emerald-400" /> {world.counts.Story}</span>
+                        )}
+                        {world.counts?.Chat > 0 && (
+                            <span className="flex items-center gap-1"><MessageSquare size={12} className="text-cyan-400" /> {world.counts.Chat}</span>
+                        )}
+                        {world.counts?.Location > 0 && (
+                            <span className="flex items-center gap-1"><MapPin size={12} className="text-amber-400" /> {world.counts.Location}</span>
                         )}
                     </div>
+                    <div className="flex items-center gap-1.5 text-2xs text-slate-400" data-testid="world-calendar-ribbon">
+                        <span className="inline-block h-1.5 w-1.5 rounded-full bg-cyan-400/70" />
+                        {cal.era_name ? `${cal.era_name} · ` : ''}
+                        {cal.hours_per_day}h days · {cal.phases.length} phases
+                        {cal.days_per_year ? ` · ${cal.days_per_year}-day years` : ''}
+                    </div>
                 </div>
-                {/* `opacity-100 sm:opacity-0 sm:group-hover:opacity-100`: a
-                    hover-revealed control is unreachable on touch — there is no
-                    hover, so the row was permanently invisible while still
-                    occupying ~80px of the title's row. The card itself is not
-                    clickable (`onOpen` is only on the first button here), so
-                    hiding it on mobile would remove the only way into the world
-                    rather than tidy the layout. Visible on phones, hover-revealed
-                    on desktop. */}
-                <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
-                    <button onClick={(e) => { e.stopPropagation(); onOpen(world); }} className="p-1 text-gray-400 hover:text-blue-400 rounded" title="Open">
-                        <ChevronRight size={12} />
-                    </button>
-                    <button onClick={(e) => { e.stopPropagation(); onEdit(world); }} className="p-1 text-gray-400 hover:text-white rounded" title="Edit">
-                        <Edit3 size={12} />
-                    </button>
-                    <button onClick={(e) => { e.stopPropagation(); onDelete(world); }} className="p-1 text-gray-400 hover:text-red-400 rounded" title="Delete">
-                        <Trash2 size={12} />
-                    </button>
-                </div>
-            </div>
-            <div className="flex items-center gap-4 text-xs text-gray-500">
-                {world.counts?.Character > 0 && (
-                    <span className="flex items-center gap-1"><Users size={12} /> {world.counts.Character}</span>
-                )}
-                {world.counts?.Story > 0 && (
-                    <span className="flex items-center gap-1"><BookOpen size={12} /> {world.counts.Story}</span>
-                )}
-                {world.counts?.Chat > 0 && (
-                    <span className="flex items-center gap-1"><MessageSquare size={12} /> {world.counts.Chat}</span>
-                )}
-                {world.counts?.Location > 0 && (
-                    <span className="flex items-center gap-1"><MapPin size={12} /> {world.counts.Location}</span>
-                )}
-            </div>
-            <div className="mt-2 flex items-center gap-1.5 text-2xs text-slate-400" data-testid="world-calendar-ribbon">
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-cyan-400/70" />
-                {cal.era_name ? `${cal.era_name} · ` : ''}
-                {cal.hours_per_day}h days · {cal.phases.length} phases
-                {cal.days_per_year ? ` · ${cal.days_per_year}-day years` : ''}
             </div>
         </motion.div>
     );
@@ -476,6 +482,7 @@ function WorldDashboardModal({ worldId, onClose, onNavigate }) {
                             <DashboardSection title="Chats" items={data?.chats || []} onNavigate={(cid) => onNavigate(`/chat/${cid}`)} icon={MessageSquare} />
                             <DashboardSection title="Locations" items={data?.locations || []} onNavigate={() => onNavigate(`/locations`)} icon={MapPin} />
                         </div>
+                        <WorldTimelinesSection worldId={worldId} onNavigate={onNavigate} />
                         <WorldCrossoversSection worldId={worldId} onNavigate={onNavigate} />
                     </div>
                 )}
@@ -565,6 +572,82 @@ function WorldCrossoversSection({ worldId }) {
                             </button>
                         </div>
                     ))}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function WorldTimelinesSection({ worldId, onNavigate }) {
+    const { data, isLoading, isError } = useWorldTimelines(worldId);
+    const timelines = useMemo(() => data?.timelines || [], [data]);
+    const cal = useMemo(() => resolveCalendar(data?.calendar ? { calendar: data.calendar } : null), [data]);
+
+    // Fork depth by lineage: indent a lane by how many forks separate it
+    // from a root timeline. Cycles cannot exist (a fork points at an older
+    // row), but the walk is still bounded so a corrupt pointer cannot hang
+    // the page.
+    const depthById = useMemo(() => {
+        const byId = new Map(timelines.map((t) => [t.id, t]));
+        const depthOf = (t, seen = new Set()) => {
+            if (!t?.forked_from_timeline_id || seen.has(t.id)) return 0;
+            seen.add(t.id);
+            const parent = byId.get(t.forked_from_timeline_id);
+            return parent ? 1 + depthOf(parent, seen) : 1;
+        };
+        return new Map(timelines.map((t) => [t.id, depthOf(t)]));
+    }, [timelines]);
+
+    const clockOf = (commit) => (commit ? formatWorldClock(cal, commit.clock_day ?? 1, commit.clock_tick ?? null, commit.clock_phase || undefined) : null);
+
+    return (
+        <div className="p-4 bg-gray-800/40 border border-white/10 rounded-xl" data-testid="world-timelines">
+            <h3 className="text-sm font-medium text-gray-300 mb-3 flex items-center gap-2">
+                <History size={14} /> Timelines ({timelines.length})
+            </h3>
+            {isLoading ? (
+                <p className="text-xs text-gray-500">Loading timelines…</p>
+            ) : isError ? (
+                <p className="text-xs text-red-300">Could not load this world's timelines.</p>
+            ) : timelines.length === 0 ? (
+                <p className="text-xs text-gray-500">No life lived here yet. Start a chat or a story and its timeline will appear as a lane.</p>
+            ) : (
+                <div className="space-y-2">
+                    {timelines.map((t) => {
+                        const depth = depthById.get(t.id) || 0;
+                        const isRewound = t.head_commit_id && t.tip && t.head_commit_id !== t.tip.id;
+                        const ownerPath = t.chat_id ? `/chat/${t.chat_id}` : t.story_id ? `/story/${t.story_id}` : null;
+                        return (
+                            <button
+                                key={t.id}
+                                type="button"
+                                disabled={!ownerPath}
+                                onClick={() => ownerPath && onNavigate(ownerPath)}
+                                data-testid={`world-timeline-lane-${t.id}`}
+                                className="w-full text-left text-xs text-gray-300 bg-gray-800/60 rounded-lg px-3 py-2 hover:bg-gray-800 transition-colors disabled:opacity-50"
+                                style={{ marginLeft: Math.min(depth, 6) * 18 }}
+                            >
+                                <span className="flex items-center gap-2 min-w-0">
+                                    {depth > 0 && <GitBranch size={12} className="text-cyan-300 shrink-0" />}
+                                    <span className="truncate font-medium text-white">{t.name || (t.kind === 'story' ? 'Untitled story' : 'Untitled chat')}</span>
+                                    <span className="shrink-0 text-gray-500">{t.kind === 'story' ? 'story' : 'chat'}</span>
+                                    {t.head && <CircleDot size={12} className="text-cyan-300 shrink-0" />}
+                                </span>
+                                <span className="block truncate mt-1 text-gray-400">
+                                    Begins {formatWorldClock(cal, t.start_day ?? 1, t.start_tick ?? null, t.start_phase || undefined)} · {t.start_location_label || 'Starting Scene'}
+                                </span>
+                                <span className="block truncate mt-0.5 text-gray-500">
+                                    {t.tip ? `Tip #${t.tip.seq} · ${clockOf(t.tip)}` : 'No commits yet'}
+                                    {t.head && t.tip && t.head_commit_id !== t.tip.id ? ` · HEAD #${t.head.seq} (rewound${isRewound ? '' : '?'})` : ''}
+                                    {` · ${t.commit_count ?? 0} commits`}
+                                    {t.tip?.clock_location_label ? ` · ${t.tip.clock_location_label}` : ''}
+                                </span>
+                                {t.head?.summary && (
+                                    <span className="block truncate mt-0.5 text-gray-400">“{t.head.summary}”</span>
+                                )}
+                            </button>
+                        );
+                    })}
                 </div>
             )}
         </div>

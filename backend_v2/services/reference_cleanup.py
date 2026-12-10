@@ -404,7 +404,7 @@ def scrub_deleted_asset_paths(
     album_keys = path_set | name_set
     id_set = {str(a) for a in asset_ids if a}
     if not path_set and not album_keys and not id_set:
-        return {"chapters": 0, "messages": 0, "collection_images": 0, "sessions": 0}
+        return {"chapters": 0, "messages": 0, "collection_images": 0, "sessions": 0, "worlds": 0, "locations": 0}
 
     chapters = 0
     if path_set:
@@ -443,6 +443,34 @@ def scrub_deleted_asset_paths(
             session.add(message)
             messages += 1
 
+    # Also scrub Location.image_path and World cover/map artwork when an output
+    # image is deleted, so cards never render broken <img> references.
+    worlds = 0
+    locations = 0
+    if path_set:
+        from core.entities import Location, World
+
+        sorted_paths = sorted(path_set)
+        for loc in session.exec(select(Location).where(Location.image_path.in_(sorted_paths))).all():
+            loc.image_path = None
+            session.add(loc)
+            locations += 1
+        for world in session.exec(
+            select(World).where(
+                or_(World.cover_image_path.in_(sorted_paths), World.map_image_path.in_(sorted_paths))
+            )
+        ).all():
+            changed = False
+            if world.cover_image_path in path_set:
+                world.cover_image_path = None
+                changed = True
+            if world.map_image_path in path_set:
+                world.map_image_path = None
+                changed = True
+            if changed:
+                session.add(world)
+                worlds += 1
+
     collection_images = 0
     if album_keys:
         result = session.execute(delete(CollectionImage).where(CollectionImage.image_filename.in_(sorted(album_keys))))
@@ -477,4 +505,6 @@ def scrub_deleted_asset_paths(
         "messages": messages,
         "collection_images": collection_images,
         "sessions": sessions,
+        "worlds": worlds,
+        "locations": locations,
     }

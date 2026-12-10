@@ -87,35 +87,464 @@ logger = get_logger("world_onboarding_service")
 # Fallback copy of the `world_onboarding` system prompt (config.DEFAULT_CONFIG),
 # used only when the configured block is empty. Parity-pinned by
 # tests/test_prompt_parity.py.
-_WORLD_ONBOARDING_FALLBACK_PROMPT = """You are the World Architect for a living-world roleplay engine. A world here is not a backdrop: it has its own calendar (an arbitrary day-count and named phases of day), places, factions, and people whose lives continue off-screen. From the character card below, synthesize a cohesive World Blueprint as a single JSON object.
+_WORLD_ONBOARDING_FALLBACK_PROMPT = app_config.DEFAULT_CONFIG["system_prompts"]["world_onboarding"]
 
-Read the card as evidence, in this order of trust: (1) facts the card states outright — names, places, factions, rules, the opening scene; (2) the embedded lorebook entries and their trigger keys; (3) the greeting(s), which show where the story actually opens; (4) your own invention, only to fill a gap the card leaves. Prefer the card's own names and terms over synonyms of your choosing. Never contradict the card. If the card states a starting place or time, use it verbatim; do not echo fragments of the card's title or author tags as places.
 
-Two card shapes exist. A CHARACTER card describes one person in a setting: fill every key; character_mood, character_outfit and current_activity describe that person at Turn 0. A WORLD card describes a setting that impersonates its inhabitants (its description says so, or it has no person-shaped personality): there is no single outfit or mood, so set character_outfit to the scene's dominant dress or regalia if the opening implies one, else "" — and put the detail instead into world_description, extra_locations and secondary_npcs, naming the figures the opening or lorebook actually introduces.
+def _get_enrichment_settings() -> Dict[str, Any]:
+    """Read configurable World Architect enrichment settings from config.py."""
+    try:
+        ai_cfg = (app_config.get_config() or {}).get("ai") or {}
+    except Exception:
+        ai_cfg = {}
+    depth = str(ai_cfg.get("enrichmentDepth") or "balanced").strip().lower()
+    if depth not in ("fast", "balanced", "deep"):
+        depth = "balanced"
+    try:
+        temp = float(ai_cfg.get("enrichmentTemperature", 0.35))
+    except (TypeError, ValueError):
+        temp = 0.35
+    try:
+        max_out = int(ai_cfg.get("enrichmentMaxOutputTokens", 4096))
+    except (TypeError, ValueError):
+        max_out = 4096
+    return {
+        "depth": depth,
+        "temperature": max(0.0, min(2.0, temp)),
+        "max_output_tokens": max(512, min(32768, max_out)),
+        "use_vision": bool(ai_cfg.get("enrichmentUseVision", True)),
+        "auto_generate_art": bool(ai_cfg.get("enrichmentAutoGenerateArt", False)),
+    }
 
-Return exactly these keys:
-{
-  "world_name": "The world's own name if the card gives one (e.g. the named realm in its premise); otherwise an evocative setting name. Never a card-title fragment.",
-  "world_description": "4-6 sentences: what this place is, its atmosphere and sensory texture, who holds power and wants what, the central tension that gives scenes stakes. State the world's operating rules (magic/tech/culture constraints) when the card states them. Longer is better than thin — spend the words.",
-  "default_location": "Specific starting location name, taken from the opening greeting when it names one; a usable scene place, not a region or a title fragment.",
-  "default_time": "Starting phase of the world's day-cycle: a plain time-of-day name (Dawn, Morning, Midday, Afternoon, Evening, Night). The owner sets the calendar; do not invent phases.",
-  "character_mood": "Initial emotional state of the character (or, for a world card, the opening scene's prevailing mood).",
-  "current_activity": "What the character is doing at Turn 0, mid-action, in present tense.",
-  "character_outfit": "Detailed current outfit description a prompt writer could render; empty string only for a world card with no implied dress.",
-  "relationship_status": "Initial stance toward {{user}}: welcome, suspicion, debt, rivalry — a playable dynamic, not a mood word.",
-  "character_skills": ["Concrete abilities the card supports, 3-6 items; prefer named systems (a ranked skill, a profession) over generic traits"],
-  "user_skills": ["Abilities the {{user}} figure plausibly brings, 2-4 items, drawn from the card's premise about them"],
-  "inventory": ["Notable items the opening or card puts in play, 0-4 items; empty when nothing is named"],
-  "secondary_npcs": [{"name": "Specific named figure from the card, its greetings, or its lorebook", "role": "Who they are and what they want in one clause", "relationship_status": "How they currently stand toward the scene/{{user}}", "affinity": "warm|neutral|hostile|wary"}],
-  "extra_locations": [{"name": "Scene-usable place named by the card or its lorebook", "description": "2-3 sentences: what happens there, who holds it, one sensory detail", "atmosphere": "One short sensory sentence: light, sound, smell, texture", "tags": ["short lowercase tags"], "default_time": "Plain time-of-day name"}]
-}
 
-Rules:
-- secondary_npcs: 0-5, only figures the card actually introduces (greetings, lorebook entries, description). Every NPC must want something; say what in "role". Invent a name only when the opening clearly needs a counterpart the card implies but does not name.
-- extra_locations: 2-6 places the card names. Each must be usable as a scene: a place someone can stand, speak, and act — not an abstraction (a culture, a rank tier, a faction, an organization, a class of people), not a bare region or city name, and never a filler like "<Name>'s Domain" or "<Name>'s Sanctum". Lorebook entry names are candidates only when the entry describes a place; entries about people, ranks, rules or lore belong in world_description, not here.
-- character_skills: name the card's own systems when it has them (its ranks, schools, professions) instead of generic fantasy abilities.
-- Keep every string free of markdown and of {{char}}/{{user}} template syntax except relationship_status and user_skills where {{user}} is natural.
-- Return valid JSON only, no commentary before or after."""
+def _enrichment_prompt(key: str, fallback: str) -> str:
+    """Resolve an editable onboarding prompt block from config, falling back cleanly."""
+    try:
+        blocks = app_config.get_system_prompt_blocks() or {}
+        val = str(blocks.get(key) or "").strip()
+        if val:
+            return val
+    except Exception:
+        pass
+    return fallback
+
+
+def _detect_presence_kind(
+    char_name: str,
+    description: str,
+    personality: str = "",
+    llm_verdict: Any = None,
+) -> str:
+    """Classify a card into `person` | `entity` | `place` for living-world ticks & schedules."""
+    combined = f"{char_name}\n{description[:2400]}\n{personality[:600]}".lower()
+    entity_markers = (
+        "is not a character",
+        "floating interface",
+        "command line",
+        "vintage crt terminal",
+        "system prompt interface",
+        "operating system",
+        "disembodied",
+        "ship ai",
+        "narrator ai",
+        "non-living",
+        "sentient artifact",
+        "no body, and no will",
+        "is an object",
+    )
+    if any(m in combined for m in entity_markers):
+        return "entity"
+
+    world_markers = (
+        "is the world",
+        "world bible",
+        "roleplay setting",
+        "impersonates",
+        "is a world",
+        "a world that cannot",
+        "the world of ",
+        "world rpg",
+        "represents the world",
+        "is not a person, but a",
+    )
+    has_world_marker = any(m in combined for m in world_markers)
+    person_markers = ("hair:", "eyes:", "height:", "age:", "body:", "skin:", "personality:", "outfit:", "breast", "tail")
+    person_hits = sum(1 for m in person_markers if m in combined)
+    # Strong individual-character prose cues (e.g. Eleanora, S-Class Hero 'Comet'):
+    # multiple third-person singular pronouns plus personal traits without explicit
+    # world-simulator/setting markers mean this is a person, not a place.
+    pronoun_hits = len(re.findall(r"\b(?:she|her|hers|he|him|his)\b", combined))
+
+    verdict = str(llm_verdict or "").strip().lower()
+    if verdict == "entity":
+        return "entity"
+    if verdict == "place":
+        if has_world_marker and person_hits < 2:
+            return "place"
+        if not has_world_marker and (pronoun_hits >= 3 or personality.strip()):
+            return "person"
+        return "place"
+    if verdict == "person":
+        return "person"
+
+    if has_world_marker and person_hits < 2:
+        return "place"
+    if (
+        len(description or "") >= 2000
+        and person_hits == 0
+        and pronoun_hits < 3
+        and not personality.strip()
+        and _looks_like_world_card_data(description, personality)
+    ):
+        return "place"
+    return "person"
+
+
+def _clean_card_summary(
+    char_name: str,
+    description: str,
+    personality: str = "",
+    llm_summary: Any = None,
+) -> str:
+    """Produce a clean 1-2 sentence visual blurb free of raw ST prompt directives & W++/PList markup."""
+    cand = str(llm_summary or "").strip()
+    if cand and "{{" not in cand and "DO NOT WRITE" not in cand.upper():
+        return re.sub(r"\s+", " ", cand)[:280]
+    raw = f"{description or ''}\n{personality or ''}"
+    # Substitute {{char}} with the actual character name and {{user}} with "you"
+    # so we never leave dangling fragments like "is not a character" or "She is 's sister".
+    cleaned = re.sub(r"\{\{\s*char\s*\}\}", char_name or "This character", raw, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\{\{\s*user\s*\}\}", "you", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\{\{[^}]+\}\}", "", cleaned)
+    # Strip meta/style directives & W++/PList headers
+    cleaned = re.sub(
+        r"(?im)^.*(do not write|keep any and all|ooc:|system:|narration style|\[knowledge:|\[character:|\[tone\(|\[style\(|\[logic\().*$",
+        "",
+        cleaned,
+    )
+    # Strip bracketed W++/PList stat blocks like [ name: Akari, personality: ... ]
+    cleaned = re.sub(r"\[[^\]]{1,400}\]", " ", cleaned)
+    # Strip raw key-value card headers ("Name: Dani Age: 21 years old Height: 5'4 ...")
+    cleaned = re.sub(r"(?i)\b(?:name|identity|age|height|skin|hair|eyes|body|species|gender|occupation)\s*:\s*", "", cleaned)
+    cleaned = re.sub(r"[-*_#`]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .:-,;")
+    if not cleaned or len(cleaned) < 12:
+        return f"Meet {char_name} inside their living world."
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if len(s.strip()) > 12]
+    summary = " ".join(sentences[:2]).strip() if sentences else cleaned[:220]
+    if summary and summary[0].islower() and char_name:
+        summary = f"{char_name} {summary}"
+    return summary[:260]
+
+
+def _normalize_blueprint_calendar(
+    raw_cal: Any,
+    *,
+    world_name: str = "",
+    description: str = "",
+) -> Dict[str, Any]:
+    """Normalize an LLM-synthesized calendar into the canonical `World.calendar` shape.
+
+    Guard against the classic LLM unit slip: when an LLM emits phase `start_tick`
+    values in hours (e.g. 0, 6, 12, 18, 22) for a 24h × 60m calendar instead of
+    minute-of-day ticks (0..1439), scale them by `minutes_per_hour` so clocks
+    render `18:00 · Evening` rather than `00:18 · Evening`.
+    """
+    from services.timeline_service import resolve_calendar
+
+    class _CalCarrier:
+        def __init__(self, cal):
+            self.calendar = cal
+
+    if isinstance(raw_cal, dict) and raw_cal:
+        patched_cal = dict(raw_cal)
+        raw_phases = patched_cal.get("phases")
+        hours_per_day = int(patched_cal.get("hours_per_day") or 24)
+        minutes_per_hour = int(patched_cal.get("minutes_per_hour") or 60)
+        if isinstance(raw_phases, list) and len(raw_phases) >= 2 and minutes_per_hour >= 30:
+            numeric_ticks = [
+                int(p["start_tick"])
+                for p in raw_phases
+                if isinstance(p, dict) and isinstance(p.get("start_tick"), (int, float))
+            ]
+            if numeric_ticks and 0 < max(numeric_ticks) < hours_per_day:
+                scaled_phases = []
+                for p in raw_phases:
+                    if isinstance(p, dict) and isinstance(p.get("start_tick"), (int, float)):
+                        scaled_phases.append({**p, "start_tick": int(p["start_tick"]) * minutes_per_hour})
+                    else:
+                        scaled_phases.append(p)
+                patched_cal["phases"] = scaled_phases
+        cal = resolve_calendar(_CalCarrier(patched_cal))
+    else:
+        combined = f"{world_name} {description[:1000]}".lower()
+        seed: Dict[str, Any] = {}
+        if any(k in combined for k in ("sci-fi", "starship", "orbital", "cyber", "terminal", "station", "space")):
+            seed = {
+                "day_noun": "Cycle",
+                "era_name": "Orbital Era",
+                "epoch_year": 1,
+                "days_per_year": 360,
+                "hours_per_day": 24,
+                "minutes_per_hour": 60,
+            }
+        elif any(k in combined for k in ("medieval", "kingdom", "guild", "dungeon", "magic", "elven", "isekai", "knight", "realm")):
+            seed = {
+                "day_noun": "Day",
+                "era_name": "Age of Legends",
+                "epoch_year": 1,
+                "days_per_year": 360,
+                "hours_per_day": 24,
+                "minutes_per_hour": 60,
+            }
+        cal = resolve_calendar(_CalCarrier(seed))
+    return {
+        "day_noun": cal["day_noun"],
+        "era_name": cal["era_name"],
+        "epoch_year": cal["epoch_year"],
+        "epoch_day_index": cal["epoch_day_index"],
+        "days_per_year": cal["days_per_year"],
+        "hours_per_day": cal["hours_per_day"],
+        "minutes_per_hour": cal["minutes_per_hour"],
+        "phases": cal["phases"],
+    }
+
+
+def _assign_location_coordinates_and_edges(
+    locations: List[Dict[str, Any]],
+    raw_connections: Any = None,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Ensure every curated location has normalized (map_x, map_y) and connected travel edges."""
+    import math
+
+    count = len(locations)
+    if count == 0:
+        return locations, []
+
+    # Place primary opening location near center-left and arrange satellites cleanly around it.
+    for idx, loc in enumerate(locations):
+        if isinstance(loc.get("map_x"), (int, float)) and isinstance(loc.get("map_y"), (int, float)):
+            continue
+        if count == 1:
+            loc["map_x"], loc["map_y"] = 0.5, 0.5
+        elif idx == 0:
+            loc["map_x"], loc["map_y"] = 0.5, 0.5
+        else:
+            angle = (2.0 * math.pi * (idx - 1)) / max(1, count - 1) - (math.pi / 4.0)
+            radius_x = 0.30 if (idx % 2 == 1) else 0.24
+            radius_y = 0.28 if (idx % 2 == 1) else 0.22
+            loc["map_x"] = round(max(0.12, min(0.88, 0.5 + radius_x * math.cos(angle))), 3)
+            loc["map_y"] = round(max(0.14, min(0.86, 0.5 + radius_y * math.sin(angle))), 3)
+
+    by_lower = {str(loc.get("name") or "").strip().lower(): str(loc.get("name") or "").strip() for loc in locations}
+    edges: List[Dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+
+    if isinstance(raw_connections, list):
+        for conn in raw_connections:
+            if not isinstance(conn, dict):
+                continue
+            src = by_lower.get(str(conn.get("from") or conn.get("source") or "").strip().lower())
+            dst = by_lower.get(str(conn.get("to") or conn.get("target") or "").strip().lower())
+            if not src or not dst or src == dst:
+                continue
+            pair = tuple(sorted((src.lower(), dst.lower())))
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            try:
+                ticks = int(conn.get("travel_ticks", 25))
+            except (TypeError, ValueError):
+                ticks = 25
+            edges.append(
+                {
+                    "from": src,
+                    "to": dst,
+                    "travel_ticks": max(5, min(240, ticks)),
+                    "terrain": str(conn.get("terrain") or "path").strip()[:80],
+                    "bidirectional": bool(conn.get("bidirectional", True)),
+                }
+            )
+
+    # Guarantee graph connectivity: connect any isolated location to the hub (locations[0]).
+    hub_name = str(locations[0].get("name") or "").strip()
+    connected_nodes: set[str] = set()
+    for e in edges:
+        connected_nodes.add(e["from"].lower())
+        connected_nodes.add(e["to"].lower())
+    for idx, loc in enumerate(locations[1:], start=1):
+        lname = str(loc.get("name") or "").strip()
+        if not lname or lname.lower() in connected_nodes:
+            continue
+        pair = tuple(sorted((hub_name.lower(), lname.lower())))
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            edges.append(
+                {
+                    "from": hub_name,
+                    "to": lname,
+                    "travel_ticks": 15 + (idx * 10),
+                    "terrain": "connecting route",
+                    "bidirectional": True,
+                }
+            )
+            connected_nodes.add(hub_name.lower())
+            connected_nodes.add(lname.lower())
+
+    return locations, edges
+
+
+def _build_character_schedule(
+    char_name: str,
+    presence_kind: str,
+    calendar: Dict[str, Any],
+    locations: List[Dict[str, Any]],
+    raw_schedule: Any = None,
+) -> List[Dict[str, Any]]:
+    """Build a phase-aligned character daily schedule grounded in the world's locations."""
+    if presence_kind == "place" or not locations:
+        return []
+    phases = [p["name"] for p in (calendar.get("phases") or []) if isinstance(p, dict) and p.get("name")]
+    if not phases:
+        phases = ["Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"]
+    phase_map = {p.lower(): p for p in phases}
+    loc_map = {str(loc.get("name") or "").strip().lower(): str(loc.get("name") or "").strip() for loc in locations}
+    primary_loc = str(locations[0].get("name") or "").strip()
+
+    schedule: List[Dict[str, Any]] = []
+    used_phases: set[str] = set()
+    if isinstance(raw_schedule, list):
+        for item in raw_schedule:
+            if not isinstance(item, dict):
+                continue
+            p_key = str(item.get("phase") or "").strip().lower()
+            phase_name = phase_map.get(p_key)
+            if not phase_name or phase_name in used_phases:
+                continue
+            loc_key = str(item.get("location") or item.get("location_name") or "").strip().lower()
+            loc_name = loc_map.get(loc_key) or (primary_loc if presence_kind == "entity" else primary_loc)
+            if presence_kind == "entity":
+                loc_name = primary_loc
+            activity = str(item.get("activity") or f"Present at {loc_name}").strip()[:180]
+            schedule.append(
+                {
+                    "phase": phase_name,
+                    "location_name": loc_name,
+                    "activity": activity,
+                    "probability": 1.0,
+                }
+            )
+            used_phases.add(phase_name)
+
+    if not schedule:
+        if presence_kind == "entity":
+            for phase_name in phases:
+                schedule.append(
+                    {
+                        "phase": phase_name,
+                        "location_name": primary_loc,
+                        "activity": f"Active and monitoring from {primary_loc}",
+                        "probability": 1.0,
+                    }
+                )
+        else:
+            loc_names = [str(loc.get("name") or "").strip() for loc in locations if loc.get("name")]
+            for idx, phase_name in enumerate(phases):
+                loc_name = loc_names[idx % len(loc_names)] if loc_names else primary_loc
+                schedule.append(
+                    {
+                        "phase": phase_name,
+                        "location_name": loc_name,
+                        "activity": f"Spending {phase_name.lower()} at {loc_name}",
+                        "probability": 0.9,
+                    }
+                )
+    return schedule
+
+
+def _build_visual_prompts(
+    world_name: str,
+    world_description: str,
+    locations: List[Dict[str, Any]],
+    llm_bp: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Ensure World banner/map art prompts and per-location image prompts are always populated."""
+    desc_short = re.sub(r"\s+", " ", (world_description or "").strip())[:240]
+    banner_prompt = str(llm_bp.get("world_banner_prompt") or "").strip() or (
+        f"Wide cinematic establishing shot of {world_name}, {desc_short}, atmospheric lighting, rich environmental detail"
+    )
+    map_prompt = str(llm_bp.get("world_map_prompt") or "").strip() or (
+        f"Illustrated top-down fantasy cartography map of {world_name}, landmarks including "
+        + ", ".join(str(loc.get("name") or "") for loc in locations[:5])
+        + ", clean parchment and ink detail"
+    )
+    for loc in locations:
+        if not str(loc.get("image_prompt") or "").strip():
+            atmos = str(loc.get("atmosphere") or "").strip()
+            ldesc = re.sub(r"\s+", " ", str(loc.get("description") or "").strip())[:180]
+            parts = [str(loc.get("name") or "Scene"), ldesc, atmos, f"setting of {world_name}", "environmental illustration, no text"]
+            loc["image_prompt"] = ", ".join(p for p in parts if p)[:450]
+    return {
+        "banner_prompt": banner_prompt[:600],
+        "map_prompt": map_prompt[:600],
+    }
+
+
+def _find_existing_world_by_name(session: Session, world_name: str) -> Optional[World]:
+    """Find an existing non-bucket world by case-insensitive name to prevent duplicates."""
+    cleaned = (world_name or "").strip().lower()
+    if not cleaned:
+        return None
+    return session.exec(
+        select(World).where(
+            World.is_shared_bucket == False,  # noqa: E712
+            func.lower(World.name) == cleaned,
+        )
+    ).first()
+
+
+def _compute_blueprint_completeness(
+    blueprint: Dict[str, Any],
+    provenance: Dict[str, str],
+) -> Dict[str, Any]:
+    """Audit every required living-world field and return provenance + completeness score."""
+    world = blueprint.get("world") or {}
+    chars = blueprint.get("characters") or []
+    primary = chars[0] if chars else {}
+    locs = blueprint.get("locations") or []
+    conns = blueprint.get("location_connections") or []
+    lore = blueprint.get("lorebook") or {}
+    snap = blueprint.get("initial_state_snapshot") or {}
+
+    checks = {
+        "world_name": bool(world.get("name")),
+        "world_description": len(str(world.get("description") or "")) >= 80,
+        "calendar": bool((world.get("calendar") or {}).get("phases")),
+        "art_prompts": bool((world.get("art_prompts") or {}).get("banner_prompt")),
+        "presence_kind": primary.get("presence_kind") in ("person", "entity", "place"),
+        "card_summary": bool(primary.get("summary")),
+        "personality": primary.get("presence_kind") == "place" or len(str(primary.get("personality") or "")) >= 40,
+        "scenario": len(str(primary.get("scenario") or "")) >= 40,
+        "locations": len(locs) >= 1 and all(loc.get("map_x") is not None and loc.get("image_prompt") for loc in locs),
+        "location_connections": len(locs) <= 1 or len(conns) >= 1,
+        "character_schedule": primary.get("presence_kind") == "place" or len(primary.get("schedule") or []) >= 1,
+        "lorebook": len(lore.get("entries") or []) >= 1,
+        "state_snapshot": bool(snap.get("world_clock") and snap.get("character_mood")),
+    }
+    fields: Dict[str, Dict[str, Any]] = {}
+    passed = 0
+    for key, ok in checks.items():
+        if ok:
+            passed += 1
+        fields[key] = {
+            "populated": ok,
+            "source": provenance.get(key, "enriched" if ok else "missing"),
+        }
+    return {
+        "score": round((passed / max(1, len(checks))) * 100),
+        "populated_count": passed,
+        "total_count": len(checks),
+        "fields": fields,
+    }
 
 
 def _read_file_bytes(path: str | None) -> Optional[bytes]:
@@ -1483,18 +1912,22 @@ async def _synthesize_card_blueprint(
         if not scenario_text and _packed_scen:
             scenario_text = _packed_scen
 
+    enrichment_cfg = _get_enrichment_settings()
+    depth = enrichment_cfg["depth"]
+    effective_use_vision = bool(use_vision and enrichment_cfg["use_vision"])
+    provenance: Dict[str, str] = {}
+
     # 1. Optional Vision LLM pass on embedded avatar portrait
     vision_data, vision_used = await _analyze_avatar_with_vision(
         session,
         avatar_bytes=avatar_bytes,
         char_name=char_name,
         char_description=description,
-        use_vision=use_vision,
+        use_vision=effective_use_vision,
     )
 
-    # 2. Optional Util LLM pass for World & Statekeeper blueprint enrichment
-    blocks = app_config.get_system_prompt_blocks() or {}
-    llm_system = blocks.get("world_onboarding") or _WORLD_ONBOARDING_FALLBACK_PROMPT
+    # 2. Util / Onboarding LLM pass for World & Statekeeper blueprint enrichment
+    llm_system = _enrichment_prompt("world_onboarding", _WORLD_ONBOARDING_FALLBACK_PROMPT)
     # The lorebook index (entry names + trigger keys) is the card's own table
     # of its world — factions, places, named figures — so the blueprint pass
     # reads it instead of guessing a setting from the description alone.
@@ -1522,16 +1955,18 @@ async def _synthesize_card_blueprint(
         + (f"Creator Notes: {creator_notes[:800]}\n" if creator_notes else "")
         + f"Vision Analysis: {json.dumps(vision_data) if vision_data else 'N/A'}"
     )
+    bp_token_budget = _field_token_budget(
+        session,
+        floor=min(2400, enrichment_cfg["max_output_tokens"]),
+        cap=max(4096, enrichment_cfg["max_output_tokens"]),
+    )
     llm_blueprint, engine_used = await _run_llm_json(
         session,
         kind="world_onboarding",
         system_prompt=llm_system,
         user_content=llm_user,
-        # The comprehensive blueprint (world + NPCs + locations) runs past
-        # 1800 output tokens on this provider; a truncated reply fails JSON
-        # parsing and silently degrades the whole pass to heuristics. Budget
-        # from the resolved provider/model cap instead of a hardcoded guess.
-        max_output_tokens=_field_token_budget(session, floor=2000, cap=12288),
+        max_output_tokens=bp_token_budget,
+        temperature=enrichment_cfg["temperature"],
         timeout=120.0,
     )
     if llm_blueprint is None:
@@ -1543,14 +1978,18 @@ async def _synthesize_card_blueprint(
             system_prompt=llm_system,
             user_content=llm_user
             + "\n\nIMPORTANT: reply with compact JSON only — no markdown fences, no commentary, keep every string tight.",
-            max_output_tokens=_field_token_budget(session, floor=2000, cap=12288),
+            max_output_tokens=bp_token_budget,
             temperature=0.1,
             timeout=120.0,
         )
     llm_bp = llm_blueprint or {}
 
     # 3. Combine Vision + LLM + Heuristic fallbacks
-    is_world_card = _looks_like_world_card_data(description, personality)
+    presence_kind = _detect_presence_kind(char_name, description, personality, llm_bp.get("presence_kind"))
+    provenance["presence_kind"] = "enriched" if llm_bp.get("presence_kind") in ("person", "entity", "place") else "fallback"
+    is_world_card = presence_kind == "place" or _looks_like_world_card_data(description, personality)
+    card_summary = _clean_card_summary(char_name, description, personality, llm_bp.get("card_summary"))
+    provenance["card_summary"] = "enriched" if llm_bp.get("card_summary") else "fallback"
     visual_tags = filter_visual_tags(
         vision_data.get("visual_tags")
         if isinstance(vision_data.get("visual_tags"), list) and vision_data.get("visual_tags")
@@ -1645,6 +2084,7 @@ async def _synthesize_card_blueprint(
                         "atmosphere": str(eloc.get("atmosphere") or "").strip()[:300],
                         "tags": eloc.get("tags") if isinstance(eloc.get("tags"), list) else ["world location"],
                         "default_time": str(eloc.get("default_time") or default_time),
+                        "image_prompt": str(eloc.get("image_prompt") or "").strip()[:500],
                         "selected": True,
                     }
                 )
@@ -1733,92 +2173,205 @@ async def _synthesize_card_blueprint(
             ],
         }
 
-    # 4. Per-field enrichment: one LLM call per sparse field, field-specific
-    # prompt, provider-capped budget. Each pass is failure-isolated — a
-    # dead field keeps its heuristic/empty value and never fails the import.
+    # 4. Per-field enrichment: one LLM call per sparse field, using editable
+    # config prompts and provider-capped budget. Skipped in `fast` depth mode.
     _evidence = _field_evidence(char_name, description, personality, scenario_text, first_mes)
-    if not is_world_card and len(personality) < 120:
-        _filled = await _run_field_text(session, system_prompt=_PERSONALITY_FIELD_PROMPT, user_content=_evidence)
-        if len(_filled) > len(personality):
-            personality = _filled[:3000]
-    if len(scenario_text) < 120:
-        _filled = await _run_field_text(session, system_prompt=_SCENARIO_FIELD_PROMPT, user_content=_evidence)
-        if len(_filled) > len(scenario_text):
-            scenario_text = _filled[:3000]
-    if len(world_description) < 300:
-        _filled = await _run_field_text(session, system_prompt=_WORLD_DESCRIPTION_FIELD_PROMPT, user_content=_evidence)
-        if len(_filled) > len(world_description):
-            world_description = _filled[:3000]
-    # Location detail: rows with a stub description OR no atmosphere get a
-    # dedicated pass each (cap 6 rows). A rich description alone no longer
-    # starves the atmosphere field.
-    _loc_enriched = 0
-    for _loc in locations:
-        if _loc_enriched >= 6:
-            break
-        if len(str(_loc.get("description") or "")) >= 180 and len(str(_loc.get("atmosphere") or "")) >= 40:
-            continue
-        _filled = await _run_field_text(
-            session,
-            system_prompt=_LOCATION_DETAIL_FIELD_PROMPT,
-            user_content=(f"Place: {_loc.get('name')}\nExisting note: {_loc.get('description') or ''}\n\n{_evidence}"),
-            floor=600,
-        )
-        _desc_part, _atmos_part = _filled, ""
-        for _line in _filled.splitlines():
-            _s = _line.strip()
-            if _s.upper().startswith("DESCRIPTION:"):
-                _desc_part = _s.split(":", 1)[1].strip()
-            elif _s.upper().startswith("ATMOSPHERE:"):
-                _atmos_part = _s.split(":", 1)[1].strip()
-        _improved = False
-        if len(_desc_part) > len(str(_loc.get("description") or "")):
-            _loc["description"] = _desc_part[:900]
-            _improved = True
-        if _atmos_part:
-            _loc["atmosphere"] = _atmos_part[:300]
-            _improved = True
-        if _improved:
-            _loc_enriched += 1
-    # Lore synthesis: cards without an embedded book still deserve a codex.
-    if not lorebook_bp.get("entries"):
-        try:
-            _lore_parsed, _lore_engine = await _run_llm_json(
+    provenance["personality"] = "card" if len(personality) >= 120 else "fallback"
+    provenance["scenario"] = "card" if len(scenario_text) >= 120 else "fallback"
+    provenance["world_name"] = "enriched" if llm_bp.get("world_name") else "fallback"
+    provenance["world_description"] = "enriched" if len(str(llm_bp.get("world_description") or "")) >= 200 else "fallback"
+    provenance["lorebook"] = "card" if mapped_book else "fallback"
+
+    if depth != "fast":
+        if not is_world_card and len(personality) < 120:
+            _filled = await _run_field_text(
                 session,
-                kind="world_onboarding",
-                system_prompt=_LORE_SYNTHESIS_PROMPT,
+                system_prompt=_enrichment_prompt("onboarding_personality", _PERSONALITY_FIELD_PROMPT),
                 user_content=_evidence,
-                max_output_tokens=_field_token_budget(session, floor=1200),
-                timeout=120.0,
             )
-        except Exception:
-            _lore_parsed = None
-        _synth_entries = []
-        for _e in (_lore_parsed or {}).get("entries") or []:
-            if isinstance(_e, dict) and str(_e.get("content") or "").strip():
-                _synth_entries.append(
-                    {
-                        "keys": coerce_string_list(_e.get("keys")),
-                        "content": str(_e.get("content")).strip()[:1200],
-                        "enabled": True,
-                        "constant": False,
-                        "category": str(_e.get("category") or "").strip() or None,
-                        "tags": coerce_string_list(_e.get("tags")),
-                        "secondary_keys": coerce_string_list(_e.get("secondary_keys")),
-                    }
+            if len(_filled) > len(personality):
+                personality = _filled[:3000]
+                provenance["personality"] = "enriched"
+        if len(scenario_text) < 120:
+            _filled = await _run_field_text(
+                session,
+                system_prompt=_enrichment_prompt("onboarding_scenario", _SCENARIO_FIELD_PROMPT),
+                user_content=_evidence,
+            )
+            if len(_filled) > len(scenario_text):
+                scenario_text = _filled[:3000]
+                provenance["scenario"] = "enriched"
+        if len(world_description) < 300:
+            _filled = await _run_field_text(
+                session,
+                system_prompt=_enrichment_prompt("onboarding_world_description", _WORLD_DESCRIPTION_FIELD_PROMPT),
+                user_content=_evidence,
+            )
+            if len(_filled) > len(world_description):
+                world_description = _filled[:3000]
+                provenance["world_description"] = "enriched"
+        # Location detail: rows with a stub description, missing atmosphere, or
+        # missing image_prompt get a dedicated pass each (cap 6 rows).
+        _loc_enriched = 0
+        _loc_prompt = _enrichment_prompt("onboarding_location_detail", _LOCATION_DETAIL_FIELD_PROMPT)
+        for _loc in locations:
+            if _loc_enriched >= 6:
+                break
+            if (
+                len(str(_loc.get("description") or "")) >= 180
+                and len(str(_loc.get("atmosphere") or "")) >= 40
+                and len(str(_loc.get("image_prompt") or "")) >= 25
+            ):
+                continue
+            _filled = await _run_field_text(
+                session,
+                system_prompt=_loc_prompt,
+                user_content=(f"Place: {_loc.get('name')}\nExisting note: {_loc.get('description') or ''}\n\n{_evidence}"),
+                floor=600,
+            )
+            _desc_part, _atmos_part, _img_part = _filled, "", ""
+            for _line in _filled.splitlines():
+                _s = _line.strip()
+                if _s.upper().startswith("DESCRIPTION:"):
+                    _desc_part = _s.split(":", 1)[1].strip()
+                elif _s.upper().startswith("ATMOSPHERE:"):
+                    _atmos_part = _s.split(":", 1)[1].strip()
+                elif _s.upper().startswith("IMAGE_PROMPT:"):
+                    _img_part = _s.split(":", 1)[1].strip()
+            _improved = False
+            if len(_desc_part) > len(str(_loc.get("description") or "")):
+                _loc["description"] = _desc_part[:900]
+                _improved = True
+            if _atmos_part:
+                _loc["atmosphere"] = _atmos_part[:300]
+                _improved = True
+            if _img_part:
+                _loc["image_prompt"] = _img_part[:500]
+                _improved = True
+            if _improved:
+                _loc_enriched += 1
+        # Lore synthesis: cards without an embedded book still deserve a codex.
+        if not lorebook_bp.get("entries"):
+            try:
+                _lore_parsed, _lore_engine = await _run_llm_json(
+                    session,
+                    kind="world_onboarding",
+                    system_prompt=_enrichment_prompt("onboarding_lore_synthesis", _LORE_SYNTHESIS_PROMPT),
+                    user_content=_evidence,
+                    max_output_tokens=_field_token_budget(session, floor=1200),
+                    timeout=120.0,
                 )
-        if _synth_entries:
-            lorebook_bp = {
-                "create": True,
-                "name": f"{world_name} Lorebook",
-                "description": f"Synthesized codex entries for {world_name} from {char_name}'s card.",
-                "entries": _synth_entries[:6],
-            }
-    mes_example = str(char_data.get("mes_example") or "").strip()
-    if not mes_example:
-        _filled = await _run_field_text(session, system_prompt=_MES_EXAMPLE_FIELD_PROMPT, user_content=_evidence)
-        if _filled:
-            mes_example = _filled[:3000]
+            except Exception:
+                _lore_parsed = None
+            _synth_entries = []
+            for _e in (_lore_parsed or {}).get("entries") or []:
+                if isinstance(_e, dict) and str(_e.get("content") or "").strip():
+                    _synth_entries.append(
+                        {
+                            "keys": coerce_string_list(_e.get("keys")),
+                            "content": str(_e.get("content")).strip()[:1200],
+                            "enabled": True,
+                            "constant": False,
+                            "category": str(_e.get("category") or "").strip() or None,
+                            "tags": coerce_string_list(_e.get("tags")),
+                            "secondary_keys": coerce_string_list(_e.get("secondary_keys")),
+                        }
+                    )
+            if _synth_entries:
+                lorebook_bp = {
+                    "create": True,
+                    "name": f"{world_name} Lorebook",
+                    "description": f"Synthesized codex entries for {world_name} from {char_name}'s card.",
+                    "entries": _synth_entries[:6],
+                }
+                provenance["lorebook"] = "enriched"
+        mes_example = str(char_data.get("mes_example") or "").strip()
+        if not mes_example:
+            _filled = await _run_field_text(
+                session,
+                system_prompt=_enrichment_prompt("onboarding_mes_example", _MES_EXAMPLE_FIELD_PROMPT),
+                user_content=_evidence,
+            )
+            if _filled:
+                mes_example = _filled[:3000]
+    else:
+        mes_example = str(char_data.get("mes_example") or "").strip()
+
+    # 4b. Dedicated Calendar + Spatial Map + Schedule pass when Pass 1 omitted them
+    raw_calendar = llm_bp.get("calendar")
+    raw_connections = llm_bp.get("location_connections")
+    raw_schedule = llm_bp.get("character_schedule")
+    if depth != "fast" and (not isinstance(raw_calendar, dict) or not raw_connections or (presence_kind != "place" and not raw_schedule)):
+        _sched_prompt = _enrichment_prompt(
+            "world_schedules_enrich",
+            app_config.DEFAULT_CONFIG["system_prompts"]["world_schedules_enrich"],
+        )
+        _loc_names = [str(l.get("name") or "") for l in locations if l.get("name")]
+        _sched_parsed, _ = await _run_llm_json(
+            session,
+            kind="world_onboarding",
+            system_prompt=_sched_prompt,
+            user_content=(
+                f"World: {world_name}\n"
+                f"World Description: {world_description[:1200]}\n"
+                f"Character: {char_name} (presence_kind={presence_kind})\n"
+                f"Locations: {', '.join(_loc_names)}\n"
+                f"Opening Time: {default_time}\n"
+            ),
+            max_output_tokens=_field_token_budget(session, floor=1000, cap=2400),
+            temperature=enrichment_cfg["temperature"],
+            timeout=90.0,
+        )
+        if isinstance(_sched_parsed, dict):
+            if not isinstance(raw_calendar, dict) and isinstance(_sched_parsed.get("calendar"), dict):
+                raw_calendar = _sched_parsed["calendar"]
+            if not raw_connections and isinstance(_sched_parsed.get("location_connections"), list):
+                raw_connections = _sched_parsed["location_connections"]
+            if not raw_schedule and isinstance(_sched_parsed.get("character_schedule"), list):
+                raw_schedule = _sched_parsed["character_schedule"]
+            for _art_k in ("world_banner_prompt", "world_map_prompt"):
+                if not llm_bp.get(_art_k) and _sched_parsed.get(_art_k):
+                    llm_bp[_art_k] = _sched_parsed[_art_k]
+
+    world_calendar = _normalize_blueprint_calendar(raw_calendar, world_name=world_name, description=world_description)
+    provenance["calendar"] = "enriched" if isinstance(raw_calendar, dict) else "fallback"
+
+    # Snap default_time to the synthesized calendar's phase vocabulary.
+    from services.timeline_service import snap_phase, tick_of_phase
+
+    class _CalRef:
+        def __init__(self, cal):
+            self.calendar = cal
+
+    default_time = snap_phase(_CalRef(world_calendar), default_time)
+    default_tick = tick_of_phase(world_calendar, default_time)
+
+    locations, location_connections = _assign_location_coordinates_and_edges(locations, raw_connections)
+    provenance["locations"] = "enriched" if locations else "missing"
+    provenance["location_connections"] = "enriched" if raw_connections else "fallback"
+
+    character_schedule = _build_character_schedule(
+        char_name, presence_kind, world_calendar, locations, raw_schedule
+    )
+    provenance["character_schedule"] = "enriched" if raw_schedule else "fallback"
+
+    art_prompts = _build_visual_prompts(world_name, world_description, locations, llm_bp)
+    provenance["art_prompts"] = "enriched" if llm_bp.get("world_banner_prompt") else "fallback"
+
+    existing_world_match = _find_existing_world_by_name(session, world_name)
+
+    from services.updater_service import _infer_weather_from_text
+
+    inferred_weather = (
+        str(llm_bp.get("weather") or "").strip()
+        or _infer_weather_from_text(
+            first_mes,
+            scenario_text,
+            world_description,
+            locations[0].get("atmosphere") if locations else None,
+        )
+        or "Clear"
+    )
 
     initial_state_snapshot = {
         "character_mood": mood,
@@ -1830,6 +2383,7 @@ async def _synthesize_card_blueprint(
         "character_skills": char_skills,
         "user_skills": persona_bp["skills"],
         "inventory": inventory,
+        "weather": inferred_weather,
         "scene_tension": 2.0,
         "emotional_tone": "neutral",
         "character_expression": "neutral",
@@ -1838,11 +2392,13 @@ async def _synthesize_card_blueprint(
         "fate_outcome_override": "auto",
         "world_clock": {
             "day": 1,
+            "tick": default_tick,
             "time_of_day": default_time,
             "location": default_location,
             "chronology_log": [
                 {
                     "day": 1,
+                    "tick": default_tick,
                     "time": default_time,
                     "location": default_location,
                     "event": f"Opening scene with {char_name} at {default_location}.",
@@ -1877,19 +2433,48 @@ async def _synthesize_card_blueprint(
         "avatar_base64": avatar_b64,
     }
 
-    return {
+    # Promotable secondary NPCs (opt-in cast rows when committing).
+    secondary_npcs_bp: List[Dict[str, Any]] = []
+    if isinstance(llm_bp.get("secondary_npcs"), list):
+        for npc in llm_bp["secondary_npcs"][:5]:
+            if isinstance(npc, dict) and npc.get("name"):
+                npc_name = str(npc["name"]).strip()
+                if npc_name.lower() == char_name.lower():
+                    continue
+                secondary_npcs_bp.append(
+                    {
+                        "name": npc_name,
+                        "role": str(npc.get("role") or "Local figure").strip(),
+                        "relationship_status": str(npc.get("relationship_status") or "Known figure").strip(),
+                        "affinity": str(npc.get("affinity") or "neutral").strip(),
+                        "presence_kind": str(npc.get("presence_kind") or "person").strip().lower()
+                        if str(npc.get("presence_kind") or "").strip().lower() in ("person", "entity")
+                        else "person",
+                        "create_character": depth == "deep",
+                    }
+                )
+
+    blueprint: Dict[str, Any] = {
         "source_type": "character_card",
         "source_card": source_card,
         "world": {
-            "mode": "create",
-            "existing_world_id": char_data.get("world_id"),
+            "mode": "merge" if existing_world_match else "create",
+            "existing_world_id": char_data.get("world_id") or (existing_world_match.id if existing_world_match else None),
+            "suggested_existing_world_id": existing_world_match.id if existing_world_match else None,
+            "suggested_existing_world_name": existing_world_match.name if existing_world_match else None,
+            "auto_merge_by_name": True,
             "name": world_name,
             "description": world_description,
+            "calendar": world_calendar,
+            "art_prompts": art_prompts,
         },
         "characters": [
             {
                 "existing_character_id": existing_character_id,
                 "name": char_name,
+                "summary": card_summary,
+                "presence_kind": presence_kind,
+                "schedule": character_schedule,
                 "description": description,
                 "personality": personality,
                 "scenario": scenario_text,
@@ -1913,9 +2498,11 @@ async def _synthesize_card_blueprint(
                 "selected": True,
             }
         ],
+        "secondary_npcs": secondary_npcs_bp,
         "multi_characters_detected": bool(multi_chars),
         "available_multi_characters": multi_chars or [],
         "locations": locations,
+        "location_connections": location_connections,
         "scenarios": scenarios,
         "persona": persona_bp,
         "lorebook": lorebook_bp,
@@ -1924,13 +2511,17 @@ async def _synthesize_card_blueprint(
         "analysis_meta": {
             "engine_used": engine_used,
             "vision_used": vision_used,
+            "enrichment_depth": depth,
             "source_format": source_format,
             "greetings_count": 1 + len(alternate_greetings),
             "locations_count": len(locations),
+            "connections_count": len(location_connections),
             "lore_entries_count": len(lorebook_bp["entries"]),
             "multi_characters_count": len(multi_chars) if multi_chars else 1,
         },
     }
+    blueprint["completeness"] = _compute_blueprint_completeness(blueprint, provenance)
+    return blueprint
 
 
 def _extract_text_from_document_bytes(file_bytes: bytes, filename: str) -> str:
@@ -3283,13 +3874,40 @@ def commit_world_blueprint(
         world = session.get(World, existing_world_id)
         if not world:
             raise NotFoundError("World", existing_world_id)
+    if world is None and world_cfg.get("auto_merge_by_name", True):
+        w_name_check = str(world_cfg.get("name") or "").strip()
+        if w_name_check:
+            world = _find_existing_world_by_name(session, w_name_check)
+    raw_cal = world_cfg.get("calendar")
+    raw_art_prompts = world_cfg.get("art_prompts") if isinstance(world_cfg.get("art_prompts"), dict) else {}
     if world is None:
         w_name = str(world_cfg.get("name") or "New Fantasy World").strip()
         w_desc = str(world_cfg.get("description") or "").strip() or None
-        world = World(name=w_name, description=w_desc, created_at=now, updated_at=now)
+        w_cal = _normalize_blueprint_calendar(raw_cal, world_name=w_name, description=w_desc or "")
+        world = World(
+            name=w_name,
+            description=w_desc,
+            calendar=w_cal,
+            art_prompts=raw_art_prompts,
+            created_at=now,
+            updated_at=now,
+        )
         session.add(world)
         session.commit()
         session.refresh(world)
+    else:
+        changed_world = False
+        if isinstance(raw_cal, dict) and raw_cal and not (world.calendar or {}).get("era_name"):
+            world.calendar = _normalize_blueprint_calendar(raw_cal, world_name=world.name, description=world.description or "")
+            changed_world = True
+        if raw_art_prompts and not (world.art_prompts or {}).get("banner_prompt"):
+            world.art_prompts = {**(world.art_prompts or {}), **raw_art_prompts}
+            changed_world = True
+        if changed_world:
+            world.updated_at = now
+            session.add(world)
+            session.commit()
+            session.refresh(world)
 
     # 1. Lorebook
     created_lorebook_id: Optional[str] = None
@@ -3347,11 +3965,36 @@ def commit_world_blueprint(
             created_location_ids.append(existing.id)
             continue
         loc_desc = _detemplate_location_text(str(loc_bp.get("description") or ""), _primary_char_name)
+        map_x = loc_bp.get("map_x") if isinstance(loc_bp.get("map_x"), (int, float)) else None
+        map_y = loc_bp.get("map_y") if isinstance(loc_bp.get("map_y"), (int, float)) else None
+        # De-overlap coordinates when adding locations into an existing world
+        # (e.g., auto-merged multi-card worlds like Aedros) so pins never stack.
+        if map_x is not None and map_y is not None:
+            import math as _math
+
+            existing_pts = [
+                (l.map_x, l.map_y)
+                for l in locations_by_name.values()
+                if isinstance(l.map_x, (int, float)) and isinstance(l.map_y, (int, float))
+            ]
+            cand_x, cand_y = float(map_x), float(map_y)
+            attempt = 0
+            while any(_math.hypot(cand_x - ex, cand_y - ey) < 0.085 for ex, ey in existing_pts) and attempt < 24:
+                attempt += 1
+                ring = 0.16 + 0.11 * ((attempt - 1) // 8)
+                ang = (2.0 * _math.pi * attempt) / 8.0 + 0.35
+                cand_x = round(max(0.10, min(0.90, 0.5 + ring * _math.cos(ang))), 3)
+                cand_y = round(max(0.12, min(0.88, 0.5 + ring * _math.sin(ang))), 3)
+            map_x, map_y = cand_x, cand_y
+        img_prompt = str(loc_bp.get("image_prompt") or "").strip()[:600] or None
         loc = Location(
             name=lname[:100],
             description=loc_desc or None,
             atmosphere=str(loc_bp.get("atmosphere") or "").strip()[:300] or None,
             tags=coerce_string_list(loc_bp.get("tags")),
+            image_prompt=img_prompt,
+            map_x=float(map_x) if map_x is not None else None,
+            map_y=float(map_y) if map_y is not None else None,
             world_id=world.id,
             created_at=now,
             updated_at=now,
@@ -3361,6 +4004,51 @@ def commit_world_blueprint(
         session.refresh(loc)
         locations_by_name[lname.lower()] = loc
         created_location_ids.append(loc.id)
+
+    # 2b. Spatial location travel edges (`connects_to` + `travel_ticks`)
+    conns_to_commit = list(payload.get("location_connections") or [])
+    if not conns_to_commit and len(created_location_ids) >= 2:
+        # Ensure every multi-location world has a connected Atlas graph even if
+        # the caller stripped `location_connections`.
+        all_world_locs = list(locations_by_name.values())
+        hub = all_world_locs[0]
+        for idx, sat in enumerate(all_world_locs[1:], start=1):
+            conns_to_commit.append(
+                {
+                    "from": hub.name,
+                    "to": sat.name,
+                    "travel_ticks": 15 + ((idx % 4) * 10),
+                    "terrain": "path",
+                    "bidirectional": True,
+                }
+            )
+    for conn_bp in conns_to_commit:
+        if not isinstance(conn_bp, dict):
+            continue
+        src_loc = locations_by_name.get(str(conn_bp.get("from") or conn_bp.get("source") or "").strip().lower())
+        dst_loc = locations_by_name.get(str(conn_bp.get("to") or conn_bp.get("target") or "").strip().lower())
+        if not src_loc or not dst_loc or src_loc.id == dst_loc.id:
+            continue
+        try:
+            travel_ticks = max(5, min(240, int(conn_bp.get("travel_ticks", 25))))
+        except (TypeError, ValueError):
+            travel_ticks = 25
+        terrain = str(conn_bp.get("terrain") or "route").strip()[:80]
+        _safe_create_world_edge(
+            session,
+            source_type="location",
+            source_id=src_loc.id,
+            target_type="location",
+            target_id=dst_loc.id,
+            relation_type="connects_to",
+            label=f"{terrain} ({travel_ticks}m)",
+            edge_metadata={
+                "travel_ticks": travel_ticks,
+                "bidirectional": bool(conn_bp.get("bidirectional", True)),
+                "terrain": terrain,
+            },
+        )
+    session.commit()
 
     # 3. Characters
     created_character_ids: List[str] = []
@@ -3372,12 +4060,41 @@ def commit_world_blueprint(
         character: Optional[Character] = session.get(Character, existing_cid) if existing_cid else None
         cname = str(char_bp.get("name") or "Character").strip()
 
+        def _resolve_schedule(raw_sched: Any) -> list[dict[str, Any]]:
+            resolved: list[dict[str, Any]] = []
+            for item in raw_sched or []:
+                if not isinstance(item, dict) or not item.get("phase"):
+                    continue
+                lname = str(item.get("location_name") or item.get("location") or "").strip()
+                matched = locations_by_name.get(lname.lower()) if lname else None
+                entry = {
+                    "phase": str(item["phase"]).strip(),
+                    "location_id": matched.id if matched else item.get("location_id"),
+                    "location_name": matched.name if matched else lname,
+                    "activity": str(item.get("activity") or "").strip()[:180],
+                    "probability": float(item.get("probability", 1.0)),
+                }
+                resolved.append(entry)
+            return resolved
+
+        raw_pk = str(char_bp.get("presence_kind") or "").strip().lower()
+        effective_pk = raw_pk if raw_pk in ("person", "entity", "place") else None
+        effective_summary = str(char_bp.get("summary") or "").strip()[:300] or _clean_card_summary(
+            cname, str(char_bp.get("description") or ""), str(char_bp.get("personality") or "")
+        )
+        effective_schedule = _resolve_schedule(char_bp.get("schedule"))
+
         if character:
             character.name = cname
             character.description = char_bp.get("description") or character.description
             character.personality = char_bp.get("personality") or character.personality
             character.scenario = char_bp.get("scenario") or character.scenario
             character.first_mes = char_bp.get("first_mes") or character.first_mes
+            character.summary = effective_summary or character.summary
+            if effective_pk is not None:
+                character.presence_kind = effective_pk
+            if effective_schedule:
+                character.schedule = effective_schedule
             if char_bp.get("alternate_greetings") is not None:
                 character.alternate_greetings = list(char_bp.get("alternate_greetings") or [])
             if char_bp.get("visual_tags"):
@@ -3420,6 +4137,9 @@ def commit_world_blueprint(
                 tags=normalize_tags(char_bp.get("tags")),
                 default_location=char_bp.get("default_location") or None,
                 default_time=char_bp.get("default_time") or None,
+                summary=effective_summary or None,
+                presence_kind=effective_pk,
+                schedule=effective_schedule,
                 lorebook_ids=[created_lorebook_id] if created_lorebook_id else [],
                 embedded_lorebook_id=created_lorebook_id,
                 card_spec=char_bp.get("card_spec") or None,
@@ -3468,6 +4188,35 @@ def commit_world_blueprint(
 
         created_character_ids.append(character.id)
         characters_by_name[character.name.lower()] = character
+
+    # 3b. Promote opt-in secondary NPCs into real Character rows in this World
+    for npc_bp in payload.get("secondary_npcs") or []:
+        if not isinstance(npc_bp, dict) or not npc_bp.get("create_character"):
+            continue
+        npc_name = str(npc_bp.get("name") or "").strip()
+        if not npc_name or npc_name.lower() in characters_by_name:
+            continue
+        npc_pk = str(npc_bp.get("presence_kind") or "person").strip().lower()
+        if npc_pk not in ("person", "entity", "place"):
+            npc_pk = "person"
+        npc_role = str(npc_bp.get("role") or f"Inhabitant of {world.name}.").strip()
+        npc_loc = next(iter(locations_by_name.values()), None)
+        npc_char = Character(
+            name=npc_name[:100],
+            description=npc_role,
+            summary=npc_role[:240],
+            presence_kind=npc_pk,
+            default_location=npc_loc.name if npc_loc else None,
+            world_id=world.id,
+            lorebook_ids=[created_lorebook_id] if created_lorebook_id else [],
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(npc_char)
+        session.commit()
+        session.refresh(npc_char)
+        created_character_ids.append(npc_char.id)
+        characters_by_name[npc_name.lower()] = npc_char
 
     primary_character = session.get(Character, created_character_ids[0]) if created_character_ids else None
 
@@ -3780,6 +4529,7 @@ def _safe_create_world_edge(
     target_id: str,
     relation_type: str,
     label: str,
+    edge_metadata: Optional[Dict[str, Any]] = None,
 ) -> None:
     existing = session.exec(
         select(WorldEdge).where(
@@ -3792,6 +4542,8 @@ def _safe_create_world_edge(
     ).first()
     if existing:
         existing.label = label[:100]
+        if edge_metadata is not None:
+            existing.edge_metadata = dict(edge_metadata)
         session.add(existing)
     else:
         session.add(
@@ -3802,8 +4554,136 @@ def _safe_create_world_edge(
                 target_entity_id=target_id,
                 relation_type=relation_type,
                 label=label[:100],
+                edge_metadata=dict(edge_metadata or {}),
             )
         )
+
+
+async def enrich_blueprint_stage(
+    session: Session,
+    *,
+    stage: str,
+    blueprint: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Re-run a single World Architect enrichment stage (`calendar`, `schedules`, `visual_prompts`, `locations`, `lore`)."""
+    bp = _copy_module.deepcopy(blueprint or {})
+    world = bp.setdefault("world", {})
+    chars = bp.setdefault("characters", [])
+    primary = chars[0] if chars else {}
+    locations = bp.setdefault("locations", [])
+    cfg = _get_enrichment_settings()
+    world_name = str(world.get("name") or "Fantasy World")
+    world_desc = str(world.get("description") or "")
+    char_name = str(primary.get("name") or "Character")
+    presence_kind = _detect_presence_kind(
+        char_name, str(primary.get("description") or ""), str(primary.get("personality") or ""), primary.get("presence_kind")
+    )
+    engine_used = "heuristic"
+
+    if stage in ("calendar", "schedules", "locations"):
+        sched_prompt = _enrichment_prompt(
+            "world_schedules_enrich",
+            app_config.DEFAULT_CONFIG["system_prompts"]["world_schedules_enrich"],
+        )
+        loc_names = [str(l.get("name") or "") for l in locations if l.get("name")]
+        parsed, engine_used = await _run_llm_json(
+            session,
+            kind="world_onboarding",
+            system_prompt=sched_prompt,
+            user_content=(
+                f"World: {world_name}\n"
+                f"World Description: {world_desc[:1500]}\n"
+                f"Character: {char_name} (presence_kind={presence_kind})\n"
+                f"Locations: {', '.join(loc_names)}\n"
+                f"Stage Focus: {stage}\n"
+            ),
+            max_output_tokens=_field_token_budget(session, floor=1200, cap=3000),
+            temperature=cfg["temperature"],
+            timeout=90.0,
+        )
+        parsed = parsed or {}
+        if stage == "calendar" or isinstance(parsed.get("calendar"), dict):
+            world["calendar"] = _normalize_blueprint_calendar(
+                parsed.get("calendar") or world.get("calendar"),
+                world_name=world_name,
+                description=world_desc,
+            )
+        if stage in ("locations", "schedules") or isinstance(parsed.get("location_connections"), list):
+            locations, conns = _assign_location_coordinates_and_edges(
+                locations, parsed.get("location_connections") or bp.get("location_connections")
+            )
+            bp["locations"] = locations
+            bp["location_connections"] = conns
+        if stage == "schedules" or isinstance(parsed.get("character_schedule"), list):
+            if primary:
+                primary["presence_kind"] = presence_kind
+                primary["schedule"] = _build_character_schedule(
+                    char_name,
+                    presence_kind,
+                    world.get("calendar") or _normalize_blueprint_calendar(None),
+                    locations,
+                    parsed.get("character_schedule"),
+                )
+        if parsed.get("world_banner_prompt") or parsed.get("world_map_prompt"):
+            world["art_prompts"] = _build_visual_prompts(world_name, world_desc, locations, parsed)
+    elif stage == "visual_prompts":
+        loc_prompt = _enrichment_prompt("onboarding_location_detail", _LOCATION_DETAIL_FIELD_PROMPT)
+        for loc in locations[:6]:
+            filled = await _run_field_text(
+                session,
+                system_prompt=loc_prompt,
+                user_content=f"Place: {loc.get('name')}\nWorld: {world_name}\nDescription: {loc.get('description') or ''}",
+                floor=500,
+            )
+            for line in filled.splitlines():
+                s = line.strip()
+                if s.upper().startswith("IMAGE_PROMPT:"):
+                    loc["image_prompt"] = s.split(":", 1)[1].strip()[:500]
+                elif s.upper().startswith("ATMOSPHERE:") and not loc.get("atmosphere"):
+                    loc["atmosphere"] = s.split(":", 1)[1].strip()[:300]
+        world["art_prompts"] = _build_visual_prompts(world_name, world_desc, locations, {})
+        engine_used = "llm_field_enrichment"
+    elif stage == "lore":
+        evidence = _field_evidence(
+            char_name,
+            str(primary.get("description") or ""),
+            str(primary.get("personality") or ""),
+            str(primary.get("scenario") or ""),
+            str(primary.get("first_mes") or ""),
+        )
+        lore_parsed, engine_used = await _run_llm_json(
+            session,
+            kind="world_onboarding",
+            system_prompt=_enrichment_prompt("onboarding_lore_synthesis", _LORE_SYNTHESIS_PROMPT),
+            user_content=evidence,
+            max_output_tokens=_field_token_budget(session, floor=1200),
+            timeout=120.0,
+        )
+        synth = [
+            {
+                "keys": coerce_string_list(e.get("keys")),
+                "content": str(e.get("content")).strip()[:1200],
+                "enabled": True,
+                "constant": False,
+                "category": str(e.get("category") or "").strip() or None,
+                "tags": coerce_string_list(e.get("tags")),
+                "secondary_keys": coerce_string_list(e.get("secondary_keys")),
+            }
+            for e in ((lore_parsed or {}).get("entries") or [])
+            if isinstance(e, dict) and str(e.get("content") or "").strip()
+        ]
+        if synth:
+            bp["lorebook"] = {
+                "create": True,
+                "name": f"{world_name} Lorebook",
+                "description": f"Synthesized codex entries for {world_name}.",
+                "entries": synth[:8],
+            }
+    else:
+        raise ValidationError(f"Unknown enrichment stage: {stage!r}", field="stage")
+
+    bp["completeness"] = _compute_blueprint_completeness(bp, {})
+    return {"blueprint": bp, "stage": stage, "engine_used": engine_used}
     session.commit()
 
 
@@ -4202,8 +5082,24 @@ def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str
     characters = session.exec(select(Character).where(Character.world_id == world_id)).all()
     locations = session.exec(select(Location).where(Location.world_id == world_id)).all()
 
-    char_names = [c.name for c in characters[:8]] or ["Local Factions"]
+    # Presence-aware cast: a "place" card is a setting the world wears, not
+    # an actor — exclude it from the tick's people list (the LLM may still
+    # reference it as scenery). "entity" actors (ships, gods, AIs) stay in
+    # the cast but are labelled so events do not narrate them commuting.
+    def _presence_suffix(c) -> str:
+        kind = getattr(c, "presence_kind", None) or "person"
+        return "" if kind == "person" else f" [{kind}]"
+
+    actor_characters = [c for c in characters if (getattr(c, "presence_kind", None) or "person") != "place"]
+    # Pure names: persist keys whereabouts by actor name and falls back to
+    # char_names[0]; the presence label belongs only in the prompt content.
+    char_names = [c.name for c in actor_characters[:8]] or ["Local Factions"]
+    annotated_cast = ", ".join(f"{c.name}{_presence_suffix(c)}" for c in actor_characters[:8]) or "Local Factions"
     loc_names = [loc.name for loc in locations[:8]] or [f"{world.name} Hub"]
+    # Place-cards double as locations for the tick's geography.
+    for c in characters:
+        if getattr(c, "presence_kind", None) == "place" and c.name not in loc_names:
+            loc_names.append(c.name)
 
     blocks = app_config.get_system_prompt_blocks() or {}
     tick_prompt = blocks.get("world_tick") or (
@@ -4225,7 +5121,7 @@ def _world_tick_prepare(session: Session, world_id: str, time_advance_label: str
             f"World: {world.name} — {(world.description or '')[:400]}\n"
             f"Time Advance: {time_advance_label}\n"
             f"Day Length: {_ts_prepare.resolve_calendar(world)['ticks_per_day']} ticks (minutes per day in this world)\n"
-            f"Characters in World: {', '.join(char_names)}\n"
+            f"Characters in World: {annotated_cast}\n"
             f"Locations in World: {', '.join(loc_names)}"
         ),
     }
@@ -4294,8 +5190,16 @@ def _world_tick_persist(
     updated_snapshot: Optional[Dict[str, Any]] = None
     tick_clock: Optional[Dict[str, Any]] = None
     tick_commit_id: Optional[str] = None
+    _forked_chat_id: Optional[str] = None
     if chat:
         snap = snapshot_copy(chat.state_snapshot)
+        # Whole pre-tick snapshot: the rewound-tick fork path restores the
+        # original row from this, and restoring only world_clock would leak
+        # tick-written keys (npc_whereabouts, chronology) into the abandoned
+        # timeline — the exact cross-timeline leak forks exist to prevent.
+        _pre_tick_snapshot = _copy_module.deepcopy(chat.state_snapshot or {})
+        _pre_tick_story_time = chat.story_time
+        _pre_tick_story_location = chat.story_location
         wc = coerce_dict(snap.get("world_clock"))
         cur_day = coerce_int(wc.get("day"), 1)
         cur_phase = wc.get("time_of_day") if isinstance(wc.get("time_of_day"), str) else ""
@@ -4340,8 +5244,19 @@ def _world_tick_persist(
         _whereabouts = snap.get("npc_whereabouts")
         if not isinstance(_whereabouts, dict):
             _whereabouts = {}
+        # Presence-aware whereabouts: only people commute. An "entity"
+        # actor (ship/god/AI) keeps a fixed station instead of a location
+        # trail, and a "place" card never appears here at all (it was
+        # already excluded from the tick cast in prepare).
+        _presence_by_name = {
+            c.name: (getattr(c, "presence_kind", None) or "person") for c in prims.get("characters") or []
+        }
         for ev in events:
-            _whereabouts[ev["actor"]] = {"location": ev["location"], "day": day, "phase": new_tod}
+            kind = _presence_by_name.get(ev["actor"], "person")
+            if kind == "entity":
+                _whereabouts[ev["actor"]] = {"station": ev["location"], "day": day, "phase": new_tod}
+            elif kind == "person":
+                _whereabouts[ev["actor"]] = {"location": ev["location"], "day": day, "phase": new_tod}
         snap["npc_whereabouts"] = _whereabouts
         chat.story_time = _ts.format_clock_tick(world, day, new_tod_tick)
         chat.state_snapshot = snap
@@ -4356,11 +5271,72 @@ def _world_tick_persist(
             _head_now = _ts.head_commit(session, _target_tl)
             _tip_now = _ts.tip_commit(session, _target_tl)
             # Rewound HEAD is behind the tip: appending at head.seq+1 would
-            # collide with the abandoned future's seqs. Chat sends auto-fork
-            # in that state; a tick must not rewrite history either, so the
-            # snapshot/clock still advance but no commit is appended (the
-            # next send auto-forks and carries this advanced state).
-            if _head_now is None or _tip_now is None or _head_now.id == _tip_now.id:
+            # collide with the abandoned future's seqs. Like a chat send
+            # (send-after-rewind auto-fork), the tick first forks a new chat
+            # at HEAD, carries THIS tick's advanced snapshot into it, and
+            # appends its sealed commit there — the abandoned future stays
+            # untouched and no clock advance survives only in an uncommitted
+            # row. On fork failure the tick degrades to the old behaviour
+            # (clock advances in place, no commit) rather than failing.
+            _rewound = _head_now is not None and _tip_now is not None and _head_now.id != _tip_now.id
+            if _rewound:
+                _forked = None
+                try:
+                    from api.routes.world_vault.branches import fork_chat_at
+
+                    # Savepoint: a fork failure (e.g. over the copy cap)
+                    # rolls back only the fork, never the tick's snapshot.
+                    with session.begin_nested():
+                        _forked = fork_chat_at(
+                            session,
+                            chat,
+                            anchor_commit=_head_now,
+                            branch_name="After rewind tick",
+                        )
+                        _fork_chat = _forked["chat"]
+                        _fork_chat.state_snapshot = _copy_module.deepcopy(snap)
+                        _fork_chat.story_time = chat.story_time
+                        _fork_chat.story_location = chat.story_location
+                        session.add(_fork_chat)
+                        _tick_commit = _ts.append_commit(
+                            session,
+                            _forked["timeline"],
+                            kind="world_tick",
+                            snapshot_after=_copy_module.deepcopy(snap),
+                            clock_day=day,
+                            clock_phase=new_tod,
+                            clock_tick=new_tod_tick,
+                            clock_location_label=(events[0]["location"] if events else chat.story_location),
+                            summary="; ".join(ev["event"] for ev in events[:2]),
+                            sealed=True,
+                        )
+                        tick_commit_id = _tick_commit.id
+                except Exception as _fork_exc:
+                    logger.warning(
+                        "world_tick_rewound_fork_failed",
+                        chat_id=chat.id,
+                        error=str(_fork_exc),
+                    )
+                    _forked = None
+                if _forked is not None:
+                    # Detach the original chat's in-place advance: the fork
+                    # owns the ticked state now. Reverting here keeps the
+                    # original row byte-identical so its later sends still
+                    # auto-fork from the same HEAD.
+                    # Detach the original chat's in-place advance: the fork
+                    # owns the ticked state now. Restore the WHOLE pre-tick
+                    # snapshot (not just the clock) so no tick-written key —
+                    # npc_whereabouts, chronology — leaks into the original
+                    # timeline, whose later sends still auto-fork from HEAD.
+                    chat.state_snapshot = _copy_module.deepcopy(_pre_tick_snapshot)
+                    chat.story_time = _pre_tick_story_time
+                    chat.story_location = _pre_tick_story_location
+                    session.add(chat)
+                    # The ticked chat is the fork from here on.
+                    chat = _forked["chat"]
+                    _forked_chat_id = _forked["chat"].id
+                    updated_snapshot = snap
+            if not _rewound or tick_commit_id is None:
                 try:
                     # Savepoint: a seq collision must roll back only this
                     # append, not the tick's snapshot/clock writes above
@@ -4404,6 +5380,9 @@ def _world_tick_persist(
         "state_snapshot": updated_snapshot,
         "timeline_commit_id": tick_commit_id,
         "clock": tick_clock,
+        # Set when the tick arrived on a rewound timeline and auto-forked:
+        # the ticked state now lives in this chat, the original is untouched.
+        "forked_chat_id": _forked_chat_id,
     }
 
 

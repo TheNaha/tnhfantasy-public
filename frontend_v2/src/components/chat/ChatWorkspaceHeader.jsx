@@ -2,12 +2,13 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     PanelLeftOpen, PanelLeftClose, PanelRightOpen, MessageSquare, Sparkles,
-    Loader2, Clock, MapPin, Download, FileJson, BookOpen, GitBranch, Search,
-    X, UserPlus, Users, Tv
+    Loader2, Download, FileJson, BookOpen, GitBranch, Search,
+    X, UserPlus, Tv, MoreHorizontal
 } from 'lucide-react';
 import clsx from 'clsx';
 import { getAvatarUrl } from '../../hooks/useWorldVault';
 import CompanionPickerModal from './CompanionPickerModal';
+import WorldStagePill from '../workspace/WorldStagePill';
 
 export default function ChatWorkspaceHeader({
     chatsCollapsed,
@@ -33,10 +34,13 @@ export default function ChatWorkspaceHeader({
     handleChatUpdate,
     onToggleStageMode,
     isStageMode = false,
+    worlds = [],
+    onMentionCharacter,
 }) {
     const [showCompanionModal, setShowCompanionModal] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [searchOpen, setSearchOpen] = useState(false);
+    const [menuOpen, setMenuOpen] = useState(false);
     const navigate = useNavigate();
 
     const handleSearchToggle = () => {
@@ -53,8 +57,8 @@ export default function ChatWorkspaceHeader({
         onSearchChange?.(value);
     };
     return (
-        <div className="h-12 lg:h-16 border-b border-white/5 flex items-center justify-between px-3 sm:px-4 shrink-0 bg-gray-900/40 backdrop-blur-md z-10 gap-2">
-            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+        <div className="h-12 lg:h-16 border-b border-white/5 flex items-center justify-between px-3 sm:px-4 shrink-0 bg-gray-900/40 backdrop-blur-md z-20 gap-2 relative">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-[160px] flex-1 overflow-hidden">
                 <button
                     type="button"
                     onClick={() => setChatsCollapsed(c => !c)}
@@ -157,141 +161,133 @@ export default function ChatWorkspaceHeader({
                 </div>
             </div>
             
-            <div className="hidden md:flex items-center gap-2 mr-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
                 {searchOpen && (
-                    <div className="relative">
+                    <div className="relative hidden md:block">
                         <input
                             type="text"
                             value={searchQuery}
                             onChange={handleSearchInput}
                             aria-label="Search messages" placeholder="Search messages..."
-                            className="w-40 lg:w-56 px-3 py-1.5 pl-8 bg-gray-800/80 border border-white/10 rounded-lg text-sm text-gray-200 placeholder-gray-500 focus:outline-none focus:border-blue-500/50"
+                            className="w-36 xl:w-52 px-3 py-1.5 pl-8 bg-gray-800/80 border border-white/10 rounded-lg text-xs text-gray-200 placeholder-gray-500 focus:outline-none focus:border-blue-500/50"
                             autoFocus
                         />
-                        <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-500" />
+                        <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-500" />
                     </div>
                 )}
+                {activeChat?.id && (
+                    <WorldStagePill
+                        worldId={activeChat.world_id}
+                        worlds={worlds}
+                        timelineId={activeChat.timeline_id}
+                        locationId={activeChat.location_id}
+                        locationLabel={activeChat.story_location || activeChat.state_snapshot?.location || activeChat.state_snapshot?.story_location}
+                        storyTime={activeChat.story_time}
+                        stateSnapshot={activeChat.state_snapshot}
+                        ownerKind="chat"
+                        ownerId={activeChatId}
+                        onMentionCharacter={onMentionCharacter}
+                        className="hidden md:inline-flex"
+                    />
+                )}
                 <button
+                    type="button"
                     onClick={handleSearchToggle}
                     className={clsx(
-                        "p-2 rounded-xl transition-colors shrink-0",
+                        "hidden md:flex p-1.5 rounded-xl transition-colors shrink-0",
                         searchOpen ? "text-blue-400 bg-blue-500/10" : "text-gray-400 hover:text-white hover:bg-white/5"
                     )}
                     title={searchOpen ? 'Close search' : 'Search messages'}
                 >
-                    {searchOpen ? <X size={18} /> : <Search size={18} />}
+                    {searchOpen ? <X size={16} /> : <Search size={16} />}
                 </button>
-                {activeChat?.id && (
-                    <div
+                {onToggleStageMode && (
+                    <button
+                        type="button"
+                        onClick={onToggleStageMode}
                         className={clsx(
-                            "px-2 py-0.5 rounded text-2xs font-medium flex items-center gap-1 shadow-sm border transition-colors",
-                            activeChat.director_enabled === false
-                                ? "bg-gray-800/50 border-white/5 text-gray-400"
-                                : (activeChat.director_mode || 'steered') === 'wild'
-                                    ? "bg-amber-500/10 border-amber-500/25 text-amber-300"
-                                : (activeChat.director_mode || 'steered') === 'manual'
-                                    ? "bg-indigo-500/10 border-indigo-500/25 text-indigo-300"
-                                : "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                            "p-1.5 rounded-xl transition-colors shrink-0 hidden sm:flex",
+                            isStageMode ? "text-purple-300 bg-purple-500/20 border border-purple-500/30" : "text-gray-400 hover:text-white hover:bg-white/5"
                         )}
-                        title={
-                            activeChat.director_enabled === false
-                                ? "Director Off — Narrative unguided"
-                                : `Narrative Mode: ${activeChat.director_mode || 'steered'}${activeChat.state_snapshot?.scene_tension ? ` • Tension: ${activeChat.state_snapshot.scene_tension}/5` : ''}`
-                        }
+                        title={isStageMode ? "Exit Stage Mode" : "Enter Visual Novel Stage Mode"}
                     >
-                        <span className="text-3xs" aria-hidden="true">
-                            {activeChat.director_enabled === false ? '⏸️' : (activeChat.director_mode === 'wild' ? '⚡' : activeChat.director_mode === 'manual' ? '🔒' : '🧭')}
-                        </span>
-                        <select
-                            value={activeChat.director_enabled === false ? 'off' : (activeChat.director_mode || 'steered')}
-                            onChange={(e) => {
-                                const val = e.target.value;
-                                if (val === 'off') {
-                                    handleChatUpdate?.({ director_enabled: false });
-                                } else {
-                                    handleChatUpdate?.({ director_enabled: true, director_mode: val });
-                                }
-                            }}
-                            className="bg-transparent text-2xs font-semibold focus:outline-none appearance-none cursor-pointer pr-1"
-                            aria-label="Narrative mode"
-                        >
-                            <option value="steered" className="bg-gray-900 text-emerald-300">Steered</option>
-                            <option value="wild" className="bg-gray-900 text-amber-300">Wild</option>
-                            <option value="manual" className="bg-gray-900 text-indigo-300">Manual</option>
-                            <option value="off" className="bg-gray-900 text-gray-400">Off</option>
-                        </select>
-                        {activeChat.director_enabled !== false && activeChat.state_snapshot?.scene_tension != null && (
-                            <span className="opacity-75 font-mono text-3xs border-l border-white/10 pl-1">
-                                T{activeChat.state_snapshot.scene_tension}/5
-                            </span>
-                        )}
-                    </div>
+                        <Tv size={16} />
+                    </button>
                 )}
-                {activeChat?.story_time && (
-                    <div className="px-2.5 py-1 bg-gray-800/50 border border-white/5 rounded text-2xs font-medium text-gray-300 flex items-center gap-1.5 shadow-sm" title="Story Time">
-                        <Clock size={12} className="text-indigo-400/70" /> 
-                        <span className="max-w-[120px] truncate">{activeChat.story_time}</span>
-                    </div>
-                )}
-                {activeChat?.story_location && (
-                    <div className="px-2.5 py-1 bg-gray-800/50 border border-white/5 rounded text-2xs font-medium text-gray-300 flex items-center gap-1.5 shadow-sm" title="Story Location">
-                        <MapPin size={12} className="text-rose-400/70" /> 
-                        <span className="max-w-[160px] truncate">{activeChat.story_location}</span>
-                    </div>
+                <button
+                    type="button"
+                    onClick={handleExportToStory}
+                    disabled={!activeChatId || !messages.length || exportToStoryMutation?.isPending}
+                    className="hidden lg:flex p-1.5 text-indigo-400 hover:text-indigo-200 rounded-xl hover:bg-indigo-500/10 transition-colors disabled:opacity-30 disabled:cursor-not-allowed shrink-0"
+                    title="Export chat to Story Sandbox"
+                >
+                    {exportToStoryMutation?.isPending ? <Loader2 size={16} className="animate-spin" /> : <BookOpen size={16} />}
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setTimelineVisible(true)}
+                    className="hidden lg:flex p-1.5 text-gray-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors shrink-0"
+                    title="Show Branch Timeline"
+                >
+                    <GitBranch size={16} />
+                </button>
+                {/* Overflow menu for exports & Story mode handoff to keep the header clean */}
+                <div className="relative hidden lg:block">
+                    <button
+                        type="button"
+                        onClick={() => setMenuOpen((v) => !v)}
+                        aria-label="More chat actions"
+                        aria-expanded={menuOpen}
+                        className="p-1.5 text-gray-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors shrink-0"
+                        title="Export & Story options"
+                    >
+                        <MoreHorizontal size={16} />
+                    </button>
+                    {menuOpen && (
+                        <>
+                            <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
+                            <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-gray-900 border border-white/10 shadow-2xl py-1.5 z-40 text-xs">
+                                <button
+                                    type="button"
+                                    onClick={() => { setMenuOpen(false); handleExportToStory(); }}
+                                    disabled={!activeChatId || !messages.length || exportToStoryMutation?.isPending}
+                                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-indigo-300 hover:bg-white/5 disabled:opacity-40"
+                                >
+                                    {exportToStoryMutation?.isPending ? <Loader2 size={14} className="animate-spin" /> : <BookOpen size={14} />}
+                                    Continue in Story Mode
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => { setMenuOpen(false); handleExportChat(); }}
+                                    disabled={!activeChatId || !messages.length}
+                                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-gray-300 hover:bg-white/5 disabled:opacity-40"
+                                >
+                                    <Download size={14} /> Export Markdown
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => { setMenuOpen(false); handleExportChatJsonl(); }}
+                                    disabled={!activeChatId || !messages.length}
+                                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-gray-300 hover:bg-white/5 disabled:opacity-40"
+                                >
+                                    <FileJson size={14} /> Export JSONL (ST)
+                                </button>
+                            </div>
+                        </>
+                    )}
+                </div>
+                {contextCollapsed && (
+                    <button
+                        type="button"
+                        onClick={() => setContextCollapsed(false)}
+                        className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-2xs font-semibold text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/25 rounded-xl transition-colors shrink-0"
+                        title="Show Context & Settings panel"
+                    >
+                        <PanelRightOpen size={14} />
+                        <span className="hidden xl:inline">GM</span>
+                    </button>
                 )}
             </div>
-            <button
-                onClick={handleExportChat}
-                disabled={!activeChatId || !messages.length}
-                className="p-2 text-gray-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors disabled:opacity-30 disabled:cursor-not-allowed hidden lg:block"
-                title="Export chat as Markdown"
-            >
-                <Download size={18} />
-            </button>
-            <button
-                onClick={handleExportChatJsonl}
-                disabled={!activeChatId || !messages.length}
-                className="p-2 text-gray-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors disabled:opacity-30 disabled:cursor-not-allowed hidden lg:block"
-                title="Export chat as SillyTavern-compatible JSONL"
-            >
-                <FileJson size={18} />
-            </button>
-            <button
-                onClick={handleExportToStory}
-                disabled={!activeChatId || !messages.length || exportToStoryMutation?.isPending}
-                className="p-2 text-indigo-400 hover:text-indigo-200 rounded-xl hover:bg-indigo-500/10 transition-colors disabled:opacity-30 disabled:cursor-not-allowed hidden lg:block"
-                title="Export chat to Story Sandbox"
-            >
-                {exportToStoryMutation?.isPending ? <Loader2 size={18} className="animate-spin" /> : <BookOpen size={18} />}
-            </button>
-            {onToggleStageMode && (
-                <button
-                    onClick={onToggleStageMode}
-                    className={clsx(
-                        "p-2 rounded-xl transition-colors shrink-0 hidden sm:flex",
-                        isStageMode ? "text-purple-300 bg-purple-500/20 border border-purple-500/30" : "text-gray-400 hover:text-white hover:bg-white/5"
-                    )}
-                    title={isStageMode ? "Exit Stage Mode" : "Enter Visual Novel Stage Mode"}
-                >
-                    <Tv size={18} />
-                </button>
-            )}
-            <button
-                onClick={() => setTimelineVisible(true)}
-                className="hidden lg:flex p-2 text-gray-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors shrink-0"
-                title="Show Branch Timeline"
-            >
-                <GitBranch size={18} />
-            </button>
-            {contextCollapsed && (
-                <button
-                    onClick={() => setContextCollapsed(false)}
-                    className="hidden lg:flex p-2 text-gray-400 hover:text-white rounded-xl hover:bg-white/5 transition-colors shrink-0"
-                    title="Show Context & Settings panel"
-                >
-                    <PanelRightOpen size={18} />
-                </button>
-            )}
 
             <CompanionPickerModal
                 isOpen={showCompanionModal}

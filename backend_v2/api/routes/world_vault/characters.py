@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from io import BytesIO
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlmodel import Session, select
 
 from api.deps import get_character_repo, get_session, get_session_sync
@@ -129,6 +129,10 @@ class CharacterCreateRequest(BaseModel):
     lora: str | None = None
     default_time: str | None = None
     default_location: str | None = None
+    # person|entity|place — see `Character.presence_kind`.
+    presence_kind: str | None = None
+    summary: str | None = None
+    schedule: list[dict] | None = None
     lorebook_ids: list[str] = Field(default_factory=list)
     group_greetings: list[str] | None = None
     creator: str | None = None
@@ -170,6 +174,12 @@ class CharacterUpdateRequest(BaseModel):
     lora: str | None = None
     default_time: str | None = None
     default_location: str | None = None
+    # person|entity|place — how this card exists in the living world (see
+    # `Character.presence_kind`). Explicit null detaches back to the legacy
+    # default ("person"); an unknown value is a 422 via the entity validator.
+    presence_kind: str | None = None
+    summary: str | None = None
+    schedule: list[dict] | None = None
     # Same three fields `CharacterCreateRequest` accepts. Without them a
     # SillyTavern card's version and creator notes are write-once, and the
     # v3 `group_greetings` list is uneditable after import — pydantic's
@@ -182,6 +192,15 @@ class CharacterUpdateRequest(BaseModel):
     # member, not in an array on the `worlds` row — see `services/
     # world_ownership.py`. Absent means "leave alone"; an explicit null detaches.
     world_id: str | None = None
+
+    @field_validator("presence_kind")
+    @classmethod
+    def _check_presence(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value not in Character.PRESENCE_KINDS:
+            raise ValueError(f"presence_kind must be one of {list(Character.PRESENCE_KINDS)}, got {value!r}")
+        return value
 
     @model_validator(mode="after")
     def _reject_null_required(self):
@@ -233,6 +252,53 @@ def _looks_like_world_card(char_data: dict) -> bool:
     heading_lines = sum(1 for line in description.splitlines() if line.strip().endswith(":"))
     first_person = lowered.count(" i ") + lowered.count(" i'm") + lowered.count(" my ")
     return heading_lines >= 4 and first_person == 0
+
+
+def infer_presence_kind(character) -> str:
+    """Best-effort presence guess for a freshly imported card.
+
+    Deterministic and conservative: "place" only for the world-bible shape
+    `_looks_like_world_card` already flags (and only when the card was not
+    imported as a person with a first-person voice — `_looks_like_world_card`
+    itself requires no first person in its heading branch); "entity" only
+    when the text presents the card as a non-living actor (ship/god/AI/
+    spirit phrasing); otherwise "person", which import leaves NULL.
+    """
+    char_data = {
+        "description": character.description or "",
+    }
+    if _looks_like_world_card(char_data):
+        return "place"
+    text = " ".join(
+        str(v or "")
+        for v in (
+            character.description,
+            character.personality,
+            character.scenario,
+        )
+    ).lower()
+    entity_markers = (
+        "is a starship",
+        "is a spaceship",
+        "is the ship",
+        "sentient ship",
+        "living ship",
+        "is a god",
+        "is a goddess",
+        "is a deity",
+        "is an ai ",
+        "artificial intelligence",
+        "household spirit",
+        "is a spirit",
+        "is a ghost",
+        "is a haunted",
+        "the castle itself",
+        "the house itself",
+        "is sentient",
+    )
+    if any(marker in text for marker in entity_markers):
+        return "entity"
+    return "person"
 
 
 def _compatibility_report(
@@ -1088,6 +1154,12 @@ def _import_parsed_card(session: Session, parsed: dict) -> dict:
         from services.updater_service import _infer_time_from_text
 
         character.default_time = _infer_time_from_text(character.first_mes, character.scenario, character.description)
+    if not character.presence_kind:
+        character.presence_kind = infer_presence_kind(character)
+        if character.presence_kind == "person":
+            # "person" is the legacy default every consumer already assumes;
+            # leave the column NULL so explicit vs unset stays meaningful.
+            character.presence_kind = None
     try:
         session.add(character)
         session.commit()

@@ -17,13 +17,37 @@ function renderModal(props = {}) {
     return { onCreate };
 }
 
-const goToStep = (name) => fireEvent.click(screen.getByRole('button', { name }));
+const goToStep = (name) => {
+    // Advancing past step 0 needs the clock confirmed; past step 1 needs a
+    // location. Satisfy whichever gate is currently blocking, then click.
+    const begin = screen.queryByTestId('new-chat-confirm-clock');
+    if (begin) fireEvent.click(begin);
+    const cont = screen.queryByRole('button', { name: 'Continue' });
+    if (cont?.disabled) {
+        const loc = screen.queryByRole('radio', { name: /The Docks/i }) || screen.queryByRole('radio', { name: /Custom \/ free text/i });
+        if (loc) fireEvent.click(loc);
+        if (!loc && screen.queryByTestId('new-chat-location-name')) {
+            fireEvent.change(screen.getByTestId('new-chat-location-name'), { target: { value: 'Somewhere' } });
+        }
+    }
+    fireEvent.click(screen.getByRole('button', { name }));
+};
 
 const finish = async (onCreate) => {
-    // Advance whatever step the wizard is on, so a test that already stepped
-    // forward itself does not click Continue off the end.
+    // Satisfy whichever start gate currently blocks, then advance whatever
+    // step the wizard is on, so a test that already stepped forward itself
+    // does not click Continue off the end.
+    const begin = screen.queryByTestId('new-chat-confirm-clock');
+    if (begin) fireEvent.click(begin);
     while (screen.queryByRole('button', { name: 'Continue' })) {
-        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        const cont = screen.getByRole('button', { name: 'Continue' });
+        if (cont.disabled) {
+            const loc = screen.queryByRole('radio', { name: /The Docks/i }) || screen.queryByRole('radio', { name: /Custom \/ free text/i });
+            if (loc) fireEvent.click(loc);
+            else break;
+        } else {
+            fireEvent.click(cont);
+        }
     }
     fireEvent.click(screen.getByRole('button', { name: 'Create chat' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalled());
@@ -207,5 +231,64 @@ describe('NewChatModal — clock dial and timeline strip', () => {
         goToStep('Continue');
         fireEvent.click(screen.getByRole('button', { name: 'Continue timeline' }));
         expect(onResumeChat).toHaveBeenCalledWith('chat-old');
+    });
+});
+
+describe('NewChatModal — the living-world start gate', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('keeps Continue disabled until the clock is confirmed', () => {
+        renderModal({ worlds: WORLDS });
+        expect(screen.getByTestId('new-chat-confirm-clock')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+        fireEvent.click(screen.getByTestId('new-chat-confirm-clock'));
+        expect(screen.getByRole('button', { name: 'Continue' })).not.toBeDisabled();
+    });
+
+    it('keeps step 1 blocked until a location is chosen, even with a prefilled suggestion', () => {
+        renderModal({
+            worlds: WORLDS,
+            characters: [{ id: 'c-1', name: 'Isolde', world_id: 'w-1', default_location: 'The Docks' }],
+        });
+        fireEvent.click(screen.getByTestId('new-chat-confirm-clock'));
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        fireEvent.click(screen.getByRole('radio', { name: /Isolde/i }));
+        // The card's default_location prefills the custom text but does not
+        // confirm it — Continue stays disabled until the user acts.
+        expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+        fireEvent.change(screen.getByTestId('new-chat-location-name'), { target: { value: 'The Docks Quay' } });
+        expect(screen.getByRole('button', { name: 'Continue' })).not.toBeDisabled();
+    });
+
+    it('keeps a confirmed clock when the picked character suggests the same start', () => {
+        renderModal({
+            worlds: WORLDS,
+            characters: [{ id: 'c-1', name: 'Isolde', world_id: 'w-1' }],
+        });
+        fireEvent.click(screen.getByTestId('new-chat-confirm-clock'));
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        fireEvent.click(screen.getByRole('radio', { name: /Isolde/i }));
+        // No card suggestion changed the dial, so the step-0 confirmation
+        // still stands — Create must not demand a Back trip to reconfirm.
+        expect(screen.queryByTestId('new-chat-clock-reconfirm')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('radio', { name: /The Docks/i }));
+        expect(screen.getByRole('button', { name: 'Continue' })).not.toBeDisabled();
+    });
+
+    it('offers reconfirmation on step 1 when the card suggests a different start', () => {
+        renderModal({
+            worlds: WORLDS,
+            characters: [{ id: 'c-2', name: 'Nocturne', world_id: 'w-1', scenario: 'A night market at dusk' }],
+        });
+        fireEvent.click(screen.getByTestId('new-chat-confirm-clock'));
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        fireEvent.click(screen.getByRole('radio', { name: /Nocturne/i }));
+        // The scenario heuristic moved the dial to Night: confirmation
+        // lapsed, and the affordance to accept the new start is right here.
+        expect(screen.getByTestId('new-chat-clock-reconfirm')).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('new-chat-confirm-clock-step1'));
+        expect(screen.queryByTestId('new-chat-clock-reconfirm')).not.toBeInTheDocument();
     });
 });

@@ -45,12 +45,12 @@ _write_lock = threading.Lock()
 # Arbitrary model ids are honored end-to-end for direct providers; explicit
 # pins/targets are never gated on `_served_models`/the registry.
 # ---------------------------------------------------------------------------
-ROLE_NAMES = ("rp", "util", "decisions")
+ROLE_NAMES = ("rp", "util", "decisions", "onboarding")
 DIRECT_PROVIDER_TYPES = ("openai_compat", "ollama", "anthropic", "google", "direct_url")
 REGISTRY_PROVIDER_TYPES = ("modal_llm", "modal_vllm", "beam_llm", "beam_vllm")
 _LEGACY_CONFIG_KEYS = ("provider_id", "model_id", "active_rp", "active_util", "active_decisions")
-_PLACEHOLDER_MODEL_IDS = ("", "default", "rp", "util", "decisions", "same_as_rp", "same", "same_as_util")
-_KIND_ROLE_OVERRIDES = {"director": "decisions"}
+_PLACEHOLDER_MODEL_IDS = ("", "default", "rp", "util", "decisions", "onboarding", "same_as_rp", "same", "same_as_util")
+_KIND_ROLE_OVERRIDES = {"director": "decisions", "world_onboarding": "onboarding"}
 
 
 @dataclass(frozen=True)
@@ -733,7 +733,13 @@ def resolve_llm_target(
         return ResolvedLLMTarget(role=role, model_id=chat_model, provider_id=None, source="pin")
     if story_model:
         return ResolvedLLMTarget(role=role, model_id=story_model, provider_id=None, source="pin")
-    target = _effective_role_targets(session).get(role)
+    effective_targets = _effective_role_targets(session)
+    target = effective_targets.get(role)
+    # Dedicated `onboarding` role gracefully falls back to `util` when unset so
+    # existing installs work without extra setup while allowing power users to
+    # pin a stronger reasoning/structured-JSON model for card-to-world import.
+    if (not target or not target.get("model_id")) and role == "onboarding":
+        target = effective_targets.get("util")
     if target and target.get("model_id"):
         fallbacks = tuple(
             ResolvedLLMTarget(
@@ -755,10 +761,11 @@ def resolve_llm_target(
         from services.llm_router import get_router
 
         registry = get_router().registry
-        primary = registry.primary(role)
+        registry_role = "util" if role == "onboarding" else role
+        primary = registry.primary(registry_role)
         fallbacks = tuple(
             ResolvedLLMTarget(role=role, model_id=m.id, provider_id=None, source="fallback")
-            for m in registry.enabled_for(role)
+            for m in registry.enabled_for(registry_role)
             if m.id != primary.id
         )
         return ResolvedLLMTarget(

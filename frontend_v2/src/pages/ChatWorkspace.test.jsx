@@ -361,6 +361,9 @@ describe('ChatWorkspace page', () => {
 
         renderWithProviders(<ChatWorkspace />, { initialEntries: ['/chat/chat-1?new=1'] });
 
+        // The wizard's living-world gate: confirm the start clock on step 0
+        // before Continue enables.
+        fireEvent.click(screen.getByTestId('new-chat-confirm-clock'));
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         fireEvent.click(screen.getByRole('radio', { name: /The Docks/i }));
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));

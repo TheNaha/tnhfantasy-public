@@ -218,9 +218,10 @@ class TestRunWorldTick:
         session.expire_all()
         assert session.get(Chat, chat.id).state_snapshot["world_clock"]["day"] == 5
 
-    @pytest.mark.asyncio
-    async def test_tick_on_rewound_timeline_advances_without_commit(self, session, monkeypatch):
-        """Rewound HEAD != tip: tick advances snapshot/clock but appends no commit."""
+    async def test_tick_on_rewound_timeline_auto_forks(self, session, monkeypatch):
+        """Rewound HEAD != tip: the tick forks at HEAD (like a send), carries
+        its advanced snapshot into the fork, appends a sealed tick commit
+        there, and leaves the original chat/timeline byte-identical."""
         from sqlmodel import select as _select
 
         from services import timeline_service as _ts
@@ -246,6 +247,8 @@ class TestRunWorldTick:
         timeline.head_commit_id = commits[0].id
         session.add(timeline)
         session.commit()
+        orig_id = chat.id
+        orig_timeline_id = timeline.id
 
         result = await svc.run_world_tick(
             session,
@@ -254,16 +257,97 @@ class TestRunWorldTick:
             active_chat_id=chat.id,
         )
 
-        assert result["timeline_commit_id"] is None
+        # A fork was minted and the tick commit landed in it.
+        assert result["forked_chat_id"] is not None
+        assert result["forked_chat_id"] != orig_id
+        assert result["timeline_commit_id"] is not None
         session.expire_all()
-        refreshed = session.get(Chat, chat.id)
-        assert refreshed.state_snapshot["world_clock"]["day"] == 4
+        forked = session.get(Chat, result["forked_chat_id"])
+        assert forked is not None
+        assert forked.state_snapshot["world_clock"]["day"] == 4
+        fork_timeline = _ts.timeline_for_chat(session, forked)
+        assert fork_timeline is not None
+        assert fork_timeline.forked_from_timeline_id == orig_timeline_id
         tick_commits = session.exec(
             _select(TimelineCommit).where(
-                TimelineCommit.timeline_id == timeline.id, TimelineCommit.kind == "world_tick"
+                TimelineCommit.timeline_id == fork_timeline.id, TimelineCommit.kind == "world_tick"
             )
         ).all()
-        assert tick_commits == []
+        assert len(tick_commits) == 1
+        assert tick_commits[0].sealed_at is not None
+        # The original chat and its abandoned future are untouched — clock
+        # AND tick-written keys (npc_whereabouts must not leak across).
+        original = session.get(Chat, orig_id)
+        assert original.state_snapshot["world_clock"]["day"] == 3
+        assert "npc_whereabouts" not in (original.state_snapshot or {})
+        assert forked.state_snapshot.get("npc_whereabouts")
+        orig_ticks = session.exec(
+            _select(TimelineCommit).where(
+                TimelineCommit.timeline_id == orig_timeline_id, TimelineCommit.kind == "world_tick"
+            )
+        ).all()
+        assert orig_ticks == []
+
+    @pytest.mark.asyncio
+    async def test_tick_rewound_to_tick_commit_forks_full_prefix(self, session, monkeypatch):
+        """HEAD rewound onto a `world_tick` commit (no message_id): the
+        auto-fork must resolve to the nearest message-bearing ancestor and
+        copy the full lived prefix — not fork empty at genesis."""
+        from sqlmodel import select as _select
+
+        from services import timeline_service as _ts
+        from services import world_onboarding_service as svc
+
+        async def _no_llm(*_args, **_kwargs):
+            return None, "heuristic"
+
+        monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
+        world, _character, chat = _seed_chat(session)
+        chat.state_snapshot = {"world_clock": {"day": 3, "time_of_day": "Night"}}
+        session.add(chat)
+        session.commit()
+
+        timeline = _ts.timeline_for_chat(session, chat)
+        assert timeline is not None
+        # A message-bearing turn commit (the seeded reply), then a sealed
+        # world_tick commit (no message), then one more turn so HEAD can
+        # sit BEHIND the tick when rewound onto it.
+        reply = session.exec(
+            _select(Message).where(Message.chat_id == chat.id, Message.role == MessageRole.CHAR)
+        ).first()
+        assert reply is not None
+        _ts.append_commit(session, timeline, kind="chat_turn", message_id=reply.id, sealed=True)
+        tick_commit = _ts.append_commit(session, timeline, kind="world_tick", sealed=True)
+        _ts.append_commit(session, timeline, kind="chat_turn", sealed=True)
+        session.commit()
+        session.refresh(timeline)
+        timeline.head_commit_id = tick_commit.id
+        session.add(timeline)
+        session.commit()
+        orig_id = chat.id
+        orig_timeline_id = timeline.id
+        seeded_messages = session.exec(_select(Message).where(Message.chat_id == orig_id)).all()
+        assert seeded_messages, "seed chat must carry messages for the prefix assertion"
+
+        result = await svc.run_world_tick(
+            session,
+            world_id=world.id,
+            time_advance_label="+1 Day",
+            active_chat_id=chat.id,
+        )
+
+        assert result["forked_chat_id"] is not None
+        assert result["forked_chat_id"] != orig_id
+        session.expire_all()
+        forked = session.get(Chat, result["forked_chat_id"])
+        fork_msgs = session.exec(_select(Message).where(Message.chat_id == forked.id)).all()
+        # Full prefix copied (same count as the original's seeded messages),
+        # not the empty/genesis fork the old anchor resolution produced.
+        assert len(fork_msgs) == len(seeded_messages)
+        fork_timeline = _ts.timeline_for_chat(session, forked)
+        assert fork_timeline is not None
+        assert fork_timeline.forked_from_timeline_id == orig_timeline_id
+        assert fork_timeline.forked_from_commit_id == tick_commit.id
 
     @pytest.mark.asyncio
     async def test_tick_survives_append_collision_and_persists_clock(self, session, monkeypatch):
@@ -316,5 +400,46 @@ class TestRunWorldTick:
 
         bogus = session.exec(_select(TimelineCommit).where(TimelineCommit.seq == 999999)).all()
         assert bogus == []
+        session.expire_all()
         # And the real append path still works afterwards.
         monkeypatch.setattr(_ts, "append_commit", real_append)
+        follow_up = await svc.run_world_tick(
+            session,
+            world_id=world.id,
+            time_advance_label="+1 Day",
+            active_chat_id=chat.id,
+        )
+        assert follow_up["timeline_commit_id"] is not None
+
+    @pytest.mark.asyncio
+    async def test_tick_keeps_entity_station_and_excludes_places(self, session, monkeypatch):
+        """Presence-aware tick: an `entity` actor keeps a station (never a
+        commuting location), and a `place` card is excluded from the cast."""
+        from services import world_onboarding_service as svc
+
+        async def _no_llm(*_args, **_kwargs):
+            return None, "heuristic"
+
+        monkeypatch.setattr(svc, "_run_llm_json", _no_llm)
+        world, character, chat = _seed_chat(session)
+        character.presence_kind = "entity"
+        session.add(character)
+        place = Character(name="Mistvale", world_id=world.id, presence_kind="place")
+        session.add(place)
+        session.commit()
+
+        result = await svc.run_world_tick(
+            session,
+            world_id=world.id,
+            time_advance_label="+1 Phase",
+            active_chat_id=chat.id,
+        )
+
+        session.expire_all()
+        refreshed = session.get(Chat, chat.id)
+        whereabouts = refreshed.state_snapshot.get("npc_whereabouts", {})
+        # Aria (entity) keeps a station; Mistvale (place) never appears.
+        assert "station" in whereabouts.get(character.name, {})
+        assert "location" not in whereabouts.get(character.name, {})
+        assert place.name not in whereabouts
+        assert result["events"]

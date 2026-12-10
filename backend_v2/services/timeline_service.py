@@ -360,6 +360,7 @@ def create_timeline(
     start_location_label: str | None = None,
     forked_from_timeline_id: str | None = None,
     forked_from_commit_id: str | None = None,
+    initial_snapshot: dict | None = None,
 ) -> Timeline:
     """Create a Timeline (+ genesis commit) and stamp the owner's mirror column.
 
@@ -412,12 +413,15 @@ def create_timeline(
         owner.timeline_id = timeline.id
         session.add(owner)
 
+    import copy as _copy
+
     genesis = TimelineCommit(
         timeline_id=timeline.id,
         seq=1,
         parent_commit_ids=[],
         kind="system",
         summary=GENESIS_SUMMARY,
+        snapshot_after=_copy.deepcopy(initial_snapshot) if isinstance(initial_snapshot, dict) and initial_snapshot else None,
         clock_day=timeline.start_day,
         clock_phase=timeline.start_phase,
         clock_tick=timeline.start_tick,
@@ -605,8 +609,10 @@ def fork_timeline(
     story_id: str | None = None,
     start_day: int | None = None,
     start_phase: str | None = None,
+    start_tick: int | None = None,
     start_location_id: str | None = None,
     start_location_label: str | None = None,
+    initial_snapshot: dict | None = None,
 ) -> Timeline:
     """Create the forked Timeline row pointing at the anchor commit.
 
@@ -619,6 +625,11 @@ def fork_timeline(
     follows the new owner, not the source.
     """
     kind = "chat" if chat_id else ("story" if story_id else source.kind)
+    resolved_tick = (
+        start_tick
+        if start_tick is not None
+        else (at_commit.clock_tick if at_commit.clock_tick is not None else source.start_tick)
+    )
     return create_timeline(
         session,
         world_id=source.world_id,
@@ -628,10 +639,12 @@ def fork_timeline(
         story_id=story_id,
         start_day=start_day if start_day is not None else (at_commit.clock_day or source.start_day),
         start_phase=start_phase or at_commit.clock_phase or source.start_phase,
+        start_tick=resolved_tick,
         start_location_id=start_location_id or at_commit.clock_location_id or source.start_location_id,
         start_location_label=(start_location_label or at_commit.clock_location_label or source.start_location_label),
         forked_from_timeline_id=source.id,
         forked_from_commit_id=at_commit.id,
+        initial_snapshot=initial_snapshot,
     )
 
 
@@ -668,3 +681,507 @@ def timeline_for_story(session: Session, story: Story) -> Timeline | None:
         if timeline is not None:
             return timeline
     return session.exec(select(Timeline).where(Timeline.story_id == story.id)).first()
+
+
+def append_time_jump(
+    session: Session,
+    timeline: Timeline,
+    *,
+    day: int,
+    tick: int | None = None,
+    phase: str | None = None,
+    location_label: str | None = None,
+    location_id: str | None = None,
+    summary: str | None = None,
+) -> TimelineCommit:
+    """Append a `time_jump` commit: the clock is SET, not advanced.
+
+    Time travel / time skip in-fiction: the story clock jumps to an
+    explicit (day, tick) — any direction, including backwards past the
+    tip's clock. This is not a rewind: HEAD stays at the tip, nothing is
+    restored or abandoned, and the jump is itself a commit the spine can
+    fork/rewind from. A rewound timeline (HEAD behind tip) is refused —
+    jumping would rewrite the abandoned future's clock lineage; rewind
+    forward (or fork) first.
+
+    `tick` wins over `phase` (phase derived from tick); neither given
+    keeps the current tick-of-day. The owner's live snapshot clock is
+    rewritten to the jump target so HUD and prompt agree with the commit.
+    Caller owns the transaction.
+    """
+    import copy as _copy
+
+    head = _head_commit(session, timeline)
+    tip = tip_commit(session, timeline)
+    if head is not None and tip is not None and head.id != tip.id:
+        raise ValidationError(
+            "Timeline is rewound (HEAD is behind the tip); move HEAD to the tip or fork before a time jump."
+        )
+    world = session.get(World, timeline.world_id)
+    cal = resolve_calendar(world)
+    if tick is not None:
+        if not isinstance(tick, int) or not 0 <= tick < cal["ticks_per_day"]:
+            raise ValidationError(f"tick {tick!r} is outside this world's day (0..{cal['ticks_per_day'] - 1})")
+        new_tick = tick
+        new_phase = phase_at_tick(cal, new_tick)
+    elif phase is not None:
+        new_phase = validate_phase(world, phase)
+        new_tick = tick_of_phase(cal, new_phase)
+    else:
+        new_tick = head.clock_tick if head is not None and head.clock_tick is not None else 0
+        new_phase = phase_at_tick(cal, new_tick)
+    new_day = int(day) if isinstance(day, int) and day >= 1 else 1
+
+    owner = (
+        session.get(Chat, timeline.chat_id)
+        if timeline.chat_id
+        else (session.get(Story, timeline.story_id) if timeline.story_id else None)
+    )
+    snapshot_after = None
+    if owner is not None and timeline.kind == "chat":
+        snap = _copy.deepcopy(getattr(owner, "state_snapshot", None) or {})
+        clock = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
+        clock["day"] = new_day
+        clock["tick"] = new_tick
+        clock["time_of_day"] = new_phase
+        if location_label:
+            clock["location"] = location_label
+        snap["world_clock"] = clock
+        owner.state_snapshot = snap
+        owner.story_time = format_clock_tick(world, new_day, new_tick)
+        if location_label:
+            owner.story_location = location_label
+        session.add(owner)
+        snapshot_after = _copy.deepcopy(snap)
+
+    return append_commit(
+        session,
+        timeline,
+        kind="time_jump",
+        snapshot_after=snapshot_after,
+        clock_day=new_day,
+        clock_phase=new_phase,
+        clock_tick=new_tick,
+        clock_location_id=location_id,
+        clock_location_label=location_label,
+        summary=summary or f"Time jump to {format_clock_tick(world, new_day, new_tick)}",
+        sealed=True,
+    )
+
+
+def _extract_lived_state(snapshot: dict | None) -> dict:
+    """Normalize chat (flat) and story (nested `state_snapshot`) snapshots into one dict."""
+    import copy as _copy
+
+    if not isinstance(snapshot, dict):
+        return {}
+    nested = snapshot.get("state_snapshot")
+    if isinstance(nested, dict):
+        return _copy.deepcopy(nested)
+    return _copy.deepcopy(snapshot)
+
+
+def build_world_timeline_graph(
+    session: Session,
+    world_id: str,
+    *,
+    commits_per_timeline: int = 120,
+) -> dict:
+    """Return the full Git-style commit DAG for every Timeline in `world_id`."""
+    from core.exceptions import NotFoundError
+
+    world = session.get(World, world_id)
+    if world is None:
+        raise NotFoundError("World", world_id)
+    cal = resolve_calendar(world)
+
+    timelines = list(
+        session.exec(
+            select(Timeline)
+            .where(Timeline.world_id == world_id)
+            .order_by(Timeline.created_at.asc(), Timeline.id.asc())
+            .limit(100)
+        ).all()
+    )
+
+    tl_ids = [t.id for t in timelines]
+    commits_by_tl: dict[str, list[TimelineCommit]] = {tid: [] for tid in tl_ids}
+    if tl_ids:
+        all_commits = list(
+            session.exec(
+                select(TimelineCommit)
+                .where(TimelineCommit.timeline_id.in_(tl_ids))
+                .order_by(TimelineCommit.timeline_id.asc(), TimelineCommit.seq.asc())
+            ).all()
+        )
+        for c in all_commits:
+            commits_by_tl.setdefault(c.timeline_id, []).append(c)
+
+    edges: list[dict] = []
+    lane_payloads: list[dict] = []
+    for t in timelines:
+        all_c = commits_by_tl.get(t.id, [])
+        window = all_c[-commits_per_timeline:] if len(all_c) > commits_per_timeline else all_c
+        head_seq = next((c.seq for c in all_c if c.id == t.head_commit_id), None)
+        tip = all_c[-1] if all_c else None
+
+        if t.forked_from_commit_id and window:
+            edges.append(
+                {
+                    "kind": "fork",
+                    "from_commit_id": t.forked_from_commit_id,
+                    "from_timeline_id": t.forked_from_timeline_id,
+                    "to_commit_id": window[0].id,
+                    "to_timeline_id": t.id,
+                }
+            )
+
+        serialized_commits = []
+        for c in window:
+            parents = list(c.parent_commit_ids or [])
+            if len(parents) >= 2:
+                edges.append(
+                    {
+                        "kind": "merge",
+                        "from_commit_id": parents[1],
+                        "to_commit_id": c.id,
+                        "to_timeline_id": t.id,
+                    }
+                )
+            serialized_commits.append(
+                {
+                    "id": c.id,
+                    "timeline_id": t.id,
+                    "seq": c.seq,
+                    "kind": c.kind,
+                    "parent_commit_ids": parents,
+                    "message_id": c.message_id,
+                    "beat_id": c.beat_id,
+                    "clock_day": c.clock_day,
+                    "clock_phase": c.clock_phase,
+                    "clock_tick": c.clock_tick,
+                    "clock_location_id": c.clock_location_id,
+                    "clock_location_label": c.clock_location_label,
+                    "summary": c.summary,
+                    "journal_entry_id": c.journal_entry_id,
+                    "is_head": c.id == t.head_commit_id,
+                    "is_abandoned_future": head_seq is not None and c.seq > head_seq,
+                    "created_at": c.created_at.isoformat() if c.created_at else None,
+                }
+            )
+
+        lane_payloads.append(
+            {
+                "id": t.id,
+                "kind": t.kind,
+                "chat_id": t.chat_id,
+                "story_id": t.story_id,
+                "name": t.name or ("Untitled Story" if t.kind == "story" else "Untitled Chat"),
+                "status": t.status,
+                "world_id": t.world_id,
+                "start_day": t.start_day,
+                "start_tick": t.start_tick,
+                "start_phase": t.start_phase,
+                "start_location_label": t.start_location_label,
+                "forked_from_timeline_id": t.forked_from_timeline_id,
+                "forked_from_commit_id": t.forked_from_commit_id,
+                "head_commit_id": t.head_commit_id,
+                "head_seq": head_seq,
+                "tip_commit_id": tip.id if tip else None,
+                "commit_count": len(all_c),
+                "commits": serialized_commits,
+            }
+        )
+
+    return {
+        "world_id": world.id,
+        "world_name": world.name,
+        "calendar": cal,
+        "timelines": lane_payloads,
+        "edges": edges,
+    }
+
+
+_MERGE_SCALAR_KEYS = (
+    "character_mood",
+    "current_activity",
+    "character_outfit",
+    "relationship_status",
+    "emotional_tone",
+    "physical_condition",
+    "weather",
+    "social_status",
+)
+
+
+def _check_merge_cross_world(session: Session, target: Timeline, source: Timeline) -> bool:
+    if target.world_id == source.world_id:
+        return False
+    from services.world_ownership import crossover_grant
+
+    if (
+        crossover_grant(session, source.world_id, target.world_id) is None
+        and crossover_grant(session, target.world_id, source.world_id) is None
+    ):
+        raise ValidationError(
+            "Cross-world merge requires an active crossover grant between the two worlds."
+        )
+    return True
+
+
+def _reconcile_snapshots(target_snap: dict, source_snap: dict, *, strategy: str = "target_wins") -> tuple[dict, dict, list[dict]]:
+    import copy as _copy
+
+    merged = _copy.deepcopy(target_snap)
+    diff: dict = {"added_inventory": [], "added_quests": [], "updated_fields": {}, "merged_relationships": []}
+    conflicts: list[dict] = []
+
+    # 1. Union inventory & quests
+    t_inv = list(merged.get("inventory") or [])
+    t_inv_low = {str(x).strip().lower() for x in t_inv}
+    for item in source_snap.get("inventory") or []:
+        s = str(item).strip()
+        if s and s.lower() not in t_inv_low:
+            t_inv.append(item)
+            t_inv_low.add(s.lower())
+            diff["added_inventory"].append(s)
+    merged["inventory"] = t_inv
+
+    t_q = list(merged.get("quests_and_goals") or [])
+    t_q_low = {str(x).strip().lower() for x in t_q}
+    for q in source_snap.get("quests_and_goals") or []:
+        s = str(q).strip()
+        if s and s.lower() not in t_q_low:
+            t_q.append(s)
+            t_q_low.add(s.lower())
+            diff["added_quests"].append(s)
+    merged["quests_and_goals"] = t_q
+
+    # 2. Relationships union/reconcile by target_name
+    rel_map: dict[str, dict] = {}
+    for r in merged.get("relationships") or []:
+        if isinstance(r, dict) and r.get("target_name"):
+            rel_map[str(r["target_name"]).strip().lower()] = _copy.deepcopy(r)
+    for r in source_snap.get("relationships") or []:
+        if not isinstance(r, dict) or not r.get("target_name"):
+            continue
+        k = str(r["target_name"]).strip().lower()
+        if k not in rel_map:
+            rel_map[k] = _copy.deepcopy(r)
+            diff["merged_relationships"].append(r["target_name"])
+        elif strategy == "source_wins":
+            rel_map[k] = _copy.deepcopy(r)
+            diff["merged_relationships"].append(r["target_name"])
+    merged["relationships"] = list(rel_map.values())
+
+    # 3. Scalar fields
+    for key in _MERGE_SCALAR_KEYS:
+        tv = target_snap.get(key)
+        sv = source_snap.get(key)
+        if sv and not tv:
+            merged[key] = sv
+            diff["updated_fields"][key] = {"from": None, "to": sv}
+        elif sv and tv and str(sv).strip() != str(tv).strip():
+            chosen = sv if strategy == "source_wins" else tv
+            merged[key] = chosen
+            conflicts.append({"field": key, "target_value": tv, "source_value": sv, "resolved": chosen})
+            if chosen != tv:
+                diff["updated_fields"][key] = {"from": tv, "to": chosen}
+
+    # 4. World clock + chronology log union
+    t_wc = _copy.deepcopy(target_snap.get("world_clock")) if isinstance(target_snap.get("world_clock"), dict) else {}
+    s_wc = _copy.deepcopy(source_snap.get("world_clock")) if isinstance(source_snap.get("world_clock"), dict) else {}
+    base_wc = s_wc if (strategy == "source_wins" and s_wc) else (t_wc or s_wc)
+    chrono = list(t_wc.get("chronology_log") or [])
+    seen_ev = {(e.get("day"), e.get("event")) for e in chrono if isinstance(e, dict)}
+    for ev in s_wc.get("chronology_log") or []:
+        if isinstance(ev, dict) and (ev.get("day"), ev.get("event")) not in seen_ev:
+            chrono.append(ev)
+            seen_ev.add((ev.get("day"), ev.get("event")))
+    if base_wc:
+        base_wc["chronology_log"] = chrono[-50:]
+        merged["world_clock"] = base_wc
+
+    return merged, diff, conflicts
+
+
+def preview_timeline_merge(
+    session: Session,
+    target_timeline: Timeline,
+    *,
+    source_timeline: Timeline,
+    source_commit: TimelineCommit | None = None,
+    strategy: str = "target_wins",
+) -> dict:
+    """Preview a two-parent Git-style merge of `source_timeline` into `target_timeline`."""
+    if target_timeline.id == source_timeline.id:
+        raise ValidationError("Cannot merge a timeline into itself.")
+    if strategy not in ("target_wins", "source_wins"):
+        raise ValidationError("strategy must be 'target_wins' or 'source_wins'")
+    cross_world = _check_merge_cross_world(session, target_timeline, source_timeline)
+
+    target_head = _head_commit(session, target_timeline)
+    src_commit = source_commit or _head_commit(session, source_timeline)
+    if target_head is None or src_commit is None:
+        raise ValidationError("Both source and target timelines must have at least one commit.")
+
+    t_owner = (
+        session.get(Chat, target_timeline.chat_id)
+        if target_timeline.chat_id
+        else (session.get(Story, target_timeline.story_id) if target_timeline.story_id else None)
+    )
+    s_owner = (
+        session.get(Chat, source_timeline.chat_id)
+        if source_timeline.chat_id
+        else (session.get(Story, source_timeline.story_id) if source_timeline.story_id else None)
+    )
+
+    t_commit_snap, _ = snapshot_at(session, target_head)
+    s_commit_snap, _ = snapshot_at(session, src_commit)
+
+    t_state = _extract_lived_state(t_commit_snap or getattr(t_owner, "state_snapshot", None))
+    s_state = _extract_lived_state(s_commit_snap or getattr(s_owner, "state_snapshot", None))
+
+    merged, diff, conflicts = _reconcile_snapshots(t_state, s_state, strategy=strategy)
+    suggested_summary = f"Merged '{source_timeline.name or 'branch'}' (#{src_commit.seq}) into '{target_timeline.name or 'timeline'}'"
+
+    return {
+        "target_timeline_id": target_timeline.id,
+        "target_head_commit_id": target_head.id,
+        "source_timeline_id": source_timeline.id,
+        "source_commit_id": src_commit.id,
+        "cross_world": cross_world,
+        "strategy": strategy,
+        "merged_snapshot": merged,
+        "diff": diff,
+        "conflicts": conflicts,
+        "suggested_summary": suggested_summary,
+    }
+
+
+def execute_timeline_merge(
+    session: Session,
+    target_timeline: Timeline,
+    *,
+    source_timeline: Timeline,
+    source_commit: TimelineCommit | None = None,
+    strategy: str = "target_wins",
+    summary: str | None = None,
+    record_canon: bool = True,
+) -> dict:
+    """Execute a two-parent merge commit into `target_timeline` and update live state."""
+    import copy as _copy
+
+    head = _head_commit(session, target_timeline)
+    tip = tip_commit(session, target_timeline)
+    if head is not None and tip is not None and head.id != tip.id:
+        raise ValidationError("Target timeline is rewound (HEAD is behind tip); rewind to tip or fork before merging.")
+
+    preview = preview_timeline_merge(
+        session,
+        target_timeline,
+        source_timeline=source_timeline,
+        source_commit=source_commit,
+        strategy=strategy,
+    )
+    merged_state = preview["merged_snapshot"]
+    merge_summary = (summary or "").strip() or preview["suggested_summary"]
+
+    world = session.get(World, target_timeline.world_id)
+    wc = merged_state.get("world_clock") if isinstance(merged_state.get("world_clock"), dict) else {}
+    now = datetime.now(timezone.utc)
+    chrono = list(wc.get("chronology_log") or [])
+    chrono.append(
+        {
+            "day": wc.get("day", head.clock_day or 1),
+            "tick": wc.get("tick", head.clock_tick),
+            "time": wc.get("time_of_day", head.clock_phase),
+            "location": wc.get("location", head.clock_location_label),
+            "event": merge_summary,
+            "timestamp": now.isoformat(),
+        }
+    )
+    wc["chronology_log"] = chrono[-50:]
+    merged_state["world_clock"] = wc
+
+    # Optional Canon Chronicle entry
+    journal_entry_id: str | None = None
+    if record_canon and world is not None:
+        try:
+            from core.entities import LorebookEntry
+            from services.world_onboarding_service import ensure_canon_book
+
+            canon_book = ensure_canon_book(session, world)
+            entry = LorebookEntry(
+                lorebook_id=canon_book.id,
+                keys=[target_timeline.name or "timeline", source_timeline.name or "branch", "merge"],
+                content=f"[Timeline Convergence]\n{merge_summary}",
+                category="canon",
+                tags=["timeline-merge"],
+                enabled=True,
+                constant=False,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(entry)
+            session.flush()
+            journal_entry_id = entry.id
+        except Exception:
+            journal_entry_id = None
+
+    owner_chat = session.get(Chat, target_timeline.chat_id) if target_timeline.chat_id else None
+    owner_story = session.get(Story, target_timeline.story_id) if target_timeline.story_id else None
+    if owner_chat is not None:
+        owner_chat.state_snapshot = _copy.deepcopy(merged_state)
+        if wc.get("location"):
+            owner_chat.story_location = wc["location"]
+        if isinstance(wc.get("day"), int) and isinstance(wc.get("tick"), int):
+            owner_chat.story_time = format_clock_tick(world, wc["day"], wc["tick"])
+        owner_chat.updated_at = now
+        session.add(owner_chat)
+        try:
+            from services.chat_utils import insert_world_state_marker
+
+            insert_world_state_marker(
+                session,
+                owner_chat.id,
+                {"summary": merge_summary, "location": owner_chat.story_location, "time": owner_chat.story_time},
+            )
+        except Exception:
+            pass
+    elif owner_story is not None:
+        owner_story.state_snapshot = _copy.deepcopy(merged_state)
+        owner_story.updated_at = now
+        session.add(owner_story)
+
+    commit_snapshot = (
+        _copy.deepcopy(merged_state)
+        if owner_chat is not None
+        else {"memory": getattr(owner_story, "memory", None), "state_snapshot": _copy.deepcopy(merged_state)}
+    )
+    merge_commit = append_commit(
+        session,
+        target_timeline,
+        kind="merge",
+        parent_commit_ids=[preview["target_head_commit_id"], preview["source_commit_id"]],
+        snapshot_after=commit_snapshot,
+        clock_day=wc.get("day") if isinstance(wc.get("day"), int) else head.clock_day,
+        clock_phase=wc.get("time_of_day") or head.clock_phase,
+        clock_tick=wc.get("tick") if isinstance(wc.get("tick"), int) else head.clock_tick,
+        clock_location_id=head.clock_location_id,
+        clock_location_label=wc.get("location") or head.clock_location_label,
+        summary=merge_summary,
+        journal_entry_id=journal_entry_id,
+        sealed=True,
+    )
+    session.commit()
+    return {
+        "commit_id": merge_commit.id,
+        "seq": merge_commit.seq,
+        "parent_commit_ids": merge_commit.parent_commit_ids,
+        "summary": merge_commit.summary,
+        "journal_entry_id": journal_entry_id,
+        "cross_world": preview["cross_world"],
+        "diff": preview["diff"],
+        "conflicts": preview["conflicts"],
+    }

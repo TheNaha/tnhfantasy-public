@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 from api.deps import get_session, get_chat_repo
 from api.routes.world_vault.pagination import set_pagination_headers
 from infrastructure.repositories.chat_repo import ChatRepository
-from core.entities import Message
+from core.entities import Message, TimelineCommit
 from core.exceptions import NotFoundError, ValidationError
 
 router = APIRouter()
@@ -255,14 +255,28 @@ def fork_chat_at(session: Session, chat, *, anchor_message=None, anchor_commit=N
 
     source_timeline = _ensure_chat_timeline(session, chat)
     if anchor_commit is not None:
-        # Commit-anchored (auto-fork after rewind): the prefix ends at the
-        # commit's message. Genesis anchors before the first turn commit.
+        # Commit-anchored (auto-fork after rewind/tick): the prefix ends at
+        # the anchor's message. Commits without a message (genesis,
+        # world_tick, phase-crossing markers) resolve to the nearest
+        # ANCESTOR commit carrying one — walking parent_commit_ids[0] — so
+        # rewind-to-tick forks the full lived prefix, not an empty one.
+        # Only a chain with no message commit at all (true genesis) forks
+        # empty, at the message before the first turn if one exists.
         if anchor_commit.message_id:
             anchor_message = session.get(Message, anchor_commit.message_id)
+        _snap_commit = anchor_commit
+        if anchor_message is None:
+            _ancestor = anchor_commit
+            _seen: set[str] = set()
+            while _ancestor is not None and not _ancestor.message_id and _ancestor.id not in _seen:
+                _seen.add(_ancestor.id)
+                _parents = _ancestor.parent_commit_ids or []
+                _ancestor = session.get(TimelineCommit, _parents[0]) if _parents else None
+            if _ancestor is not None and _ancestor.message_id:
+                anchor_message = session.get(Message, _ancestor.message_id)
         if anchor_message is None:
             commits = timeline_service.commits_of(session, source_timeline)
             first_turn_msg = next((c.message_id for c in commits if c.message_id), None)
-            anchor_message = None
             if first_turn_msg:
                 _fm = session.get(Message, first_turn_msg)
                 if _fm is not None:
@@ -278,8 +292,12 @@ def fork_chat_at(session: Session, chat, *, anchor_message=None, anchor_commit=N
             resolved_commit, anchor_snapshot, approximate = anchor_commit, None, True
             branch_msgs, copy_count = [], None
         else:
-            resolved_commit, anchor_snapshot, approximate = anchor_commit, None, False
-            _snap, _ = timeline_service.snapshot_at(session, anchor_commit)
+            # Lineage points at the anchor the user actually picked; the
+            # snapshot is the one as of the nearest message commit (the
+            # tick commits between carry their own snapshots, walked by
+            # snapshot_at from the anchor itself).
+            resolved_commit = anchor_commit
+            _snap, _ = timeline_service.snapshot_at(session, _snap_commit)
             anchor_snapshot, approximate = _snap, _snap is None
             branch_msgs, copy_count = None, None  # resolved below via _copy_candidates
     else:

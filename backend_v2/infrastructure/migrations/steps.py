@@ -2034,6 +2034,21 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Tick clock: timelines.start_tick + timeline_commits.clock_tick; world calendars normalized to phase bands with numeric day shape; snapshot world_clock gains tick.",
             apply_fn=_migration_128_tick_clock,
         ),
+        MigrationStep(
+            version="129_character_presence_kind",
+            description="Add characters.presence_kind (person|entity|place, NULL = person) so the world tick and prompt builder stop narrating non-living cards (ships, gods, settings) as commuting people.",
+            apply_fn=_migration_129_character_presence_kind,
+        ),
+        MigrationStep(
+            version="130_living_world_enrichment_and_art",
+            description="Add World cover/map artwork & art_prompts, Location image_prompt, Character summary & phase schedule, and WorldEdge edge_metadata (travel_ticks).",
+            apply_fn=_migration_130_living_world_enrichment_and_art,
+        ),
+        MigrationStep(
+            version="131_story_state_snapshot",
+            description="Add Story.state_snapshot and Story.statekeeper_enabled so Story beats run the unified Statekeeper pipeline alongside Chat turns.",
+            apply_fn=_migration_131_story_state_snapshot,
+        ),
     ]
 
 
@@ -7169,4 +7184,69 @@ def _migration_128_tick_clock(conn) -> bool:
                 {"snap": _json.dumps(snap), "rid": row_id},
             )
             applied = True
+    return applied
+
+
+def _migration_129_character_presence_kind(conn) -> bool:
+    """Add characters.presence_kind (person|entity|place, NULL = person).
+
+    Nullable on purpose: every legacy row means "person" (the only reading
+    the tick/context consumers ever gave a card), so no backfill is needed
+    and a future explicit "person" stays distinguishable from "unset".
+    """
+    if "characters" not in inspect(conn).get_table_names():
+        return False
+    if "presence_kind" in _get_table_columns(conn, "characters"):
+        return False
+    conn.execute(text("ALTER TABLE characters ADD COLUMN presence_kind VARCHAR DEFAULT NULL"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS idx_characters_presence_kind ON characters (presence_kind)"))
+    logger.info("migration_column_added", table="characters", column="presence_kind")
+    return True
+
+
+def _migration_130_living_world_enrichment_and_art(conn) -> bool:
+    """Add living-world artwork, prompt, schedule, summary, and edge metadata columns."""
+    tables = set(inspect(conn).get_table_names())
+    is_pg = conn.dialect.name == "postgresql"
+    json_type = "JSONB" if is_pg else "JSON"
+    applied = False
+
+    def _add(table: str, col: str, ddl: str) -> None:
+        nonlocal applied
+        if table not in tables:
+            return
+        if col in _get_table_columns(conn, table):
+            return
+        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+        logger.info("migration_column_added", table=table, column=col)
+        applied = True
+
+    _add("worlds", "cover_image_path", "VARCHAR DEFAULT NULL")
+    _add("worlds", "map_image_path", "VARCHAR DEFAULT NULL")
+    _add("worlds", "art_prompts", f"{json_type} DEFAULT '{{}}'")
+    _add("locations", "image_prompt", "TEXT DEFAULT NULL")
+    _add("characters", "summary", "TEXT DEFAULT NULL")
+    _add("characters", "schedule", f"{json_type} DEFAULT '[]'")
+    _add("world_edges", "edge_metadata", f"{json_type} DEFAULT '{{}}'")
+    return applied
+
+
+def _migration_131_story_state_snapshot(conn) -> bool:
+    """Add stories.state_snapshot and stories.statekeeper_enabled for unified Story Statekeeper."""
+    tables = set(inspect(conn).get_table_names())
+    if "stories" not in tables:
+        return False
+    is_pg = conn.dialect.name == "postgresql"
+    json_type = "JSONB" if is_pg else "JSON"
+    cols = _get_table_columns(conn, "stories")
+    applied = False
+    if "state_snapshot" not in cols:
+        conn.execute(text(f"ALTER TABLE stories ADD COLUMN state_snapshot {json_type} DEFAULT '{{}}'"))
+        logger.info("migration_column_added", table="stories", column="state_snapshot")
+        applied = True
+    if "statekeeper_enabled" not in cols:
+        default_true = "TRUE" if is_pg else "1"
+        conn.execute(text(f"ALTER TABLE stories ADD COLUMN statekeeper_enabled BOOLEAN DEFAULT {default_true}"))
+        logger.info("migration_column_added", table="stories", column="statekeeper_enabled")
+        applied = True
     return applied

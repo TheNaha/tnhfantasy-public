@@ -42,6 +42,8 @@ from core.entities import (
     Scenario,
     Story,
     StoryChapter,
+    Timeline,
+    TimelineCommit,
     VoiceModel,
     World,
 )
@@ -349,6 +351,12 @@ class CreateChatRequest(BaseModel):
     # start_phase (the phase is derived from it) and is range-checked
     # against the world's ticks_per_day before anything persists.
     start_tick: int | None = Field(default=None, ge=0)
+    # Optional existing TimelineCommit to branch from (inherits snapshot,
+    # clock, and location unless explicitly overridden).
+    fork_from_commit_id: str | None = None
+    # When True (and not forking), reject creation unless an explicit starting
+    # day, time (tick or phase), and location are provided.
+    require_anchor: bool = False
 
     @field_validator("director_autonomy_level")
     @classmethod
@@ -882,11 +890,34 @@ def create_chat(
         if not scenario:
             raise NotFoundError("Scenario", req.scenario_id)
     require_world(session, req.world_id)
-    # Resolve the chat's world up front (explicit → primary character's →
-    # shared bucket) so every attachment below is gated against it and the
-    # location auto-match stays inside it.
+
+    from services import timeline_service as _timeline_service
+    from services.updater_service import seed_initial_state_snapshot, snapshot_copy
+
+    anchor_commit: TimelineCommit | None = None
+    source_timeline: Timeline | None = None
+    inherited_snapshot: dict = {}
+    if req.fork_from_commit_id:
+        anchor_commit = session.get(TimelineCommit, req.fork_from_commit_id)
+        if not anchor_commit:
+            raise NotFoundError("TimelineCommit", req.fork_from_commit_id)
+        source_timeline = session.get(Timeline, anchor_commit.timeline_id)
+        if not source_timeline:
+            raise NotFoundError("Timeline", anchor_commit.timeline_id)
+        if req.world_id and req.world_id != source_timeline.world_id:
+            raise ValidationError("Forked chat must belong to the source timeline's world.")
+        snap_at_anchor, _ = _timeline_service.snapshot_at(session, anchor_commit)
+        if isinstance(snap_at_anchor, dict) and snap_at_anchor:
+            inherited_snapshot = snapshot_copy(snap_at_anchor)
+
+    # Resolve the chat's world up front (source timeline when forking → explicit →
+    # primary character's → shared bucket) so every attachment below is gated
+    # against it and the location auto-match stays inside it.
     effective_world_id = resolve_world_or_bucket(
-        session, req.world_id or (getattr(character, "world_id", None) if character else None)
+        session,
+        (source_timeline.world_id if source_timeline else None)
+        or req.world_id
+        or (getattr(character, "world_id", None) if character else None),
     )
     if scenario:
         assert_world_compatible(session, scenario, effective_world_id, kind="Scenario")
@@ -903,9 +934,50 @@ def create_chat(
     for _extra in _load_characters_ordered(session, None, effective_additional_ids):
         assert_world_compatible(session, _extra, effective_world_id, kind="Character")
 
-    story_location = req.story_location or (getattr(character, "default_location", None) if character else None)
-    story_time = req.story_time or (getattr(character, "default_time", None) if character else None)
-    location_id = req.location_id
+    _world_row = session.get(World, effective_world_id)
+    _anchor_clock = (
+        inherited_snapshot.get("world_clock") if isinstance(inherited_snapshot.get("world_clock"), dict) else {}
+    )
+    resolved_start_day = (
+        req.start_day
+        if req.start_day is not None
+        else (
+            anchor_commit.clock_day
+            if anchor_commit and anchor_commit.clock_day
+            else (source_timeline.start_day if source_timeline else None)
+        )
+    )
+    resolved_start_tick = (
+        req.start_tick
+        if req.start_tick is not None
+        else (
+            anchor_commit.clock_tick
+            if anchor_commit and anchor_commit.clock_tick is not None
+            else (source_timeline.start_tick if source_timeline else None)
+        )
+    )
+    resolved_start_phase = (
+        req.start_phase.strip()
+        if isinstance(req.start_phase, str) and req.start_phase.strip()
+        else (
+            anchor_commit.clock_phase
+            if anchor_commit and anchor_commit.clock_phase
+            else (source_timeline.start_phase if source_timeline else None)
+        )
+    )
+
+    story_location = (
+        req.story_location
+        or (anchor_commit.clock_location_label if anchor_commit else None)
+        or (source_timeline.start_location_label if source_timeline else None)
+        or _anchor_clock.get("location")
+        or (getattr(character, "default_location", None) if character else None)
+    )
+    location_id = (
+        req.location_id
+        or (anchor_commit.clock_location_id if anchor_commit else None)
+        or (source_timeline.start_location_id if source_timeline else None)
+    )
     if story_location and not location_id:
         loc_stmt = select(Location).where(func.lower(Location.name) == story_location.strip().lower())
         loc_stmt = loc_stmt.where(Location.world_id == effective_world_id)
@@ -916,13 +988,29 @@ def create_chat(
         _loc = session.get(Location, location_id)
         if _loc:
             assert_world_compatible(session, _loc, effective_world_id, kind="Location")
+            if not story_location:
+                story_location = _loc.name
+
+    if req.require_anchor and not anchor_commit:
+        has_time = resolved_start_tick is not None or bool(resolved_start_phase)
+        has_place = bool(location_id) or bool(isinstance(story_location, str) and story_location.strip())
+        if resolved_start_day is None or not has_time or not has_place:
+            raise ValidationError(
+                "A new world timeline requires a starting day, time (tick or phase), and location (or fork_from_commit_id)."
+            )
+
+    story_time = req.story_time
+    if not story_time and resolved_start_day is not None and resolved_start_tick is not None:
+        story_time = _timeline_service.format_clock_tick(_world_row, resolved_start_day, resolved_start_tick)
+    elif not story_time:
+        story_time = getattr(character, "default_time", None) if character else None
 
     additional_chars = _load_characters_ordered(session, None, effective_additional_ids)
 
-    from services.updater_service import seed_initial_state_snapshot
-
-    initial_snapshot = dict(req.state_snapshot or {})
-    if character or scenario or req.override_greeting or req.state_snapshot:
+    initial_snapshot = snapshot_copy(inherited_snapshot) if inherited_snapshot else {}
+    if isinstance(req.state_snapshot, dict) and req.state_snapshot:
+        initial_snapshot.update(snapshot_copy(req.state_snapshot))
+    if character or scenario or req.override_greeting or req.state_snapshot or anchor_commit or req.require_anchor:
         initial_snapshot = seed_initial_state_snapshot(
             session=session,
             character=character,
@@ -934,8 +1022,8 @@ def create_chat(
             override_greeting=req.override_greeting,
             additional_characters=additional_chars,
             existing_snapshot=initial_snapshot,
-            start_day=req.start_day,
-            start_tick=req.start_tick,
+            start_day=resolved_start_day,
+            start_tick=resolved_start_tick,
         )
 
     chat = Chat(
@@ -976,10 +1064,7 @@ def create_chat(
     # like "Sunset" is not a calendar phase) and must not be rejected here;
     # the timeline phase comes from the explicit request phase or the
     # already-snapped seeded clock. Chat + timeline commit atomically below.
-    from services import timeline_service as _timeline_service
-
     _seeded_clock = initial_snapshot.get("world_clock") if isinstance(initial_snapshot.get("world_clock"), dict) else {}
-    _world_row = session.get(World, effective_world_id)
     _explicit_phase = req.start_phase.strip() if isinstance(req.start_phase, str) and req.start_phase.strip() else None
     if _explicit_phase is not None:
         try:
@@ -987,27 +1072,43 @@ def create_chat(
         except Exception:
             session.rollback()
             raise
-    if req.start_tick is not None:
+    if resolved_start_tick is not None:
         _cal = _timeline_service.resolve_calendar(_world_row)
-        if not 0 <= req.start_tick < _cal["ticks_per_day"]:
+        if not 0 <= resolved_start_tick < _cal["ticks_per_day"]:
             session.rollback()
             raise ValidationError(
-                f"start_tick {req.start_tick} is outside this world's day ({_cal['ticks_per_day']} ticks)"
+                f"start_tick {resolved_start_tick} is outside this world's day ({_cal['ticks_per_day']} ticks)"
             )
     _seeded_phase = _seeded_clock.get("time_of_day")
     _effective_phase = _timeline_service.snap_phase(_world_row, _seeded_phase) if _seeded_phase else None
-    _timeline_service.create_timeline(
-        session,
-        world_id=effective_world_id,
-        kind="chat",
-        chat_id=chat.id,
-        name=chat.name,
-        start_day=req.start_day or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
-        start_phase=_explicit_phase or _effective_phase,
-        start_tick=req.start_tick,
-        start_location_id=location_id,
-        start_location_label=story_location or _seeded_clock.get("location"),
-    )
+    if anchor_commit and source_timeline:
+        _timeline_service.fork_timeline(
+            session,
+            source_timeline,
+            at_commit=anchor_commit,
+            new_name=chat.name,
+            chat_id=chat.id,
+            start_day=resolved_start_day,
+            start_phase=_explicit_phase or resolved_start_phase or _effective_phase,
+            start_tick=resolved_start_tick,
+            start_location_id=location_id,
+            start_location_label=story_location or _seeded_clock.get("location"),
+            initial_snapshot=initial_snapshot,
+        )
+    else:
+        _timeline_service.create_timeline(
+            session,
+            world_id=effective_world_id,
+            kind="chat",
+            chat_id=chat.id,
+            name=chat.name,
+            start_day=resolved_start_day or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
+            start_phase=_explicit_phase or _effective_phase,
+            start_tick=resolved_start_tick,
+            start_location_id=location_id,
+            start_location_label=story_location or _seeded_clock.get("location"),
+            initial_snapshot=initial_snapshot,
+        )
     session.commit()
     session.refresh(chat)
 
@@ -3573,8 +3674,11 @@ def export_chat_to_story(
         location_ids=loc_ids,
         scenario_id=chat.scenario_id,
         llm_model=chat.llm_model,
+        persona_id=chat.persona_id,
         persona_name=chat.persona_name,
         persona_description=chat.persona_description,
+        state_snapshot=copy.deepcopy(chat.state_snapshot) if isinstance(chat.state_snapshot, dict) else {},
+        statekeeper_enabled=True,
         # Provenance: this story came FROM this chat. The other direction
         # (`Chat.story_id`) is set when a chat is started from a story.
         chat_id=chat.id,

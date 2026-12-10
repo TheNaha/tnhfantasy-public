@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, ClassVar, Optional
 
 from sqlalchemy import JSON, Index, UniqueConstraint, BigInteger
 from sqlalchemy import Enum as SQLEnum
@@ -1212,6 +1212,20 @@ class Character(SQLModel, table=True):
     # World Context
     default_time: str | None = Field(default=None)
     default_location: str | None = Field(default=None)
+    # Clean 1-2 sentence visual blurb for portrait cards (kept separate from
+    # raw prompt description so boilerplate like "DO NOT WRITE ACTIONS" never
+    # leaks onto Character Vault cards).
+    summary: str | None = Field(default=None, sa_column=Column(Text))
+    # Daily schedule tied to World.calendar phases:
+    # [{"phase": "Dawn", "location_id": "...", "location_name": "...", "activity": "...", "probability": 1.0}]
+    schedule: list[dict[str, Any]] = Field(default=[], sa_column=Column(JSONColumn))
+    # What kind of presence this card is in the living world, for the world
+    # tick and the prompt builder: "person" walks around (default — every
+    # legacy card), "entity" is a non-living actor (ship, god, AI, household
+    # spirit) that does not commute like a person, "place" is a setting the
+    # card wears (a location-as-character world bible). Validated below;
+    # None on a legacy row reads as "person".
+    presence_kind: str | None = Field(default=None, index=True)
     # The World this character belongs to. See `World` for why membership is a
     # column here and not an id array on the world.
     world_id: str = Field(foreign_key="worlds.id", index=True)
@@ -1311,6 +1325,29 @@ class Character(SQLModel, table=True):
             return self._validate_lorebook_ids(value)
         except ValueError as exc:
             raise ValidationError(str(exc), field="lorebook_ids") from exc
+
+    #: The only presence vocabularies the tick/context consumers understand.
+
+    PRESENCE_KINDS: ClassVar[tuple[str, ...]] = ("person", "entity", "place")
+
+    @classmethod
+    def _validate_presence_kind(cls, value: str | None) -> str | None:
+        """Refuse an unknown presence, same reason as `lorebook_ids` below:
+        a typo'd value would silently read as "person" downstream."""
+        if value is None:
+            return None
+        if not isinstance(value, str) or value not in cls.PRESENCE_KINDS:
+            raise ValueError(f"presence_kind must be one of {list(cls.PRESENCE_KINDS)}, got {value!r}")
+        return value
+
+    @validates("presence_kind")
+    def _check_presence_kind(self, _key, value):
+        """Write-path twin of the pydantic validator (see `_check_lorebook_ids`
+        for why both paths need the rule)."""
+        try:
+            return self._validate_presence_kind(value)
+        except ValueError as exc:
+            raise ValidationError(str(exc), field="presence_kind") from exc
 
     # Deliberately NOT "delete-orphan": deleting a character must not destroy
     # the albums curated around it. `scrub_entity_references()` nulls
@@ -1839,6 +1876,11 @@ class Story(SQLModel, table=True):
     persona_description: str | None = Field(default=None, sa_column=Column(Text))
     # Story state
     is_archived: bool = Field(default=False)
+    # Live Statekeeper snapshot (same schema as Chat.state_snapshot: world_clock,
+    # location, mood, inventory, relationships, quests, npc_whereabouts) so
+    # Story mode and Chat mode share seamless continuity across timelines.
+    state_snapshot: dict[str, Any] = Field(default={}, sa_column=Column(JSONColumn))
+    statekeeper_enabled: bool = Field(default=True)
     # Per-story agentic loop depth limit (None → use global MAX_AGENTIC_DEPTH)
     max_agentic_depth: int | None = Field(default=None)
     # Per-story agentic image budget. See `Chat.max_agentic_images`.
@@ -2003,6 +2045,8 @@ class Location(SQLModel, table=True):
     atmosphere: str | None = Field(default=None, sa_column=Column(Text))
     tags: list[str] = Field(default=[], sa_column=Column(JSONColumn))
     image_path: str | None = Field(default=None)
+    # ComfyUI-ready visual prompt synthesized during enrichment for 1-click art generation.
+    image_prompt: str | None = Field(default=None, sa_column=Column(Text))
     # Map coordinates for the interactive world map. x/y are normalized 0-1
     # values within the world canvas, converted to pixels by the frontend.
     map_x: float | None = Field(default=None, index=True)
@@ -2043,6 +2087,10 @@ class World(SQLModel, table=True):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     name: str = Field(index=True)
     description: str | None = Field(default=None, sa_column=Column(Text))
+    # Visual artwork paths & synthesized ComfyUI prompts for the World Hub / Atlas.
+    cover_image_path: str | None = Field(default=None)
+    map_image_path: str | None = Field(default=None)
+    art_prompts: dict[str, Any] = Field(default={}, sa_column=Column(JSONColumn))
     # The one shared/freeform bucket world (see `services/world_ownership.py`):
     # every member resolves here instead of a null world. Exactly one row may
     # carry this; it cannot be deleted.
@@ -2200,8 +2248,10 @@ class WorldEdge(SQLModel, table=True):
     source_entity_id: str = Field(index=True)
     target_entity_type: str = Field(index=True)
     target_entity_id: str = Field(index=True)
-    relation_type: str = Field(index=True)  # "enemy", "references", "sequel", …
+    relation_type: str = Field(index=True)  # "enemy", "references", "sequel", "connects_to", …
     label: str | None = Field(default=None, sa_column=Column(Text))  # human edge label
+    # Structured edge metadata (e.g. {"travel_ticks": 30, "bidirectional": true, "terrain": "road"}).
+    edge_metadata: dict[str, Any] = Field(default={}, sa_column=Column(JSONColumn))
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 

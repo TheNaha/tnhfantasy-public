@@ -2,8 +2,8 @@ import React, { useState, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import clsx from 'clsx';
 import {
-    Sparkles, RefreshCw, MessageSquare, Play, Compass,
-    Shield, Swords, Eye, Loader2, ChevronRight, Wand2
+    RefreshCw, MessageSquare, Play, Compass,
+    Swords, Eye, Loader2, ChevronRight, X
 } from 'lucide-react';
 
 const ACTION_ARCHETYPES = [
@@ -53,6 +53,8 @@ export default function StoryDirectorDeck({
     onStartChat,
     isStartingChat = false,
     isStreaming = false,
+    isOpen = true,
+    onClose,
 }) {
     const [rerollSeed, setRerollSeed] = useState(0);
 
@@ -80,17 +82,19 @@ export default function StoryDirectorDeck({
         setRerollSeed(s => s + 1);
     }, []);
 
+    if (!isOpen) return null;
+
     return (
-        <div className="w-full bg-gradient-to-r from-gray-950 via-gray-900/90 to-gray-950 border-t border-white/5 p-3 sm:p-4 backdrop-blur-md space-y-3 select-none">
+        <div className="w-full bg-gradient-to-r from-gray-950 via-gray-900/95 to-gray-950 border-t border-purple-500/20 px-3 sm:px-5 py-3 backdrop-blur-md space-y-2.5 select-none shrink-0">
             {/* Header Deck Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                     <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-300 text-3xs font-bold uppercase tracking-wider">
                         <Compass size={12} className="text-purple-400" />
-                        <span>Director's Deck</span>
+                        <span>Director&apos;s Deck</span>
                     </span>
                     <span className="text-3xs text-gray-400 hidden sm:inline">
-                        Choose next story direction or step in to roleplay live
+                        Pick a direction card to steer and continue the scene
                     </span>
                 </div>
 
@@ -107,26 +111,40 @@ export default function StoryDirectorDeck({
                         <span>Reroll Choices</span>
                     </button>
 
-                    {/* Step In & Play Scene (Story -> Chat Bridge) */}
-                    <button
-                        type="button"
-                        onClick={onStartChat}
-                        disabled={isStartingChat || !activeStory}
-                        className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-500 hover:to-pink-500 text-white font-medium text-3xs shadow-md transition-all disabled:opacity-50"
-                        title="Convert this scene's context into a live roleplay session with the characters"
-                    >
-                        {isStartingChat ? (
-                            <Loader2 size={12} className="animate-spin text-white" />
-                        ) : (
-                            <Play size={12} className="fill-white text-white" />
-                        )}
-                        <span>Step In &amp; Play Scene</span>
-                    </button>
+                    {/* Optional Step In & Play Scene (only rendered when caller explicitly passes onStartChat) */}
+                    {onStartChat && (
+                        <button
+                            type="button"
+                            onClick={onStartChat}
+                            disabled={isStartingChat || !activeStory}
+                            className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-500 hover:to-pink-500 text-white font-medium text-3xs shadow-md transition-all disabled:opacity-50"
+                            title="Convert this scene's context into a live roleplay session with the characters"
+                        >
+                            {isStartingChat ? (
+                                <Loader2 size={12} className="animate-spin text-white" />
+                            ) : (
+                                <Play size={12} className="fill-white text-white" />
+                            )}
+                            <span>Step In &amp; Play Scene</span>
+                        </button>
+                    )}
+
+                    {onClose && (
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            aria-label="Close Director's Deck"
+                            title="Close Director's Deck"
+                            className="p-1 rounded-lg text-gray-500 hover:text-white hover:bg-white/10 transition-colors"
+                        >
+                            <X size={14} />
+                        </button>
+                    )}
                 </div>
             </div>
 
             {/* 3 Contextual Choice Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {choices.map((choice, idx) => (
                     <motion.button
                         key={`${choice.category}-${idx}-${rerollSeed}`}
@@ -134,7 +152,10 @@ export default function StoryDirectorDeck({
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.2, delay: idx * 0.05 }}
                         type="button"
-                        onClick={() => onSelectChoice?.(choice.text)}
+                        onClick={() => {
+                            onSelectChoice?.(choice.text);
+                            onClose?.();
+                        }}
                         disabled={isStreaming}
                         className={clsx(
                             "flex flex-col text-left p-2.5 sm:p-3 rounded-xl border transition-all duration-200 group relative",

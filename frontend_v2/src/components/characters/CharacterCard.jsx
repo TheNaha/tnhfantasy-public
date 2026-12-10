@@ -76,12 +76,6 @@ export default function CharacterCard({
     );
     const isDragging = Boolean(drag?.isDragging);
 
-    const avatar = character.has_avatar ? (
-        <img src={getAvatarUrl(character.id)} alt={character.name} className="w-full h-full object-cover" />
-    ) : (
-        <User size={22} className="text-gray-500" />
-    );
-
     const actionButtons = [
         <button
             key="chat"
@@ -180,111 +174,142 @@ export default function CharacterCard({
         );
     }
 
+    const blurbText = character.summary || character.description || '';
+    const presenceBadge =
+        character.presence_kind && character.presence_kind !== 'person' ? character.presence_kind : null;
+
     return (
         <motion.div
             ref={drag?.setNodeRef}
             style={drag?.style}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            className={`glass-panel rounded-xl border p-4 transition-all group relative ${
+            className={`glass-panel rounded-2xl border overflow-hidden transition-all group relative flex flex-col ${
                 isDragging
                     ? 'border-blue-500/60 shadow-lg shadow-blue-500/10'
-                    : 'border-white/5 hover:border-blue-500/30'
+                    : 'border-white/10 hover:border-blue-500/40 hover:shadow-xl hover:shadow-black/40'
             }`}
         >
             {drag?.handleProps && (
                 <button
                     type="button"
-                    className="absolute -top-1.5 -right-1.5 z-10 p-1 rounded-full bg-gray-800 border border-white/10 text-gray-500 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto hover:text-white hover:bg-gray-700 transition-all cursor-grab active:cursor-grabbing"
+                    className="absolute top-2 right-2 z-20 p-1.5 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-gray-300 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto hover:text-white hover:bg-black/80 transition-all cursor-grab active:cursor-grabbing"
                     aria-label={`Reorder ${character.name}`}
                     {...drag.handleProps}
                 >
                     <GripVertical size={13} />
                 </button>
             )}
-            <div className="flex items-start gap-3">
+
+            {/* Full-bleed visual portrait header */}
+            <div className="relative h-56 w-full bg-gradient-to-br from-slate-900 via-purple-950/40 to-cyan-950/30 overflow-hidden shrink-0">
                 {onOpen ? (
                     <button
                         type="button"
                         onClick={() => onOpen(character)}
                         title={`Open ${character.name}`}
                         aria-label={`Open ${character.name}`}
-                        className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-500/20 to-purple-500/20 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden cursor-pointer hover:border-blue-500/40 transition-colors"
+                        className="w-full h-full flex items-center justify-center cursor-pointer overflow-hidden"
                     >
-                        {avatar}
+                        {character.has_avatar ? (
+                            <img
+                                src={getAvatarUrl(character.id)}
+                                alt={character.name}
+                                className="w-full h-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
+                            />
+                        ) : (
+                            <User size={44} className="text-gray-600" />
+                        )}
                     </button>
                 ) : (
-                    <div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-500/20 to-purple-500/20 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden">
-                        {avatar}
+                    <div className="w-full h-full flex items-center justify-center overflow-hidden">
+                        {character.has_avatar ? (
+                            <img
+                                src={getAvatarUrl(character.id)}
+                                alt={character.name}
+                                className="w-full h-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
+                            />
+                        ) : (
+                            <User size={44} className="text-gray-600" />
+                        )}
                     </div>
                 )}
-                <div className="flex-1 min-w-0">
-                    <h3 className="font-semibold text-gray-100 truncate">{character.name}</h3>
-                    {character.description && (
-                        <p className="text-xs text-gray-400 mt-0.5 line-clamp-2"><MacroText text={character.description} ctx={buildMacroCtx({ char: character.name })} /></p>
+
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/70 to-transparent" />
+
+                {/* Top-left World & Presence Badges */}
+                <div className="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5 z-10">
+                    {worldName && (
+                        <span
+                            className="inline-flex items-center gap-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 px-2.5 py-0.5 text-2xs font-medium text-cyan-200 shadow"
+                            data-testid="character-world-badge"
+                        >
+                            <Globe2 size={10} className="text-cyan-300" /> {worldName}
+                        </span>
                     )}
+                    {presenceBadge && (
+                        <span className="inline-flex items-center rounded-full bg-amber-500/20 backdrop-blur-md border border-amber-400/30 px-2 py-0.5 text-3xs font-bold uppercase tracking-wider text-amber-200">
+                            {presenceBadge}
+                        </span>
+                    )}
+                </div>
+
+                {/* Title anchored cleanly over portrait scrim */}
+                <div className="absolute inset-x-3 bottom-2 z-10">
+                    <h3 className="font-bold text-base text-white truncate drop-shadow">{character.name}</h3>
                 </div>
             </div>
 
-            {character.personality && (
-                <p className="text-xs text-gray-500 mt-3 line-clamp-2 italic">"<MacroText text={character.personality} ctx={buildMacroCtx({ char: character.name })} />"</p>
-            )}
+            <div className="p-3.5 flex-1 flex flex-col">
+                {blurbText && (
+                    <p className="text-xs text-gray-300 line-clamp-2 leading-relaxed">
+                        <MacroText text={blurbText} ctx={buildMacroCtx({ char: character.name })} />
+                    </p>
+                )}
 
-            {(character.card_spec || character.card_metadata) && (
-                <div className="mt-3">
-                    <CharacterCardSpecBadge character={character} />
-                </div>
-            )}
+                {character.personality && (
+                    <p className="text-2xs text-gray-500 mt-1.5 line-clamp-2 italic">
+                        &quot;<MacroText text={character.personality} ctx={buildMacroCtx({ char: character.name })} />&quot;
+                    </p>
+                )}
 
-            {worldName && (
-                <div className="mt-2">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-white/5 border border-white/10 px-2 py-0.5 text-2xs text-gray-400" data-testid="character-world-badge">
-                        <Globe2 size={10} className="text-cyan-300" /> {worldName}
-                    </span>
-                </div>
-            )}
-
-            {character.visual_tags?.length > 0 && (
-                <div className="flex flex-wrap gap-1 mt-3">
-                    {character.visual_tags.slice(0, VISIBLE_TAG_LIMIT).map((tag, idx) => (
-                        <span key={idx} className="px-1.5 py-0.5 text-xs bg-purple-500/10 text-purple-400 rounded border border-purple-500/20">{tag}</span>
-                    ))}
-                    {character.visual_tags.length > VISIBLE_TAG_LIMIT && (
-                        <span className="px-1.5 py-0.5 text-xs text-gray-500">+{character.visual_tags.length - VISIBLE_TAG_LIMIT}</span>
-                    )}
-                </div>
-            )}
-
-            {imageCount > 0 && (
-                <div className="mt-3">
-                    <SceneCount count={imageCount} />
-                    <div className="max-h-28 overflow-y-auto custom-scrollbar rounded-lg">
-                        <SceneGallery images={images} compact />
+                {(character.card_spec || character.card_metadata) && (
+                    <div className="mt-2">
+                        <CharacterCardSpecBadge character={character} />
                     </div>
-                </div>
-            )}
+                )}
 
-            <div
-                // Hidden means not tappable. Both reasons this row ever disappears
-                // are hover-shaped, so it is gated on the device actually having
-                // hover rather than on a width:
-                //   * `sm:` matches an iPad at 1024px, which is a touch device.
-                //     The Delete button was invisible there but kept its
-                //     hit area, so a tap near the card's corner could delete a
-                //     character the user could not see.
-                //   * `pointer-events-none` while faded means the same hazard
-                //     cannot come back through a future hover variant that the
-                //     media query misses; `group-hover`/`focus-visible` restore
-                //     both paint and pointer events together, so hovering the
-                //     card is still what reveals it.
-                className={`flex flex-wrap items-center gap-2 mt-4 transition-opacity ${
-                    isManagementCard
-                        ? 'opacity-100 sm:[@media(hover:hover)]:opacity-0 sm:[@media(hover:hover)]:group-hover:opacity-100 sm:[@media(hover:hover)]:pointer-events-none sm:[@media(hover:hover)]:group-hover:pointer-events-auto sm:[@media(hover:hover)]:focus-within:opacity-100 sm:[@media(hover:hover)]:focus-within:pointer-events-auto'
-                        : 'opacity-100'
-                }`}
-            >
-                {actionButtons}
-                {trailingButton && <div className="ml-auto flex items-center gap-2">{trailingButton}</div>}
+                {character.visual_tags?.length > 0 && (
+                    <div className="flex flex-wrap gap-1 mt-2.5">
+                        {character.visual_tags.slice(0, VISIBLE_TAG_LIMIT).map((tag, idx) => (
+                            <span key={idx} className="px-1.5 py-0.5 text-3xs bg-purple-500/10 text-purple-300 rounded border border-purple-500/20">{tag}</span>
+                        ))}
+                        {character.visual_tags.length > VISIBLE_TAG_LIMIT && (
+                            <span className="px-1.5 py-0.5 text-3xs text-gray-500">+{character.visual_tags.length - VISIBLE_TAG_LIMIT}</span>
+                        )}
+                    </div>
+                )}
+
+                {imageCount > 0 && (
+                    <div className="mt-2.5">
+                        <SceneCount count={imageCount} />
+                        <div className="max-h-24 overflow-y-auto custom-scrollbar rounded-lg">
+                            <SceneGallery images={images} compact />
+                        </div>
+                    </div>
+                )}
+
+                <div
+                    // Hidden means not tappable; gated on hover capability.
+                    className={`flex flex-wrap items-center gap-1.5 mt-auto pt-3 transition-opacity ${
+                        isManagementCard
+                            ? 'opacity-100 sm:[@media(hover:hover)]:opacity-0 sm:[@media(hover:hover)]:group-hover:opacity-100 sm:[@media(hover:hover)]:pointer-events-none sm:[@media(hover:hover)]:group-hover:pointer-events-auto sm:[@media(hover:hover)]:focus-within:opacity-100 sm:[@media(hover:hover)]:focus-within:pointer-events-auto'
+                            : 'opacity-100'
+                    }`}
+                >
+                    {actionButtons}
+                    {trailingButton && <div className="ml-auto flex items-center gap-1.5">{trailingButton}</div>}
+                </div>
             </div>
         </motion.div>
     );

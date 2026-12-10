@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Plus, Edit3, Trash2, Search, MapPin, X, Upload, Image as ImageIcon, Loader2 } from 'lucide-react';
+import { Plus, Edit3, Trash2, Search, MapPin, X, Upload, Image as ImageIcon, Loader2, Sparkles } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../api';
 import { assetUrl } from '../utils/assetUrl';
@@ -65,6 +65,20 @@ export default function Locations() {
     const [editingLocation, setEditingLocation] = useState(null);
     const [form, setForm] = useState(DEFAULT_FORM);
     const [tagInput, setTagInput] = useState('');
+    const [generatingLocationId, setGeneratingLocationId] = useState(null);
+
+    const handleGenerateLocationArt = async (location) => {
+        if (generatingLocationId) return;
+        setGeneratingLocationId(location.id);
+        try {
+            await api.post(`/api/v2/locations/${location.id}/generate-image`, {});
+            toast.success(`Queued scene art for "${location.name}"`);
+        } catch (err) {
+            toast.error(err?.message || 'Failed to queue location art');
+        } finally {
+            setGeneratingLocationId(null);
+        }
+    };
 
     const queryClient = useQueryClient();
     // See components/common/QueryState.jsx — a failed fetch used to render
@@ -251,67 +265,88 @@ export default function Locations() {
                 />
             ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {filteredLocations.map((location) => (
-                        <motion.div
-                            key={location.id}
-                            layout
-                            className="p-4 rounded-xl border border-white/10 bg-gray-800/40 hover:bg-gray-800/60 hover:border-white/20 transition-all group"
-                        >
-                            {location.image_path && (
-                                <img
-                                    src={location.image_path.startsWith('/static') ? location.image_path : assetUrl(location.image_path)}
-                                    alt={location.name}
-                                    className="w-full h-32 rounded-lg object-cover mb-3 border border-white/10"
-                                />
-                            )}
-                            <div className="flex items-start justify-between mb-2">
-                                <div className="flex items-center gap-2 min-w-0">
-                                    <MapPin size={16} className="text-blue-400 shrink-0" />
-                                    {/* `line-clamp-2 sm:truncate`: the name is the
-                                        only thing identifying a location, and the
-                                        hover-revealed action row beside it is
-                                        `shrink-0`, so `truncate` left the name
-                                        with the leftovers. */}
-                                    <h3 className="font-semibold text-white line-clamp-2 sm:truncate">{location.name}</h3>
-                                </div>
-                                {/* Visible on touch — a hover-revealed row is
-                                    permanently invisible on a phone while still
-                                    taking width from the title, and Edit is the
-                                    only route to a location. */}
-                                <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
-                                    <button
-                                        onClick={() => handleEdit(location)}
-                                        className="p-1 text-gray-400 hover:text-white rounded"
-                                        title="Edit"
-                                    >
-                                        <Edit3 size={12} />
-                                    </button>
-                                    <button
-                                        onClick={() => handleDelete(location)}
-                                        className="p-1 text-gray-400 hover:text-red-400 rounded"
-                                        title="Delete"
-                                    >
-                                        <Trash2 size={12} />
-                                    </button>
-                                </div>
-                            </div>
-                            {location.description && (
-                                <p className="text-sm text-gray-400 line-clamp-2 mb-2">{location.description}</p>
-                            )}
-                            {location.atmosphere && (
-                                <p className="text-xs text-gray-500 italic mb-2 line-clamp-1">{location.atmosphere}</p>
-                            )}
-                            {location.tags && location.tags.length > 0 && (
-                                <div className="flex flex-wrap gap-1">
-                                    {location.tags.map(tag => (
-                                        <span key={tag} className="text-xs px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-300 border border-blue-500/20">
-                                            {tag}
+                    {filteredLocations.map((location) => {
+                        const imgSrc = location.image_path
+                            ? (location.image_path.startsWith('/static') ? location.image_path : assetUrl(location.image_path))
+                            : null;
+                        const worldLabel = worlds.find((w) => w.id === location.world_id)?.name;
+                        return (
+                            <motion.div
+                                key={location.id}
+                                layout
+                                className="rounded-2xl border border-white/10 bg-gray-900/60 hover:bg-gray-900/80 hover:border-white/25 transition-all group overflow-hidden flex flex-col"
+                            >
+                                <div className="relative h-40 w-full bg-gradient-to-br from-slate-900 via-indigo-950/50 to-cyan-950/35 overflow-hidden shrink-0 border-b border-white/5">
+                                    {imgSrc ? (
+                                        <img
+                                            src={imgSrc}
+                                            alt={location.name}
+                                            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                                        />
+                                    ) : (
+                                        <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-slate-500">
+                                            <MapPin size={28} className="text-cyan-400/50" />
+                                            <span className="text-2xs uppercase tracking-widest text-slate-500">No Scene Art Yet</span>
+                                        </div>
+                                    )}
+                                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/65 to-transparent" />
+                                    {worldLabel && (
+                                        <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md border border-white/10 text-3xs font-medium text-cyan-200">
+                                            {worldLabel}
                                         </span>
-                                    ))}
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => handleGenerateLocationArt(location)}
+                                        disabled={generatingLocationId === location.id}
+                                        className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/65 hover:bg-cyan-500/25 backdrop-blur-md border border-white/15 hover:border-cyan-400/40 text-3xs font-semibold text-cyan-200 transition disabled:opacity-50"
+                                        title="Generate illustration for this location using ComfyUI"
+                                    >
+                                        {generatingLocationId === location.id
+                                            ? <Loader2 size={11} className="animate-spin" />
+                                            : <Sparkles size={11} />}
+                                        {imgSrc ? 'Regenerate Art' : 'Generate Art'}
+                                    </button>
+                                    <div className="absolute inset-x-3.5 bottom-2.5 flex items-center justify-between gap-2">
+                                        <h3 className="font-bold text-white text-base line-clamp-1 drop-shadow">{location.name}</h3>
+                                        <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
+                                            <button
+                                                onClick={() => handleEdit(location)}
+                                                className="p-1.5 text-gray-300 hover:text-white rounded-lg bg-black/50"
+                                                title="Edit"
+                                            >
+                                                <Edit3 size={12} />
+                                            </button>
+                                            <button
+                                                onClick={() => handleDelete(location)}
+                                                className="p-1.5 text-gray-300 hover:text-red-400 rounded-lg bg-black/50"
+                                                title="Delete"
+                                            >
+                                                <Trash2 size={12} />
+                                            </button>
+                                        </div>
+                                    </div>
                                 </div>
-                            )}
-                        </motion.div>
-                    ))}
+                                <div className="p-4 flex-1 flex flex-col">
+                                    {location.description && (
+                                        <p className="text-xs text-gray-300 line-clamp-2 mb-2 leading-relaxed">{location.description}</p>
+                                    )}
+                                    {location.atmosphere && (
+                                        <p className="text-2xs text-gray-500 italic mb-2.5 line-clamp-1">{location.atmosphere}</p>
+                                    )}
+                                    {location.tags && location.tags.length > 0 && (
+                                        <div className="flex flex-wrap gap-1 mt-auto">
+                                            {location.tags.slice(0, 5).map(tag => (
+                                                <span key={tag} className="text-3xs px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-300 border border-blue-500/20">
+                                                    {tag}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            </motion.div>
+                        );
+                    })}
                 </div>
             )}
 

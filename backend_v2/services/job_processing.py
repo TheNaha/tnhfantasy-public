@@ -728,7 +728,7 @@ async def _finalize_llm_job(
             "content": assistant_content,
         }
     elif job_type == "state_updater":
-        from services.updater_service import apply_updater_result
+        from services.updater_service import apply_story_updater_result, apply_updater_result
 
         meta = job.metadata_ or {}
         chat_id = meta.get("chat_id")
@@ -739,10 +739,36 @@ async def _finalize_llm_job(
         extra_meta = meta.get("extra_metadata")
         if not isinstance(extra_meta, dict):
             extra_meta = {}
+        story_id = meta.get("story_id") or extra_meta.get("story_id")
+        commit_id = meta.get("commit_id") or extra_meta.get("commit_id")
         triggered_gates = meta.get("triggered_gates") or extra_meta.get("triggered_gates") or []
         pending_chain = meta.get("pending_chain") or extra_meta.get("pending_chain")
         text = extract_first_text(final_result) or ""
         applied_summary = {}
+        if story_id and not chat_id and hasattr(job_service, "session") and job_service.session:
+            applied_summary = await asyncio.to_thread(
+                apply_story_updater_result,
+                job_service.session,
+                story_id=story_id,
+                raw_text=text,
+                triggered_gates=triggered_gates,
+                commit_id=commit_id,
+            )
+            await finalize_persisted_job_outputs(
+                job_service=job_service,
+                job_id=job_id,
+                outputs=[],
+                provider_id=provider_id,
+                load_balancer=load_balancer,
+                process_image_background_fn=None,
+                event_extra={
+                    "type": "state_updater",
+                    "metadata": {"story_id": story_id, "type": "state_updater"},
+                    "story_id": story_id,
+                    "applied": applied_summary,
+                },
+            )
+            return
         if chat_id and hasattr(job_service, "session") and job_service.session:
             applied_summary = await asyncio.to_thread(
                 apply_updater_result,
@@ -1100,6 +1126,24 @@ async def _finalize_llm_job(
             except Exception:
                 pass
             logger.warning("timeline_commit_failed", job_id=job_id, error=str(_exc))
+
+    if job_type == "story_continue":
+        try:
+            _story_id = job.metadata_.get("story_id") if job.metadata_ else None
+            _chapter_id = (job.metadata_.get("chapter_id") if job.metadata_ else None) or final_result.get("chapter_id")
+            _session = getattr(job_service, "session", None)
+            if _story_id and _session is not None:
+                from services.updater_service import enqueue_story_state_updater_if_needed
+
+                await enqueue_story_state_updater_if_needed(
+                    _session,
+                    story_id=_story_id,
+                    chapter_id=_chapter_id,
+                    beat_content=event_extra.get("content") or "",
+                    job_service=job_service,
+                )
+        except Exception as _story_upd_exc:
+            logger.warning("story_state_updater_post_beat_failed", job_id=job_id, error=str(_story_upd_exc))
 
     if job_type in ("chat_reply", "narrator"):
         chat_id = job.metadata_.get("chat_id") if job.metadata_ else None

@@ -4,6 +4,8 @@ import { bucketWorldId, groupScenarios, partitionByWorld, worldBadge } from '../
 import { useCreateCharacter } from '../../hooks/useCharacters';
 import { QueryErrorState } from '../common/QueryState';
 import ModalOverlay from '../common/ModalOverlay';
+import ClockDial from '../chat/WorldClock';
+import { formatWorldClock, resolveCalendar, tickOfPhase } from '../../utils/worldClock';
 /**
  * World-first story creation.
  *
@@ -17,18 +19,25 @@ import ModalOverlay from '../common/ModalOverlay';
  * the chosen world; foreign options are disabled (crossover is granted from
  * the World page, not at creation time).
  */
-export default React.memo(function CreateStoryModal({ title, onTitleChange, onConfirm, onClose, worlds = [], worldId = '', onWorldChange, characters = [], locations = [], scenarios = [], charactersError = null, locationsError = null, scenariosError = null, onRetryCharacters, onRetryLocations, onRetryScenarios }) {
+export default React.memo(function CreateStoryModal({ title, onTitleChange, onConfirm, onClose, worlds = [], worldId = '', onWorldChange, characters = [], locations = [], scenarios = [], personas = [], charactersError = null, locationsError = null, scenariosError = null, onRetryCharacters, onRetryLocations, onRetryScenarios }) {
     useEscapeKey(onClose, true);
 
     const bucketId = bucketWorldId(worlds);
     const scopeWorldId = worldId || bucketId || null;
+    const selectedWorld = useMemo(() => worlds.find((w) => w.id === scopeWorldId) || null, [worlds, scopeWorldId]);
+    const worldCal = useMemo(() => resolveCalendar(selectedWorld), [selectedWorld]);
     const [selectedCharacterIds, setSelectedCharacterIds] = useState([]);
     const [selectedLocationIds, setSelectedLocationIds] = useState([]);
     const [selectedScenarioId, setSelectedScenarioId] = useState('');
+    const [selectedPersonaId, setSelectedPersonaId] = useState('');
+    const [startDay, setStartDay] = useState(1);
+    const [startTick, setStartTick] = useState(null);
     const [newObjectName, setNewObjectName] = useState('');
     const [newObjectDesc, setNewObjectDesc] = useState('');
     const [extraCharacters, setExtraCharacters] = useState([]);
     const createCharacter = useCreateCharacter();
+
+    const effectiveTick = startTick != null ? startTick : tickOfPhase(worldCal, undefined);
 
     const allCharacters = useMemo(() => [...extraCharacters, ...characters], [extraCharacters, characters]);
     const charParts = partitionByWorld(allCharacters, scopeWorldId, bucketId);
@@ -72,12 +81,20 @@ export default React.memo(function CreateStoryModal({ title, onTitleChange, onCo
 
     const handleConfirm = () => {
         if (missing.length > 0) return;
+        const firstLocId = selectedLocationIds[0] || null;
+        const firstLoc = firstLocId ? locations.find((l) => l.id === firstLocId) : null;
         onConfirm({
             title: title.trim(),
             world_id: scopeWorldId || null,
             character_ids: selectedCharacterIds,
             location_ids: selectedLocationIds,
             scenario_id: selectedScenarioId || null,
+            persona_id: selectedPersonaId || null,
+            start_day: startDay || 1,
+            start_tick: effectiveTick,
+            start_location_id: firstLocId,
+            start_location_label: firstLoc?.name || null,
+            require_anchor: true,
         });
     };
 
@@ -125,6 +142,34 @@ export default React.memo(function CreateStoryModal({ title, onTitleChange, onCo
                         <select aria-label="World" data-testid="create-story-world-select" value="" disabled className="w-full bg-gray-800/50 border border-gray-700/50 rounded-lg px-3 py-2 text-sm text-gray-200 focus:outline-none focus:border-blue-500/50"><option value="">Freeform / shared</option></select>
                     )}
                     <p className="text-xs text-gray-500">Every story runs inside a world. <span className="text-gray-300">Freeform / shared</span> is for one-off runs with no world of their own.</p>
+                </div>
+                <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Starting World Clock</label>
+                    <div className="flex items-center gap-4 rounded-xl border border-white/10 bg-gray-800/30 p-3">
+                        <ClockDial
+                            cal={worldCal}
+                            tick={effectiveTick}
+                            onChange={(next) => setStartTick(next)}
+                            size={96}
+                        />
+                        <div className="flex-1 space-y-2 min-w-0">
+                            <div className="flex items-center gap-2">
+                                <span className="text-xs text-gray-400">{worldCal.day_noun}</span>
+                                <input
+                                    type="number"
+                                    min="1"
+                                    aria-label="Story start day"
+                                    value={startDay}
+                                    onChange={(e) => setStartDay(Math.max(1, Number(e.target.value) || 1))}
+                                    className="w-20 bg-gray-800/70 border border-gray-700/60 rounded-lg px-2.5 py-1.5 text-sm text-gray-200 focus:outline-none focus:border-blue-500/50"
+                                />
+                            </div>
+                            <p className="text-xs text-cyan-300/90 truncate" data-testid="create-story-clock-preview">
+                                {formatWorldClock(worldCal, startDay || 1, effectiveTick)}
+                            </p>
+                            <p className="text-[11px] text-gray-500">Scrub the dial to anchor when this story timeline begins.</p>
+                        </div>
+                    </div>
                 </div>
                 <input
                     autoFocus
@@ -187,6 +232,23 @@ export default React.memo(function CreateStoryModal({ title, onTitleChange, onCo
                         <p className="text-xs text-amber-300/90">This world has no scenario yet — a story needs one. Create one from the World page.</p>
                     ) : null}
                 </div>
+                {personas.length > 0 && (
+                    <div className="space-y-2">
+                        <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Reader Persona (Optional)</label>
+                        <select
+                            aria-label="Persona"
+                            data-testid="create-story-persona-select"
+                            value={selectedPersonaId}
+                            onChange={(e) => setSelectedPersonaId(e.target.value)}
+                            className="w-full bg-gray-800/50 border border-gray-700/50 rounded-lg px-3 py-2 text-sm text-gray-200 focus:outline-none focus:border-blue-500/50"
+                        >
+                            <option value="">Third-person / no persona</option>
+                            {personas.map((p) => (
+                                <option key={p.id} value={p.id}>{p.name}</option>
+                            ))}
+                        </select>
+                    </div>
+                )}
                 <div className="flex flex-col items-end gap-2">
                     <div className="flex gap-2">
                         <button

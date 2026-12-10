@@ -1807,6 +1807,64 @@ async def _handle_suggest_reply(job_data: dict[str, Any], session: Any = None) -
     return
 
 
+async def _handle_location_image(job_data: dict[str, Any], session: Any = None):
+    """Attach a completed location scene illustration to `Location.image_path`."""
+    meta = _job_metadata(job_data)
+    location_id = meta.get("location_id")
+    first_path = _first_output_path(job_data)
+    if not location_id or not first_path:
+        return
+    from core.entities import Location
+
+    async def _write(active_session):
+        loc = active_session.get(Location, location_id)
+        if loc is None:
+            return
+        loc.image_path = first_path
+        loc.updated_at = datetime.now(timezone.utc)
+        active_session.add(loc)
+        active_session.commit()
+
+    if session is not None:
+        await _write(session)
+    else:
+        from infrastructure.deps import get_session_context
+
+        async with get_session_context() as active_session:
+            await _write(active_session)
+
+
+async def _handle_world_art(job_data: dict[str, Any], session: Any = None):
+    """Attach completed world banner or atlas map art to `World.cover_image_path` / `map_image_path`."""
+    meta = _job_metadata(job_data)
+    world_id = meta.get("world_id")
+    art_kind = str(meta.get("art_kind") or "cover").lower()
+    first_path = _first_output_path(job_data)
+    if not world_id or not first_path:
+        return
+    from core.entities import World
+
+    async def _write(active_session):
+        world = active_session.get(World, world_id)
+        if world is None:
+            return
+        if art_kind == "map":
+            world.map_image_path = first_path
+        else:
+            world.cover_image_path = first_path
+        world.updated_at = datetime.now(timezone.utc)
+        active_session.add(world)
+        active_session.commit()
+
+    if session is not None:
+        await _write(session)
+    else:
+        from infrastructure.deps import get_session_context
+
+        async with get_session_context() as active_session:
+            await _write(active_session)
+
+
 _EVENT_DISPATCH: dict[str, Any] = {
     "impersonation": _handle_impersonation,
     "suggest_reply": _handle_suggest_reply,
@@ -1826,6 +1884,8 @@ _EVENT_DISPATCH: dict[str, Any] = {
     "image_to_story": _handle_image_to_story,
     "character_avatar_animate": _handle_avatar_animate,
     "character_expression": _handle_character_expression,
+    "location_image": _handle_location_image,
+    "world_art": _handle_world_art,
 }
 
 # Job kinds whose completed output is recoverable by replaying the handler.

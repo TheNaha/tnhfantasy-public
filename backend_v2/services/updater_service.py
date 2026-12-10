@@ -30,6 +30,9 @@ from core.entities import (
     Message,
     MessageRole,
     Scenario,
+    Story,
+    StoryChapter,
+    TimelineCommit,
     WorldEdge,
     World,
 )
@@ -301,6 +304,27 @@ def _infer_time_from_text(*texts: Optional[str]) -> Optional[str]:
     return None
 
 
+def _infer_weather_from_text(*texts: Optional[str]) -> Optional[str]:
+    combined = "\n".join(filter(None, texts)).lower()
+    if not combined:
+        return None
+    weather_cues = (
+        (("typhoon", "downpour", "torrential", "heavy rain", "pouring rain", "rainy season"), "Heavy rain"),
+        (("thunderstorm", "lightning", "storm clouds", "storm"), "Thunderstorm"),
+        (("rain", "drizzle", "puddles", "wet asphalt", "umbrella"), "Rainy"),
+        (("blizzard", "snowstorm"), "Blizzard"),
+        (("snow", "frost", "freezing", "icicles"), "Snowy & cold"),
+        (("thick fog", "misty", "foggy", "haze", "fog"), "Misty & foggy"),
+        (("overcast", "grey daylight", "cloudy"), "Overcast"),
+        (("scorching", "blazing sun", "sweltering", "heatwave"), "Hot & sunny"),
+        (("windy", "gale", "howling wind"), "Windy"),
+    )
+    for cues, label in weather_cues:
+        if any(cue in combined for cue in cues):
+            return label
+    return None
+
+
 def _infer_relationship_from_text(*texts: Optional[str]) -> Optional[str]:
     combined = "\n".join(filter(None, texts)).lower()
     if not combined:
@@ -497,7 +521,7 @@ def seed_initial_state_snapshot(
 
     # 8b. Extended Physical & Narrative State
     snap.setdefault("physical_condition", "Healthy & unharmed")
-    snap.setdefault("weather", "Clear")
+    snap.setdefault("weather", _infer_weather_from_text(prose) or "Clear")
     snap.setdefault("quests_and_goals", [])
     snap.setdefault("social_status", "Neutral observer")
 
@@ -1700,5 +1724,508 @@ def _apply_updater_result(
         "memories_created": memories_created,
         "lore_created": lore_created,
         "last_updater_result": last_updater_result,
+        "state_snapshot": snapshot,
+    }
+
+
+_STORY_GATE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("gate_world_clock", ("dawn", "morning", "noon", "afternoon", "evening", "dusk", "night", "midnight", "hour", "hours", "next day", "days later", "sunrise", "sunset", "slept", "woke")),
+    ("gate_location_or_scene", ("entered", "arrived", "walked into", "stepped into", "traveled", "left the", "reached the", "tavern", "castle", "forest", "harbor", "hall", "chamber", "street", "city")),
+    ("gate_weather_environment", ("rain", "storm", "snow", "fog", "mist", "wind", "thunder", "sunlight", "blizzard", "heat")),
+    ("gate_inventory_or_items", ("picked up", "handed", "gave", "took the", "drew", "equipped", "dropped", "lost the", "coin", "key", "letter", "blade", "potion", "relic", "map")),
+    ("gate_physical_condition", ("wounded", "bleeding", "injured", "exhausted", "healed", "bruised", "scar", "poison", "tired", "collapsed")),
+    ("gate_character_outfit", ("wearing", "changed into", "cloak", "armor", "dress", "robe", "coat", "uniform", "removed")),
+    ("gate_relationship_dynamic", ("trusted", "betrayed", "kissed", "embraced", "vowed", "promised", "argued", "reconciled", "forgave", "ally", "enemy")),
+    ("gate_quests_or_goals", ("quest", "mission", "objective", "goal", "vow", "search for", "must find", "promised to", "task")),
+    ("gate_lore_discovery", ("ancient", "legend", "prophecy", "secret", "history", "chronicle", "forbidden", "revealed")),
+    ("gate_social_status", ("bounty", "knight", "exile", "wanted", "promoted", "noble", "outlaw", "reputation")),
+    ("gate_durable_memory", ("remembered", "confessed", "truth", "never forget", "swore", "secretly")),
+)
+
+
+def infer_story_beat_gates(prose: str) -> List[str]:
+    """Infer which of Laya's 16 Statekeeper gates apply to a Story beat."""
+    text = (prose or "").strip()
+    if len(text) < 20:
+        return []
+    low = text.lower()
+    gates: List[str] = ["gate_world_clock", "gate_character_mood", "gate_current_activity", "gate_scene_tone"]
+    for gate_key, cues in _STORY_GATE_PATTERNS:
+        if any(cue in low for cue in cues) and gate_key not in gates:
+            gates.append(gate_key)
+    return gates
+
+
+async def enqueue_story_state_updater_if_needed(
+    session: Session,
+    *,
+    story_id: str,
+    chapter_id: Optional[str] = None,
+    beat_content: str = "",
+    job_service: Any,
+    commit_id: Optional[str] = None,
+    force: bool = False,
+) -> Optional[str]:
+    """Enqueue a background `state_updater` job on the `util` role for a Story beat."""
+    story = session.get(Story, story_id)
+    if not story:
+        return None
+    if not force and getattr(story, "statekeeper_enabled", True) is False:
+        return None
+
+    recent_lines: List[str] = []
+    if chapter_id:
+        chapter = session.get(StoryChapter, chapter_id)
+        if chapter and isinstance(chapter.beats, list) and chapter.beats:
+            for beat in chapter.beats[-6:]:
+                if isinstance(beat, dict) and (beat.get("content") or "").strip():
+                    role_label = "Author" if beat.get("role") == "user" else "Narrator"
+                    recent_lines.append(f"{role_label}: {(beat.get('content') or '').strip()}")
+        elif chapter and (chapter.content or "").strip():
+            recent_lines.append(f"Narrator: {chapter.content.strip()[-2000:]}")
+    if beat_content and beat_content.strip():
+        if not recent_lines or beat_content.strip() not in recent_lines[-1]:
+            recent_lines.append(f"Narrator: {beat_content.strip()}")
+    if not recent_lines:
+        return None
+
+    combined_prose = "\n".join(recent_lines[-3:])
+    triggered = list(UPDATER_GATE_KEYS) if force else infer_story_beat_gates(combined_prose)
+    if not triggered:
+        return None
+
+    primary_char = None
+    char_ids = story.character_ids or []
+    if char_ids:
+        primary_char = session.get(Character, char_ids[0])
+    char_name = primary_char.name if primary_char else (story.title or "Protagonist")
+    user_name = story.persona_name or "Narrator"
+
+    snap = snapshot_copy(getattr(story, "state_snapshot", None))
+    clock = coerce_dict(snap.get("world_clock"))
+    prompt = build_state_updater_prompt(
+        character_name=char_name,
+        user_name=user_name,
+        current_location=clock.get("location"),
+        current_time=clock.get("time_of_day"),
+        state_snapshot=snap,
+        recent_lines=recent_lines,
+        triggered_gates=triggered,
+        available_expressions=list((getattr(primary_char, "expressions", None) or {}).keys()) if primary_char else None,
+    )
+
+    system_prompt, samplers = _resolve_updater_agent_prompt(
+        session,
+        char_name=char_name,
+        user_name=user_name,
+        chat=None,
+        triggered_gates=triggered,
+    )
+
+    from services.llm_workflow import build_llm_workflow
+
+    workflow, metadata = build_llm_workflow(
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ],
+        type_="state_updater",
+        story_id=story_id,
+        character_id=primary_char.id if primary_char else None,
+        workspace="story",
+        source="state_updater",
+        model=resolve_llm_target("state_updater", session).model_id,
+        session=session,
+        samplers={
+            **samplers,
+            "temperature": 0.2,
+            "max_output_tokens": 600,
+        },
+        background=True,
+        response_format=STATE_UPDATER_SCHEMA,
+        extra_metadata={
+            "story_id": story_id,
+            "chapter_id": chapter_id,
+            "commit_id": commit_id,
+            "triggered_gates": triggered,
+        },
+    )
+
+    try:
+        job = await job_service.create_job(task_type="llm", workflow=workflow, metadata=metadata)
+        from services.job_queue import queue_manager
+
+        await queue_manager.enqueue(job.id, task_type="llm")
+        logger.info(
+            "story_state_updater_enqueued",
+            story_id=story_id,
+            job_id=job.id,
+            triggered_gates=triggered,
+        )
+        return job.id
+    except Exception as exc:
+        logger.warning("story_state_updater_enqueue_failed", story_id=story_id, error=str(exc))
+        return None
+
+
+def apply_story_updater_result(
+    session: Session,
+    *,
+    story_id: str,
+    raw_text: str,
+    triggered_gates: Optional[List[str]] = None,
+    commit_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Apply Statekeeper deltas to a Story's `state_snapshot`, World Clock, and TimelineCommit."""
+    try:
+        return _apply_story_updater_result(
+            session,
+            story_id=story_id,
+            raw_text=raw_text,
+            triggered_gates=triggered_gates,
+            commit_id=commit_id,
+        )
+    except Exception:
+        try:
+            session.rollback()
+        except Exception:
+            pass
+        raise
+
+
+def _apply_story_updater_result(
+    session: Session,
+    *,
+    story_id: str,
+    raw_text: str,
+    triggered_gates: Optional[List[str]] = None,
+    commit_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    deltas = parse_updater_json(raw_text)
+    if not deltas:
+        return {"applied": False, "reason": "empty_or_invalid_json"}
+
+    story = session.get(Story, story_id)
+    if not story:
+        return {"applied": False, "reason": "story_not_found"}
+
+    now = datetime.now(timezone.utc)
+    snapshot = snapshot_copy(story.state_snapshot)
+    world_updates: Dict[str, Any] = {}
+    applied_fields: List[str] = []
+
+    allowed_fields = allowed_updater_fields(triggered_gates, snapshot.get("director_mode"))
+    dropped_keys: List[str] = []
+    if allowed_fields is not None:
+        dropped_keys = sorted(key for key in deltas if key not in allowed_fields)
+        if dropped_keys:
+            deltas = {key: value for key, value in deltas.items() if key in allowed_fields}
+
+    clock = coerce_dict(snapshot.get("world_clock"))
+    prev_phase = clock.get("time_of_day") if isinstance(clock.get("time_of_day"), str) else None
+    cur_location = clock.get("location") or ""
+    matched_loc_id: str | None = story.location_ids[0] if story.location_ids else None
+
+    # 1. Location + auto-materialize Location row inside story's world
+    new_loc = deltas.get("story_location")
+    if isinstance(new_loc, str) and new_loc.strip() and new_loc.strip().lower() != "null":
+        loc_clean = new_loc.strip()
+        if loc_clean != cur_location:
+            cur_location = loc_clean
+            world_updates["location"] = loc_clean
+            applied_fields.append("story_location")
+            matched_loc = None
+            if story.world_id:
+                matched_loc = session.exec(
+                    select(Location)
+                    .where(
+                        Location.world_id == story.world_id,
+                        func.lower(Location.name) == loc_clean.lower(),
+                    )
+                    .limit(1)
+                ).first()
+            if matched_loc is None and snapshot.get("auto_create_locations", True):
+                from services.world_ownership import link_to_world
+
+                matched_loc = Location(
+                    name=loc_clean,
+                    description=deltas.get("scene_summary") or f"Discovered in story '{story.title}'.",
+                    atmosphere=deltas.get("story_time") or "Atmospheric story setting",
+                    tags=["auto-discovered"],
+                    created_at=now,
+                    updated_at=now,
+                )
+                if story.world_id:
+                    link_to_world(session, matched_loc, story.world_id)
+                session.add(matched_loc)
+                session.flush()
+            if matched_loc is not None:
+                matched_loc_id = matched_loc.id
+                world_updates["location_id"] = matched_loc.id
+                existing_locs = list(story.location_ids or [])
+                if matched_loc.id not in existing_locs:
+                    story.location_ids = existing_locs + [matched_loc.id]
+
+    # 2. World Clock (day, tick, phase, chronology_log)
+    _clock_world = session.get(World, story.world_id) if story.world_id else None
+    from services.timeline_service import (
+        phase_at_tick as _phase_at_tick,
+        resolve_calendar as _resolve_clock_cal,
+        snap_phase as _snap_clock_phase,
+        tick_of_phase as _tick_of_clock_phase,
+        tick_phases_for as _tick_phases_for,
+    )
+
+    _clock_cal = _resolve_clock_cal(_clock_world)
+    new_time = deltas.get("story_time")
+    if isinstance(new_time, str) and new_time.strip() and new_time.strip().lower() != "null":
+        _hhmm = re.search(r"\b(\d{1,2}):(\d{2})\b", new_time)
+        if _hhmm and _clock_cal.get("minutes_per_hour") == 60:
+            _h, _m = int(_hhmm.group(1)), int(_hhmm.group(2))
+            _tick = _h * 60 + _m
+            if 0 <= _tick < _clock_cal["ticks_per_day"]:
+                deltas["clock_tick"] = _tick
+        else:
+            time_clean = _snap_clock_phase(_clock_world, new_time.strip())
+            if time_clean != clock.get("time_of_day"):
+                clock["time_of_day"] = time_clean
+                world_updates["time"] = time_clean
+                applied_fields.append("story_time")
+
+    cur_day = coerce_int(clock.get("day"), 1)
+    try:
+        day_delta = int(deltas.get("clock_day_delta") or 0)
+    except (TypeError, ValueError):
+        day_delta = 0
+    if day_delta > 0:
+        cur_day += day_delta
+        applied_fields.append("clock_day_delta")
+    clock["day"] = max(1, cur_day)
+
+    _delta_tick = deltas.get("clock_tick")
+    if isinstance(_delta_tick, int) and 0 <= _delta_tick < _clock_cal["ticks_per_day"]:
+        clock["tick"] = _delta_tick
+        clock["time_of_day"] = _phase_at_tick(_clock_cal, _delta_tick)
+        world_updates["time"] = clock["time_of_day"]
+        if "story_time" not in applied_fields:
+            applied_fields.append("story_time")
+    else:
+        clock["time_of_day"] = _snap_clock_phase(_clock_world, clock.get("time_of_day") or "Evening")
+        if not isinstance(clock.get("tick"), int) or "story_time" in applied_fields:
+            clock["tick"] = _tick_of_clock_phase(_clock_cal, clock["time_of_day"])
+    clock["location"] = cur_location or clock.get("location") or "Starting Scene"
+
+    chronology_log: List[Dict[str, Any]] = coerce_dict_list(clock.get("chronology_log"))
+    chrono_event = deltas.get("chronology_event")
+    if isinstance(chrono_event, str) and chrono_event.strip() and chrono_event.strip().lower() != "null":
+        chronology_log.append(
+            {
+                "day": clock["day"],
+                "tick": clock.get("tick"),
+                "time": clock["time_of_day"],
+                "location": clock["location"],
+                "event": chrono_event.strip(),
+                "timestamp": now.isoformat(),
+            }
+        )
+    elif world_updates:
+        summary_ev = deltas.get("scene_summary") or f"Story moved to {clock['location']} ({clock['time_of_day']})."
+        chronology_log.append(
+            {
+                "day": clock["day"],
+                "tick": clock.get("tick"),
+                "time": clock["time_of_day"],
+                "location": clock["location"],
+                "event": str(summary_ev).strip(),
+                "timestamp": now.isoformat(),
+            }
+        )
+    clock["chronology_log"] = chronology_log[-50:]
+    snapshot["world_clock"] = clock
+
+    # 3. Character & Scene Snapshot Fields
+    locked = set(snapshot.get("locked_fields") or [])
+    for field_key in (
+        "character_mood",
+        "current_activity",
+        "character_outfit",
+        "relationship_status",
+        "scene_summary",
+        "emotional_tone",
+        "physical_condition",
+        "weather",
+        "social_status",
+    ):
+        if field_key in locked:
+            continue
+        val = deltas.get(field_key)
+        if isinstance(val, str) and val.strip() and val.strip().lower() != "null":
+            snapshot[field_key] = val.strip()
+            applied_fields.append(field_key)
+
+    if "inventory" not in locked:
+        if isinstance(deltas.get("inventory"), list):
+            snapshot["inventory"] = deltas["inventory"]
+            applied_fields.append("inventory")
+        else:
+            inv = list(snapshot.get("inventory") or [])
+            inv_changed = False
+            for add_item in deltas.get("inventory_add") or []:
+                s = str(add_item).strip()
+                if s and s not in inv:
+                    inv.append(s)
+                    inv_changed = True
+            for rem_item in deltas.get("inventory_remove") or []:
+                s = str(rem_item).strip().lower()
+                new_inv = [x for x in inv if str(x).strip().lower() != s]
+                if len(new_inv) != len(inv):
+                    inv = new_inv
+                    inv_changed = True
+            if inv_changed:
+                snapshot["inventory"] = inv
+                applied_fields.append("inventory")
+
+    if "quests_and_goals" not in locked and isinstance(deltas.get("quests_and_goals"), list):
+        snapshot["quests_and_goals"] = [str(q).strip() for q in deltas["quests_and_goals"] if str(q).strip()]
+        applied_fields.append("quests_and_goals")
+
+    # 4. Relationships update
+    rels_update = deltas.get("relationships_update")
+    if isinstance(rels_update, list) and rels_update:
+        current_rels = coerce_dict_list(snapshot.get("relationships"))
+        rel_by_target = {
+            str(r.get("target_name") or "").strip().lower(): dict(r)
+            for r in current_rels
+            if isinstance(r, dict) and r.get("target_name")
+        }
+        for r_up in rels_update:
+            if not isinstance(r_up, dict):
+                continue
+            t_name = str(r_up.get("target_name") or "").strip()
+            if not t_name:
+                continue
+            key = t_name.lower()
+            entry = rel_by_target.get(key) or {"target_name": t_name, "target_type": "character", "affinity": 50}
+            if r_up.get("status"):
+                entry["status"] = str(r_up["status"]).strip()
+            if isinstance(r_up.get("affinity"), (int, float)):
+                entry["affinity"] = max(0, min(100, int(r_up["affinity"])))
+            rel_by_target[key] = entry
+        snapshot["relationships"] = list(rel_by_target.values())
+        applied_fields.append("relationships")
+
+    # 5. Lore discovery
+    lore_created = 0
+    new_lore = deltas.get("new_lore")
+    if isinstance(new_lore, list) and new_lore:
+        target_lb_id = (story.lorebook_ids or [None])[0]
+        if not target_lb_id and story.world_id:
+            from services.world_onboarding_service import ensure_canon_book
+
+            if _clock_world is not None:
+                target_lb_id = ensure_canon_book(session, _clock_world).id
+        if target_lb_id:
+            for item in new_lore[:3]:
+                if not isinstance(item, dict):
+                    continue
+                content = str(item.get("content") or "").strip()
+                keys = coerce_string_list(item.get("keys"))
+                if not content or not keys:
+                    continue
+                session.add(
+                    LorebookEntry(
+                        lorebook_id=target_lb_id,
+                        keys=keys,
+                        content=content,
+                        category=str(item.get("category") or "lore"),
+                        tags=["auto-discovered", "story-statekeeper"],
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                lore_created += 1
+            if lore_created:
+                applied_fields.append("new_lore")
+
+    last_updater_result = {
+        "applied": True,
+        "timestamp": now.isoformat(),
+        "triggered_gates": list(triggered_gates or []),
+        "applied_fields": applied_fields,
+        "dropped_keys": dropped_keys,
+        "world_updates": world_updates,
+        "lore_created": lore_created,
+        "deltas": deltas,
+    }
+    snapshot["last_updater_result"] = last_updater_result
+    snapshot["statekeeper_updated_at"] = now.isoformat()
+    snapshot["last_triggered_gates"] = list(triggered_gates or [])
+
+    story.state_snapshot = snapshot
+    story.updated_at = now
+    session.add(story)
+    session.commit()
+
+    # 6. Stamp the Story timeline commit + phase-crossing world_tick
+    try:
+        from services import timeline_service
+
+        timeline = timeline_service.timeline_for_story(session, story)
+        if timeline is not None:
+            target_commit = (
+                session.get(TimelineCommit, commit_id)
+                if commit_id
+                else timeline_service.head_commit(session, timeline)
+            )
+            if target_commit is not None and target_commit.timeline_id == timeline.id:
+                existing_snap = copy.deepcopy(target_commit.snapshot_after) if isinstance(target_commit.snapshot_after, dict) else {}
+                existing_snap["state_snapshot"] = copy.deepcopy(snapshot)
+                existing_snap["memory"] = story.memory
+                target_commit.snapshot_after = existing_snap
+                target_commit.clock_day = clock.get("day")
+                target_commit.clock_phase = clock.get("time_of_day")
+                target_commit.clock_tick = clock.get("tick")
+                if matched_loc_id:
+                    target_commit.clock_location_id = matched_loc_id
+                target_commit.clock_location_label = clock.get("location")
+                if snapshot.get("scene_summary"):
+                    target_commit.summary = snapshot["scene_summary"]
+                session.add(target_commit)
+                session.commit()
+
+                cross_phase = clock.get("time_of_day") if isinstance(clock.get("time_of_day"), str) else None
+                if (
+                    _clock_world is not None
+                    and cross_phase
+                    and cross_phase in _tick_phases_for(_clock_world)
+                    and prev_phase != cross_phase
+                ):
+                    timeline_service.append_commit(
+                        session,
+                        timeline,
+                        kind="world_tick",
+                        snapshot_after={"memory": story.memory, "state_snapshot": copy.deepcopy(snapshot)},
+                        clock_day=clock.get("day"),
+                        clock_phase=cross_phase,
+                        clock_tick=clock.get("tick"),
+                        clock_location_id=matched_loc_id,
+                        clock_location_label=clock.get("location"),
+                        summary=f"Phase crossing: {cross_phase}",
+                        sealed=True,
+                    )
+                    session.commit()
+    except Exception as exc:
+        try:
+            session.rollback()
+        except Exception:
+            pass
+        logger.warning("story_timeline_commit_seal_failed", story_id=story_id, error=str(exc))
+
+    return {
+        "applied": True,
+        "story_id": story_id,
+        "world_updates": world_updates,
+        "lore_created": lore_created,
+        "applied_fields": applied_fields,
         "state_snapshot": snapshot,
     }

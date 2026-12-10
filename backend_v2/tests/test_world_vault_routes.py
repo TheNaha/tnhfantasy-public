@@ -304,6 +304,28 @@ class TestCharactersRoute:
         assert response.status_code == 200
         assert response.json()["name"] == "New Name"
 
+    def test_presence_kind_round_trips_and_validates(self, client, session):
+        create = client.post("/api/v2/characters", json={"name": "The Meridian", "presence_kind": "entity"})
+        assert create.status_code == 200, create.text
+        char_id = create.json()["id"]
+        assert create.json()["presence_kind"] == "entity"
+
+        patched = client.patch(f"/api/v2/characters/{char_id}", json={"presence_kind": "place"})
+        assert patched.status_code == 200
+        assert patched.json()["presence_kind"] == "place"
+
+        bogus = client.patch(f"/api/v2/characters/{char_id}", json={"presence_kind": "ghost"})
+        assert bogus.status_code == 422, bogus.text
+
+    def test_infer_presence_kind_from_card_text(self):
+        from api.routes.world_vault.characters import infer_presence_kind
+        from core.entities import Character as _C
+
+        ship = _C(name="Meridian", description="The Meridian is a starship. She is sentient and proud.")
+        assert infer_presence_kind(ship) == "entity"
+        person = _C(name="Aria", description="A herbalist who keeps a shop by the docks.")
+        assert infer_presence_kind(person) == "person"
+
     def test_delete_character(self, client, session):
         create = client.post("/api/v2/characters", json={"name": "To Delete"})
         char_id = create.json()["id"]

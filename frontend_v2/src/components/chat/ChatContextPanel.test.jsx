@@ -29,6 +29,7 @@ vi.mock('../../hooks/useTimeline', () => ({
     useRewindTimeline: () => ({ mutate: vi.fn() }),
     useForkChat: () => ({ mutate: vi.fn() }),
     useForkStory: () => ({ mutate: vi.fn() }),
+    useTimeJump: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 // The panel's neighbours each own their own fetching; stub them so this test

@@ -29,6 +29,10 @@ import { formatWorldClock, resolveCalendar } from '../utils/worldClock';
 import { bucketWorldId } from '../components/workspace/worldScope';
 import { isSetupComplete, markSetupComplete } from '../utils/setupComplete';
 import { EXPERT_TOOLS } from '../constants/navigation';
+import { assetUrl } from '../utils/assetUrl';
+
+const charAvatarUrl = (charId) => (charId ? `/api/v2/characters/${charId}/avatar` : null);
+const resolveArtUrl = (path) => (!path ? null : (path.startsWith('/static') || path.startsWith('http') ? path : assetUrl(path)));
 
 const asList = (value) => Array.isArray(value) ? value : (value?.chats || value?.stories || value?.worlds || []);
 
@@ -178,38 +182,63 @@ export default function RoleplayWorkspace() {
         >
             <div className="space-y-8">
                 {/* Resume hero — the most recent session, one click back in. */}
-                {!isLoading && !sessionsError && heroSession && (
-                    <section
-                        aria-label="Continue where you left off"
-                        className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-purple-950/40 via-slate-950/60 to-cyan-950/30 p-6 sm:p-8"
-                    >
-                        <div className="absolute -right-16 -top-24 h-64 w-64 rounded-full bg-cyan-500/10 blur-3xl" />
-                        <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center">
-                            <div className="min-w-0 flex-1">
-                                <div className="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300">
-                                    Continue · {heroSession.kind}
-                                    {clockLabelFor(heroSession) && (
-                                        <span className="normal-case tracking-normal text-slate-400">· {clockLabelFor(heroSession)}</span>
-                                    )}
+                {!isLoading && !sessionsError && heroSession && (() => {
+                    const heroWorld = worlds.find((w) => w.id === (heroSession.world_id || bucketId));
+                    const heroBanner = resolveArtUrl(heroWorld?.cover_image_path);
+                    const heroAvatar = charAvatarUrl(heroSession.character_id);
+                    return (
+                        <section
+                            aria-label="Continue where you left off"
+                            className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-purple-950/50 via-slate-950/75 to-cyan-950/40 p-6 sm:p-8 shadow-2xl"
+                        >
+                            {heroBanner && (
+                                <img
+                                    src={heroBanner}
+                                    alt=""
+                                    className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-25 blur-[1px]"
+                                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                />
+                            )}
+                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0B0E14]/90 via-[#0B0E14]/70 to-[#0B0E14]/45" />
+                            <div className="absolute -right-16 -top-24 h-64 w-64 rounded-full bg-cyan-500/15 blur-3xl" />
+                            <div className="relative flex flex-col gap-5 sm:flex-row sm:items-center">
+                                {heroAvatar && (
+                                    <div className="h-20 w-20 sm:h-24 sm:w-24 shrink-0 rounded-2xl overflow-hidden border border-white/15 bg-slate-900/80 shadow-xl">
+                                        <img
+                                            src={heroAvatar}
+                                            alt=""
+                                            className="h-full w-full object-cover object-top"
+                                            onError={(e) => { e.currentTarget.parentElement.style.display = 'none'; }}
+                                        />
+                                    </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                    <div className="mb-1 flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300">
+                                        Continue · {heroSession.kind}
+                                        {clockLabelFor(heroSession) && (
+                                            <span className="normal-case tracking-normal text-slate-300">· {clockLabelFor(heroSession)}</span>
+                                        )}
+                                    </div>
+                                    <h2 className="truncate text-2xl font-bold text-white sm:text-3xl">
+                                        {heroSession.name || heroSession.title || 'Untitled session'}
+                                    </h2>
+                                    <p className="mt-1 text-sm text-slate-400">
+                                        {heroSession.story_location ? `${heroSession.story_location} · ` : ''}
+                                        Last touched {formatUpdated(heroSession.updated_at || heroSession.created_at)}
+                                    </p>
                                 </div>
-                                <h2 className="truncate text-2xl font-bold text-white sm:text-3xl">
-                                    {heroSession.name || heroSession.title || 'Untitled session'}
-                                </h2>
-                                <p className="mt-1 text-sm text-slate-400">
-                                    Last touched {formatUpdated(heroSession.updated_at || heroSession.created_at)}
-                                </p>
+                                <button
+                                    type="button"
+                                    onClick={() => navigate(heroSession.to)}
+                                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-cyan-500 px-5 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 shadow-lg"
+                                >
+                                    <MessageSquare size={17} aria-hidden="true" />
+                                    Continue — {heroSession.name || heroSession.title || 'session'}
+                                </button>
                             </div>
-                            <button
-                                type="button"
-                                onClick={() => navigate(heroSession.to)}
-                                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-cyan-500 px-5 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
-                            >
-                                <MessageSquare size={17} aria-hidden="true" />
-                                Continue — {heroSession.name || heroSession.title || 'session'}
-                            </button>
-                        </div>
-                    </section>
-                )}
+                        </section>
+                    );
+                })()}
 
                 {isLoading && (
                     <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-purple-950/40 via-slate-950/60 to-cyan-950/30 p-6 sm:p-10" aria-label="Loading">
@@ -312,78 +341,116 @@ export default function RoleplayWorkspace() {
                                 const isBucket = w.is_shared_bucket || w.id === bucketId;
                                 const accent = worldAccent(w.name);
                                 const clock = clockLabelFor(card.latest);
+                                const worldCover = resolveArtUrl(w.cover_image_path);
+                                const latestCharId = card.latest?.character_id || card.sessions.find((s) => s.character_id)?.character_id;
+                                const fallbackPortrait = charAvatarUrl(latestCharId);
+                                const uniqueCharIds = [...new Set(card.sessions.map((s) => s.character_id).filter(Boolean))].slice(0, 4);
                                 return (
                                     <article
                                         key={w.id}
-                                        className="rounded-2xl border border-white/10 bg-white/[0.04] p-4 transition hover:border-white/20"
+                                        className="rounded-2xl border border-white/10 bg-white/[0.04] overflow-hidden transition hover:border-white/25 hover:shadow-xl hover:shadow-black/40 flex flex-col"
                                         data-testid={`landing-world-${w.id}`}
                                     >
-                                        <div className="flex items-start gap-2">
-                                            <span className="mt-1 inline-block h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: accent }} />
-                                            <div className="min-w-0 flex-1">
-                                                <h3 className="truncate text-base font-semibold text-white">
-                                                    {w.name || 'Untitled world'}
-                                                    {isBucket && <span className="ml-2 text-2xs font-medium uppercase tracking-wider text-slate-500">shared</span>}
-                                                </h3>
-                                                <p className="truncate text-xs text-slate-400">
-                                                    {cal.era_name ? `${cal.era_name} · ` : ''}{cal.hours_per_day}h days · {cal.phases.length} phases
-                                                    {typeof memberCounts.get(w.id) === 'number' && ` · ${memberCounts.get(w.id)} sessions`}
-                                                </p>
+                                        {/* Visual World Cover / Atmospheric Header */}
+                                        <div
+                                            className="relative h-28 w-full overflow-hidden border-b border-white/5"
+                                            style={{ background: `linear-gradient(135deg, ${accent}22 0%, rgba(15,23,42,0.92) 70%)` }}
+                                        >
+                                            {(worldCover || fallbackPortrait) && (
+                                                <img
+                                                    src={worldCover || fallbackPortrait}
+                                                    alt=""
+                                                    className={clsx(
+                                                        'h-full w-full object-cover transition-transform duration-500',
+                                                        worldCover ? 'object-center opacity-70' : 'object-top opacity-35 blur-[1px] scale-105'
+                                                    )}
+                                                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                                />
+                                            )}
+                                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/50 to-transparent" />
+                                            {uniqueCharIds.length > 0 && (
+                                                <div className="absolute top-2.5 right-3 flex -space-x-2">
+                                                    {uniqueCharIds.map((cid) => (
+                                                        <img
+                                                            key={cid}
+                                                            src={charAvatarUrl(cid)}
+                                                            alt=""
+                                                            className="h-8 w-8 rounded-full object-cover object-top border-2 border-[#0B0E14] bg-slate-900 shadow"
+                                                            onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                                        />
+                                                    ))}
+                                                </div>
+                                            )}
+                                            <div className="absolute inset-x-4 bottom-2.5 flex items-end gap-2">
+                                                <span className="mb-1.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: accent }} />
+                                                <div className="min-w-0 flex-1">
+                                                    <h3 className="truncate text-base font-bold text-white drop-shadow">
+                                                        {w.name || 'Untitled world'}
+                                                        {isBucket && <span className="ml-2 text-2xs font-medium uppercase tracking-wider text-slate-400">shared</span>}
+                                                    </h3>
+                                                    <p className="truncate text-2xs text-slate-300/80">
+                                                        {cal.era_name ? `${cal.era_name} · ` : ''}{cal.hours_per_day}h days · {cal.phases.length} phases
+                                                        {typeof memberCounts.get(w.id) === 'number' && ` · ${memberCounts.get(w.id)} sessions`}
+                                                    </p>
+                                                </div>
                                             </div>
                                         </div>
-                                        {card.latest ? (
-                                            <button
-                                                type="button"
-                                                onClick={() => navigate(card.latest.to)}
-                                                className="group mt-3 w-full rounded-xl border border-white/5 bg-black/20 px-3 py-2 text-left transition hover:bg-black/30"
-                                            >
-                                                <span className="flex items-center gap-2">
-                                                    <span className="flex items-center gap-1" aria-hidden="true">
-                                                        {Array.from({ length: Math.max(2, Math.min(10, card.sessions.length + 2)) }, (_, i) => (
-                                                            <span key={i} className={`block w-1.5 h-1.5 rounded-full ${i >= card.sessions.length + 1 ? 'bg-cyan-300' : 'bg-gray-500'}`} />
-                                                        ))}
-                                                    </span>
-                                                    <span className="min-w-0 flex-1">
-                                                        <span className="block truncate text-sm font-medium text-gray-100">
-                                                            {card.latest.name || card.latest.title || 'Latest session'}
+
+                                        <div className="p-4 pt-3 flex-1 flex flex-col">
+                                            {card.latest ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => navigate(card.latest.to)}
+                                                    className="group w-full rounded-xl border border-white/5 bg-black/25 px-3 py-2 text-left transition hover:bg-black/40"
+                                                >
+                                                    <span className="flex items-center gap-2">
+                                                        <span className="flex items-center gap-1" aria-hidden="true">
+                                                            {Array.from({ length: Math.max(2, Math.min(10, card.sessions.length + 2)) }, (_, i) => (
+                                                                <span key={i} className={`block w-1.5 h-1.5 rounded-full ${i >= card.sessions.length + 1 ? 'bg-cyan-300' : 'bg-gray-500'}`} />
+                                                            ))}
                                                         </span>
-                                                        <span className="block truncate text-2xs text-slate-500">
-                                                            {clock || formatUpdated(card.latest.updated_at || card.latest.created_at)}
+                                                        <span className="min-w-0 flex-1">
+                                                            <span className="block truncate text-sm font-medium text-gray-100">
+                                                                {card.latest.name || card.latest.title || 'Latest session'}
+                                                            </span>
+                                                            <span className="block truncate text-2xs text-slate-500">
+                                                                {clock || formatUpdated(card.latest.updated_at || card.latest.created_at)}
+                                                            </span>
                                                         </span>
+                                                        <ArrowRight size={14} className="shrink-0 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-cyan-300" aria-hidden="true" />
                                                     </span>
-                                                    <ArrowRight size={14} className="shrink-0 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-cyan-300" aria-hidden="true" />
-                                                </span>
-                                            </button>
-                                        ) : (
-                                            <p className="mt-3 rounded-xl border border-dashed border-white/10 px-3 py-2 text-xs text-slate-500">
-                                                Nothing lived here yet.
-                                            </p>
-                                        )}
-                                        <div className="mt-3 flex flex-wrap gap-1.5">
-                                            <button
-                                                type="button"
-                                                onClick={() => resumeInWorld(card)}
-                                                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 border border-cyan-400/30 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
-                                            >
-                                                <MessageSquare size={13} aria-hidden="true" />
-                                                {card.latest ? 'Resume' : 'Start a chat'}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => navigate('/worlds')}
-                                                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10"
-                                            >
-                                                <Globe2 size={13} aria-hidden="true" />
-                                                Open world
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => navigate('/story', { state: { newStory: true, worldId: w.id } })}
-                                                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10"
-                                            >
-                                                <BookOpen size={13} aria-hidden="true" />
-                                                New story
-                                            </button>
+                                                </button>
+                                            ) : (
+                                                <p className="rounded-xl border border-dashed border-white/10 px-3 py-2 text-xs text-slate-500">
+                                                    Nothing lived here yet.
+                                                </p>
+                                            )}
+                                            <div className="mt-3 flex flex-wrap gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => resumeInWorld(card)}
+                                                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 border border-cyan-400/30 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
+                                                >
+                                                    <MessageSquare size={13} aria-hidden="true" />
+                                                    {card.latest ? 'Resume' : 'Start a chat'}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => navigate(`/worlds/${w.id}`)}
+                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10"
+                                                >
+                                                    <Globe2 size={13} aria-hidden="true" />
+                                                    Open world
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => navigate('/story', { state: { newStory: true, worldId: w.id } })}
+                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10"
+                                                >
+                                                    <BookOpen size={13} aria-hidden="true" />
+                                                    New story
+                                                </button>
+                                            </div>
                                         </div>
                                     </article>
                                 );
@@ -415,8 +482,17 @@ export default function RoleplayWorkspace() {
                                         onClick={() => navigate(session.to)}
                                         className="group flex items-center gap-4 rounded-2xl border border-white/10 bg-white/5 p-4 text-left transition hover:border-white/25 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                                     >
-                                        <span className={clsx('flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/5', session.color)}>
-                                            <Icon size={20} aria-hidden="true" />
+                                        <span className={clsx('relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/5 overflow-hidden border border-white/10', session.color)}>
+                                            {session.character_id ? (
+                                                <img
+                                                    src={charAvatarUrl(session.character_id)}
+                                                    alt=""
+                                                    className="h-full w-full object-cover object-top"
+                                                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                                />
+                                            ) : (
+                                                <Icon size={20} aria-hidden="true" />
+                                            )}
                                         </span>
                                         <span className="min-w-0 flex-1">
                                             <span className="block truncate font-medium text-white">{session.name || session.title || 'Untitled session'}</span>

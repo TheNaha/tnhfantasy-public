@@ -57,12 +57,25 @@ function NewChatModal({
     const [startPhase, setStartPhase] = useState('');
     const [startTick, setStartTick] = useState(null);
     const [timelineChoice, setTimelineChoice] = useState('__new__');
+    const [forkFromCommitId, setForkFromCommitId] = useState(null);
+    // "Living world" entry rule: a new timeline cannot begin on a silent
+    // default. Confirmations are VALUE-tracked, not booleans: confirming
+    // records the exact {day, tick} (clock) or place name (location)
+    // agreed to. Picking a character later prefills suggestions — when a
+    // suggestion differs from the confirmed value the confirmation lapses
+    // (and a "Begin here" affordance on that step re-confirms); when it
+    // matches, the confirmation stands and no Back-trip is needed.
+    // Resuming an existing timeline is exempt — its start was confirmed
+    // when it was created.
+    const [confirmedClock, setConfirmedClock] = useState(null);
+    const [confirmedLocation, setConfirmedLocation] = useState(null);
     const selectedWorld = worlds.find(w => w.id === worldId) || null;
     const worldCal = useMemo(() => resolveCalendar(selectedWorld), [selectedWorld]);
     const worldDayNoun = worldCal.day_noun;
     const effectiveTick = startTick != null ? startTick : tickOfPhase(worldCal, startPhase || undefined);
 
     const selectedLocation = locations.find(l => l.id === locationChoice) || null;
+
     const bucketId = bucketWorldId(worlds);
     // World first (step 0): preselect the bucket (or the caller's entry-point
     // world) so every later step's pickers can scope to it. The backend
@@ -155,6 +168,14 @@ function NewChatModal({
             setLocationChoice('');
             setCustomLocation('');
         }
+        // Prefill is a suggestion, never a confirmation: the card's own
+        // default_time/default_location render on the dial/location field,
+        // but the user still confirms "begin here" (or scrubs/picks) before
+        // the wizard advances. Changing character also clears any earlier
+        // confirmation tied to the previous card's suggestion.
+        // No confirmation reset here: confirmations are value-tracked, so a
+        // prefill that lands on the confirmed clock/place keeps it, and one
+        // that differs lapses visibly with a reconfirm affordance in place.
         // worldCal is read for its bands; re-running on calendar change would
         // clobber a dial the user already scrubbed.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -186,9 +207,23 @@ function NewChatModal({
         ? customLocation.trim()
         : (selectedLocation?.name || '');
 
+    // Derived confirmations: true while the current clock/location still
+    // equals what was confirmed. The character effect may rewrite the
+    // dial/location fields, but if it lands on the confirmed values the
+    // derived flags stay true — no step-0 reconfirmation trip.
+    const isForkingExisting = Boolean(forkFromCommitId);
+    const clockConfirmed = timelineChoice !== '__new__' || isForkingExisting
+        || (confirmedClock !== null && confirmedClock.day === (startDay || 1) && confirmedClock.tick === effectiveTick);
+    const locationConfirmed = timelineChoice !== '__new__' || isForkingExisting
+        || (confirmedLocation !== null && confirmedLocation === effectiveStoryLocation);
+    const startConfirmed = clockConfirmed && locationConfirmed;
+    const canAdvance = timelineChoice !== '__new__' || isForkingExisting
+        || (step === 0 ? clockConfirmed : step === 1 ? locationConfirmed : startConfirmed);
+    const confirmClockHere = () => setConfirmedClock({ day: startDay || 1, tick: effectiveTick });
+
     const handleCreate = async () => {
         if (isCreating) return;
-        if (timelineChoice !== '__new__' && onResumeChat) {
+        if (timelineChoice !== '__new__' && !isForkingExisting && onResumeChat) {
             onResumeChat(timelineChoice);
             return;
         }
@@ -207,6 +242,9 @@ function NewChatModal({
                 startDay: startDay || 1,
                 startPhase: startPhase.trim() || null,
                 startTick: startTick != null ? startTick : null,
+                effectiveTick,
+                forkFromCommitId: forkFromCommitId || null,
+                requireAnchor: !isForkingExisting,
             });
         } finally {
             setIsCreating(false);
@@ -227,7 +265,9 @@ function NewChatModal({
     ];
 
     const visibleTimelines = (existingTimelines || []).filter(
-        (t) => t && t.chat_id && (!t.world_id || !scopeWorldId || t.world_id === scopeWorldId),
+        (t) => t && t.chat_id
+            && (!selectedCharacter || !t.character_id || t.character_id === selectedCharacter.id)
+            && (!t.world_id || !scopeWorldId || t.world_id === scopeWorldId),
     );
 
     return (
@@ -279,7 +319,7 @@ function NewChatModal({
                                                     type="button"
                                                     role="radio"
                                                     aria-checked={active}
-                                                    onClick={() => { setWorldId(w.id); setStartTick(null); setStartPhase(''); }}
+                                                    onClick={() => { setWorldId(w.id); setStartTick(null); setStartPhase(''); setConfirmedClock(null); setConfirmedLocation(null); }}
                                                     className={`text-left rounded-xl border p-3 transition-colors ${active ? 'border-cyan-400/60 bg-cyan-500/10 ring-1 ring-cyan-400/40' : 'border-white/10 bg-gray-800/40 hover:bg-gray-800/70'}`}
                                                 >
                                                     <div className="flex items-center gap-2">
@@ -310,18 +350,33 @@ function NewChatModal({
                                     <ClockDial
                                         cal={worldCal}
                                         tick={effectiveTick}
-                                        onChange={(next) => { setStartTick(next); setStartPhase(''); }}
+                                        onChange={(next) => { setStartTick(next); setStartPhase(''); setConfirmedClock({ day: startDay || 1, tick: next }); }}
                                         size={132}
                                     />
                                     <div className="flex-1 space-y-3 pt-1">
                                         <div className="flex items-center gap-3">
                                             <span className="text-sm text-slate-400">{worldDayNoun}</span>
-                                            <input type="number" min="1" aria-label="Start day" value={startDay} onChange={(e) => setStartDay(Math.max(1, Number(e.target.value) || 1))} className="w-20 bg-gray-800/50 border border-white/10 rounded-xl px-3 py-3 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-cyan-500/50" />
+                                            <input type="number" min="1" aria-label="Start day" value={startDay} onChange={(e) => { const d = Math.max(1, Number(e.target.value) || 1); setStartDay(d); setConfirmedClock({ day: d, tick: effectiveTick }); }} className="w-20 bg-gray-800/50 border border-white/10 rounded-xl px-3 py-3 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-cyan-500/50" />
                                         </div>
                                         <div className="text-xs text-slate-400" data-testid="new-chat-clock-preview">
                                             {formatWorldClock(worldCal, startDay || 1, effectiveTick, startPhase || undefined)}
                                         </div>
                                         <p className="text-xs text-slate-500">When this life in the world begins. Scrub the dial — the phase words are this world's own, and the clock ticks from exactly here.</p>
+                                        {!clockConfirmed && timelineChoice === '__new__' && (
+                                            <button
+                                                type="button"
+                                                data-testid="new-chat-confirm-clock"
+                                                onClick={confirmClockHere}
+                                                className="text-xs font-medium text-cyan-300 hover:text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/20 rounded-lg px-2.5 py-1.5"
+                                            >
+                                                Begin here — {formatWorldClock(worldCal, startDay || 1, effectiveTick, startPhase || undefined)}
+                                            </button>
+                                        )}
+                                        {!clockConfirmed && timelineChoice === '__new__' && (
+                                            <p className="text-xs text-amber-300/90" data-testid="new-chat-start-gate">
+                                                Confirm the start time — scrub the dial, set the day, or tap "Begin here" — to continue. The place comes on the next step.
+                                            </p>
+                                        )}
                                     </div>
                                 </div>
                             </div>
@@ -384,40 +439,51 @@ function NewChatModal({
                                         <button
                                             type="button"
                                             role="radio"
-                                            aria-checked={timelineChoice === '__new__'}
-                                            onClick={() => setTimelineChoice('__new__')}
-                                            className={`w-full text-left rounded-xl border px-3 py-2 text-sm transition-colors ${timelineChoice === '__new__' ? 'border-cyan-400/60 bg-cyan-500/10 text-cyan-100' : 'border-white/10 bg-gray-800/40 text-gray-300 hover:bg-gray-800/70'}`}
+                                            aria-checked={timelineChoice === '__new__' && !forkFromCommitId}
+                                            onClick={() => { setTimelineChoice('__new__'); setForkFromCommitId(null); }}
+                                            className={`w-full text-left rounded-xl border px-3 py-2 text-sm transition-colors ${timelineChoice === '__new__' && !forkFromCommitId ? 'border-cyan-400/60 bg-cyan-500/10 text-cyan-100' : 'border-white/10 bg-gray-800/40 text-gray-300 hover:bg-gray-800/70'}`}
                                         >
                                             Begin a new timeline
                                         </button>
                                         {visibleTimelines.map((t) => {
                                             const tCal = resolveCalendar(worlds.find((w) => w.id === (t.world_id || scopeWorldId)) || null);
-                                            const active = timelineChoice === t.chat_id;
+                                            const active = timelineChoice === t.chat_id && !forkFromCommitId;
+                                            const forkActive = Boolean(t.head_commit_id && forkFromCommitId === t.head_commit_id);
                                             const dots = Math.max(1, Math.min(12, t.commit_count || 3));
                                             return (
-                                                <button
-                                                    key={t.chat_id}
-                                                    type="button"
-                                                    role="radio"
-                                                    aria-checked={active}
-                                                    onClick={() => setTimelineChoice(t.chat_id)}
-                                                    className={`w-full text-left rounded-xl border px-3 py-2 transition-colors ${active ? 'border-cyan-400/60 bg-cyan-500/10' : 'border-white/10 bg-gray-800/40 hover:bg-gray-800/70'}`}
-                                                >
-                                                    <span className="flex items-center gap-2">
-                                                        <span className="flex items-center gap-1 shrink-0" aria-hidden="true">
-                                                            {Array.from({ length: dots }, (_, i) => (
-                                                                <span key={i} className={`block w-2 h-2 rounded-full ${i === dots - 1 ? 'bg-cyan-300' : 'bg-gray-500'}`} />
-                                                            ))}
-                                                        </span>
-                                                        <span className="min-w-0">
-                                                            <span className="block truncate text-sm font-medium text-gray-100">{t.name || 'Untitled timeline'}</span>
-                                                            <span className="block truncate text-2xs text-gray-400">
-                                                                {formatWorldClock(tCal, t.start_day || 1, t.start_tick ?? null, t.start_phase)} · {t.head_summary || 'continue this timeline'}
+                                                <div key={t.chat_id} className="space-y-1">
+                                                    <button
+                                                        type="button"
+                                                        role="radio"
+                                                        aria-checked={active}
+                                                        onClick={() => { setTimelineChoice(t.chat_id); setForkFromCommitId(null); }}
+                                                        className={`w-full text-left rounded-xl border px-3 py-2 transition-colors ${active ? 'border-cyan-400/60 bg-cyan-500/10' : 'border-white/10 bg-gray-800/40 hover:bg-gray-800/70'}`}
+                                                    >
+                                                        <span className="flex items-center gap-2">
+                                                            <span className="flex items-center gap-1 shrink-0" aria-hidden="true">
+                                                                {Array.from({ length: dots }, (_, i) => (
+                                                                    <span key={i} className={`block w-2 h-2 rounded-full ${i === dots - 1 ? 'bg-cyan-300' : 'bg-gray-500'}`} />
+                                                                ))}
                                                             </span>
+                                                            <span className="min-w-0">
+                                                                <span className="block truncate text-sm font-medium text-gray-100">{t.name || 'Untitled timeline'}</span>
+                                                                <span className="block truncate text-2xs text-gray-400">
+                                                                    {formatWorldClock(tCal, t.start_day || 1, t.start_tick ?? null, t.start_phase)} · {t.head_summary || 'continue this timeline'}
+                                                                </span>
+                                                            </span>
+                                                            {active && <Check size={14} className="ml-auto text-cyan-300 shrink-0" />}
                                                         </span>
-                                                        {active && <Check size={14} className="ml-auto text-cyan-300 shrink-0" />}
-                                                    </span>
-                                                </button>
+                                                    </button>
+                                                    {t.head_commit_id && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => { setTimelineChoice('__new__'); setForkFromCommitId(t.head_commit_id); }}
+                                                            className={`w-full text-left rounded-lg border px-3 py-1.5 text-xs transition-colors ${forkActive ? 'border-purple-400/60 bg-purple-500/15 text-purple-100' : 'border-white/5 bg-gray-900/40 text-gray-400 hover:text-purple-200 hover:border-purple-500/30'}`}
+                                                        >
+                                                            Branch new parallel timeline from “{t.name || 'Untitled'}” HEAD
+                                                        </button>
+                                                    )}
+                                                </div>
                                             );
                                         })}
                                     </div>
@@ -425,13 +491,13 @@ function NewChatModal({
                                 </div>
                             )}
                             <div className="space-y-2">
-                                <label htmlFor="new-chat-location" className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Location (Optional)</label>
+                                <label htmlFor="new-chat-location" className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">Location {startConfirmed ? '' : '(required — where this life begins)'}</label>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Location" data-testid="new-chat-location-select">
                                     <button
                                         type="button"
                                         role="radio"
                                         aria-checked={locationChoice === ''}
-                                        onClick={() => setLocationChoice('')}
+                                        onClick={() => { setLocationChoice(''); setConfirmedLocation(null); }}
                                         className={`rounded-xl border p-2.5 text-left text-sm transition-colors ${locationChoice === '' ? 'border-cyan-400/60 bg-cyan-500/10 text-cyan-100' : 'border-white/10 bg-gray-800/40 text-gray-300 hover:bg-gray-800/70'}`}
                                     >
                                         No location
@@ -444,7 +510,7 @@ function NewChatModal({
                                                 type="button"
                                                 role="radio"
                                                 aria-checked={active}
-                                                onClick={() => setLocationChoice(l.id)}
+                                                onClick={() => { setLocationChoice(l.id); setConfirmedLocation(l.name); }}
                                                 className={`rounded-xl border p-2.5 text-left transition-colors ${active ? 'border-cyan-400/60 bg-cyan-500/10 ring-1 ring-cyan-400/40' : 'border-white/10 bg-gray-800/40 hover:bg-gray-800/70'}`}
                                             >
                                                 <span className="flex items-center gap-2 text-sm font-medium text-gray-100">
@@ -461,7 +527,7 @@ function NewChatModal({
                                         type="button"
                                         role="radio"
                                         aria-checked={locationChoice === CUSTOM_LOCATION}
-                                        onClick={() => setLocationChoice(CUSTOM_LOCATION)}
+                                        onClick={() => { setLocationChoice(CUSTOM_LOCATION); if (customLocation.trim()) setConfirmedLocation(customLocation.trim()); }}
                                         className={`rounded-xl border p-2.5 text-left text-sm transition-colors ${locationChoice === CUSTOM_LOCATION ? 'border-cyan-400/60 bg-cyan-500/10 text-cyan-100' : 'border-white/10 bg-gray-800/40 text-gray-300 hover:bg-gray-800/70'}`}
                                     >
                                         Custom / free text…
@@ -478,7 +544,7 @@ function NewChatModal({
                                         type="text"
                                         data-testid="new-chat-location-name"
                                         value={customLocation}
-                                        onChange={(e) => setCustomLocation(e.target.value)}
+                                        onChange={(e) => { setCustomLocation(e.target.value); setConfirmedLocation(e.target.value.trim() || null); }}
                                         className="w-full bg-gray-800/50 border border-white/10 rounded-xl px-4 py-3 text-sm text-gray-200 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/50"
                                         placeholder="e.g. Tavern"
                                     />
@@ -487,6 +553,28 @@ function NewChatModal({
                                     A library location contributes its description, atmosphere and tags to every reply.
                                     Free text only contributes a name, so the two are not interchangeable.
                                 </p>
+                                {!locationConfirmed && timelineChoice === '__new__' ? (
+                                    <p className="text-xs text-amber-300/90" data-testid="new-chat-start-gate-location">
+                                        {!clockConfirmed
+                                            ? 'Confirm the start time on the World step (scrub the dial or tap "Begin here"), then pick where this life begins.'
+                                            : 'Pick a starting location — a library place or free text — to begin this timeline.'}
+                                    </p>
+                                ) : null}
+                                {!clockConfirmed && timelineChoice === '__new__' && (
+                                    <div className="flex items-center gap-2 flex-wrap" data-testid="new-chat-clock-reconfirm">
+                                        <p className="text-xs text-amber-300/90">
+                                            {selectedCharacter?.name || 'This card'} suggests {formatWorldClock(worldCal, startDay || 1, effectiveTick, startPhase || undefined)} — different from the start you confirmed.
+                                        </p>
+                                        <button
+                                            type="button"
+                                            data-testid="new-chat-confirm-clock-step1"
+                                            onClick={confirmClockHere}
+                                            className="text-xs font-medium text-cyan-300 hover:text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/20 rounded-lg px-2.5 py-1.5"
+                                        >
+                                            Begin here instead
+                                        </button>
+                                    </div>
+                                )}
                             </div>
                         </>
                     )}
@@ -609,7 +697,7 @@ function NewChatModal({
 
                 <div className="p-4 border-t border-white/5 bg-gray-900/60 shrink-0 flex items-center justify-between gap-3">
                     <button type="button" onClick={step === 0 ? onClose : () => setStep((value) => value - 1)} className="px-4 py-2 text-sm font-medium text-gray-400 hover:text-white transition-colors">{step === 0 ? 'Cancel' : 'Back'}</button>
-                    {step < 3 ? <button type="button" onClick={() => setStep((value) => value + 1)} className="px-5 py-2 text-sm font-medium bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-xl transition-all shadow-lg">Continue</button> : <button type="button" onClick={handleCreate} disabled={isCreating} className="px-5 py-2 text-sm font-medium bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-xl transition-all shadow-lg disabled:opacity-50">{isCreating ? 'Creating…' : timelineChoice !== '__new__' ? 'Continue timeline' : 'Create chat'}</button>}
+                    {step < 3 ? <button type="button" onClick={() => setStep((value) => value + 1)} disabled={!canAdvance} title={canAdvance ? undefined : 'Confirm where and when this life begins first'} className="px-5 py-2 text-sm font-medium bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-xl transition-all shadow-lg disabled:opacity-40 disabled:cursor-not-allowed">Continue</button> : <button type="button" onClick={handleCreate} disabled={isCreating || !startConfirmed} title={startConfirmed ? undefined : 'Confirm where and when this life begins first'} className="px-5 py-2 text-sm font-medium bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-xl transition-all shadow-lg disabled:opacity-50">{isCreating ? 'Creating…' : timelineChoice !== '__new__' ? 'Continue timeline' : 'Create chat'}</button>}
                 </div>
             </motion.div>
         </ModalOverlay>

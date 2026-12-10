@@ -688,7 +688,10 @@ describe('StorySandbox clipboard on an insecure origin', () => {
         return mutate;
     };
 
-        const clickPublish = () => screen.getByTitle('Publish story to web').click();
+        const clickPublish = () => {
+            fireEvent.click(screen.getByLabelText('More story actions'));
+            fireEvent.click(screen.getByTitle('Publish story to web'));
+        };
 
         afterEach(() => { vi.unstubAllGlobals(); });
 

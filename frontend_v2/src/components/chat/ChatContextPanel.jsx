@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { QueryClientContext } from '@tanstack/react-query';
 import {
     User, Clock, Activity, Sparkles, ImageIcon, Loader2, BookOpen, Check, MessageSquare, Brain, ChevronDown, NotebookPen,
-    MapPin, Plus, Edit2, Calendar, Layers, Shield, Users, Compass, Shirt, Eye, Lock, Unlock, Zap,
+    MapPin, Plus, Edit2, Calendar, Layers, Shield, Users, Compass, Shirt, Eye, Lock, Unlock, SlidersHorizontal,
 } from 'lucide-react';
 import {
     getAvatarUrl,
@@ -34,6 +34,7 @@ import ExpressionSelector from './ExpressionSelector';
 import MemoriesPanel from './MemoriesPanel';
 import EntityContextInspector from '../workspace/EntityContextInspector';
 import WorldLinkRow from '../workspace/WorldLinkRow';
+import TensionMeter from '../workspace/TensionMeter';
 import { ensureCrossover } from '../workspace/crossoverGate';
 import TimelineSpine from './TimelineSpine';
 import { useConfirmation } from '../../store/confirmationStore';
@@ -95,7 +96,7 @@ const CONTEXT_TABS = [
     { id: 'generation', label: 'AI Model', icon: Sparkles },
 ];
 
-function ChatContextPanel() {
+function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
     const {
         activeChat,
         linkedCharacter,
@@ -165,7 +166,12 @@ function ChatContextPanel() {
     const onShowScenes = () => setShowScenesModal(true);
 
     const { data: runtimeDefaults } = useLLMRuntimeDefaults();
-    const [activeTab, setActiveTab] = useState('scene');
+    const [localTab, setLocalTab] = useState('scene');
+    const activeTab = controlledTab || localTab;
+    const setActiveTab = (next) => {
+        setLocalTab(next);
+        onTabChange?.(next);
+    };
 
     const lorebookContextText = useMemo(
         () => messages
@@ -1377,6 +1383,12 @@ function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
         );
     };
 
+    const gateThresholdPct = Math.round(((snap.gate_threshold ?? 0.55) * 100));
+    const imageThresholdPct = Math.round(((snap.image_threshold ?? 0.65) * 100));
+    const isWildMode = snap.director_mode === 'wild' || chat.director_mode === 'wild';
+    const autonomyLevel = chat.director_autonomy_level || 'balanced';
+    const maxTurns = chat.max_autonomous_turns ?? 2;
+
     return (
         <details
             data-testid="director-statekeeper-panel"
@@ -1385,7 +1397,7 @@ function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
         >
             <summary className="flex items-center justify-between gap-2 p-4 cursor-pointer list-none">
                 <h4 className="text-xs font-semibold text-emerald-300 uppercase tracking-widest flex items-center gap-1.5">
-                    <Sparkles size={12} className="text-emerald-400" /> Director &amp; Statekeeper
+                    <Sparkles size={12} className="text-emerald-400" /> Scene &amp; Statekeeper
                 </h4>
                 <span className="flex items-center gap-1.5 min-w-0">
                     <span className={clsx(
@@ -1407,106 +1419,76 @@ function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
                     </div>
                 )}
 
-                {/* Toggle & Quick Actions */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/5">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                            type="checkbox"
-                            checked={directorEnabled}
-                            onChange={(e) => onSave({ director_enabled: e.target.checked })}
-                            className="accent-emerald-500"
-                        />
-                        <span className="text-xs text-gray-300 font-medium">System 1 Auto-Director</span>
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                        <button
-                            type="button"
-                            onClick={() => evaluateDirector.mutate({ chatId: chat.id, force_updater: false })}
-                            disabled={evaluateDirector.isPending}
-                            className="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-2xs font-semibold flex items-center gap-1 transition-colors disabled:opacity-50"
-                            title="Evaluate the current scene with the 13-question System 1 Director (0 MB GPU VRAM)"
-                        >
-                            {evaluateDirector.isPending ? <Loader2 size={10} className="animate-spin" /> : <Sparkles size={10} />}
-                            Evaluate
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => evaluateDirector.mutate({ chatId: chat.id, force_updater: true })}
-                            disabled={evaluateDirector.isPending}
-                            className="px-2 py-1 rounded bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 text-2xs font-semibold flex items-center gap-1 transition-colors disabled:opacity-50"
-                            title="Force the Statekeeper (Updater) to extract world state deltas on the Util model"
-                        >
-                            <Brain size={10} />
-                            Sync State
-                        </button>
+                {/* 1. Cohesive World Clock & Fast-Travel (Playable First) */}
+                <div className="bg-black/30 rounded-lg p-2.5 border border-cyan-500/20 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="text-2xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1">
+                            <Clock size={11} /> World Clock &amp; Fast-Travel
+                        </span>
+                        <span className="text-2xs font-mono text-cyan-200">
+                            {formatWorldClock(clockCal, worldClock?.day || 1, worldClock?.tick ?? null, chat.story_time || worldClock?.time_of_day || 'Evening')}
+                        </span>
                     </div>
-                </div>
 
-                {/* Director Autonomy Mode & Turn Cap */}
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/5 text-2xs">
-                    <div>
-                        <label className="text-gray-300 font-medium block">Director Autonomy</label>
-                        <span className="text-gray-500">Autonomous scene conductor turns</span>
-                    </div>
-                    <select
-                        value={chat.director_autonomy_level || 'balanced'}
-                        onChange={(e) => onSave({ director_autonomy_level: e.target.value })}
-                        className="bg-gray-800 border border-white/10 rounded px-2 py-1 text-2xs text-gray-200 focus:outline-none focus:border-emerald-500/50"
-                    >
-                        <option value="strict">Strict (1 turn)</option>
-                        <option value="balanced">Balanced (≤ {chat.max_autonomous_turns || 4} turns)</option>
-                        <option value="cinematic">Cinematic (≤ {chat.max_autonomous_turns || 4} turns)</option>
-                    </select>
-                </div>
+                    {chronologyLog.length > 0 && (
+                        <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
+                            {chronologyLog.slice(-3).map((ev, idx) => (
+                                <div key={idx} className="text-2xs text-gray-300 bg-white/5 rounded px-2 py-1 flex items-start gap-1.5">
+                                    <span className="text-cyan-400 font-mono shrink-0">D{ev.day || 1}</span>
+                                    <span className="truncate" title={ev.event}>{ev.event}</span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
 
-                {/* Statekeeper Sensitivity Control */}
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/5 text-2xs">
-                    <div>
-                        <label className="text-gray-300 font-medium block">Statekeeper Sensitivity</label>
-                        <span className="text-gray-500">Threshold required to fire background updater</span>
-                    </div>
-                    <select
-                        value={snap.director_mode === 'wild' ? 'wild' : String(snap.gate_threshold || '0.55')}
-                        onChange={(e) => {
-                            const val = e.target.value;
-                            // One mutate, not two parallel PATCHes against the
-                            // same snapshot row (lost-update race).
-                            if (val === 'wild') {
-                                updateSnapshot.mutate({ chatId: chat.id, state_snapshot: { director_mode: 'wild' } });
-                            } else {
-                                updateSnapshot.mutate({
-                                    chatId: chat.id,
-                                    state_snapshot: { director_mode: 'steered', gate_threshold: parseFloat(val) },
-                                });
-                            }
+                    {worldLocations.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                            {worldLocations.slice(0, 6).map((loc) => (
+                                <button
+                                    key={loc.id}
+                                    type="button"
+                                    onClick={() => handleFastTravel(loc.id, loc.name)}
+                                    disabled={fastTravel.isPending}
+                                    className={clsx(
+                                        "px-2 py-0.5 rounded text-2xs border transition-colors flex items-center gap-1",
+                                        chat.location_id === loc.id || chat.story_location === loc.name
+                                            ? "bg-cyan-500/25 border-cyan-400/50 text-cyan-200 font-semibold"
+                                            : "bg-gray-800/70 border-white/10 text-gray-300 hover:border-cyan-500/40"
+                                    )}
+                                    title={`Fast-travel to ${loc.name}`}
+                                >
+                                    <MapPin size={9} />
+                                    <span className="truncate max-w-[115px]">{loc.name}</span>
+                                </button>
+                            ))}
+                        </div>
+                    )}
+
+                    <form
+                        onSubmit={(e) => {
+                            e.preventDefault();
+                            if (fastTravelLocInput.trim()) handleFastTravel(null, fastTravelLocInput.trim());
                         }}
-                        className="bg-gray-800 border border-white/10 rounded px-2 py-1 text-2xs text-purple-200 focus:outline-none focus:border-purple-500/50"
+                        className="flex gap-1"
                     >
-                        <option value="0.35">Sensitive (35%)</option>
-                        <option value="0.55">Standard (55%)</option>
-                        <option value="0.75">Strict (75%)</option>
-                        <option value="wild">Wild (Always)</option>
-                    </select>
+                        <input
+                            type="text"
+                            value={fastTravelLocInput}
+                            onChange={(e) => setFastTravelLocInput(e.target.value)}
+                            placeholder="Fast-travel to location..."
+                            className="flex-1 bg-gray-800/60 border border-white/5 rounded px-2 py-1 text-2xs text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyan-500/40"
+                        />
+                        <button
+                            type="submit"
+                            disabled={fastTravel.isPending}
+                            className="px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-2xs text-cyan-200 flex items-center gap-1"
+                        >
+                            <Compass size={10} /> Go
+                        </button>
+                    </form>
                 </div>
 
-                {/* Illustration Sensitivity Control */}
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/5 text-2xs">
-                    <div>
-                        <label className="text-gray-300 font-medium block">Illustration Sensitivity</label>
-                        <span className="text-gray-500">Confidence required for an autonomous scene illustration</span>
-                    </div>
-                    <select
-                        value={String(snap.image_threshold || '0.65')}
-                        onChange={(e) => handleFieldSave('image_threshold', parseFloat(e.target.value))}
-                        className="bg-gray-800 border border-white/10 rounded px-2 py-1 text-2xs text-amber-200 focus:outline-none focus:border-amber-500/50"
-                    >
-                        <option value="0.45">Eager (45%)</option>
-                        <option value="0.65">Standard (65%)</option>
-                        <option value="0.85">Sparing (85%)</option>
-                    </select>
-                </div>
-
-                {/* Scene Tension, Tone & Pacing Controls */}
+                {/* 2. Scene Tension, Tone & Pacing Controls */}
                 <div className="bg-black/30 rounded-lg p-2.5 border border-white/5 space-y-2">
                     <div className="flex items-center justify-between text-2xs">
                         <span className="text-gray-400 uppercase tracking-wider font-bold flex items-center gap-1.5">
@@ -1528,29 +1510,11 @@ function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
                             </button>
                         </div>
                     </div>
-                    {/* Interactive 5-step Tension Selector */}
-                    <div className="grid grid-cols-5 gap-1.5">
-                        {[1, 2, 3, 4, 5].map((lvl) => (
-                            <button
-                                key={lvl}
-                                type="button"
-                                onClick={() => handleFieldSave('scene_tension', lvl)}
-                                className={clsx(
-                                    "h-5 rounded text-2xs font-bold transition-all border flex items-center justify-center",
-                                    lvl <= tension
-                                        ? (tension >= 4
-                                            ? "bg-rose-500/30 border-rose-500/50 text-rose-200"
-                                            : tension >= 3
-                                                ? "bg-amber-500/30 border-amber-500/50 text-amber-200"
-                                                : "bg-emerald-500/30 border-emerald-500/50 text-emerald-200")
-                                        : "bg-gray-800/60 border-white/5 text-gray-500 hover:bg-white/5"
-                                )}
-                                title={`Set Scene Tension to ${lvl}/5`}
-                            >
-                                {lvl}
-                            </button>
-                        ))}
-                    </div>
+                    <TensionMeter
+                        value={tension}
+                        onChange={(lvl) => handleFieldSave('scene_tension', lvl)}
+                        showLabel={false}
+                    />
 
                     {/* Scene Tone / Atmosphere (Manual Text + Lock) */}
                     <div className="pt-1.5 border-t border-white/5 space-y-1">
@@ -1613,161 +1577,7 @@ function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
                     </div>
                 </div>
 
-                {/* Toggleable Fate / Skill Check Gate (Anti-Godmoding + Narrative Control) */}
-                <div className="bg-black/30 rounded-lg p-2.5 border border-amber-500/20 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                        <label className="flex items-center gap-2 cursor-pointer">
-                            <input
-                                type="checkbox"
-                                checked={fateEnabled}
-                                onChange={(e) => handleFieldSave('fate_check_enabled', e.target.checked)}
-                                className="accent-amber-500"
-                            />
-                            <span className="text-2xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
-                                <Shield size={11} /> Fate / Skill Check Gate
-                            </span>
-                        </label>
-                        <div className="flex items-center gap-1.5">
-                            <span className="text-2xs text-gray-500">
-                                {fateEnabled ? 'Active' : 'Off (Freeform)'}
-                            </span>
-                            <button
-                                type="button"
-                                onClick={() => toggleLock('fate')}
-                                className={clsx(
-                                    "p-0.5 rounded transition-colors text-2xs flex items-center gap-1",
-                                    isLocked('fate') ? "text-amber-400 bg-amber-500/15" : "text-gray-500 hover:text-gray-300"
-                                )}
-                                title={isLocked('fate') ? "Locked: Protected from AI & Laya overwrites" : "Unlocked: Can be updated by Director"}
-                            >
-                                {isLocked('fate') ? <Lock size={11} className="text-amber-400" /> : <Unlock size={11} />}
-                                {isLocked('fate') && <span className="text-2xs font-mono font-bold text-amber-400">LOCK</span>}
-                            </button>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-1.5">
-                        <div>
-                            <label className="block text-2xs text-gray-400 mb-0.5">Difficulty</label>
-                            <select
-                                aria-label="Fate Check Difficulty"
-                                value={fateDifficulty}
-                                onChange={(e) => handleFieldSave('fate_difficulty', e.target.value)}
-                                className="w-full bg-gray-900/80 border border-white/10 rounded px-1.5 py-1 text-2xs text-gray-200 focus:outline-none focus:border-amber-500/50"
-                            >
-                                <option value="auto">Auto (Director)</option>
-                                <option value="trivial">Trivial (1/5)</option>
-                                <option value="easy">Easy (2/5)</option>
-                                <option value="moderate">Moderate (3/5)</option>
-                                <option value="hard">Hard (4/5)</option>
-                                <option value="extreme">Extreme (5/5)</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label className="block text-2xs text-gray-400 mb-0.5">Desired Outcome</label>
-                            <select
-                                aria-label="Fate Check Desired Outcome"
-                                value={fateOutcomeOverride}
-                                onChange={(e) => handleFieldSave('fate_outcome_override', e.target.value)}
-                                className="w-full bg-gray-900/80 border border-white/10 rounded px-1.5 py-1 text-2xs text-gray-200 focus:outline-none focus:border-amber-500/50"
-                            >
-                                <option value="auto">Auto (Skill + Roll)</option>
-                                <option value="critical_success">Pin: Critical Success</option>
-                                <option value="success">Pin: Clean Success</option>
-                                <option value="success_with_cost">Pin: Success w/ Cost</option>
-                                <option value="complication">Pin: Complication</option>
-                                <option value="failure">Pin: Hard Failure</option>
-                            </select>
-                        </div>
-                    </div>
-
-                    {(fateEnabled || fateOutcomeOverride !== 'auto') && lastFateOutcome && (
-                        <div className="text-2xs bg-amber-500/10 border border-amber-500/25 rounded px-2 py-1 text-amber-200 space-y-0.5">
-                            <div className="font-semibold uppercase">
-                                Outcome: {String(lastFateOutcome).replace(/_/g, ' ')}
-                            </div>
-                            {matchedSkills.length > 0 && (
-                                <div className="text-emerald-300">
-                                    Skill Bonus: {matchedSkills.join(', ')}
-                                </div>
-                            )}
-                            {lastFateDirective && (
-                                <div className="text-gray-300 italic line-clamp-2">{lastFateDirective}</div>
-                            )}
-                        </div>
-                    )}
-                </div>
-
-                {/* Cohesive World Clock & Fast-Travel */}
-                <div className="bg-black/30 rounded-lg p-2.5 border border-cyan-500/20 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                        <span className="text-2xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1">
-                            <Clock size={11} /> World Clock &amp; Fast-Travel
-                        </span>
-                        <span className="text-2xs font-mono text-cyan-200">
-                            {formatWorldClock(clockCal, worldClock?.day || 1, worldClock?.tick ?? null, chat.story_time || worldClock?.time_of_day || 'Evening')}
-                        </span>
-                    </div>
-
-                    {chronologyLog.length > 0 && (
-                        <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
-                            {chronologyLog.slice(-3).map((ev, idx) => (
-                                <div key={idx} className="text-2xs text-gray-300 bg-white/5 rounded px-2 py-1 flex items-start gap-1.5">
-                                    <span className="text-cyan-400 font-mono shrink-0">D{ev.day || 1}</span>
-                                    <span className="truncate" title={ev.event}>{ev.event}</span>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-
-                    {worldLocations.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                            {worldLocations.slice(0, 5).map((loc) => (
-                                <button
-                                    key={loc.id}
-                                    type="button"
-                                    onClick={() => handleFastTravel(loc.id, loc.name)}
-                                    disabled={fastTravel.isPending}
-                                    className={clsx(
-                                        "px-2 py-0.5 rounded text-2xs border transition-colors flex items-center gap-1",
-                                        chat.location_id === loc.id || chat.story_location === loc.name
-                                            ? "bg-cyan-500/25 border-cyan-400/50 text-cyan-200 font-semibold"
-                                            : "bg-gray-800/70 border-white/10 text-gray-300 hover:border-cyan-500/40"
-                                    )}
-                                    title={`Fast-travel to ${loc.name}`}
-                                >
-                                    <MapPin size={9} />
-                                    <span className="truncate max-w-[110px]">{loc.name}</span>
-                                </button>
-                            ))}
-                        </div>
-                    )}
-
-                    <form
-                        onSubmit={(e) => {
-                            e.preventDefault();
-                            if (fastTravelLocInput.trim()) handleFastTravel(null, fastTravelLocInput.trim());
-                        }}
-                        className="flex gap-1"
-                    >
-                        <input
-                            type="text"
-                            value={fastTravelLocInput}
-                            onChange={(e) => setFastTravelLocInput(e.target.value)}
-                            placeholder="Fast-travel to location..."
-                            className="flex-1 bg-gray-800/60 border border-white/5 rounded px-2 py-1 text-2xs text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyan-500/40"
-                        />
-                        <button
-                            type="submit"
-                            disabled={fastTravel.isPending}
-                            className="px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-2xs text-cyan-200 flex items-center gap-1"
-                        >
-                            <Compass size={10} /> Go
-                        </button>
-                    </form>
-                </div>
-
-                {/* Live Statekeeper World State Snapshot */}
+                {/* 3. Live Statekeeper World State Snapshot */}
                 <div className="space-y-2">
                     <div className="text-2xs font-bold uppercase tracking-wider text-gray-400 flex items-center justify-between">
                         <span>Live State Snapshot (Statekeeper)</span>
@@ -2237,6 +2047,266 @@ function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
                         </button>
                     )}
                 </div>
+
+                {/* 4. Director & Engine Tuning (Power-User Collapsible Accordion with Sliders) */}
+                <details
+                    data-testid="director-engine-tuning"
+                    className="rounded-xl bg-black/30 border border-white/10 overflow-hidden"
+                >
+                    <summary className="flex items-center justify-between gap-2 px-3 py-2.5 cursor-pointer list-none hover:bg-white/[0.03] transition-colors">
+                        <span className="text-2xs font-bold uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
+                            <SlidersHorizontal size={11} className="text-purple-400" />
+                            Director &amp; Engine Tuning
+                        </span>
+                        <span className="text-3xs text-gray-400 font-mono">
+                            {isWildMode ? 'Wild' : `${gateThresholdPct}%`} · {autonomyLevel}
+                        </span>
+                    </summary>
+
+                    <div className="px-3 pb-3 pt-1 space-y-3 border-t border-white/5">
+                        {/* System 1 Auto-Director Toggle & Quick Actions */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/5">
+                            <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    checked={directorEnabled}
+                                    onChange={(e) => onSave({ director_enabled: e.target.checked })}
+                                    className="accent-emerald-500"
+                                />
+                                <span className="text-xs text-gray-300 font-medium">System 1 Auto-Director</span>
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => evaluateDirector.mutate({ chatId: chat.id, force_updater: false })}
+                                    disabled={evaluateDirector.isPending}
+                                    className="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-2xs font-semibold flex items-center gap-1 transition-colors disabled:opacity-50"
+                                    title="Evaluate the current scene with the 13-question System 1 Director (0 MB GPU VRAM)"
+                                >
+                                    {evaluateDirector.isPending ? <Loader2 size={10} className="animate-spin" /> : <Sparkles size={10} />}
+                                    Evaluate
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => evaluateDirector.mutate({ chatId: chat.id, force_updater: true })}
+                                    disabled={evaluateDirector.isPending}
+                                    className="px-2 py-1 rounded bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 text-2xs font-semibold flex items-center gap-1 transition-colors disabled:opacity-50"
+                                    title="Force the Statekeeper (Updater) to extract world state deltas on the Util model"
+                                >
+                                    <Brain size={10} />
+                                    Sync State
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Director Autonomy Segmented Symbol Pills + Max Turns Slider */}
+                        <div className="space-y-2 pb-2 border-b border-white/5 text-2xs">
+                            <div className="flex items-center justify-between">
+                                <span className="text-gray-300 font-medium">Director Autonomy</span>
+                                <span className="text-gray-500">≤ {autonomyLevel === 'strict' ? 1 : maxTurns} turns</span>
+                            </div>
+                            <div className="grid grid-cols-3 gap-1">
+                                {[
+                                    { id: 'strict', label: 'Strict', symbol: '🔒' },
+                                    { id: 'balanced', label: 'Balanced', symbol: '⚖️' },
+                                    { id: 'cinematic', label: 'Cinematic', symbol: '🎬' },
+                                ].map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => onSave({ director_autonomy_level: opt.id })}
+                                        className={clsx(
+                                            "py-1 px-1.5 rounded-lg border text-2xs font-medium flex items-center justify-center gap-1 transition-colors",
+                                            autonomyLevel === opt.id
+                                                ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
+                                                : "bg-gray-800/60 border-white/5 text-gray-400 hover:text-gray-200"
+                                        )}
+                                    >
+                                        <span aria-hidden="true">{opt.symbol}</span>
+                                        <span>{opt.label}</span>
+                                    </button>
+                                ))}
+                            </div>
+                            {autonomyLevel !== 'strict' && (
+                                <div className="flex items-center gap-2 pt-0.5">
+                                    <span className="text-gray-500 shrink-0">Max Chain</span>
+                                    <input
+                                        type="range"
+                                        min={1}
+                                        max={4}
+                                        step={1}
+                                        value={maxTurns}
+                                        onChange={(e) => onSave({ max_autonomous_turns: parseInt(e.target.value, 10) })}
+                                        aria-label="Max autonomous turns"
+                                        className="flex-1 accent-emerald-400 cursor-pointer"
+                                    />
+                                    <span className="font-mono text-emerald-300 w-5 text-right">{maxTurns}</span>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Statekeeper Sensitivity Slider + Wild Toggle */}
+                        <div className="space-y-1.5 pb-2 border-b border-white/5 text-2xs">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-gray-300 font-medium">Statekeeper Sensitivity</span>
+                                <div className="flex items-center gap-1.5">
+                                    <span className="font-mono text-purple-300">
+                                        {isWildMode ? 'Wild (Always)' : `${gateThresholdPct}%`}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            if (isWildMode) {
+                                                updateSnapshot.mutate({ chatId: chat.id, state_snapshot: { director_mode: 'steered', gate_threshold: 0.55 } });
+                                            } else {
+                                                updateSnapshot.mutate({ chatId: chat.id, state_snapshot: { director_mode: 'wild' } });
+                                            }
+                                        }}
+                                        className={clsx(
+                                            "px-1.5 py-0.5 rounded border text-3xs font-semibold transition-colors",
+                                            isWildMode
+                                                ? "bg-amber-500/20 border-amber-400/50 text-amber-200"
+                                                : "bg-white/5 border-white/10 text-gray-400 hover:text-amber-300"
+                                        )}
+                                        title="Always fire background Statekeeper updater"
+                                    >
+                                        ⚡ Wild
+                                    </button>
+                                </div>
+                            </div>
+                            <input
+                                type="range"
+                                min={25}
+                                max={90}
+                                step={5}
+                                value={gateThresholdPct}
+                                disabled={isWildMode}
+                                onChange={(e) => {
+                                    const nextThresh = parseInt(e.target.value, 10) / 100;
+                                    updateSnapshot.mutate({
+                                        chatId: chat.id,
+                                        state_snapshot: { director_mode: 'steered', gate_threshold: nextThresh },
+                                    });
+                                }}
+                                aria-label="Statekeeper sensitivity threshold"
+                                className="w-full accent-purple-400 cursor-pointer disabled:opacity-40"
+                            />
+                            <div className="flex justify-between text-3xs text-gray-500">
+                                <span>Eager (25%)</span>
+                                <span>Standard (55%)</span>
+                                <span>Strict (90%)</span>
+                            </div>
+                        </div>
+
+                        {/* Illustration Sensitivity Slider */}
+                        <div className="space-y-1.5 pb-2 border-b border-white/5 text-2xs">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-gray-300 font-medium">Illustration Sensitivity</span>
+                                <span className="font-mono text-amber-300">{imageThresholdPct}%</span>
+                            </div>
+                            <input
+                                type="range"
+                                min={35}
+                                max={90}
+                                step={5}
+                                value={imageThresholdPct}
+                                onChange={(e) => handleFieldSave('image_threshold', parseInt(e.target.value, 10) / 100)}
+                                aria-label="Illustration sensitivity threshold"
+                                className="w-full accent-amber-400 cursor-pointer"
+                            />
+                            <div className="flex justify-between text-3xs text-gray-500">
+                                <span>Eager (35%)</span>
+                                <span>Standard (65%)</span>
+                                <span>Sparing (90%)</span>
+                            </div>
+                        </div>
+
+                        {/* Toggleable Fate / Skill Check Gate (Anti-Godmoding + Narrative Control) */}
+                        <div className="bg-black/30 rounded-lg p-2.5 border border-amber-500/20 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                                <label className="flex items-center gap-2 cursor-pointer">
+                                    <input
+                                        type="checkbox"
+                                        checked={fateEnabled}
+                                        onChange={(e) => handleFieldSave('fate_check_enabled', e.target.checked)}
+                                        className="accent-amber-500"
+                                    />
+                                    <span className="text-2xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                                        <Shield size={11} /> Fate / Skill Check Gate
+                                    </span>
+                                </label>
+                                <div className="flex items-center gap-1.5">
+                                    <span className="text-2xs text-gray-500">
+                                        {fateEnabled ? 'Active' : 'Off (Freeform)'}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => toggleLock('fate')}
+                                        className={clsx(
+                                            "p-0.5 rounded transition-colors text-2xs flex items-center gap-1",
+                                            isLocked('fate') ? "text-amber-400 bg-amber-500/15" : "text-gray-500 hover:text-gray-300"
+                                        )}
+                                        title={isLocked('fate') ? "Locked: Protected from AI & Laya overwrites" : "Unlocked: Can be updated by Director"}
+                                    >
+                                        {isLocked('fate') ? <Lock size={11} className="text-amber-400" /> : <Unlock size={11} />}
+                                        {isLocked('fate') && <span className="text-2xs font-mono font-bold text-amber-400">LOCK</span>}
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-1.5">
+                                <div>
+                                    <label className="block text-2xs text-gray-400 mb-0.5">Difficulty</label>
+                                    <select
+                                        aria-label="Fate Check Difficulty"
+                                        value={fateDifficulty}
+                                        onChange={(e) => handleFieldSave('fate_difficulty', e.target.value)}
+                                        className="w-full bg-gray-900/80 border border-white/10 rounded px-1.5 py-1 text-2xs text-gray-200 focus:outline-none focus:border-amber-500/50"
+                                    >
+                                        <option value="auto">Auto (Director)</option>
+                                        <option value="trivial">Trivial (1/5)</option>
+                                        <option value="easy">Easy (2/5)</option>
+                                        <option value="moderate">Moderate (3/5)</option>
+                                        <option value="hard">Hard (4/5)</option>
+                                        <option value="extreme">Extreme (5/5)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block text-2xs text-gray-400 mb-0.5">Desired Outcome</label>
+                                    <select
+                                        aria-label="Fate Check Desired Outcome"
+                                        value={fateOutcomeOverride}
+                                        onChange={(e) => handleFieldSave('fate_outcome_override', e.target.value)}
+                                        className="w-full bg-gray-900/80 border border-white/10 rounded px-1.5 py-1 text-2xs text-gray-200 focus:outline-none focus:border-amber-500/50"
+                                    >
+                                        <option value="auto">Auto (Skill + Roll)</option>
+                                        <option value="critical_success">Pin: Critical Success</option>
+                                        <option value="success">Pin: Clean Success</option>
+                                        <option value="success_with_cost">Pin: Success w/ Cost</option>
+                                        <option value="complication">Pin: Complication</option>
+                                        <option value="failure">Pin: Hard Failure</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            {(fateEnabled || fateOutcomeOverride !== 'auto') && lastFateOutcome && (
+                                <div className="text-2xs bg-amber-500/10 border border-amber-500/25 rounded px-2 py-1 text-amber-200 space-y-0.5">
+                                    <div className="font-semibold uppercase">
+                                        Outcome: {String(lastFateOutcome).replace(/_/g, ' ')}
+                                    </div>
+                                    {matchedSkills.length > 0 && (
+                                        <div className="text-emerald-300">
+                                            Skill Bonus: {matchedSkills.join(', ')}
+                                        </div>
+                                    )}
+                                    {lastFateDirective && (
+                                        <div className="text-gray-300 italic line-clamp-2">{lastFateDirective}</div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </details>
 
                 {/* Last Statekeeper Action Card */}
                 {snap.last_updater_result ? (

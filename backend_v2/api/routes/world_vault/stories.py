@@ -43,6 +43,8 @@ from core.entities import (
     StoryBeatRole,
     StoryChapter,
     StoryChapterRevision,
+    Timeline,
+    TimelineCommit,
     World,
 )
 from core.exceptions import NotFoundError, ValidationError
@@ -171,6 +173,18 @@ class CreateStoryRequest(BaseModel):
     max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     pov: str | None = None
     word_count_goal: int | None = None
+    persona_id: str | None = None
+    persona_name: str | None = None
+    persona_description: str | None = None
+    start_day: int | None = Field(default=None, ge=1)
+    start_phase: str | None = None
+    start_tick: int | None = Field(default=None, ge=0)
+    start_location_id: str | None = None
+    start_location_label: str | None = None
+    fork_from_commit_id: str | None = None
+    require_anchor: bool = False
+    statekeeper_enabled: bool = True
+    state_snapshot: dict | None = None
 
 
 class UpdateStoryRequest(BaseModel):
@@ -208,6 +222,8 @@ class UpdateStoryRequest(BaseModel):
     presence_penalty: float | None = None
     pov: str | None = None
     word_count_goal: int | None = None
+    state_snapshot: dict | None = None
+    statekeeper_enabled: bool | None = None
     memory: str | None = None
 
     @model_validator(mode="after")
@@ -423,14 +439,36 @@ def create_story(
     story_repo: StoryRepository = Depends(get_story_repo),
 ):
     require_world(session, req.world_id)
-    # World first: explicit → first cast member's → shared bucket.
+    from services import timeline_service as _timeline_service
+    from services.updater_service import seed_initial_state_snapshot, snapshot_copy
+
+    anchor_commit: TimelineCommit | None = None
+    source_timeline: Timeline | None = None
+    inherited_snapshot: dict = {}
+    if req.fork_from_commit_id:
+        anchor_commit = session.get(TimelineCommit, req.fork_from_commit_id)
+        if not anchor_commit:
+            raise NotFoundError("TimelineCommit", req.fork_from_commit_id)
+        source_timeline = session.get(Timeline, anchor_commit.timeline_id)
+        if not source_timeline:
+            raise NotFoundError("Timeline", anchor_commit.timeline_id)
+        if req.world_id and req.world_id != source_timeline.world_id:
+            raise ValidationError("Forked story must belong to the source timeline's world.")
+        snap_at_anchor, _ = _timeline_service.snapshot_at(session, anchor_commit)
+        if isinstance(snap_at_anchor, dict) and snap_at_anchor:
+            inherited_snapshot = snapshot_copy(snap_at_anchor)
+
+    # World first: source timeline when forking → explicit → first cast member's → shared bucket.
     _first_char_world = None
     for _cid in req.character_ids or []:
         _member = session.get(Character, _cid)
         if _member is not None and _member.world_id:
             _first_char_world = _member.world_id
             break
-    effective_world_id = resolve_world_or_bucket(session, req.world_id or _first_char_world)
+    effective_world_id = resolve_world_or_bucket(
+        session,
+        (source_timeline.world_id if source_timeline else None) or req.world_id or _first_char_world,
+    )
     _validate_story_ingredients(session, req, effective_world_id)
     _gate_story_attachments(
         session,
@@ -439,8 +477,107 @@ def create_story(
         lorebook_ids=req.lorebook_ids,
         location_ids=req.location_ids,
         scenario_id=req.scenario_id,
-        persona_id=getattr(req, "persona_id", None),
+        persona_id=req.persona_id,
     )
+    persona = None
+    if req.persona_id:
+        persona = session.get(Persona, req.persona_id)
+        if not persona:
+            raise NotFoundError("Persona", req.persona_id)
+
+    world_row = session.get(World, effective_world_id)
+    resolved_start_day = (
+        req.start_day
+        if req.start_day is not None
+        else (
+            anchor_commit.clock_day
+            if anchor_commit and anchor_commit.clock_day
+            else (source_timeline.start_day if source_timeline else None)
+        )
+    )
+    resolved_start_tick = (
+        req.start_tick
+        if req.start_tick is not None
+        else (
+            anchor_commit.clock_tick
+            if anchor_commit and anchor_commit.clock_tick is not None
+            else (source_timeline.start_tick if source_timeline else None)
+        )
+    )
+    resolved_start_phase = (
+        req.start_phase.strip()
+        if isinstance(req.start_phase, str) and req.start_phase.strip()
+        else (
+            anchor_commit.clock_phase
+            if anchor_commit and anchor_commit.clock_phase
+            else (source_timeline.start_phase if source_timeline else None)
+        )
+    )
+    start_loc_id = (
+        req.start_location_id
+        or (req.location_ids[0] if req.location_ids else None)
+        or (anchor_commit.clock_location_id if anchor_commit else None)
+        or (source_timeline.start_location_id if source_timeline else None)
+    )
+    if start_loc_id:
+        _sloc = session.get(Location, start_loc_id)
+        if _sloc is not None:
+            assert_world_compatible(session, _sloc, effective_world_id, kind="Location")
+    start_loc_label = (
+        req.start_location_label
+        or (anchor_commit.clock_location_label if anchor_commit else None)
+        or (source_timeline.start_location_label if source_timeline else None)
+    )
+    if not start_loc_label and start_loc_id:
+        _sloc_obj = session.get(Location, start_loc_id)
+        if _sloc_obj is not None:
+            start_loc_label = _sloc_obj.name
+
+    if req.require_anchor and not anchor_commit:
+        has_time = resolved_start_tick is not None or bool(resolved_start_phase)
+        has_place = bool(start_loc_id) or bool(isinstance(start_loc_label, str) and start_loc_label.strip())
+        if resolved_start_day is None or not has_time or not has_place:
+            raise ValidationError(
+                "A new story timeline requires a starting day, time (tick or phase), and location (or fork_from_commit_id)."
+            )
+
+    _explicit_phase = req.start_phase.strip() if isinstance(req.start_phase, str) and req.start_phase.strip() else None
+    if _explicit_phase is not None:
+        _timeline_service.validate_phase(world_row, _explicit_phase)
+    if resolved_start_tick is not None:
+        _cal = _timeline_service.resolve_calendar(world_row)
+        if not 0 <= resolved_start_tick < _cal["ticks_per_day"]:
+            raise ValidationError(
+                f"start_tick {resolved_start_tick} is outside this world's day ({_cal['ticks_per_day']} ticks)"
+            )
+
+    cast_chars = [c for cid in (req.character_ids or []) if (c := session.get(Character, cid)) is not None]
+    primary_char = cast_chars[0] if cast_chars else None
+    extra_chars = cast_chars[1:] if len(cast_chars) > 1 else []
+    scenario_obj = session.get(Scenario, req.scenario_id) if req.scenario_id else world_scenario(session, effective_world_id)
+    initial_snapshot = snapshot_copy(inherited_snapshot) if inherited_snapshot else {}
+    if isinstance(req.state_snapshot, dict) and req.state_snapshot:
+        initial_snapshot.update(snapshot_copy(req.state_snapshot))
+    story_time_str = (
+        _timeline_service.format_clock_tick(world_row, resolved_start_day or 1, resolved_start_tick)
+        if resolved_start_tick is not None
+        else (resolved_start_phase or None)
+    )
+    initial_snapshot = seed_initial_state_snapshot(
+        session=session,
+        character=primary_char,
+        scenario=scenario_obj,
+        persona=persona,
+        persona_name=req.persona_name or (persona.name if persona else None),
+        persona_description=req.persona_description or (persona.description if persona else None),
+        story_location=start_loc_label,
+        story_time=story_time_str,
+        additional_characters=extra_chars,
+        existing_snapshot=initial_snapshot,
+        start_day=resolved_start_day,
+        start_tick=resolved_start_tick,
+    )
+
     story = Story(
         title=req.title,
         description=req.description,
@@ -455,6 +592,11 @@ def create_story(
         max_agentic_images=req.max_agentic_images,
         pov=req.pov,
         word_count_goal=req.word_count_goal,
+        persona_id=req.persona_id,
+        persona_name=req.persona_name or (persona.name if persona else None),
+        persona_description=req.persona_description or (persona.description if persona and persona.description else None),
+        state_snapshot=initial_snapshot,
+        statekeeper_enabled=req.statekeeper_enabled,
     )
     story.created_at = datetime.now(timezone.utc)
     story.updated_at = story.created_at
@@ -474,19 +616,39 @@ def create_story(
     session.commit()
     session.refresh(story)
     # Timeline (mandatory): a story is its own named trajectory through the
-    # world (kind="story", no Persona). Starts at its first cast location.
-    from services import timeline_service as _timeline_service
-
-    _timeline_service.validate_phase(session.get(World, effective_world_id), None)
-
-    _timeline_service.create_timeline(
-        session,
-        world_id=effective_world_id,
-        kind="story",
-        story_id=story.id,
-        name=story.title,
-        start_location_id=req.location_ids[0] if req.location_ids else None,
-    )
+    # world (kind="story"). Starts at its confirmed clock & location, or forks
+    # cleanly from an existing commit.
+    _seeded_clock = initial_snapshot.get("world_clock") if isinstance(initial_snapshot.get("world_clock"), dict) else {}
+    _seeded_phase = _seeded_clock.get("time_of_day")
+    _effective_phase = _timeline_service.snap_phase(world_row, _seeded_phase) if _seeded_phase else None
+    if anchor_commit and source_timeline:
+        _timeline_service.fork_timeline(
+            session,
+            source_timeline,
+            at_commit=anchor_commit,
+            new_name=story.title,
+            story_id=story.id,
+            start_day=resolved_start_day,
+            start_phase=_explicit_phase or resolved_start_phase or _effective_phase,
+            start_tick=resolved_start_tick,
+            start_location_id=start_loc_id,
+            start_location_label=start_loc_label or _seeded_clock.get("location"),
+            initial_snapshot=initial_snapshot,
+        )
+    else:
+        _timeline_service.create_timeline(
+            session,
+            world_id=effective_world_id,
+            kind="story",
+            story_id=story.id,
+            name=story.title,
+            start_day=resolved_start_day or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
+            start_phase=_explicit_phase or _effective_phase,
+            start_tick=resolved_start_tick,
+            start_location_id=start_loc_id,
+            start_location_label=start_loc_label or _seeded_clock.get("location"),
+            initial_snapshot=initial_snapshot,
+        )
     session.commit()
     session.refresh(story)
     return story
@@ -1062,6 +1224,8 @@ def update_story(
         "pov",
         "word_count_goal",
         "memory",
+        "state_snapshot",
+        "statekeeper_enabled",
     }
 
     if "llm_provider_id" in update_data or "llm_fallback_targets" in update_data:
@@ -1098,9 +1262,14 @@ def update_story(
             persona_id=update_data.get("persona_id", story.persona_id),
         )
 
+    from services.updater_service import snapshot_copy as _snapshot_copy
+
     for key, value in update_data.items():
         if key in allowed:
-            setattr(story, key, value)
+            if key == "state_snapshot" and isinstance(value, dict):
+                setattr(story, key, _snapshot_copy(value))
+            else:
+                setattr(story, key, value)
 
     # `world_id` is not in `allowed` because it is not a plain setattr: it owns a
     # second column on the World side, and an empty string means detach.
@@ -2542,7 +2711,9 @@ def _append_story_commit(
             return
         _prev_snap, _prev_src = _ts.snapshot_at(session, _ts.head_commit(session, timeline))
         _prev_state: dict = {}
-        if isinstance(_prev_snap, dict) and isinstance(_prev_snap.get("state_snapshot"), dict):
+        if isinstance(getattr(story, "state_snapshot", None), dict) and story.state_snapshot:
+            _prev_state = copy.deepcopy(story.state_snapshot)
+        elif isinstance(_prev_snap, dict) and isinstance(_prev_snap.get("state_snapshot"), dict):
             _prev_state = copy.deepcopy(_prev_snap["state_snapshot"])
         _wc = _prev_state.get("world_clock") if isinstance(_prev_state.get("world_clock"), dict) else {}
         _ts.append_commit(
@@ -2558,6 +2729,7 @@ def _append_story_commit(
             },
             clock_day=_wc.get("day") if isinstance(_wc.get("day"), int) else None,
             clock_phase=_wc.get("time_of_day"),
+            clock_tick=_wc.get("tick") if isinstance(_wc.get("tick"), int) else None,
             clock_location_label=_wc.get("location"),
             summary=summary,
             sealed=True,
@@ -3690,7 +3862,13 @@ def start_chat_from_story(
         )
     try:
         _story_snap, _story_src = _ts.snapshot_at(session, _head) if _head else (None, None)
-        _lived_in = _story_snap.get("state_snapshot") if isinstance(_story_snap, dict) else None
+        _lived_in = None
+        if isinstance(getattr(story, "state_snapshot", None), dict) and story.state_snapshot:
+            _lived_in = story.state_snapshot
+        elif isinstance(_story_snap, dict) and isinstance(_story_snap.get("state_snapshot"), dict):
+            _lived_in = _story_snap["state_snapshot"]
+        elif isinstance(_story_snap, dict) and _story_snap.get("world_clock"):
+            _lived_in = _story_snap
         if isinstance(_lived_in, dict):
             chat.state_snapshot = copy.deepcopy(_lived_in)
             _wc_in = _lived_in.get("world_clock") if isinstance(_lived_in.get("world_clock"), dict) else {}

@@ -53,6 +53,49 @@ export const useWorldCrossovers = (worldId) => {
 };
 
 /**
+ * Every timeline lived in this world, as lanes (start clock, HEAD/tip
+ * commits, fork lineage, commit counts) for the dashboard's timeline view.
+ */
+export const useWorldTimelines = (worldId) => {
+    return useQuery({
+        queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'timelines'),
+        queryFn: ({ signal }) => api.get(`/api/v2/worlds/${worldId}/timelines`, { signal }),
+        enabled: !!worldId,
+    });
+};
+
+export const useWorldTimelineGraph = (worldId) => {
+    return useQuery({
+        queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'timeline-graph'),
+        queryFn: ({ signal }) => api.get(`/api/v2/worlds/${worldId}/timeline-graph`, { signal }),
+        enabled: !!worldId,
+    });
+};
+
+export const useWorldPresence = (worldId, tick) => {
+    return useQuery({
+        queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'presence', tick ?? 'default'),
+        queryFn: ({ signal }) =>
+            api.get(`/api/v2/worlds/${worldId}/presence${tick != null ? `?tick=${encodeURIComponent(tick)}` : ''}`, { signal }),
+        enabled: !!worldId,
+    });
+};
+
+export const useGenerateWorldArt = () => {
+    const queryClient = useContext(QueryClientContext);
+    return useMutation({
+        mutationFn: ({ worldId, art_kind = 'cover', prompt }) =>
+            api.post(`/api/v2/worlds/${worldId}/generate-art`, { art_kind, ...(prompt ? { prompt } : {}) }),
+        onSuccess: (_data, vars) => {
+            if (!queryClient) return;
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS, vars.worldId, 'dashboard') });
+            queryClient.invalidateQueries({ queryKey: WORLDS_KEY });
+        },
+        onError: (error) => reportError('generate world art', error),
+    });
+};
+
+/**
  * Grant a crossover without a hook: panels also render in QueryClient-less
  * harnesses (focused unit tests), where `useMutation` throws. Pass the
  * ambient client (via `useContext(QueryClientContext)`) to invalidate.

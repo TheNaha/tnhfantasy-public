@@ -54,6 +54,9 @@ class WorldUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
     calendar: dict | None = None
+    cover_image_path: str | None = None
+    map_image_path: str | None = None
+    art_prompts: dict | None = None
 
     @model_validator(mode="after")
     def _reject_null_required(self):
@@ -214,14 +217,65 @@ def get_world_dashboard(
     scenarios = members_of(session, world_id, Scenario)
     voices = members_of(session, world_id, VoiceModel)
 
+    loc_ids = [l.id for l in locations]
+    location_edges = []
+    if loc_ids:
+        raw_edges = session.exec(
+            select(WorldEdge).where(
+                WorldEdge.source_entity_type == "location",
+                WorldEdge.target_entity_type == "location",
+                WorldEdge.relation_type == "connects_to",
+                WorldEdge.source_entity_id.in_(loc_ids),
+            )
+        ).all()
+        location_edges = [
+            {
+                "id": e.id,
+                "source_location_id": e.source_entity_id,
+                "target_location_id": e.target_entity_id,
+                "label": e.label,
+                "travel_ticks": (e.edge_metadata or {}).get("travel_ticks", 30) if isinstance(e.edge_metadata, dict) else 30,
+                "terrain": (e.edge_metadata or {}).get("terrain") if isinstance(e.edge_metadata, dict) else None,
+            }
+            for e in raw_edges
+            if e.target_entity_id in loc_ids
+        ]
+
     return {
         "world": world,
-        "characters": [{"id": c.id, "name": c.name} for c in characters],
-        "stories": [{"id": s.id, "title": s.title} for s in stories],
-        "chats": [{"id": c.id, "name": c.name} for c in chats],
-        "locations": [{"id": l.id, "name": l.name} for l in locations],
-        "lorebooks": [{"id": l.id, "name": l.name} for l in lorebooks],
-        "scenarios": [{"id": s.id, "name": s.name} for s in scenarios],
+        "characters": [
+            {
+                "id": c.id,
+                "name": c.name,
+                "avatar_path": c.avatar_path,
+                "presence_kind": getattr(c, "presence_kind", None),
+                "summary": getattr(c, "summary", None),
+                "description": c.description,
+                "default_location": c.default_location,
+                "default_time": c.default_time,
+                "schedule": getattr(c, "schedule", None) or [],
+            }
+            for c in characters
+        ],
+        "stories": [{"id": s.id, "title": s.title, "timeline_id": s.timeline_id} for s in stories],
+        "chats": [{"id": c.id, "name": c.name, "character_id": c.character_id, "timeline_id": c.timeline_id} for c in chats],
+        "locations": [
+            {
+                "id": l.id,
+                "name": l.name,
+                "description": l.description,
+                "atmosphere": l.atmosphere,
+                "image_path": l.image_path,
+                "image_prompt": getattr(l, "image_prompt", None),
+                "map_x": l.map_x,
+                "map_y": l.map_y,
+                "tags": l.tags or [],
+            }
+            for l in locations
+        ],
+        "location_edges": location_edges,
+        "lorebooks": [{"id": l.id, "name": l.name, "description": l.description} for l in lorebooks],
+        "scenarios": [{"id": s.id, "name": s.name, "description": s.description} for s in scenarios],
         "voices": [{"id": v.id, "name": v.name} for v in voices],
     }
 
@@ -463,9 +517,7 @@ def list_crossovers(
     } - {world_id}
     names: dict[str, str] = {}
     if other_ids:
-        names = {
-            w.id: w.name for w in session.exec(select(World).where(World.id.in_(other_ids))).all()
-        }
+        names = {w.id: w.name for w in session.exec(select(World).where(World.id.in_(other_ids))).all()}
 
     def _world_name(wid: str) -> str | None:
         return names.get(wid)
@@ -481,6 +533,122 @@ def list_crossovers(
         }
         for edge in grants
     ]
+
+
+#: Lanes per world page read. A world's timelines are chats/stories (bounded
+#: by the vault's own size); newest activity first so a busy world's live
+#: lanes lead. The cap keeps a pathological world (thousands of chats) from
+#: turning the dashboard modal into an unbounded scan.
+_WORLD_TIMELINE_LIMIT = 200
+
+
+@router.get("/{world_id}/timelines")
+def list_world_timelines(
+    world_id: str, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)
+):
+    """Every timeline lived in this world, as lanes for the world view.
+
+    Each lane carries its start clock/place, HEAD and tip commits (day,
+    tick, phase, location, summary), fork lineage, and commit count, so the
+    Worlds page can render the forest — lane depth from `forked_from_*`
+    pointers, HEAD position within the lane — without one spine read per
+    timeline. Head/tip/counts are batched: one grouped count scan, one
+    head-commit lookup, one tip scan (max seq per timeline via a subquery).
+    """
+    world = get_or_404(world_repo.get(world_id), "World", world_id)
+    from services import timeline_service
+
+    timelines = session.exec(
+        select(Timeline)
+        .where(Timeline.world_id == world_id)
+        .order_by(Timeline.updated_at.desc(), Timeline.id)
+        .limit(_WORLD_TIMELINE_LIMIT)
+    ).all()
+    if not timelines:
+        return {"world_id": world_id, "calendar": timeline_service.resolve_calendar(world), "timelines": []}
+
+    ids = [t.id for t in timelines]
+    counts = {
+        str(tid): int(n)
+        for tid, n in session.exec(
+            select(TimelineCommit.timeline_id, func.count(TimelineCommit.id))
+            .where(TimelineCommit.timeline_id.in_(ids))
+            .group_by(TimelineCommit.timeline_id)
+        ).all()
+    }
+    # Tip = max-seq commit per timeline (one subquery, not a scan per lane).
+    tip_subq = (
+        select(TimelineCommit.timeline_id, func.max(TimelineCommit.seq).label("max_seq"))
+        .where(TimelineCommit.timeline_id.in_(ids))
+        .group_by(TimelineCommit.timeline_id)
+        .subquery()
+    )
+    tip_rows = session.exec(
+        select(TimelineCommit).join(
+            tip_subq,
+            (TimelineCommit.timeline_id == tip_subq.c.timeline_id) & (TimelineCommit.seq == tip_subq.c.max_seq),
+        )
+    ).all()
+    tips = {c.timeline_id: c for c in tip_rows}
+    head_ids = [t.head_commit_id for t in timelines if t.head_commit_id]
+    heads = (
+        {c.id: c for c in session.exec(select(TimelineCommit).where(TimelineCommit.id.in_(head_ids))).all()}
+        if head_ids
+        else {}
+    )
+    # Chat -> character link, batched: the new-chat wizard's "your timelines
+    # with X" strip filters lanes by the selected character, which only the
+    # owning Chat row knows.
+    chat_ids = [t.chat_id for t in timelines if t.chat_id]
+    character_by_chat = (
+        {c.id: c.character_id for c in session.exec(select(Chat).where(Chat.id.in_(chat_ids))).all()}
+        if chat_ids
+        else {}
+    )
+
+    def _commit_brief(commit):
+        if commit is None:
+            return None
+        return {
+            "id": commit.id,
+            "seq": commit.seq,
+            "kind": commit.kind,
+            "clock_day": commit.clock_day,
+            "clock_phase": commit.clock_phase,
+            "clock_tick": commit.clock_tick,
+            "clock_location_label": commit.clock_location_label,
+            "summary": commit.summary,
+        }
+
+    cal = timeline_service.resolve_calendar(world)
+    return {
+        "world_id": world_id,
+        "calendar": cal,
+        "timelines": [
+            {
+                "id": t.id,
+                "kind": t.kind,
+                "chat_id": t.chat_id,
+                "character_id": character_by_chat.get(t.chat_id) if t.chat_id else None,
+                "story_id": t.story_id,
+                "name": t.name,
+                "status": t.status,
+                "start_day": t.start_day,
+                "start_phase": t.start_phase,
+                "start_tick": t.start_tick,
+                "start_location_label": t.start_location_label,
+                "forked_from_timeline_id": t.forked_from_timeline_id,
+                "forked_from_commit_id": t.forked_from_commit_id,
+                "head_commit_id": t.head_commit_id,
+                "commit_count": counts.get(t.id, 0),
+                "head": _commit_brief(heads.get(t.head_commit_id)),
+                "tip": _commit_brief(tips.get(t.id)),
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+                "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+            }
+            for t in timelines
+        ],
+    }
 
 
 @router.delete("/{world_id}/crossovers/{edge_id}")
@@ -505,3 +673,100 @@ def delete_crossover(
     session.delete(edge)
     session.commit()
     return {"deleted": True, "id": edge_id}
+
+
+class WorldArtGenerateRequest(BaseModel):
+    art_kind: str = "cover"  # "cover" | "map"
+    prompt: str | None = None
+    width: int = 1280
+    height: int = 720
+
+
+@router.post("/{world_id}/generate-art")
+async def generate_world_art(
+    world_id: str,
+    req: WorldArtGenerateRequest | None = None,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
+    """Queue a ComfyUI image job for a World's cover banner or illustrated atlas map."""
+    world = get_or_404(world_repo.get(world_id), "World", world_id)
+    art_kind = (req.art_kind if req else "cover").strip().lower()
+    if art_kind not in ("cover", "map"):
+        raise ValidationError("art_kind must be 'cover' or 'map'")
+
+    art_prompts = world.art_prompts if isinstance(world.art_prompts, dict) else {}
+    default_prompt = (
+        art_prompts.get("map_prompt")
+        if art_kind == "map"
+        else art_prompts.get("cover_prompt")
+    )
+    if not default_prompt:
+        if art_kind == "map":
+            default_prompt = (
+                f"Illustrated fantasy cartography map of {world.name}, {world.description or ''}, "
+                "parchment texture, hand-drawn landmarks, top-down atlas view, rich detail, no text"
+            )
+        else:
+            default_prompt = (
+                f"Wide establishing landscape of {world.name}, {world.description or ''}, "
+                "cinematic fantasy environment art, atmospheric lighting, painterly detail, no text"
+            )
+    prompt_text = (req.prompt if req and req.prompt else default_prompt).strip()
+    width = req.width if req else 1280
+    height = req.height if req else 720
+
+    from api.deps import get_job_service
+    from services.comfy_workflows import build_t2i_workflow
+    from services.job_queue import queue_manager
+
+    job_service = get_job_service(session)
+    workflow = build_t2i_workflow(prompt=prompt_text, width=width, height=height)
+    metadata = {
+        "source": "world_art",
+        "world_id": world.id,
+        "art_kind": art_kind,
+        "prompt": prompt_text,
+    }
+    job = await job_service.create_job(task_type="image", workflow=workflow, metadata=metadata)
+    await queue_manager.enqueue(job.id, task_type="image")
+    return {"job_id": job.id, "world_id": world.id, "art_kind": art_kind, "prompt": prompt_text}
+
+
+@router.get("/{world_id}/presence")
+def get_world_presence(
+    world_id: str,
+    tick: int | None = None,
+    phase: str | None = None,
+    session: Session = Depends(get_session),
+):
+    """Resolve where every character in `world_id` is at a given tick or calendar phase."""
+    from services.living_world_service import resolve_world_presence
+
+    return resolve_world_presence(session, world_id, tick=tick, phase=phase)
+
+
+@router.get("/{world_id}/travel-path")
+def get_world_travel_path(
+    world_id: str,
+    from_location_id: str,
+    to_location_id: str,
+    session: Session = Depends(get_session),
+):
+    """Compute shortest travel path and tick cost between two locations in `world_id`."""
+    from services.living_world_service import compute_travel_path
+
+    return compute_travel_path(session, world_id, from_location_id, to_location_id)
+
+
+@router.get("/{world_id}/timeline-graph")
+def get_world_timeline_graph(
+    world_id: str,
+    commits_per_timeline: int = 120,
+    session: Session = Depends(get_session),
+):
+    """Return the Git-style commit DAG across all Chat and Story timelines in `world_id`."""
+    from services import timeline_service
+
+    capped = max(10, min(int(commits_per_timeline), 300))
+    return timeline_service.build_world_timeline_graph(session, world_id, commits_per_timeline=capped)

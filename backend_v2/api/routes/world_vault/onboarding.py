@@ -32,6 +32,7 @@ from services.world_onboarding_service import (
     commit_chat_to_world_canon,
     commit_world_blueprint,
     compile_chat_to_story,
+    enrich_blueprint_stage,
     enrich_individual_field,
     extract_scenarios_from_card_data,
     extract_statekeeper_turn0_section,
@@ -107,6 +108,11 @@ class EnrichFieldRequest(BaseModel):
     instruction: Optional[str] = "Enrich and expand while maintaining core tone and voice."
 
 
+class EnrichStageRequest(BaseModel):
+    stage: str
+    blueprint: Dict[str, Any] = Field(default_factory=dict)
+
+
 class IngestStoryChainedRequest(BaseModel):
     raw_text: str
     title: Optional[str] = None
@@ -127,7 +133,9 @@ class CrossoverPreviewRequest(BaseModel):
 class CommitBlueprintRequest(BaseModel):
     world: Dict[str, Any] = Field(default_factory=dict)
     characters: List[Dict[str, Any]] = Field(default_factory=list)
+    secondary_npcs: List[Dict[str, Any]] = Field(default_factory=list)
     locations: List[Dict[str, Any]] = Field(default_factory=list)
+    location_connections: List[Dict[str, Any]] = Field(default_factory=list)
     scenarios: List[Dict[str, Any]] = Field(default_factory=list)
     persona: Dict[str, Any] = Field(default_factory=dict)
     lorebook: Dict[str, Any] = Field(default_factory=dict)
@@ -707,3 +715,12 @@ async def visualize_item_endpoint(
         "item_name": item_name,
         "prompt": prompt,
     }
+
+
+@router.post("/enrich-stage")
+async def enrich_stage_endpoint(
+    request: EnrichStageRequest,
+    session: Session = Depends(get_session),
+):
+    """Re-run one World Architect enrichment stage (`calendar`, `schedules`, `visual_prompts`, `locations`, `lore`)."""
+    return await enrich_blueprint_stage(session, stage=request.stage, blueprint=request.blueprint)

@@ -45,50 +45,61 @@ const CENTER_X = SVG_WIDTH / 2;
 const CENTER_Y = SVG_HEIGHT / 2;
 const NODE_RADIUS = 22;
 
-function useForceDirectedLayout(nodes, edges, iterations = 300, savedPositions = null) {
-    const [positions, setPositions] = useState(() => {
-        return new Map(
-            nodes.map(n => [
-                n.id,
-                savedPositions?.get(n.id) || {
-                    x: Math.random() * (SVG_WIDTH - 100) + 50,
-                    y: Math.random() * (SVG_HEIGHT - 100) + 50,
-                    vx: 0,
-                    vy: 0,
-                },
-            ])
-        );
-    });
-
-    useEffect(() => {
-        if (!nodes.length) return;
-
+function useForceDirectedLayout(nodes, edges, iterations = 120, savedPositions = null) {
+    const seedPositions = (nodeList, saved) => {
         const pos = new Map();
-        nodes.forEach(n => {
+        const total = Math.max(1, nodeList.length);
+        const radius = Math.min(SVG_WIDTH, SVG_HEIGHT) * 0.36;
+        nodeList.forEach((n, idx) => {
+            const existing = saved?.get(n.id);
+            if (existing) {
+                pos.set(n.id, { x: existing.x, y: existing.y, vx: 0, vy: 0 });
+                return;
+            }
+            const angle = (2 * Math.PI * idx) / total;
+            const ring = 0.65 + 0.35 * ((idx % 3) / 2);
             pos.set(n.id, {
-                x: savedPositions?.get(n.id)?.x ?? (Math.random() * (SVG_WIDTH - 100) + 50),
-                y: savedPositions?.get(n.id)?.y ?? (Math.random() * (SVG_HEIGHT - 100) + 50),
+                x: CENTER_X + Math.cos(angle) * radius * ring,
+                y: CENTER_Y + Math.sin(angle) * radius * ring,
                 vx: 0,
                 vy: 0,
             });
         });
+        return pos;
+    };
 
-        const k_repel = 6000;
+    const [positions, setPositions] = useState(() => seedPositions(nodes, savedPositions));
+    const graphKey = useMemo(
+        () => `${nodes.map((n) => n.id).join(',')}|${edges.map((e) => `${e.source}>${e.target}`).join(',')}|${savedPositions ? savedPositions.size : 0}`,
+        [nodes, edges, savedPositions]
+    );
+
+    useEffect(() => {
+        if (!nodes.length) {
+            setPositions((prev) => (prev.size === 0 ? prev : new Map()));
+            return;
+        }
+
+        const pos = seedPositions(nodes, savedPositions);
+        // If every node already has a saved coordinate, commit immediately without force pass.
+        if (savedPositions && nodes.every((n) => savedPositions.has(n.id))) {
+            setPositions(new Map(pos));
+            return;
+        }
+
+        const k_repel = 4500;
         const k_spring = 0.05;
-        const rest_length = 180;
-        const damping = 0.85;
+        const rest_length = 160;
+        const damping = 0.84;
         const bounds = 44;
 
         const edgeSet = new Set(edges.map(e => `${e.source}→${e.target}`));
 
-        let step = 0;
-        const stepsTotal = iterations;
-        const stepsPerFrame = nodes.length > 100 ? 2 : 6;
-        let rafId = 0;
-
         const simulateStep = () => {
-            for (let i = 0; i < nodes.length; i++) {
-                for (let j = i + 1; j < nodes.length; j++) {
+            // Cap O(N^2) repulsion pairs on very dense vaults so layout never stalls
+            const limit = Math.min(nodes.length, 160);
+            for (let i = 0; i < limit; i++) {
+                for (let j = i + 1; j < limit; j++) {
                     const a = pos.get(nodes[i].id);
                     const b = pos.get(nodes[j].id);
                     if (!a || !b) continue;
@@ -130,8 +141,8 @@ function useForceDirectedLayout(nodes, edges, iterations = 300, savedPositions =
                 const p = pos.get(n.id);
                 if (!p) continue;
 
-                p.vx += (CENTER_X - p.x) * 0.0005;
-                p.vy += (CENTER_Y - p.y) * 0.0005;
+                p.vx += (CENTER_X - p.x) * 0.001;
+                p.vy += (CENTER_Y - p.y) * 0.001;
 
                 p.vx *= damping;
                 p.vy *= damping;
@@ -153,28 +164,13 @@ function useForceDirectedLayout(nodes, edges, iterations = 300, savedPositions =
             return energy;
         };
 
-        const animate = () => {
-            let settled = false;
-            for (let s = 0; s < stepsPerFrame && step < stepsTotal; s++) {
-                step++;
-                const energy = simulateStep();
-                if (energy < 0.05) {
-                    settled = true;
-                    break;
-                }
-            }
-
-            if (settled || step >= stepsTotal) {
-                setPositions(new Map(pos));
-            } else {
-                rafId = requestAnimationFrame(animate);
-            }
-        };
-
-        rafId = requestAnimationFrame(animate);
-
-        return () => cancelAnimationFrame(rafId);
-    }, [nodes, edges, savedPositions, iterations]);
+        const stepsTotal = Math.min(iterations, nodes.length > 80 ? 45 : 100);
+        for (let step = 0; step < stepsTotal; step++) {
+            if (simulateStep() < 0.08) break;
+        }
+        setPositions(new Map(pos));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [graphKey, iterations]);
 
     const updatePosition = useCallback((nodeId, x, y) => {
         setPositions(prev => {

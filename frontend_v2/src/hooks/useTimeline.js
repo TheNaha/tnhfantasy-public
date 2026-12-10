@@ -72,6 +72,26 @@ export const useRewindTimeline = () => {
     });
 };
 
+export const useTimeJump = () => {
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: ({ timelineId, day, tick = null, phase = null, locationLabel = null, summary = null }) =>
+            api.post(`/api/v2/timelines/${timelineId}/time-jump`, {
+                day,
+                tick,
+                phase,
+                location_label: locationLabel,
+                summary,
+            }),
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES) });
+            invalidateVaultAggregates(queryClient);
+        },
+    });
+};
+
 export const useForkChat = () => {
     const queryClient = useQueryClient();
     return useMutation({

@@ -1,31 +1,31 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import {
     X, ImageIcon, Loader2, Paperclip, Palette, Wand2,
-    BookOpen, Ghost, Sparkles, Send, Square, Dices, MapPin, Clock,
-    Shirt, Smile, Heart, Shield, Activity, ChevronRight, Target, Check
+    BookOpen, Ghost, Sparkles, Send, Square, Dices,
+    Shield, Target
 } from 'lucide-react';
 import clsx from 'clsx';
 import CommandPalette from './CommandPalette';
 import StreamingInput from './StreamingInput';
 import TokenMeter from './TokenMeter';
 import MentionPicker from '../story/MentionPicker';
+import QuickTunePopover from '../workspace/QuickTunePopover';
 import { hasOpenEscapeDialog, useEscapeKey } from '../../hooks/useEscapeKey';
-import { formatTimeOfDay, formatWorldClock, resolveCalendar } from '../../utils/worldClock';
-import MacroText from '../common/MacroText';
-import { buildMacroCtx } from '../../utils/macroTokens';
 
 export default function ChatInputContainer({
     pendingAttachment, setPendingAttachment, activeChat, targetCharacterId,
     setTargetCharacterId, characters, message, activeCommand, setActiveCommand,
     setMessage, handleSuggestClick, fileInputRef, handleAttachmentChange,
-    textareaRef, handleTextChange, handleKeyDown, activeChatId, worlds,
+    textareaRef, handleTextChange, handleKeyDown, activeChatId,
     sendMessageMutation, isUploading, showMoreTools, setShowMoreTools,
     handleGenerateScene, isGeneratingScene, handleIllustrate, illustrateMutation,
     agenticMode, setAgenticMode, narrateMode, setNarrateMode,
     handleImpersonate, impersonateMutation, suggestReplyMutation, suggestJobId,
     handleSendMessage, canSend,
     isGeneratingReply, handleCancelStreaming,
-    turnDirective, setTurnDirective
+    turnDirective, setTurnDirective,
+    handleChatUpdate,
+    onOpenFullSettings,
 }) {
     const handleSelectMention = useCallback((item, startIndex, endIndex) => {
         const textBefore = message.slice(0, startIndex);
@@ -48,7 +48,6 @@ export default function ChatInputContainer({
     const [showFateMenu, setShowFateMenu] = useState(false);
     const [fateDifficulty, setFateDifficulty] = useState(13);
     const [fateSkill, setFateSkill] = useState('Persuasion');
-    const [showStateDetails, setShowStateDetails] = useState(false);
     const [showSteerBar, setShowSteerBar] = useState(false);
     const [steerDraft, setSteerDraft] = useState('');
 
@@ -66,17 +65,6 @@ export default function ChatInputContainer({
 
     const snapshot = activeChat?.state_snapshot || {};
     const actionChips = snapshot.last_director_decision?.suggested_action_chips || [];
-    const hasState = Boolean(snapshot.location || snapshot.story_location || snapshot.time_of_day || snapshot.story_time || snapshot.mood || snapshot.character_mood || snapshot.outfit || snapshot.character_outfit || snapshot.relationship || snapshot.relationship_status);
-    const macroCtx = buildMacroCtx({
-        char: characters?.find((c) => c.id === (targetCharacterId || activeChat?.character_id))?.name || '',
-        user: activeChat?.persona_name || '',
-        persona: activeChat?.persona_description || '',
-    });
-    const clockCal = resolveCalendar((worlds || []).find((w) => w.id === activeChat?.world_id) || null);
-    const worldClockSnap = snapshot.world_clock && typeof snapshot.world_clock === 'object' ? snapshot.world_clock : null;
-    const clockTick = worldClockSnap?.tick ?? null;
-    const clockLabel = formatTimeOfDay(clockCal, clockTick, snapshot.time_of_day || worldClockSnap?.time_of_day);
-    const clockFullLabel = formatWorldClock(clockCal, worldClockSnap?.day || 1, clockTick, snapshot.time_of_day || worldClockSnap?.time_of_day);
 
     const handleRollFate = useCallback(() => {
         const roll = Math.floor(Math.random() * 20) + 1;
@@ -109,12 +97,11 @@ export default function ChatInputContainer({
                 if (showMoreTools) setShowMoreTools(false);
                 if (showFateMenu) setShowFateMenu(false);
                 if (showSteerBar) setShowSteerBar(false);
-                if (showStateDetails) setShowStateDetails(false);
             }
         };
         window.addEventListener('keydown', handleKeyDownEsc);
         return () => window.removeEventListener('keydown', handleKeyDownEsc);
-    }, [showMoreTools, showFateMenu, showSteerBar, showStateDetails, setShowMoreTools]);
+    }, [showMoreTools, showFateMenu, showSteerBar, setShowMoreTools]);
 
     return (
         <div className="px-3 sm:px-4 lg:px-6 py-3 sm:py-4 pb-4 border-t border-white/5 bg-gray-900/40 backdrop-blur-md shrink-0">
@@ -126,76 +113,6 @@ export default function ChatInputContainer({
                         <button onClick={() => setPendingAttachment(null)} aria-label={`Remove attachment ${pendingAttachment.name}`} className="p-1 min-w-6 min-h-6 inline-flex items-center justify-center hover:text-red-400 transition-colors shrink-0">
                             <X size={13} />
                         </button>
-                    </div>
-                )}
-
-                {/* Statekeeper Quick Bar */}
-                {hasState && (
-                    <div className="flex items-center gap-1.5 mb-2 text-3xs text-gray-400 overflow-x-auto custom-scrollbar py-0.5">
-                        <button
-                            type="button"
-                            onClick={() => setShowStateDetails(v => !v)}
-                            className="text-gray-400 hover:text-white font-semibold uppercase tracking-wider shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/5 border border-white/10 hover:bg-white/10 transition-colors"
-                            title="Toggle Statekeeper details"
-                        >
-                            <Activity size={10} className="text-purple-400" />
-                            <span>State</span>
-                            <ChevronRight size={10} className={clsx("transition-transform", showStateDetails && "rotate-90")} />
-                        </button>
-                        {snapshot.location && (
-                            <span className="shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-300">
-                                <MapPin size={9} /> {snapshot.location}
-                            </span>
-                        )}
-                        {snapshot.time_of_day && (
-                            <span className="shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-300">
-                                <Clock size={9} /> {clockLabel}
-                            </span>
-                        )}
-                        {snapshot.outfit && (
-                            <span className="shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/10 border border-purple-500/20 text-purple-300">
-                                <Shirt size={9} /> <MacroText text={snapshot.outfit} ctx={macroCtx} />
-                            </span>
-                        )}
-                        {snapshot.mood && (
-                            <span className="shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-300">
-                                <Smile size={9} /> <MacroText text={snapshot.mood} ctx={macroCtx} />
-                            </span>
-                        )}
-                        {(snapshot.relationship_status || snapshot.relationship) && (
-                            <span className="shrink-0 flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-300">
-                                <Heart size={9} /> <MacroText text={snapshot.relationship_status || snapshot.relationship} ctx={macroCtx} />
-                            </span>
-                        )}
-                    </div>
-                )}
-
-                {/* Statekeeper Details Popover */}
-                {showStateDetails && hasState && (
-                    <div className="mb-2 p-3 rounded-xl border border-purple-500/20 bg-gray-900/95 backdrop-blur-md text-xs text-gray-300 space-y-2 animate-in fade-in slide-in-from-top-1 shadow-xl">
-                        <div className="font-semibold text-purple-300 text-3xs uppercase tracking-wider flex items-center justify-between pb-1.5 border-b border-white/5">
-                            <span className="flex items-center gap-1.5">
-                                <Shield size={11} className="text-purple-400" />
-                                Active Statekeeper Snapshot
-                            </span>
-                            <button
-                                type="button"
-                                onClick={() => setShowStateDetails(false)}
-                                className="text-gray-500 hover:text-white px-1"
-                            >
-                                ✕
-                            </button>
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-3xs">
-                            <div><strong className="text-gray-500 block">Location</strong><span className="text-gray-200"><MacroText text={snapshot.story_location || snapshot.location} ctx={macroCtx} /></span></div>
-                            <div><strong className="text-gray-500 block">Time</strong><span className="text-gray-200">{clockFullLabel}</span></div>
-                            <div><strong className="text-gray-500 block">Outfit</strong><span className="text-gray-200"><MacroText text={snapshot.character_outfit || snapshot.outfit} ctx={macroCtx} /></span></div>
-                            <div><strong className="text-gray-500 block">Mood</strong><span className="text-gray-200"><MacroText text={snapshot.character_mood || snapshot.mood} ctx={macroCtx} /></span></div>
-                            <div><strong className="text-gray-500 block">Relationship</strong><span className="text-gray-200"><MacroText text={(snapshot.relationship_status || snapshot.relationship) || '—'} ctx={macroCtx} /></span></div>
-                            {snapshot.inventory?.length > 0 && (
-                                <div><strong className="text-gray-500 block">Key Items</strong><span className="text-gray-200"><MacroText text={snapshot.inventory.map(i => i.name).join(', ')} ctx={macroCtx} /></span></div>
-                            )}
-                        </div>
                     </div>
                 )}
 
@@ -372,8 +289,61 @@ export default function ChatInputContainer({
                         {isUploading ? <Loader2 size={18} className="animate-spin" /> : <Paperclip size={18} />}
                     </button>
 
-                    {/* Right Buttons Group: Streamlined Quick Suggest + Story Tools Menu + TokenMeter + Send */}
+                    {/* Right Buttons Group: Quick Instruments (Fate, Steer, Quick Tune, Suggest, Tools) + TokenMeter + Send */}
                     <div className="absolute right-2 sm:right-3 bottom-2.5 sm:bottom-3 flex items-center gap-1">
+                        {/* Quick Action: Fate / D20 Check */}
+                        <button
+                            type="button"
+                            onClick={() => { setShowMoreTools(false); setShowFateMenu((v) => !v); }}
+                            disabled={!activeChatId}
+                            className={clsx(
+                                "hidden sm:inline-flex p-1.5 sm:p-2 transition-all rounded-xl",
+                                showFateMenu
+                                    ? "text-amber-200 bg-amber-500/20 border border-amber-500/35"
+                                    : "text-gray-400 hover:text-amber-300 hover:bg-amber-500/10 disabled:opacity-40"
+                            )}
+                            title="Fate / D20 Skill Check"
+                            aria-label="Fate D20 Skill Check"
+                        >
+                            <Dices size={15} />
+                        </button>
+
+                        {/* Quick Action: Steer Turn */}
+                        <button
+                            type="button"
+                            onClick={() => { setShowMoreTools(false); setShowSteerBar((v) => !v); }}
+                            disabled={!activeChatId}
+                            className={clsx(
+                                "hidden md:inline-flex p-1.5 sm:p-2 transition-all rounded-xl",
+                                (showSteerBar || turnDirective)
+                                    ? "text-purple-200 bg-purple-500/20 border border-purple-500/35"
+                                    : "text-gray-400 hover:text-purple-300 hover:bg-purple-500/10 disabled:opacity-40"
+                            )}
+                            title="Steer Next Turn"
+                            aria-label="Steer Next Turn"
+                        >
+                            <Target size={15} />
+                        </button>
+
+                        {/* Quick Tune Sliders & Director Mode Popover */}
+                        {activeChatId && (
+                            <QuickTunePopover
+                                mode="chat"
+                                temperature={activeChat?.temperature}
+                                maxOutputTokens={activeChat?.max_output_tokens}
+                                tension={snapshot.scene_tension ?? 2}
+                                directorEnabled={activeChat?.director_enabled !== false}
+                                directorMode={activeChat?.director_mode || 'steered'}
+                                maxAutonomousTurns={activeChat?.max_autonomous_turns ?? 2}
+                                onUpdate={(patch) => handleChatUpdate?.(patch)}
+                                onUpdateTension={(val) => handleChatUpdate?.({
+                                    state_snapshot: { ...snapshot, scene_tension: val },
+                                })}
+                                onOpenFullSettings={onOpenFullSettings}
+                                placement="top"
+                            />
+                        )}
+
                         {/* Quick Action: Auto-Suggest Reply */}
                         <button
                             type="button"
@@ -653,9 +623,24 @@ export default function ChatInputContainer({
                                             </select>
                                         </div>
                                         <div>
-                                            <label className="text-3xs font-semibold text-gray-400 uppercase tracking-wider block mb-1">
-                                                Difficulty Class (DC): <span className="text-amber-300 font-bold">{fateDifficulty}</span>
-                                            </label>
+                                            <div className="flex items-center justify-between mb-1">
+                                                <label htmlFor="fate-dc-slider" className="text-3xs font-semibold text-gray-400 uppercase tracking-wider">
+                                                    Difficulty Class (DC)
+                                                </label>
+                                                <span className="text-amber-300 font-mono font-bold text-xs">
+                                                    DC {fateDifficulty}
+                                                </span>
+                                            </div>
+                                            <input
+                                                id="fate-dc-slider"
+                                                type="range"
+                                                min={5}
+                                                max={25}
+                                                step={1}
+                                                value={fateDifficulty}
+                                                onChange={(e) => setFateDifficulty(parseInt(e.target.value, 10))}
+                                                className="w-full accent-amber-400 cursor-pointer mb-2"
+                                            />
                                             <div className="grid grid-cols-5 gap-1">
                                                 {[
                                                     { dc: 10, label: '10 Easy' },

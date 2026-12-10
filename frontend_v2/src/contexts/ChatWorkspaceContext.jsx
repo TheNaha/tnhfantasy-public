@@ -64,14 +64,63 @@ function useStableObject(mutation) {
 export function ChatWorkspaceProvider({ children }) {
 
     const [mobileTab, setMobileTab] = useState('chat'); // 'chats', 'chat', 'context', 'timeline'
-    const [timelineVisible, setTimelineVisible] = useState(false);
+    const [timelineVisible, setTimelineVisibleRaw] = useState(false);
     const [inspectorTab, setInspectorTab] = useState('state'); // 'state' | 'timeline'
-    const [chatsCollapsed, setChatsCollapsed] = useState(() => {
+    const [contextPanelTab, setContextPanelTab] = useState('scene'); // 'scene' | 'world' | 'generation'
+    const [chatsCollapsed, setChatsCollapsedRaw] = useState(() => {
         try { return localStorage.getItem('cw.chatsCollapsed') === '1'; } catch { return false; }
     });
-    const [contextCollapsed, setContextCollapsed] = useState(() => {
-        try { return localStorage.getItem('cw.contextCollapsed') === '1'; } catch { return false; }
+    const [contextCollapsed, setContextCollapsedRaw] = useState(() => {
+        try {
+            const saved = localStorage.getItem('cw.contextCollapsed');
+            if (saved === '1') return true;
+            if (saved === '0') return false;
+            // Default collapsed on <=1536px laptops so the story/chat gets ~70% of the screen.
+            return typeof window !== 'undefined' ? window.innerWidth < 1600 : false;
+        } catch {
+            return false;
+        }
     });
+
+    // Auto-balance left Chats rail vs right GM/Timeline Inspector below 1700px
+    // so the center transcript never gets crushed between 4 open columns.
+    const setChatsCollapsed = useCallback((updater) => {
+        setChatsCollapsedRaw((prev) => {
+            const next = typeof updater === 'function' ? updater(prev) : updater;
+            if (next === false && typeof window !== 'undefined' && window.innerWidth < 1700) {
+                setContextCollapsedRaw(true);
+                setTimelineVisibleRaw(false);
+            }
+            return next;
+        });
+    }, []);
+
+    const setContextCollapsed = useCallback((updater) => {
+        setContextCollapsedRaw((prev) => {
+            const next = typeof updater === 'function' ? updater(prev) : updater;
+            if (next === false && typeof window !== 'undefined' && window.innerWidth < 1700) {
+                setChatsCollapsedRaw(true);
+            }
+            return next;
+        });
+    }, []);
+
+    const setTimelineVisible = useCallback((updater) => {
+        setTimelineVisibleRaw((prev) => {
+            const next = typeof updater === 'function' ? updater(prev) : updater;
+            if (next === true && typeof window !== 'undefined' && window.innerWidth < 1700) {
+                setChatsCollapsedRaw(true);
+            }
+            return next;
+        });
+    }, []);
+
+    const openContextTab = useCallback((tabId = 'scene') => {
+        setContextPanelTab(tabId);
+        setInspectorTab('state');
+        setTimelineVisibleRaw(false);
+        setContextCollapsed(false);
+    }, [setContextCollapsed]);
     useEffect(() => {
         try { localStorage.setItem('cw.chatsCollapsed', chatsCollapsed ? '1' : '0'); } catch { /* ignore */ }
     }, [chatsCollapsed]);
@@ -819,7 +868,7 @@ export function ChatWorkspaceProvider({ children }) {
         if (createChatMutation.isPending) return;
         setShowNewChatModal(false);
         setNewChatPreseed(null);
-        const { chatName, characterId, personaName, personaId, worldId, storyTime, locationId, storyLocation, selectedLorebooks: newSelectedLorebooks, startDay, startPhase, startTick } = config;
+        const { chatName, characterId, personaName, personaId, worldId, storyTime, locationId, storyLocation, selectedLorebooks: newSelectedLorebooks, startDay, startPhase, startTick, effectiveTick, forkFromCommitId, requireAnchor } = config;
 
         const character = characterId ? characters.find(c => c.id === characterId) : null;
         const hasMultipleGreetings = character && (character.alternate_greetings?.length > 0);
@@ -845,7 +894,13 @@ export function ChatWorkspaceProvider({ children }) {
         // into the chat's Timeline at creation; omitted → Day 1 / seeded phase.
         if (startDay) payload.start_day = startDay;
         if (startPhase) payload.start_phase = startPhase;
-        if (startTick != null) payload.start_tick = startTick;
+        if (startTick != null) {
+            payload.start_tick = startTick;
+        } else if (effectiveTick != null && requireAnchor) {
+            payload.start_tick = effectiveTick;
+        }
+        if (forkFromCommitId) payload.fork_from_commit_id = forkFromCommitId;
+        if (requireAnchor && !forkFromCommitId) payload.require_anchor = true;
         // World is mandatory: the wizard always resolves one (bucket when
         // nothing was picked); only omit when even the bucket is unknown
         // locally, and let the backend bucket it. Never send an empty string.
@@ -1423,6 +1478,7 @@ export function ChatWorkspaceProvider({ children }) {
         targetCharacterId,
         textareaRef,
         timelineVisible, inspectorTab, setInspectorTab,
+        contextPanelTab, setContextPanelTab, openContextTab,
         titlePollCancelledRef,
         triggerAutoTitle,
         turnDirective,
@@ -1490,7 +1546,8 @@ export function ChatWorkspaceProvider({ children }) {
         showScenesModal, startRename, suggestJobId,
         suggestJobIdRef, suggestReplyMutation, suggestSafetyTimerRef,
         selectChat, swipeMessageMutation, systemPromptData, targetCharacterId,
-        textareaRef, timelineVisible, inspectorTab, setInspectorTab, titlePollCancelledRef,
+        textareaRef, timelineVisible, inspectorTab, setInspectorTab,
+        contextPanelTab, setContextPanelTab, openContextTab, titlePollCancelledRef,
         triggerAutoTitle, turnDirective, setTurnDirective, updateChatMutation, urlChatId, voices, worlds
     ]);
 

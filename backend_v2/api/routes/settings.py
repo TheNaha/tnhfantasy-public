@@ -366,6 +366,36 @@ def get_settings_schema() -> dict[str, Any]:
                     "max": 86400,
                     "default": _default("ai.idleSimIntervalSeconds"),
                 },
+                "enrichmentDepth": {
+                    "type": "string",
+                    "enum": ["fast", "balanced", "deep"],
+                    "description": "How thoroughly World Architect expands imported cards (fast, balanced, deep)",
+                    "default": _default("ai.enrichmentDepth"),
+                },
+                "enrichmentTemperature": {
+                    "type": "number",
+                    "min": 0.0,
+                    "max": 2.0,
+                    "description": "Sampling temperature for World Architect card-to-world enrichment calls",
+                    "default": _default("ai.enrichmentTemperature"),
+                },
+                "enrichmentMaxOutputTokens": {
+                    "type": "integer",
+                    "min": 512,
+                    "max": 32768,
+                    "description": "Output token budget for World Architect enrichment passes",
+                    "default": _default("ai.enrichmentMaxOutputTokens"),
+                },
+                "enrichmentUseVision": {
+                    "type": "boolean",
+                    "description": "Use Vision LLM on character card portraits during enrichment",
+                    "default": _default("ai.enrichmentUseVision"),
+                },
+                "enrichmentAutoGenerateArt": {
+                    "type": "boolean",
+                    "description": "Opt-in: enqueue ComfyUI cover & location art jobs when committing a World Blueprint",
+                    "default": _default("ai.enrichmentAutoGenerateArt"),
+                },
             },
         },
     }

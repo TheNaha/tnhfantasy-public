@@ -593,9 +593,7 @@ def test_timeline_payload_caps_commits_and_flags_truncation(session, world: Worl
     session.add(chat)
     session.commit()
     session.refresh(chat)
-    tl = timeline_service.create_timeline(
-        session, world_id=world.id, kind="chat", chat_id=chat.id, name="Long chat"
-    )
+    tl = timeline_service.create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name="Long chat")
     session.commit()
     for i in range(SPINE_COMMIT_LIMIT + 5):
         timeline_service.append_commit(session, tl, kind="chat_turn", summary=f"turn {i}")
@@ -618,3 +616,83 @@ def test_seed_initial_state_snapshot_honors_start_day():
 
     defaulted = seed_initial_state_snapshot(story_location="Old Bell Tower")
     assert defaulted["world_clock"]["day"] == 1
+
+
+def test_timeline_payload_pages_backwards_with_before_seq(session, world: World):
+    """`before_seq` windows to older commits so the spine can page back."""
+    from api.routes.world_vault.timelines import _timeline_payload
+
+    chat = Chat(name="Paged chat", world_id=world.id)
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    tl = timeline_service.create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name="Paged chat")
+    session.commit()
+    for i in range(4):
+        timeline_service.append_commit(session, tl, kind="chat_turn", summary=f"turn {i}")
+    session.commit()
+
+    latest = _timeline_payload(session, tl)
+    assert latest["total_commits"] == 5
+    assert latest["has_older"] is False
+    assert latest["oldest_seq"] == 1
+
+    older = _timeline_payload(session, tl, before_seq=3)
+    assert [c["seq"] for c in older["commits"]] == [1, 2]
+    assert older["oldest_seq"] == 1
+    # Head/tip still describe the whole timeline, not the window.
+    assert older["tip_commit_id"] == latest["tip_commit_id"]
+    assert older["total_commits"] == 5
+
+
+def test_append_time_jump_sets_clock_and_seals(session, world: World):
+    """A time jump is a sealed commit that rewrites the chat's live clock."""
+    chat = Chat(
+        name="Jump chat",
+        world_id=world.id,
+        state_snapshot={"world_clock": {"day": 1, "time_of_day": "Evening", "tick": 960}},
+    )
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    tl = timeline_service.create_timeline(
+        session, world_id=world.id, kind="chat", chat_id=chat.id, name="Jump chat", start_phase="Evening"
+    )
+    session.commit()
+
+    commit = timeline_service.append_time_jump(session, tl, day=14, phase="Dawn", summary="Three winters later")
+    session.commit()
+    session.refresh(chat)
+
+    assert commit.kind == "time_jump"
+    assert commit.sealed_at is not None
+    assert commit.clock_day == 14
+    assert commit.clock_phase == "Dawn"
+    assert commit.clock_tick == 0
+    clock = chat.state_snapshot["world_clock"]
+    assert clock["day"] == 14
+    assert clock["time_of_day"] == "Dawn"
+    assert chat.story_time.startswith("Day 14")
+
+
+def test_append_time_jump_refuses_rewound_timeline(session, world: World):
+    """Jumping while HEAD is behind the tip would rewrite the abandoned
+    future's clock lineage — refused until HEAD returns to the tip."""
+    from core.exceptions import ValidationError
+
+    chat = Chat(name="Rewound jump", world_id=world.id)
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    tl = timeline_service.create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name="Rewound jump")
+    session.commit()
+    timeline_service.append_commit(session, tl, kind="chat_turn", sealed=True)
+    session.commit()
+    session.refresh(tl)
+    genesis = timeline_service.commits_of(session, tl)[0]
+    tl.head_commit_id = genesis.id
+    session.add(tl)
+    session.commit()
+
+    with pytest.raises(ValidationError):
+        timeline_service.append_time_jump(session, tl, day=9, phase="Night")
