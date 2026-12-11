@@ -67,7 +67,8 @@ code. Know which is which:
 | Event vocabulary (frontend mirror) | `frontend_v2/src/test/eventContractInvariants.test.js` |
 | Vault query-key shape (incl. the bare-`QUERY_KEYS.X` / `undefined`-segment ban), the aggregate-invalidation keys, and the timeline-spine invalidations | `frontend_v2/src/test/vaultQueryKeyInvariants.test.js`, `frontend_v2/src/hooks/useVaultAggregateInvalidation.test.js`, `frontend_v2/src/components/chat/TimelineSpine.test.jsx` |
 | The frontend world-clock formatter mirrors the backend calendar (tick-authoritative) | `frontend_v2/src/utils/worldClock.test.js` |
-| Macro chips classify and resolve fixed macros for display; prompt substitution stays server-side | `frontend_v2/src/utils/macroTokens.test.js` |
+| Macro chips classify and resolve fixed macros for display; prompt substitution stays server-side | `frontend_v2/src/utils/macroTokens.test.js`; the FE/BE macro-kind sets agree (`tests/test_chat_utils_macros.py`) |
+| Living-world presence/travel, timeline merge/time-jump/graph, Story Statekeeper, world anchors, card presence classification, roleplay reset | `tests/test_living_world_service.py`, `tests/test_timeline_merge.py`, `tests/test_story_statekeeper.py`, `tests/test_world_anchors.py`, `tests/test_tavern_cards_enrichment.py`, `tests/test_reset_roleplay_data.py` |
 | Guarded browser storage (`safeGetItem`/`safeSetItem`) | `frontend_v2/src/utils/safeStorage.test.js` |
 | The model-catalogue invalidator covers both caches | `frontend_v2/src/utils/modelCacheInvalidation.test.js` |
 | The gallery aggregate invalidator covers the rail and the three counts | `frontend_v2/src/hooks/useGallery.test.jsx` |

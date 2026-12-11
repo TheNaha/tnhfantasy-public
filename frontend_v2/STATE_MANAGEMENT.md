@@ -319,6 +319,20 @@ More §5 entries that follow the same rule:
   `invalidateStoryChaptersAndTimeline` — the backend appends a commit on
   each of those writes, and the spine subscribes to no job events
   (`useTimeline.js`, `ChatWorkspaceContext.jsx`, `StorySandbox.jsx`).
+  **Time-jump** (`useTimeJump`) follows the rewind rule (CHATS + STORIES +
+  MESSAGES + aggregates, then a spine `refetch()`).
+- **Living-world writes are deliberately narrower:** `WorldStagePill`
+  travel/time-jump invalidates only through its local `invalidateWorldStage`
+  (owner CHATS-or-STORIES prefix + the owner id + its `'timeline'` key +
+  the WORLDS detail) — **no MESSAGES, no vault aggregates** — and presence
+  is refetched by hand. World art (`useGenerateWorldArt`) invalidates the
+  world dashboard key + `WORLDS_KEY`, not presence/timelines. Timeline
+  **merge** and the World Hub graph's raw rewind/fork perform **no
+  invalidation at all** (graph-query `refetch()` only), and location
+  `generate-image` posts invalidate nothing in either handler — open
+  readers stay stale until remount or a realtime event covers them
+  (`docs/.audit/docs-audit-2026-12-11.md` §4). New world read keys:
+  `['world_vault','worlds',id,'timelines'|'timeline-graph'|'presence',tick]`.
 - **World tick:** a tick advances every chat/story clock in the world,
   so `useRunWorldTick` invalidates the CHATS + STORIES prefixes (plus
   WORLDS/CHARACTERS + aggregates) — prefix invalidation, not just the
@@ -411,7 +425,7 @@ More §5 entries that follow the same rule:
 - Subscribe to state changes with `useStore` hook
 - Bootstrap collections from the backend at app startup and lazy-load collection images only when a collection is opened
 - Treat `useProvidersPageData` as the single source of truth for provider server data
-- Guard browser storage: use `safeGetItem`/`safeSetItem` (`utils/safeStorage.js`) or an inline try/catch around `localStorage` — an unguarded read in a render/initializer throws when storage is blocked (private mode, quota). `useCollections.js` is the remaining unguarded site; its caller catches.
+- Guard browser storage: use `safeGetItem`/`safeSetItem` (`utils/safeStorage.js`) or an inline try/catch around `localStorage` — an unguarded read in a render/initializer throws when storage is blocked (private mode, quota). (`useCollections.js` was the last unguarded site; it is guarded since 2026-12-10 F-34.)
 
 ❌ **DON'T:**
 

@@ -7,12 +7,16 @@ commit hashes here often do not resolve — treat them as labels).
 
 For the **current** state, in order:
 
-1. the newest maintenance audit — `docs/maintenance/audit-2026-12-09.md`
-   (backend 4,726 passed / 7 skipped at its baseline `6e9005a4`; frontend
-   2,217 / 261 files; 313 paths, no API-doc drift);
-2. the newest documentation audit — `docs/.audit/docs-audit-2026-12-10.md`
-   (re-measured at HEAD `016678a2`: backend 4,745 passed / 7 skipped,
-   frontend 2,224 / 262 files). The prior pass is
+1. the newest maintenance audit — `docs/maintenance/audit-2026-12-10.md`
+   (baseline `016678a2`, result 4,768 passed / 7 skipped; frontend 2,224 / 262
+   files; 313 paths at its HEAD — the living-world feature after it took the
+   surface to 324);
+2. the newest documentation audit — `docs/.audit/docs-audit-2026-12-11.md`
+   (re-measured at HEAD `da983892`: backend 4,783 passed / 7 failed / 9
+   skipped — the 7 are living-world test fallout, see its §4 — frontend 2,223
+   passed / 10 failed / 264 files). The prior pass is
+   `docs/.audit/docs-audit-2026-12-10.md` (4,745 / 7 skipped, frontend 2,224 /
+   262 files at HEAD `016678a2`). The pass before that is
    `docs/.audit/docs-audit-2026-12-09.md` (4,733 passed / 7 skipped,
    frontend 2,221 / 262 files at HEAD `c36a1547` — its 14 stale-test
    failures from the 12-08 audit are fixed at that HEAD), before it
@@ -70,8 +74,10 @@ error handling via the `ComfyError` hierarchy, `metadata_` in Python and
 ## Verified state
 
 This table records the 2026-11-01 measurement, kept for provenance. The current
-measurement is in `docs/.audit/docs-audit-2026-12-10.md` (backend 4,745 passed /
-7 skipped and frontend 2,224 / 262 files at HEAD `016678a2`; it supersedes the
+measurement is in `docs/.audit/docs-audit-2026-12-11.md` (backend 4,783 passed /
+7 failed / 9 skipped and frontend 2,223 passed / 10 failed / 264 files at HEAD
+`da983892`; it supersedes the 12-10 measurement of 4,745 / 2,224 at `016678a2`,
+which superseded the
 12-09 measurement of 4,733 / 2,221 at `c36a1547`, which superseded the
 12-08 measurement quoted next, whose 14 failures were stale tests now fixed.
 It supersedes the
