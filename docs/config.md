@@ -139,7 +139,7 @@ by editing `config.json`.
 
 | Leaf | Type | Default | Range / rule | Purpose |
 |---|---|---|---|---|
-| `maxContextTokens` | int | `4096` | 1024–32768 (`config.py` validation; the settings schema agrees). The **per-chat** `max_context_tokens` bound is still 1024–2000000 (`chats.py`) and the LLM Studio slider still goes to 2000000 — the four surfaces disagree; see `docs/.audit/docs-audit-2026-12-10.md` §4 | Global chat context budget. |
+| `maxContextTokens` | int | `4096` | 1024–32768 (`config.py` validation; the settings schema and the LLM Studio slider agree at 32768 since 2026-12-10 B-37). The **per-chat** `max_context_tokens` bound remains 1024–2000000 (`chats.py`) — the two bounds differ by design (global default vs per-chat override); see `docs/.audit/docs-audit-2026-12-11.md` §4 | Global chat context budget. |
 | `temperature` | float | `0.8` | 0–2 | Default sampling temperature. |
 | `top_p` | float \| null | `null` | 0–1 | Nucleus sampling; `null` = engine default. |
 | `max_output_tokens` | int \| null | `null` | 1–131072 | Output cap; `null` = engine default. |
@@ -150,6 +150,11 @@ by editing `config.json`.
 | `ragEnabled` | bool | `true` | boolean | Whether RAG/semantic memory search is enabled. |
 | `ragMaxDistance` | float | `0.6` | 0–2 | Cosine-distance cutoff for semantic retrieval (0 identical, 1.0 orthogonal, 2.0 opposite). Above this is noise. |
 | `memoryExtractionEnabled` | bool | `true` | boolean | Whether a chat reply may enqueue the paid background memory-extraction call. |
+| `enrichmentDepth` | string | `"balanced"` | `fast` \| `balanced` \| `deep` | World Architect card-enrichment depth: `fast` skips per-field fills and the dedicated schedules pass; `deep` also creates secondary-NPC character rows at commit. |
+| `enrichmentTemperature` | float | `0.35` | 0–2 | Temperature for enrichment LLM calls (the `_run_field_text` 0.4/0.7 retry pair is exempt). |
+| `enrichmentMaxOutputTokens` | int | `4096` | 512–32768 | Output-token anchor for enrichment budgets (blueprint floor/cap derive from it; see `docs/backend.md`). |
+| `enrichmentUseVision` | bool | `true` | boolean | AND-ed with the caller's vision flag for card-import enrichment. |
+| `enrichmentAutoGenerateArt` | bool | `false` | boolean | Exposed in the settings schema but **has no consumer at HEAD** — art generation is manual via the world's generate-art / location generate-image endpoints. |
 
 The four sampler-override leaves (`top_p`, `max_output_tokens`,
 `frequency_penalty`, `presence_penalty`) are **not present in
@@ -167,7 +172,11 @@ Fixed system-prompt blocks the code looks up by name (allow-listed in
   `story_action_expand`, `story_action_summarize`, `story_illustrate`,
   `story_parse`, `story_compile`
 - Memory & World Vault: `memory_extraction`, `world_onboarding`,
-  `world_lore_enrich`, `world_crossover`, `world_tick`, `vision_avatar_analysis`
+  `onboarding_personality`, `onboarding_scenario`, `onboarding_world_description`,
+  `onboarding_location_detail`, `onboarding_mes_example`,
+  `onboarding_lore_synthesis`, `world_schedules_enrich`, `world_lore_enrich`,
+  `world_crossover`, `world_tick`, `vision_avatar_analysis` (34 keys total
+  in `SYSTEM_PROMPT_KEYS`)
 - Prompt Studio & Expansion: `magic_prompt`
 - Character Generator Templates: `charGenDescriptionPrompt`,
   `charGenPersonalityPrompt`, `charGenScenarioPrompt`,

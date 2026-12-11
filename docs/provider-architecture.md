@@ -140,6 +140,14 @@ silently unconstrained on the dropping transports. Plumbing
 (backend and app must deploy together) — flagged, not done
 (`docs/.audit/docs-audit-2026-12-09.md` §4).
 
+`tools` is a different field with a different matrix: since 2026-12-10
+(B-31) the **Beam** LLM transport forwards `tools` (backend
+`BeamLLMEngine.request_fields = ("messages", "tools")`; the app forwards a
+non-empty list upstream). Caveat: the backend payload never carries
+`tool_choice`, so the app's `payload.get("tool_choice") or "auto"` always
+yields `"auto"` — a caller-specified choice is silently flattened on this
+transport.
+
 ### The Illustrator authors a spec, not a graph
 
 The scene Illustrator may choose the generation PARAMETERS of an image —

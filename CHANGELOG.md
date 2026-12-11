@@ -4,6 +4,33 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-11
+
+Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-11.md`.
+No source, config or test files were changed — documentation only (plus the
+gitignored audit record, force-added). Baseline is HEAD `da983892`, which
+adds the 2026-12-10 maintenance pass and the living-world feature
+(`0bf1b455`) on top of the 12-10 docs state.
+
+### Fixed
+- **Living world documented** (`docs/api.md`, `docs/backend.md`,
+  `docs/frontend.md`, `frontend_v2/STATE_MANAGEMENT.md`): presence
+  resolution, Dijkstra travel (flat-45 unreachable fallback), timeline
+  merge/time-jump/travel contracts (non-idempotent), Story Statekeeper,
+  World Hub route + stage-pill/merge/graph invalidation facts, migrations
+  129–131, dashboard expansion, fork/`require_anchor` create fields.
+- **Stale claims corrected**: spine read is a bounded query with
+  `?before_seq=` paging (api.md said "no pagination params yet");
+  `maxContextTokens` LLM-Studio slider capped at 32768 (owned by the
+  per-chat 1024–2000000 bound by design); World Architect budgets now
+  derive from the `ai.enrichment*` leaves; `useCollections` is guarded.
+- **Config/scripts**: 5 `enrichment*` leaves + 7 prompt keys (34 total) in
+  `docs/config.md`; `reset_roleplay_data.py` in `docs/scripts.md`; Beam
+  `tools` forwarding in `docs/provider-architecture.md`.
+- **Pointers refreshed**: STATUS/AGENTS → the 2026-12-11 audit (backend
+  4,783 passed / 7 failed / 9 skipped; frontend 2,223 / 10 failed / 264
+  files at HEAD `da983892`).
+
 ## [Unreleased] — 2026-12-10
 
 Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-10.md`.

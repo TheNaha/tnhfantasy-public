@@ -265,6 +265,20 @@ of the request path or the deploy path.
   (first re-read asset metadata from PNG files, then reindex the refreshed DB
   rows), `--output-dir` (the PNG tree; read only together with `--from-png`),
   `--database-url`, `--dry-run`.
+- `reset_roleplay_data.py` — **Roleplay-only reset** (added with the
+  living-world feature). With **no arguments it is a dry run**: it counts
+  rows and writes nothing. `--confirm` performs the wipe; `--reset-agents`
+  additionally deletes `agent_profiles` / `agent_prompt_variants` /
+  `laya_question_overrides` (engine-config tables are otherwise protected;
+  note `--reset-agents` still never deletes `llm_model_capabilities`).
+  It deletes the 20 roleplay tables in FK-safe order (director traces →
+  worlds), preserves assets/sessions/collections/jobs/providers/models/
+  prompts and the shared bucket world (re-seeded after the wipe, collections
+  unlinked rather than deleted), counts the protected tables before **and**
+  after (any drift ⇒ rollback + `RuntimeError`), and removes the avatar
+  cache only if the directory passes `_is_safe_avatar_dir` (name-whitelisted,
+  never the output dir). Run it inside the backend container:
+  `python scripts/reset_roleplay_data.py [--dry-run|--confirm] [--reset-agents]`.
 (The `backfill_download_urls.py`, `clean_preview_cache.py` and
 `benchmark_statistics.py` one-offs were deleted in the 2026-12-06
 pass-2 sweep — orphaned, referenced from nothing.)
