@@ -108,6 +108,60 @@ def _seed_clock_tick(world_id: str | None, time_label: str, session: Session | N
         logger.warning("seed_clock_tick_failed", world_id=world_id, error=str(exc))
         return None
 
+def _resolve_monotonic_clock(
+    cal: Dict[str, Any],
+    *,
+    prior_day: int,
+    prior_tick: Any,
+    new_day: int,
+    phase_label: Optional[str] = None,
+    explicit_tick: Optional[int] = None,
+) -> tuple[int, int, str]:
+    """Resolve (day, tick, phase) for a Statekeeper clock delta, monotonically.
+
+    Tick is authoritative and absolute time never goes backwards:
+
+    - An explicit tick (a precise ``HH:MM`` converted by the caller) is
+      accepted as-is, except that one landing earlier on the same day wraps
+      to the next day — 02:15 after 16:00 is past midnight, not a rollback.
+    - A phase-only label keeps the prior tick when it already falls inside
+      that phase's band, advances to the band start when the band is ahead,
+      and is IGNORED when the band start is behind the prior tick on the
+      same day: a phase word echoed from the greeting must not drag an
+      Evening 960 clock back to Dawn 0 (which also wrote a tick-0
+      chronology entry after tick 960), and must not fabricate a day skip
+      either — the prior tick/phase stands.
+    - With no usable prior tick, a phase-only label resolves to its band
+      start (the pre-existing behaviour for a fresh clock).
+
+    Returns `(day, tick, phase)`; the phase is always derived from the
+    returned tick when a prior tick was kept or an explicit tick was given.
+    """
+    from services.timeline_service import phase_at_tick, tick_of_phase
+
+    ticks_per_day = cal["ticks_per_day"]
+    prior_valid = (
+        isinstance(prior_tick, int) and not isinstance(prior_tick, bool) and 0 <= prior_tick < ticks_per_day
+    )
+    if explicit_tick is not None:
+        if prior_valid and new_day == prior_day and explicit_tick < prior_tick:
+            new_day = prior_day + 1
+        return new_day, explicit_tick, phase_at_tick(cal, explicit_tick)
+    assert phase_label is not None
+    if prior_valid and phase_at_tick(cal, prior_tick) == phase_label:
+        return new_day, prior_tick, phase_label
+    band_start = tick_of_phase(cal, phase_label)
+    if prior_valid and new_day == prior_day and band_start < prior_tick:
+        logger.warning(
+            "clock_phase_rollback_ignored",
+            prior_day=prior_day,
+            prior_tick=prior_tick,
+            phase=phase_label,
+            band_start=band_start,
+        )
+        return new_day, prior_tick, phase_at_tick(cal, prior_tick)
+    return new_day, band_start, phase_label
+
 
 def coerce_int(value: Any, default: int) -> int:
     """`int(value)` for values that came out of stored JSON, never raising.
@@ -295,7 +349,7 @@ def _infer_time_from_text(*texts: Optional[str]) -> Optional[str]:
     if not combined:
         return None
     m = re.search(
-        r"\b(Midnight|Dawn|Dusk|Twilight|Sunset|Sunrise|Morning|Afternoon|Evening|Late Night|Starlight Dusk|High Noon)\b",
+        r"\b(Midnight|Dawn|Dusk|Twilight|Sunset|Sunrise|Midday|Morning|Afternoon|Evening|Late Night|Starlight Dusk|High Noon|Noon)\b",
         combined,
         flags=re.IGNORECASE,
     )
@@ -533,10 +587,47 @@ def seed_initial_state_snapshot(
     # calendar when the card names one; with no world (or no calendar) the
     # stored label passes through and `create_timeline` validation owns it.
     _seed_world_id = getattr(character, "world_id", None) if character else None
-    time_label = story_time or (getattr(character, "default_time", None) if character else None) or "Day 1 · Evening"
+    # Explicit story_time wins, then the card's default_time, then the time
+    # the greeting/scenario actually describes. The old hardcoded
+    # "Day 1 · Evening" fallback seeded tick 960 for every card without a
+    # default_time — including dawn greetings — and the first Statekeeper
+    # pass then "corrected" it backwards. With nothing to infer, seed the
+    # world's first calendar phase (snapped below) instead of Evening.
+    time_label = (
+        story_time
+        or (getattr(character, "default_time", None) if character else None)
+        or _infer_time_from_text(effective_greeting, scenario_text)
+    )
     if _seed_world_id:
-        time_label = _snap_seed_time_label(_seed_world_id, time_label, session)
-    if not isinstance(snap.get("world_clock"), dict):
+        time_label = _snap_seed_time_label(_seed_world_id, time_label or "", session)
+    elif not time_label:
+        time_label = "Day 1 · Dawn"
+    if isinstance(snap.get("world_clock"), dict):
+        # An existing clock is the caller's lived state (fork/inherited) and
+        # is never rewritten here — EXCEPT its location label: when the
+        # caller resolved a linked location (`story_location` from
+        # `location_id`) after the snapshot was assembled, the header's
+        # synced `story_location` and the snapshot clock must agree from
+        # creation, not diverge as "Starting Scene" until a later write.
+        # A blank clock location — or one still carrying the "Starting
+        # Scene" sentinel from a template/client snapshot — is filled from
+        # the resolved label. A real inherited place is never overwritten.
+        _clock_loc = snap["world_clock"].get("location")
+        _clock_loc_fillable = not (
+            isinstance(_clock_loc, str) and _clock_loc.strip() and _clock_loc.strip() != "Starting Scene"
+        )
+        if loc_label and loc_label != "Starting Scene" and _clock_loc_fillable:
+            snap["world_clock"] = {**snap["world_clock"], "location": loc_label}
+            _chrono = snap["world_clock"].get("chronology_log")
+            if isinstance(_chrono, list):
+                for _entry in _chrono:
+                    if isinstance(_entry, dict) and not (
+                        isinstance(_entry.get("location"), str)
+                        and str(_entry.get("location")).strip()
+                        and str(_entry.get("location")).strip() != "Starting Scene"
+                    ):
+                        _entry["location"] = loc_label
+    else:
         # Fresh clock only (an existing_snapshot clock is the caller's lived
         # state and is never rewritten here). An explicit `start_day` seeds
         # the day the timeline begins on; turn commits later read this day,
@@ -944,6 +1035,23 @@ async def enqueue_state_updater_if_needed(
     if read is None:
         return None
     chat, character, char_name, user_name, recent_lines = read
+    # Bind the Statekeeper job to the turn commit finalisation just appended
+    # (it runs before the Director pipeline, so HEAD is this turn's open
+    # chat_turn). Without the id the seal step sealed whatever HEAD happened
+    # to be when the job landed — with a fast second turn that was the NEXT
+    # turn's commit, leaving this one open (snapshot_after kept, never
+    # sealed) forever.
+    _commit_id: Optional[str] = None
+    try:
+        from services import timeline_service as _ts_bind
+
+        _tl_bind = _ts_bind.timeline_for_chat(session, chat)
+        if _tl_bind is not None:
+            _head_bind = _ts_bind.head_commit(session, _tl_bind)
+            if _head_bind is not None and _head_bind.kind == "chat_turn":
+                _commit_id = _head_bind.id
+    except Exception as _bind_exc:
+        logger.warning("state_updater_commit_bind_failed", chat_id=chat_id, error=str(_bind_exc))
 
     triggered = list(decision.triggered_gates) if decision.triggered_gates else list(UPDATER_GATE_KEYS)
     prompt = build_state_updater_prompt(
@@ -1003,6 +1111,7 @@ async def enqueue_state_updater_if_needed(
         background=True,
         response_format=STATE_UPDATER_SCHEMA,
         extra_metadata={
+            "commit_id": _commit_id,
             "triggered_gates": triggered,
             **({"pending_chain": pending_chain} if pending_chain else {}),
         },
@@ -1053,6 +1162,7 @@ def apply_updater_result(
     character_id: Optional[str],
     raw_text: str,
     triggered_gates: Optional[List[str]] = None,
+    commit_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Apply the Statekeeper's deltas, rolling the session back if anything raises.
 
@@ -1076,6 +1186,7 @@ def apply_updater_result(
             character_id=character_id,
             raw_text=raw_text,
             triggered_gates=triggered_gates,
+            commit_id=commit_id,
         )
     except Exception:
         try:
@@ -1179,6 +1290,7 @@ def _apply_updater_result(
     character_id: Optional[str],
     raw_text: str,
     triggered_gates: Optional[List[str]] = None,
+    commit_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Apply parsed Statekeeper JSON deltas to `Chat`, `CharacterMemory`, and `LorebookEntry`."""
     deltas = parse_updater_json(raw_text)
@@ -1275,33 +1387,84 @@ def _apply_updater_result(
                 applied_fields.append("story_time")
 
     # 1b. Cohesive World Clock & Canon Chronology Log
+    # Tick resolution is monotonic (see `_resolve_monotonic_clock`): the old
+    # phase-only branch reset the tick to the phase's band start on EVERY
+    # run — even with no time delta at all — so a clock at Evening 1000
+    # drifted back to 960 each turn, and a "Dawn" echoed from the greeting
+    # rewound Evening 960 to tick 0 same-day.
     clock = coerce_dict(snapshot.get("world_clock"))
-    cur_day = coerce_int(clock.get("day"), 1)
+    from services.timeline_service import phase_at_tick as _phase_at_tick
+    from services.timeline_service import resolve_calendar as _resolve_clock_cal
+    from services.timeline_service import snap_phase as _snap_clock_phase
+
+    _clock_cal = _resolve_clock_cal(_clock_world)
+    _prior_day = coerce_int(clock.get("day"), 1)
+    _prior_tick = clock.get("tick")
+    _prior_tick_valid = (
+        isinstance(_prior_tick, int)
+        and not isinstance(_prior_tick, bool)
+        and 0 <= _prior_tick < _clock_cal["ticks_per_day"]
+    )
+    _prior_phase = (
+        _phase_at_tick(_clock_cal, _prior_tick)
+        if _prior_tick_valid
+        else (
+            _snap_clock_phase(_clock_world, clock.get("time_of_day"))
+            if isinstance(clock.get("time_of_day"), str) and clock.get("time_of_day")
+            else None
+        )
+    )
+    cur_day = _prior_day
     try:
         day_delta = int(deltas.get("clock_day_delta") or 0)
     except (TypeError, ValueError, OverflowError):
         day_delta = 0
     if day_delta > 0:
         cur_day += day_delta
-    clock["day"] = max(1, cur_day)
-    from services.timeline_service import phase_at_tick as _phase_at_tick
-    from services.timeline_service import resolve_calendar as _resolve_clock_cal
-    from services.timeline_service import snap_phase as _snap_clock_phase
-    from services.timeline_service import tick_of_phase as _tick_of_clock_phase
-
-    _clock_cal = _resolve_clock_cal(_clock_world)
+    _new_day = max(1, cur_day)
     _delta_tick = deltas.get("clock_tick")
-    if isinstance(_delta_tick, int) and 0 <= _delta_tick < _clock_cal["ticks_per_day"]:
+    if (
+        isinstance(_delta_tick, int)
+        and not isinstance(_delta_tick, bool)
+        and 0 <= _delta_tick < _clock_cal["ticks_per_day"]
+    ):
         # Tick is authoritative when the delta carries one; the phase label
         # on the chat and in the snapshot is derived from it.
-        clock["tick"] = _delta_tick
-        clock["time_of_day"] = _phase_at_tick(_clock_cal, _delta_tick)
-        if chat.story_time != clock["time_of_day"]:
-            chat.story_time = clock["time_of_day"]
-            world_updates["time"] = clock["time_of_day"]
+        _new_day, _new_tick, _new_phase = _resolve_monotonic_clock(
+            _clock_cal,
+            prior_day=_prior_day,
+            prior_tick=_prior_tick,
+            new_day=_new_day,
+            explicit_tick=_delta_tick,
+        )
+        clock["tick"] = _new_tick
+        clock["time_of_day"] = _new_phase
+        if chat.story_time != _new_phase:
+            chat.story_time = _new_phase
+            world_updates["time"] = _new_phase
     else:
-        clock["time_of_day"] = _snap_clock_phase(_clock_world, chat.story_time or clock.get("time_of_day") or "Day 1")
-        clock["tick"] = _tick_of_clock_phase(_clock_cal, clock["time_of_day"])
+        _candidate_phase = _snap_clock_phase(_clock_world, chat.story_time or clock.get("time_of_day") or "Day 1")
+        _new_day, _new_tick, _new_phase = _resolve_monotonic_clock(
+            _clock_cal,
+            prior_day=_prior_day,
+            prior_tick=_prior_tick,
+            new_day=_new_day,
+            phase_label=_candidate_phase,
+        )
+        if _new_phase != _candidate_phase:
+            # Phase-only rollback ignored: undo the story_time snap above so
+            # neither the chat column nor the world-state marker claims it.
+            if "story_time" in applied_fields:
+                applied_fields.remove("story_time")
+            if world_updates.get("time") == _candidate_phase:
+                world_updates.pop("time", None)
+        clock["tick"] = _new_tick
+        clock["time_of_day"] = _new_phase
+        if chat.story_time != _new_phase:
+            chat.story_time = _new_phase
+            if _new_phase != _prior_phase:
+                world_updates["time"] = _new_phase
+    clock["day"] = _new_day
     clock["location"] = chat.story_location or clock.get("location") or "Scene"
 
     chronology_log: List[Dict[str, Any]] = coerce_dict_list(clock.get("chronology_log"))
@@ -1669,67 +1832,101 @@ def _apply_updater_result(
     # 7. Seal this turn's timeline commit (appended by job finalisation when
     # the reply persisted) with the post-updater snapshot, so fork/rewind
     # resolve this exact state. Failure-isolated like the journal: a seal
-    # failure must never fail the turn. No open commit (statekeeper raced
-    # ahead of finalisation) → skip silently; the next turn's commit carries
-    # its snapshot.
+    # failure must never fail the turn. The enqueue binds the commit id; the
+    # latest-open fallback covers jobs enqueued before that binding (and the
+    # finalisation race the binding cannot see). Any OLDER still-open
+    # chat_turn commits are swept sealed too (their append-time snapshots
+    # stand) so no turn commit stays open forever — the sweep never touches
+    # NEWER turns, whose own Statekeeper may still be in flight.
     try:
         from services import timeline_service
 
         timeline = timeline_service.timeline_for_chat(session, chat)
         if timeline is not None:
-            head = timeline_service.head_commit(session, timeline)
-            if head is not None and head.kind == "chat_turn" and head.sealed_at is None:
-                _prev_phase = head.clock_phase
-                clock = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
-                timeline_service.seal_commit(
+            _target: TimelineCommit | None = None
+            if commit_id:
+                _bound = session.get(TimelineCommit, commit_id)
+                if _bound is not None and _bound.timeline_id == timeline.id:
+                    _target = _bound
+            if _target is None and not commit_id:
+                _target = timeline_service.latest_commit(session, timeline, kind="chat_turn", open_only=True)
+            if _target is not None:
+                _prev_phase = _target.clock_phase
+                _seal_clock = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
+                _sealed = timeline_service.seal_commit(
                     session,
-                    head,
+                    _target,
                     snapshot_after=copy.deepcopy(snapshot),
-                    clock_day=clock.get("day") if isinstance(clock.get("day"), int) else None,
-                    clock_phase=clock.get("time_of_day"),
-                    clock_tick=clock.get("tick") if isinstance(clock.get("tick"), int) else None,
+                    clock_day=_seal_clock.get("day") if isinstance(_seal_clock.get("day"), int) else None,
+                    clock_phase=_seal_clock.get("time_of_day"),
+                    clock_tick=_seal_clock.get("tick") if isinstance(_seal_clock.get("tick"), int) else None,
                     clock_location_id=chat.location_id,
-                    clock_location_label=clock.get("location") or chat.story_location,
+                    clock_location_label=_seal_clock.get("location") or chat.story_location,
                     summary=snapshot.get("scene_summary"),
                     journal_entry_id=journal_entry_id,
                 )
                 session.commit()
-                # Phase crossings: when the sealed turn lands the clock on a
-                # configured tick phase it did not start the turn on, append a
-                # sealed world_tick commit marking the crossing. This is sync
-                # DB work in the turn path, so no LLM tick generation runs
-                # here; events are produced lazily by the next manual/idle
-                # tick. The commit makes the crossing a visible, rewindable
-                # timeline fact.
-                try:
-                    _world_row = session.get(World, chat.world_id) if chat.world_id else None
-                    _cross_phase = clock.get("time_of_day") if isinstance(clock.get("time_of_day"), str) else None
-                    if (
-                        _world_row is not None
-                        and _cross_phase
-                        and _cross_phase in timeline_service.tick_phases_for(_world_row)
-                        and _prev_phase != _cross_phase
-                    ):
-                        timeline_service.append_commit(
-                            session,
-                            timeline,
-                            kind="world_tick",
-                            snapshot_after=copy.deepcopy(snapshot),
-                            clock_day=clock.get("day") if isinstance(clock.get("day"), int) else None,
-                            clock_phase=_cross_phase,
-                            clock_tick=clock.get("tick") if isinstance(clock.get("tick"), int) else None,
-                            clock_location_id=chat.location_id,
-                            clock_location_label=clock.get("location") or chat.story_location,
-                            summary=f"Phase crossing: {_cross_phase}",
-                            sealed=True,
-                        )
-                        session.commit()
-                except Exception as _cross_exc:
+                if _sealed is not None:
+                    # Sweep older open turn commits (lost races, legacy
+                    # unbound jobs): stamp them sealed with the snapshot
+                    # finalisation captured, so the spine's sealed set is
+                    # complete. Their snapshots are NOT overwritten.
                     try:
-                        session.rollback()
-                    except Exception:
-                        pass
-                    logger.warning("phase_crossing_tick_failed", chat_id=chat_id, error=str(_cross_exc))
+                        _stale = session.exec(
+                            select(TimelineCommit).where(
+                                TimelineCommit.timeline_id == timeline.id,
+                                TimelineCommit.kind == "chat_turn",
+                                TimelineCommit.sealed_at.is_(None),
+                                TimelineCommit.seq < _target.seq,
+                            )
+                        ).all()
+                        for _stale_commit in _stale:
+                            _stale_commit.sealed_at = now
+                            session.add(_stale_commit)
+                        if _stale:
+                            session.commit()
+                    except Exception as _sweep_exc:
+                        try:
+                            session.rollback()
+                        except Exception:
+                            pass
+                        logger.warning("timeline_open_commit_sweep_failed", chat_id=chat_id, error=str(_sweep_exc))
+                    # Phase crossings: when the sealed turn lands the clock on a
+                    # configured tick phase it did not start the turn on, append a
+                    # sealed world_tick commit marking the crossing. This is sync
+                    # DB work in the turn path, so no LLM tick generation runs
+                    # here; events are produced lazily by the next manual/idle
+                    # tick. The commit makes the crossing a visible, rewindable
+                    # timeline fact.
+                    try:
+                        _world_row = session.get(World, chat.world_id) if chat.world_id else None
+                        _cross_phase = _seal_clock.get("time_of_day") if isinstance(_seal_clock.get("time_of_day"), str) else None
+                        if (
+                            _world_row is not None
+                            and _cross_phase
+                            and _cross_phase in timeline_service.tick_phases_for(_world_row)
+                            and _prev_phase != _cross_phase
+                        ):
+                            timeline_service.append_commit(
+                                session,
+                                timeline,
+                                kind="world_tick",
+                                snapshot_after=copy.deepcopy(snapshot),
+                                clock_day=_seal_clock.get("day") if isinstance(_seal_clock.get("day"), int) else None,
+                                clock_phase=_cross_phase,
+                                clock_tick=_seal_clock.get("tick") if isinstance(_seal_clock.get("tick"), int) else None,
+                                clock_location_id=chat.location_id,
+                                clock_location_label=_seal_clock.get("location") or chat.story_location,
+                                summary=f"Phase crossing: {_cross_phase}",
+                                sealed=True,
+                            )
+                            session.commit()
+                    except Exception as _cross_exc:
+                        try:
+                            session.rollback()
+                        except Exception:
+                            pass
+                        logger.warning("phase_crossing_tick_failed", chat_id=chat_id, error=str(_cross_exc))
     except Exception as exc:
         try:
             session.rollback()
@@ -1791,6 +1988,21 @@ async def enqueue_story_state_updater_if_needed(
         return None
     if not force and getattr(story, "statekeeper_enabled", True) is False:
         return None
+    # Bind to the beat commit appended at beat write (finalisation runs
+    # before this enqueue, so HEAD's latest story_beat is this beat's).
+    # The apply step stamps that commit; without the id it falls back to
+    # the latest story_beat, which is the same row in the common path.
+    if not commit_id:
+        try:
+            from services import timeline_service as _ts_bind_story
+
+            _tl_bind = _ts_bind_story.timeline_for_story(session, story)
+            if _tl_bind is not None:
+                _beat_bind = _ts_bind_story.latest_commit(session, _tl_bind, kind="story_beat")
+                if _beat_bind is not None:
+                    commit_id = _beat_bind.id
+        except Exception as _bind_exc:
+            logger.warning("story_state_updater_commit_bind_failed", story_id=story_id, error=str(_bind_exc))
 
     recent_lines: List[str] = []
     if chapter_id:
@@ -1988,10 +2200,8 @@ def _apply_story_updater_result(
     # 2. World Clock (day, tick, phase, chronology_log)
     _clock_world = session.get(World, story.world_id) if story.world_id else None
     from services.timeline_service import (
-        phase_at_tick as _phase_at_tick,
         resolve_calendar as _resolve_clock_cal,
         snap_phase as _snap_clock_phase,
-        tick_of_phase as _tick_of_clock_phase,
         tick_phases_for as _tick_phases_for,
     )
 
@@ -2012,6 +2222,12 @@ def _apply_story_updater_result(
                 applied_fields.append("story_time")
 
     cur_day = coerce_int(clock.get("day"), 1)
+    _prior_day = cur_day
+    _prior_tick = clock.get("tick")
+    # Crossing baseline is the phase the clock held BEFORE this delta (the
+    # story_time snap above already overwrote clock["time_of_day"], so
+    # `prev_phase` no longer means that by the seal step).
+    _pre_delta_phase = prev_phase
     try:
         day_delta = int(deltas.get("clock_day_delta") or 0)
     except (TypeError, ValueError):
@@ -2019,19 +2235,48 @@ def _apply_story_updater_result(
     if day_delta > 0:
         cur_day += day_delta
         applied_fields.append("clock_day_delta")
-    clock["day"] = max(1, cur_day)
-
+    _new_day = max(1, cur_day)
+    # Monotonic tick resolution, same contract as the chat path: a
+    # phase-only label keeps the prior tick inside its band and never
+    # rewinds same-day to a band start behind it (see
+    # `_resolve_monotonic_clock`). The old story branch kept the tick only
+    # when story_time was untouched, and reset it to the band start
+    # whenever the phase was re-reported.
     _delta_tick = deltas.get("clock_tick")
-    if isinstance(_delta_tick, int) and 0 <= _delta_tick < _clock_cal["ticks_per_day"]:
-        clock["tick"] = _delta_tick
-        clock["time_of_day"] = _phase_at_tick(_clock_cal, _delta_tick)
-        world_updates["time"] = clock["time_of_day"]
+    if (
+        isinstance(_delta_tick, int)
+        and not isinstance(_delta_tick, bool)
+        and 0 <= _delta_tick < _clock_cal["ticks_per_day"]
+    ):
+        _new_day, _new_tick, _new_phase = _resolve_monotonic_clock(
+            _clock_cal,
+            prior_day=_prior_day,
+            prior_tick=_prior_tick,
+            new_day=_new_day,
+            explicit_tick=_delta_tick,
+        )
+        clock["tick"] = _new_tick
+        clock["time_of_day"] = _new_phase
+        world_updates["time"] = _new_phase
         if "story_time" not in applied_fields:
             applied_fields.append("story_time")
     else:
-        clock["time_of_day"] = _snap_clock_phase(_clock_world, clock.get("time_of_day") or "Evening")
-        if not isinstance(clock.get("tick"), int) or "story_time" in applied_fields:
-            clock["tick"] = _tick_of_clock_phase(_clock_cal, clock["time_of_day"])
+        _candidate_phase = _snap_clock_phase(_clock_world, clock.get("time_of_day") or prev_phase or "")
+        _new_day, _new_tick, _new_phase = _resolve_monotonic_clock(
+            _clock_cal,
+            prior_day=_prior_day,
+            prior_tick=_prior_tick,
+            new_day=_new_day,
+            phase_label=_candidate_phase,
+        )
+        if _new_phase != _candidate_phase:
+            if "story_time" in applied_fields:
+                applied_fields.remove("story_time")
+            if world_updates.get("time") == _candidate_phase:
+                world_updates.pop("time", None)
+        clock["tick"] = _new_tick
+        clock["time_of_day"] = _new_phase
+    clock["day"] = _new_day
     clock["location"] = cur_location or clock.get("location") or "Starting Scene"
 
     chronology_log: List[Dict[str, Any]] = coerce_dict_list(clock.get("chronology_log"))
@@ -2194,7 +2439,10 @@ def _apply_story_updater_result(
             target_commit = (
                 session.get(TimelineCommit, commit_id)
                 if commit_id
-                else timeline_service.head_commit(session, timeline)
+                else (
+                    timeline_service.latest_commit(session, timeline, kind="story_beat")
+                    or timeline_service.head_commit(session, timeline)
+                )
             )
             if target_commit is not None and target_commit.timeline_id == timeline.id:
                 existing_snap = copy.deepcopy(target_commit.snapshot_after) if isinstance(target_commit.snapshot_after, dict) else {}
@@ -2207,6 +2455,8 @@ def _apply_story_updater_result(
                 if matched_loc_id:
                     target_commit.clock_location_id = matched_loc_id
                 target_commit.clock_location_label = clock.get("location")
+                if target_commit.sealed_at is None:
+                    target_commit.sealed_at = now
                 if snapshot.get("scene_summary"):
                     target_commit.summary = snapshot["scene_summary"]
                 session.add(target_commit)
@@ -2217,7 +2467,7 @@ def _apply_story_updater_result(
                     _clock_world is not None
                     and cross_phase
                     and cross_phase in _tick_phases_for(_clock_world)
-                    and prev_phase != cross_phase
+                    and _pre_delta_phase != cross_phase
                 ):
                     timeline_service.append_commit(
                         session,

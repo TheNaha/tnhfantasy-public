@@ -150,6 +150,7 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
             if (data.location_id) candidates.push(byId(locations)(data.location_id));
             for (const bid of data.active_lorebook_ids || []) candidates.push(byId(lorebooks)(bid));
             if (data.tts_voice_id) candidates.push(byId(voices)(data.tts_voice_id));
+            if (data.persona_id) candidates.push(byId(personas)(data.persona_id));
             for (const item of candidates.filter(Boolean)) {
                 const ok = await ensureCrossover({ item, scopeWorldId, worlds, confirm, grant });
                 if (!ok) return null;
@@ -494,9 +495,13 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                                 className="w-full bg-gray-800/60 border border-white/5 text-xs rounded-lg px-2.5 py-2 text-gray-300 focus:outline-none focus:border-blue-500/40 appearance-none"
                             >
                                 <option value="">None (custom fields only)</option>
-                                {personas.map(p => (
-                                    <option key={p.id} value={p.id}>{p.name}</option>
-                                ))}
+                                {personas.map(p => {
+                                    const scopeWid = activeChat?.world_id || null;
+                                    const bucketWid = (worlds || []).find(w => w?.is_shared_bucket)?.id || null;
+                                    const foreignP = p.world_id && bucketWid && p.world_id !== bucketWid && p.world_id !== scopeWid;
+                                    const owner = foreignP ? (worlds || []).find(w => w.id === p.world_id)?.name : null;
+                                    return <option key={p.id} value={p.id}>{foreignP ? `${p.name} — ${owner} · crossover needed` : p.name}</option>;
+                                })}
                             </select>
                             <p className="text-xs text-gray-500 mt-1 px-1">
                                 Library values fill any persona field left blank above. Manage in{' '}

@@ -63,6 +63,7 @@ export default React.memo(function StoryContextPanel({
             for (const bid of data.lorebook_ids || []) candidates.push(byId(lorebooks)(bid));
             for (const lid of data.location_ids || []) candidates.push(byId(locations)(lid));
             if (data.scenario_id) candidates.push(byId(scenarios)(data.scenario_id));
+            if (data.persona_id) candidates.push(byId(personas)(data.persona_id));
             for (const item of candidates.filter(Boolean)) {
                 const ok = await ensureCrossover({ item, scopeWorldId, worlds, confirm, grant });
                 if (!ok) return null;

@@ -289,7 +289,16 @@ def execute_world_travel(
     *,
     destination_location_id: str,
 ) -> dict[str, Any]:
-    """Travel along the location graph, advancing the timeline's world_clock & commits."""
+    """Travel along the location graph, advancing the timeline's world_clock & commits.
+
+    Idempotent at the tip: travelling to the location the timeline already
+    sits at (HEAD == tip) returns the existing state — no new commit, no
+    clock advance, no chronology entry. A double POST, a retried request,
+    or a click on the already-active location must not manufacture a
+    second travel. The route also honours `Idempotency-Key` via the shared
+    request_dedup window, but that window is seconds long and per-process;
+    this semantic check is the durable guard.
+    """
     world = session.get(World, timeline.world_id)
     if not world:
         raise NotFoundError("World", timeline.world_id)
@@ -329,6 +338,35 @@ def execute_world_travel(
         or (head.clock_location_id if head else None)
         or timeline.start_location_id
     )
+    if from_loc_id == destination_location_id:
+        present = resolve_present_characters(
+            session,
+            timeline.world_id,
+            dest.id,
+            tick=cur_tick,
+            phase=prev_phase,
+            state_snapshot=snap,
+        )
+        return {
+            "timeline_id": timeline.id,
+            "commit_id": head.id if head else None,
+            "already_there": True,
+            "destination": {"id": dest.id, "name": dest.name, "image_path": dest.image_path},
+            "route": {
+                "reachable": True,
+                "path": [{"location_id": dest.id, "name": dest.name}],
+                "travel_ticks": 0,
+                "hops": 0,
+            },
+            "clock": {
+                "day": cur_day,
+                "tick": cur_tick,
+                "phase": prev_phase,
+                "formatted": timeline_service.format_clock_tick(world, cur_day, cur_tick),
+            },
+            "present_characters": present,
+        }
+
     if from_loc_id and session.get(Location, from_loc_id) is not None:
         route = compute_travel_path(session, timeline.world_id, from_loc_id, destination_location_id)
     else:
@@ -338,7 +376,6 @@ def execute_world_travel(
             "travel_ticks": DEFAULT_TRAVEL_TICKS,
             "hops": 1,
         }
-
     travel_ticks = int(route["travel_ticks"])
     new_day, new_tick = timeline_service.advance_ticks(world, day=cur_day, tick=cur_tick, minutes=travel_ticks)
     new_phase = timeline_service.phase_at_tick(cal, new_tick)

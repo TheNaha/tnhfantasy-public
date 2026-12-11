@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Header, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import String, cast, delete, func, or_
 from sqlmodel import Session, select
 
@@ -396,6 +396,22 @@ class SendMessageRequest(BaseModel):
     branch_id: str | None = None
     # One-shot player steering directive to guide the character or scene for this turn
     directive: str | None = None
+
+    @model_validator(mode="after")
+    def _content_not_blank(self) -> "SendMessageRequest":
+        # Blank content is a malformed body (422), not a semantic 400: the
+        # composer already refuses an empty send (`ChatWorkspaceContext`
+        # allows it only with an attachment or a no-args command), and the
+        # backend must enforce the same rule before anything persists or a
+        # paid reply job burns. An attached image is the one legitimate
+        # blank-content send, so the check runs here where the whole
+        # request is parsed. `_add_message_prep_sync` re-checks before the
+        # write as defense in depth.
+        if not (isinstance(self.content, str) and self.content.strip()) and not (
+            isinstance(self.image_path, str) and self.image_path.strip()
+        ):
+            raise ValueError("Message content must not be blank")
+        return self
 
 
 @router.get("", response_model=list[Chat])
@@ -1021,7 +1037,7 @@ def create_chat(
     initial_snapshot = snapshot_copy(inherited_snapshot) if inherited_snapshot else {}
     if isinstance(req.state_snapshot, dict) and req.state_snapshot:
         initial_snapshot.update(snapshot_copy(req.state_snapshot))
-    if character or scenario or req.override_greeting or req.state_snapshot or anchor_commit or req.require_anchor:
+    if character or scenario or req.override_greeting or req.state_snapshot or anchor_commit or req.require_anchor or location_id or story_location:
         initial_snapshot = seed_initial_state_snapshot(
             session=session,
             character=character,
@@ -1558,6 +1574,14 @@ def _add_message_prep_sync(
     if request.narrate and request.role == MessageRole.USER and not request.no_reply:
         if not chat.allow_narration:
             raise ValidationError("Narration is disabled for this chat")
+
+    # Persistence guard (defense in depth behind the model's 422 validator):
+    # a blank send must never persist a user row or burn a reply job. An
+    # attached image is the legitimate blank-content send.
+    if not (isinstance(request.content, str) and request.content.strip()) and not (
+        isinstance(request.image_path, str) and request.image_path.strip()
+    ):
+        raise ValidationError("Message content must not be blank", field="content")
 
     message = Message(
         chat_id=chat_id,

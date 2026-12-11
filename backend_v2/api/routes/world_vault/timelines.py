@@ -14,7 +14,7 @@ from __future__ import annotations
 import copy
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel
 from sqlmodel import Session, select
 from sqlalchemy import func
@@ -479,18 +479,36 @@ def travel_timeline(
     timeline_id: str,
     req: TravelRequest,
     session: Session = Depends(get_session),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
-    """Travel along the world's location graph, advancing the timeline's clock and returning present NPCs."""
-    timeline = session.get(Timeline, timeline_id)
-    if not timeline:
-        raise NotFoundError("Timeline", timeline_id)
+    """Travel along the world's location graph, advancing the timeline's clock and returning present NPCs.
+
+    `Idempotency-Key` is opt-in, matching `POST /api/jobs` and
+    `POST /chats/{chat_id}/messages`: concurrent retries collapse onto one
+    execution inside the short dedup window. The durable guard is semantic —
+    `execute_world_travel` no-ops when the timeline is already at the
+    destination at the tip — so a retry long after the window closed still
+    appends neither a commit nor a clock advance.
+    """
+    from infrastructure.request_dedup import deduplicated, make_key
     from services.living_world_service import execute_world_travel
 
-    return execute_world_travel(
-        session,
-        timeline,
-        destination_location_id=req.destination_location_id,
-    )
+    def _travel() -> dict:
+        timeline = session.get(Timeline, timeline_id)
+        if not timeline:
+            raise NotFoundError("Timeline", timeline_id)
+        return execute_world_travel(
+            session,
+            timeline,
+            destination_location_id=req.destination_location_id,
+        )
+
+    if idempotency_key and idempotency_key.strip():
+        import asyncio
+
+        dedup_key = make_key("travel_timeline", timeline_id, req.destination_location_id, idempotency_key.strip())
+        return asyncio.run(deduplicated(dedup_key, lambda: asyncio.to_thread(_travel)))
+    return _travel()
 
 
 class MergeTimelineRequest(BaseModel):

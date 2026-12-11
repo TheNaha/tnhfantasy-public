@@ -112,6 +112,15 @@ function NewChatModal({
             setLocationChoice('');
         }
         setSelectedLorebooks(prev => prev.filter(id => !partitionByWorld(lorebooks.filter(l => l.id === id), scopeWorldId, bucketId).foreign.length));
+        // A foreign library persona can never be saved to this world without
+        // a crossover grant (backend 400s), so clear a stale pick on re-scope
+        // instead of letting Create fail after the wizard has closed.
+        if (personaChoice && personaChoice !== CUSTOM_PERSONA) {
+            const picked = personas.find(p => p.id === personaChoice);
+            if (picked && picked.world_id && bucketId && picked.world_id !== bucketId && picked.world_id !== scopeWorldId) {
+                setPersonaChoice('');
+            }
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [scopeWorldId]);
 
@@ -596,6 +605,25 @@ function NewChatModal({
                                     {personas.map((p) => {
                                         const active = personaChoice === p.id;
                                         const foreign = p.world_id && bucketId && p.world_id !== bucketId && p.world_id !== scopeWorldId;
+                                        if (foreign) {
+                                            return (
+                                                <div
+                                                    key={p.id}
+                                                    aria-disabled="true"
+                                                    data-testid="new-chat-persona-foreign"
+                                                    className="rounded-xl border border-white/5 bg-gray-800/10 p-2.5 text-left text-sm text-gray-600 cursor-not-allowed"
+                                                >
+                                                    <span className="flex items-center gap-2">
+                                                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/10 text-xs font-bold text-gray-500">
+                                                            {(p.name || '?').slice(0, 1).toUpperCase()}
+                                                        </span>
+                                                        <span className="min-w-0">
+                                                            <span className="block truncate">{p.name} — {worldBadge(p, worlds, bucketId)} · crossover needed</span>
+                                                        </span>
+                                                    </span>
+                                                </div>
+                                            );
+                                        }
                                         return (
                                             <button
                                                 key={p.id}
@@ -610,7 +638,7 @@ function NewChatModal({
                                                         {(p.name || '?').slice(0, 1).toUpperCase()}
                                                     </span>
                                                     <span className="min-w-0">
-                                                        <span className="block truncate text-sm font-medium text-gray-100">{p.name}{foreign ? ` — ${worldBadge(p, worlds, bucketId)}` : ''}</span>
+                                                        <span className="block truncate text-sm font-medium text-gray-100">{p.name}</span>
                                                         {Array.isArray(p.skills) && p.skills.length > 0 && (
                                                             <span className="block truncate text-2xs text-gray-400">{p.skills.slice(0, 3).join(' · ')}</span>
                                                         )}

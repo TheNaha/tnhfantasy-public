@@ -401,7 +401,11 @@ def fork_chat_at(session: Session, chat, *, anchor_message=None, anchor_commit=N
             message_id=new_msg.id,
             snapshot_after=fork_snapshot if is_anchor_copy else None,
             summary=branch_msgs[idx].content[:120] if branch_msgs[idx].content else None,
-            sealed=is_anchor_copy,
+            # Sealed, like the `_ensure_chat_timeline` backfill above: these
+            # are complete copied history, not open turns awaiting a
+            # Statekeeper. Leaving the pre-anchor copies open meant they
+            # stayed sealed_at=null forever (only the anchor copy sealed).
+            sealed=True,
         )
     session.flush()
     return {

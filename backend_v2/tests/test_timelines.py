@@ -942,3 +942,257 @@ def test_create_crossover_grant_race_returns_existing_edge():
         )
     # The repos return the same stub object; assert the existing edge came back.
     assert result is existing
+
+
+# --- Clock rollback + seal regression (live dogfood repro) -------------------
+# A chat seeded at Evening/tick 960 had its clock rewritten to Dawn/tick 0
+# by a phase-only Statekeeper delta (chronology tick 0 after tick 960), and
+# chat_turn/story_beat/system commits were left sealed_at=null forever.
+
+
+def _clock_chat(session, world, clock, *, story_time=None):
+    chat = Chat(
+        name="Clock chat",
+        world_id=world.id,
+        story_time=story_time,
+        state_snapshot={"world_clock": clock, "inventory": []},
+    )
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    tl = timeline_service.create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name=chat.name)
+    session.commit()
+    return chat, tl
+
+
+def test_phase_only_delta_never_rolls_tick_back_same_day(session, world: World):
+    """The dogfood repro: Evening 960 + a Dawn phase word stays Evening 960."""
+    from services.updater_service import _apply_updater_result
+
+    chat, _tl = _clock_chat(
+        session,
+        world,
+        {"day": 1, "tick": 960, "time_of_day": "Evening", "location": "Market"},
+        story_time="Dawn",
+    )
+    result = _apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=None,
+        raw_text='{"story_time": "Dawn", "chronology_event": "The sun rose."}',
+    )
+    assert result.get("applied") is True
+    session.refresh(chat)
+    clock = chat.state_snapshot["world_clock"]
+    assert clock["tick"] == 960
+    assert clock["time_of_day"] == "Evening"
+    assert chat.story_time == "Evening"
+    assert clock["chronology_log"][-1]["tick"] == 960
+
+
+def test_phase_only_delta_keeps_tick_inside_band(session, world: World):
+    """Re-reporting the current phase must not reset to the band start."""
+    from services.updater_service import _apply_updater_result
+
+    chat, _tl = _clock_chat(
+        session,
+        world,
+        {"day": 1, "tick": 1000, "time_of_day": "Evening", "location": "Market"},
+        story_time="Evening",
+    )
+    result = _apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=None,
+        raw_text='{"inventory_add": ["map"]}',
+    )
+    assert result.get("applied") is True
+    session.refresh(chat)
+    clock = chat.state_snapshot["world_clock"]
+    assert clock["tick"] == 1000
+    assert clock["time_of_day"] == "Evening"
+
+
+def test_phase_only_forward_advance_uses_band_start(session, world: World):
+    """A phase ahead of the prior tick still advances, to its band start."""
+    from services.updater_service import _apply_updater_result
+
+    chat, _tl = _clock_chat(
+        session,
+        world,
+        {"day": 1, "tick": 100, "time_of_day": "Dawn", "location": "Market"},
+        story_time="Evening",
+    )
+    result = _apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=None,
+        raw_text='{"story_time": "Evening"}',
+    )
+    assert result.get("applied") is True
+    session.refresh(chat)
+    clock = chat.state_snapshot["world_clock"]
+    assert clock["tick"] == 960
+    assert clock["time_of_day"] == "Evening"
+
+
+def test_explicit_tick_before_prior_wraps_to_next_day(session, world: World):
+    """02:15 after a 16:00 clock is past midnight, not a same-day rollback."""
+    from services.updater_service import _apply_updater_result
+
+    chat, _tl = _clock_chat(
+        session,
+        world,
+        {"day": 1, "tick": 960, "time_of_day": "Evening", "location": "Market"},
+        story_time="Evening",
+    )
+    result = _apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=None,
+        raw_text='{"story_time": "02:15 AM"}',
+    )
+    assert result.get("applied") is True
+    session.refresh(chat)
+    clock = chat.state_snapshot["world_clock"]
+    assert clock["day"] == 2
+    assert clock["tick"] == 135
+    assert clock["time_of_day"] == "Dawn"
+
+
+def test_seed_infers_phase_from_greeting_not_evening_default(session):
+    """No default_time: the greeting's dawn seeds Dawn, not Evening 960."""
+    from core.entities import Character
+    from services.updater_service import seed_initial_state_snapshot
+
+    char = Character(name="Pip", first_mes="At dawn, Pip wakes in the harbor mist.")
+    snap = seed_initial_state_snapshot(character=char, session=session)
+    clock = snap["world_clock"]
+    assert clock["time_of_day"] == "Dawn"
+    assert clock["tick"] == 0
+
+    plain = seed_initial_state_snapshot(character=Character(name="Pip", first_mes="Hello, traveler."), session=session)
+    assert plain["world_clock"]["time_of_day"].endswith("Dawn")
+    assert plain["world_clock"]["tick"] == 0
+
+
+def test_bound_commit_seals_even_when_newer_turn_appended(session, world: World):
+    """Turn 2 appended before turn 1's Statekeeper lands: the bound commit
+    still seals, the newer open commit is untouched for its own turn."""
+    from services.updater_service import _apply_updater_result
+
+    chat, _tl = _clock_chat(
+        session,
+        world,
+        {"day": 1, "tick": 960, "time_of_day": "Evening", "location": "Market"},
+        story_time="Evening",
+    )
+    _u1, reply1, commit1 = _turn(session, chat, _tl, 1, "brass key")
+    # Turn 2's finalisation appends its open commit before turn 1's
+    # Statekeeper result is applied (the race that left commits open).
+    _u2, reply2, commit2 = _turn(session, chat, _tl, 2, "iron amulet")
+    session.refresh(commit2)
+    assert commit2.sealed_at is not None  # sealed by its own turn's apply below via _turn
+
+    result = _apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=None,
+        raw_text='{"inventory_add": ["late key"]}',
+        commit_id=commit1.id,
+    )
+    assert result.get("applied") is True
+    session.refresh(commit1)
+    session.refresh(commit2)
+    assert commit1.sealed_at is not None
+    assert commit1.snapshot_after is not None
+    assert commit2.sealed_at is not None
+    assert commit2.snapshot_after["inventory"] == ["brass key", "iron amulet"]
+
+
+def test_unbound_apply_seals_latest_open_and_sweeps_older_open(session, world: World):
+    """Legacy unbound jobs: the latest open chat_turn seals with the new
+    snapshot; older open turns are swept sealed, snapshots untouched."""
+    from services.updater_service import _apply_updater_result
+
+    chat, tl = _clock_chat(
+        session,
+        world,
+        {"day": 1, "tick": 960, "time_of_day": "Evening", "location": "Market"},
+        story_time="Evening",
+    )
+    c1 = timeline_service.append_commit(session, tl, kind="chat_turn", snapshot_after={"inventory": ["a"]})
+    c2 = timeline_service.append_commit(session, tl, kind="chat_turn", snapshot_after={"inventory": ["a", "b"]})
+    # The live snapshot the Statekeeper advances must carry a/b (it reads
+    # Chat.state_snapshot, not the commits' entry snapshots).
+    chat.state_snapshot = {"world_clock": dict(chat.state_snapshot["world_clock"]), "inventory": ["a", "b"]}
+    session.add(chat)
+    session.commit()
+    result = _apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=None,
+        raw_text='{"inventory_add": ["c"]}',
+    )
+    assert result.get("applied") is True
+    session.refresh(c1)
+    session.refresh(c2)
+    assert c2.sealed_at is not None
+    assert c2.snapshot_after["inventory"] == ["a", "b", "c"]
+    assert c1.sealed_at is not None
+    assert c1.snapshot_after["inventory"] == ["a"]
+
+
+def test_story_statekeeper_stamps_sealed_at_on_beat_commit(session, world: World):
+    """Story apply must stamp sealed_at, not just snapshot_after."""
+    from services.updater_service import _apply_story_updater_result
+
+    story = Story(
+        title="Clock story",
+        state_snapshot={
+            "world_clock": {"day": 1, "tick": 960, "time_of_day": "Evening", "location": "Market"},
+            "inventory": [],
+        },
+    )
+    session.add(story)
+    session.commit()
+    session.refresh(story)
+    tl = timeline_service.create_timeline(session, world_id=world.id, kind="story", story_id=story.id, name=story.title)
+    session.commit()
+    chapter = StoryChapter(story_id=story.id, chapter_number=1, title="Ch 1", content="")
+    session.add(chapter)
+    session.commit()
+    session.refresh(chapter)
+    beat = StoryBeat(chapter_id=chapter.id, position=0, role="narrator", content="Opening beat.")
+    session.add(beat)
+    session.commit()
+    session.refresh(beat)
+    beat_commit = timeline_service.append_commit(
+        session,
+        tl,
+        kind="story_beat",
+        beat_id=beat.id,
+        snapshot_after={"memory": None, "beat_id": beat.id, "state_snapshot": dict(story.state_snapshot)},
+        sealed=True,
+    )
+    session.commit()
+    session.refresh(beat_commit)
+    assert beat_commit.sealed_at is not None  # appended sealed at write time
+
+    # Simulate a legacy unsealed story_beat (pre-fix rows): apply must seal it.
+    beat_commit.sealed_at = None
+    session.add(beat_commit)
+    session.commit()
+
+    result = _apply_story_updater_result(
+        session,
+        story_id=story.id,
+        raw_text='{"story_time": "Dawn", "scene_summary": "Dawn broke over the market."}',
+    )
+    assert result.get("applied") is True
+    session.refresh(beat_commit)
+    assert beat_commit.sealed_at is not None
+    assert beat_commit.snapshot_after["state_snapshot"]["world_clock"]["tick"] == 960
+    assert beat_commit.snapshot_after["state_snapshot"]["world_clock"]["time_of_day"] == "Evening"
+    session.refresh(story)
+    assert story.state_snapshot["world_clock"]["tick"] == 960

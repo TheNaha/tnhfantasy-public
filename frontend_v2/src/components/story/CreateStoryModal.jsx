@@ -102,9 +102,8 @@ export default React.memo(function CreateStoryModal({ title, onTitleChange, onCo
         <label
             key={item.id}
             className="flex items-center gap-2 px-3 py-2 rounded-lg border border-white/10 bg-gray-800/30 text-gray-200 cursor-pointer text-sm"
-            onClick={(e) => { e.preventDefault(); onToggle(item.id); }}
         >
-            <input type="checkbox" checked={active} readOnly className="accent-indigo-500" />
+            <input type="checkbox" checked={active} onChange={() => onToggle(item.id)} className="accent-indigo-500" />
             <span className="truncate">{item.name}{sub ? <span className="text-xs text-gray-500"> — {sub}</span> : null}</span>
         </label>
     );

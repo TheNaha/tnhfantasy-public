@@ -105,6 +105,28 @@ describe('NewChatModal — one persona control, not two', () => {
         expect(config.personaId).toBeNull();
     });
 
+    it('a foreign library persona is disabled, not pickable (backend would 400)', () => {
+        const worlds = [
+            { id: 'w-bucket', name: 'Freeform / shared', is_shared_bucket: true },
+            { id: 'w-1', name: 'Emberfall' },
+            { id: 'w-2', name: 'Aedros' },
+        ];
+        const personas = [
+            { id: 'p-home', name: 'Local', world_id: 'w-1' },
+            { id: 'p-foreign', name: 'Anomaly', world_id: 'w-2' },
+            { id: 'p-shared', name: 'Drifter', world_id: 'w-bucket' },
+        ];
+        renderModal({ worlds, personas, initialWorldId: 'w-1' });
+        goToStep('Continue');
+        goToStep('Continue');
+        // Foreign persona renders as a disabled row, never a radio choice.
+        expect(screen.queryByRole('radio', { name: /Anomaly/i })).not.toBeInTheDocument();
+        expect(screen.getByTestId('new-chat-persona-foreign')).toHaveTextContent(/crossover needed/);
+        // Same-world and bucket personas stay pickable.
+        expect(screen.getByRole('radio', { name: /Local/i })).toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: /Drifter/i })).toBeInTheDocument();
+    });
+
     it('never shows a name field beside a library persona', () => {
         renderModal({ personas: PERSONAS });
         goToStep('Continue');

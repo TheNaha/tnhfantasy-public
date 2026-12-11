@@ -194,3 +194,70 @@ def test_dijkstra_travel_and_timeline_travel_endpoint(client, session):
     dash = client.get(f"/api/v2/worlds/{world.id}/dashboard").json()
     assert len(dash["location_edges"]) == 3
     assert any(c["name"] == "Captain Vane" and len(c["schedule"]) == 2 for c in dash["characters"])
+
+def test_repeat_travel_to_destination_is_a_noop(client, session):
+    """A second identical travel POST must not append a commit or advance the clock.
+
+    Regression: identical POSTs appended two travel commits and duplicated
+    chronology (+45 ticks, then +0). At the tip (HEAD == tip) the timeline
+    already sits at the destination, so the repeat returns existing state.
+    """
+    from core.entities import Chat
+
+    world, harbor, market, citadel, captain, _ = _seed_living_world(session)
+    chat_resp = client.post(
+        "/api/v2/chats",
+        json={
+            "name": "Idempotent Travel",
+            "world_id": world.id,
+            "character_id": captain.id,
+            "location_id": harbor.id,
+            "story_location": harbor.name,
+            "start_day": 1,
+            "start_tick": 1050,
+            "require_anchor": True,
+        },
+    )
+    assert chat_resp.status_code == 200, chat_resp.text
+    tl_id = chat_resp.json()["timeline_id"]
+    chat_id = chat_resp.json()["id"]
+
+    first = client.post(f"/api/v2/timelines/{tl_id}/travel", json={"destination_location_id": citadel.id})
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["clock"]["tick"] == 1110
+
+    from services import timeline_service as _ts
+
+    tl = session.get(Timeline, tl_id)
+    commits_before = _ts.commits_of(session, tl)
+    chat_before = session.get(Chat, chat_id)
+    chrono_before = list((chat_before.state_snapshot or {}).get("world_clock", {}).get("chronology_log") or [])
+
+    second = client.post(f"/api/v2/timelines/{tl_id}/travel", json={"destination_location_id": citadel.id})
+    assert second.status_code == 200, second.text
+    second_body = second.json()
+    assert second_body.get("already_there") is True
+    # HEAD after the first travel may be a world_tick commit appended after
+    # the travel commit (phase crossing), so compare against HEAD-before.
+    assert second_body["commit_id"] == commits_before[-1].id
+    assert second_body["clock"]["tick"] == first_body["clock"]["tick"]
+    assert second_body["route"]["travel_ticks"] == 0
+
+    session.refresh(tl)
+    commits_after = _ts.commits_of(session, tl)
+    assert len(commits_after) == len(commits_before)
+    assert [c.id for c in commits_after] == [c.id for c in commits_before]
+
+    session.refresh(chat_before)
+    chrono_after = list((chat_before.state_snapshot or {}).get("world_clock", {}).get("chronology_log") or [])
+    assert chrono_after == chrono_before
+
+    # Same guarantee via Idempotency-Key replay: same key, same response.
+    keyed = client.post(
+        f"/api/v2/timelines/{tl_id}/travel",
+        json={"destination_location_id": citadel.id},
+        headers={"Idempotency-Key": "travel-test-key-1"},
+    )
+    assert keyed.status_code == 200, keyed.text
+    assert keyed.json().get("already_there") is True

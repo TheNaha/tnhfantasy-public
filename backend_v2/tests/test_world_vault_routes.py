@@ -275,6 +275,80 @@ class TestChatsRoute:
         assert data["director_mode"] == "wild"
         assert data["state_snapshot"]["director_mode"] == "wild"
 
+    def test_send_blank_message_is_422_and_not_persisted(self, client, session):
+        """'' and whitespace-only content are malformed sends: 422, no row, no job.
+
+        Regression: blank messages persisted a user row and burned an LLM
+        generation. The composer's empty-send guard only lives in the
+        frontend; the backend must enforce it before persisting.
+        """
+        create = client.post("/api/v2/chats", json={"name": "Blank Chat", "chat_type": "chat"})
+        chat_id = create.json()["id"]
+
+        for content in ("", "   "):
+            resp = client.post(f"/api/v2/chats/{chat_id}/messages", json={"role": "user", "content": content})
+            assert resp.status_code == 422, (content, resp.text)
+
+        messages = client.get(f"/api/v2/chats/{chat_id}/messages").json()
+        assert messages == []
+
+    def test_send_blank_content_with_image_still_works(self, client, session, monkeypatch):
+        """Attached-image-only sends are the legitimate blank-content path."""
+        from types import SimpleNamespace
+
+        from api.routes.world_vault import chats as chats_mod
+
+        create = client.post("/api/v2/chats", json={"name": "Image Only Chat", "chat_type": "chat"})
+        chat_id = create.json()["id"]
+
+        async def fake_submit(*args, **kwargs):
+            return SimpleNamespace(id="job-image-only")
+
+        monkeypatch.setattr(chats_mod, "submit_llm_job", fake_submit)
+
+        resp = client.post(
+            f"/api/v2/chats/{chat_id}/messages",
+            json={"role": "user", "content": "", "image_path": "2026/01/01/shot.png", "no_reply": True},
+        )
+        assert resp.status_code == 200, resp.text
+        messages = client.get(f"/api/v2/chats/{chat_id}/messages").json()
+        assert any(m["role"] == "user" and m["image_path"] == "2026/01/01/shot.png" for m in messages)
+
+    def test_create_chat_seeds_snapshot_clock_location_from_location_id(self, client, session):
+        """`location_id` alone must seed `world_clock.location` with the location's name.
+
+        Regression: the seeded snapshot clock read "Starting Scene" while the
+        header `story_location` synced to the linked location only later.
+        """
+        from services.world_ownership import link_to_world
+
+        world = World(name="Seed World")
+        session.add(world)
+        session.commit()
+        session.refresh(world)
+        loc = Location(name="Linked Landing", description="A dock.")
+        link_to_world(session, loc, world.id)
+        session.add(loc)
+        session.commit()
+        session.refresh(loc)
+
+        resp = client.post(
+            "/api/v2/chats",
+            json={"name": "Seeded Chat", "chat_type": "chat", "world_id": world.id, "location_id": loc.id},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["location_id"] == loc.id
+        assert data["story_location"] == "Linked Landing"
+        clock = (data["state_snapshot"] or {}).get("world_clock") or {}
+        assert clock.get("location") == "Linked Landing"
+
+        timeline_resp = client.get(f"/api/v2/chats/{data['id']}/timeline")
+        assert timeline_resp.status_code == 200, timeline_resp.text
+        payload = timeline_resp.json()
+        assert payload["timeline"]["start_location_id"] == loc.id
+        assert payload["timeline"]["start_location_label"] == "Linked Landing"
+
 
 class TestCharactersRoute:
     def test_create_and_get_character(self, client, session):

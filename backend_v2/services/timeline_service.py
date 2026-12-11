@@ -693,6 +693,27 @@ def commits_of(session: Session, timeline: Timeline) -> list[TimelineCommit]:
     )
 
 
+def latest_commit(
+    session: Session,
+    timeline: Timeline,
+    *,
+    kind: str | None = None,
+    open_only: bool = False,
+) -> TimelineCommit | None:
+    """The newest (highest-seq) commit matching `kind`/`open_only`, or None.
+
+    The Statekeeper seal fallback: HEAD is the wrong row once a newer turn
+    has appended (or a world_tick landed after the turn), so the seal step
+    resolves its target by kind + sealed state instead of by HEAD. Bounded
+    to one row.
+    """
+    stmt = select(TimelineCommit).where(TimelineCommit.timeline_id == timeline.id)
+    if kind is not None:
+        stmt = stmt.where(TimelineCommit.kind == kind)
+    if open_only:
+        stmt = stmt.where(TimelineCommit.sealed_at.is_(None))
+    return session.exec(stmt.order_by(TimelineCommit.seq.desc()).limit(1)).first()
+
 def commit_count(session: Session, timeline: Timeline) -> int:
     """Total commits on the timeline (COUNT query — no row materialization)."""
     return int(

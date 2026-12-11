@@ -807,6 +807,7 @@ async def _finalize_llm_job(
                 character_id=character_id,
                 raw_text=text,
                 triggered_gates=triggered_gates,
+                commit_id=commit_id,
             )
         await finalize_persisted_job_outputs(
             job_service=job_service,
@@ -1192,6 +1193,7 @@ async def _finalize_llm_job(
 
                 session = job_service.session
                 chat_obj = session.get(Chat, chat_id)
+                updater_job_id = None
                 if chat_obj and getattr(chat_obj, "director_enabled", True):
                     char_obj = (
                         session.get(Character, character_id or chat_obj.character_id)
@@ -1305,6 +1307,33 @@ async def _finalize_llm_job(
                             job_service=job_service,
                             branch_id=(job.metadata_ or {}).get("branch_id"),
                         )
+                    # No Statekeeper ran for this turn (gates declined, audit
+                    # failed, or the enqueue returned None): nothing else
+                    # will seal the commit finalisation appended above, so
+                    # seal it here with the snapshot it already carries —
+                    # the pre-Statekeeper snapshot IS the post-turn state
+                    # when no Statekeeper ran. Outside the director guard:
+                    # a director-disabled chat still needs its commit sealed.
+                else:
+                    # director disabled / no chat row: same fallback seal
+                    # (no pipeline ran at all, so no updater will).
+                    pass
+                if not updater_job_id:
+                    try:
+                        from services import timeline_service as _ts_seal
+
+                        _tl_seal = _ts_seal.timeline_for_chat(session, chat_obj)
+                        if _tl_seal is not None:
+                            _open = _ts_seal.latest_commit(session, _tl_seal, kind="chat_turn", open_only=True)
+                            if _open is not None:
+                                _ts_seal.seal_commit(session, _open)
+                                session.commit()
+                    except Exception as _seal_exc:
+                        try:
+                            session.rollback()
+                        except Exception:
+                            pass
+                        logger.warning("timeline_commit_fallback_seal_failed", job_id=job_id, error=str(_seal_exc))
             except Exception as exc:
                 # WARNING, not debug. This handler wraps the post-turn
                 # Director block — the context reads, the walk and the memory

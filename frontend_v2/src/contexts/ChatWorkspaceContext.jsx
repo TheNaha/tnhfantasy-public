@@ -476,6 +476,14 @@ export function ChatWorkspaceProvider({ children }) {
     // "URL is the writer" rule means exactly one place changes the URL.
     useEffect(() => {
         if (!urlChatId && Array.isArray(chats)) {
+            // A pending new-chat intent (?new=1 or a preseed) owns the route:
+            // auto-selecting the newest chat would replace-navigate away and
+            // drop the wizard on top of an unrelated conversation.
+            const wantsNew = new URLSearchParams(location.search).get('new') === '1'
+                || Boolean(location.state?.newChat)
+                || Boolean(location.state?.characterId)
+                || showNewChatModal;
+            if (wantsNew) return;
             if (chats.length > 0) {
                 const targetId = activeChatId && chats.some(c => c.id === activeChatId)
                     ? activeChatId
@@ -486,7 +494,7 @@ export function ChatWorkspaceProvider({ children }) {
                 setActiveChatId(null);
             }
         }
-    }, [urlChatId, chats, activeChatId, navigate, setActiveChatId]);
+    }, [urlChatId, chats, activeChatId, navigate, setActiveChatId, location.search, location.state?.newChat, location.state?.characterId, showNewChatModal]);
 
     const { armStallTimer } = useChatStreaming({
         activeChatId,
@@ -864,10 +872,12 @@ export function ChatWorkspaceProvider({ children }) {
         setShowNewChatModal(true);
     }, []);
 
-    const confirmCreateChat = useCallback((config) => {
+    const confirmCreateChat = useCallback(async (config) => {
         if (createChatMutation.isPending) return;
-        setShowNewChatModal(false);
-        setNewChatPreseed(null);
+        // Keep the wizard open until creation succeeds: closing first meant a
+        // backend rejection (e.g. a foreign persona 400) discarded the user's
+        // picks with only a toast to show for it. On failure the wizard stays
+        // mounted with every choice intact so the offending pick can be fixed.
         const { chatName, characterId, personaName, personaId, worldId, storyTime, locationId, storyLocation, selectedLorebooks: newSelectedLorebooks, startDay, startPhase, startTick, effectiveTick, forkFromCommitId, requireAnchor } = config;
 
         const character = characterId ? characters.find(c => c.id === characterId) : null;
@@ -908,7 +918,12 @@ export function ChatWorkspaceProvider({ children }) {
         const resolvedWorldId = worldId || character?.world_id || bucketWorld?.id || null;
         if (resolvedWorldId) payload.world_id = resolvedWorldId;
 
+        const closeWizardOnSuccess = () => {
+            setShowNewChatModal(false);
+            setNewChatPreseed(null);
+        };
         const afterCreate = async (chat) => {
+            closeWizardOnSuccess();
             if (warnIfWorldIgnored(chat, resolvedWorldId)) toast(WORLD_IGNORED_MESSAGE('chat'));
             selectChat(chat.id);
             setMobileTab('chat');
@@ -967,13 +982,16 @@ export function ChatWorkspaceProvider({ children }) {
                 }
             });
         } else {
-            createChatMutation.mutate(
-                payload,
-                {
-                    onSuccess: (chat) => { void afterCreate(chat); },
-                    onError: () => { pendingFirstMessageRef.current = null; toast.error('Failed to create chat'); }
-                }
-            );
+            try {
+                const chat = await createChatMutation.mutateAsync(payload);
+                await afterCreate(chat);
+            } catch {
+                // Wizard stays open with the user's picks intact; the toast
+                // names the rejection (e.g. a foreign persona) so they can fix
+                // that one pick and retry instead of starting over.
+                pendingFirstMessageRef.current = null;
+                toast.error('Failed to create chat');
+            }
         }
     }, [createChatMutation, characters, worlds, setMobileTab, setGreetingModal, setShowNewChatModal, selectChat, sendMessageMutation, queryClient, targetCharacterId, agenticMode, narrateMode, generatorCheckpoint, armStallTimer]);
 
