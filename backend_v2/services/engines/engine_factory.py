@@ -25,7 +25,7 @@ from services.engines.llm_engine import (
     ModalLlamaCPPEngine,
     OpenAICompatLLMEngine,
 )
-from services.engines.modal_engine import HAS_MODAL, ModalEngine, resolve_enable_memory_snapshot
+from services.engines.modal_engine import HAS_MODAL, ModalEngine
 from services.engines.modal_tts_engine import ModalTTSEngine
 from services.engines.hybrid_engine import HybridRemoteEngine
 from services.engines.worker_transport_engines import (
@@ -50,16 +50,13 @@ DEFAULT_MODAL_LLM_APP_NAME = "tnh-llm"
 DEFAULT_MODAL_LLM_CLS_NAME = "ChatLLM"
 
 
-
 # Engine instances cache credentials and resolved config, so entries age out:
 # an out-of-band credential rotation (env-file edit without a process
 # restart) self-heals at worst one TTL late. API-driven PATCH/DELETE calls
 # invalidate_engine() for the immediate path. Frozen at import by design:
 # changing COMFY_ENGINE_CACHE_TTL_SECONDS requires a process restart. Env-only
 # like the other COMFY_* operational knobs.
-ENGINE_CACHE_TTL_SECONDS = parse_positive_float(
-    os.getenv("COMFY_ENGINE_CACHE_TTL_SECONDS"), 1800.0
-)
+ENGINE_CACHE_TTL_SECONDS = parse_positive_float(os.getenv("COMFY_ENGINE_CACHE_TTL_SECONDS"), 1800.0)
 # The TTL is enforced by `get_engine`, not by the cache itself. A
 # `TTLCache(ttl=…)` evicts silently — the entry disappears and nothing closes
 # the engine's httpx/Modal client, so every provider leaked one client per TTL
@@ -86,7 +83,7 @@ _ENGINE_CACHE_LOCK = threading.Lock()
 # A non-existent path is harmless (Path.is_file() returns False).
 _ENV_SEARCH_PATHS = [
     Path.cwd(),
-    Path(__file__).resolve().parent.parent.parent,         # backend_v2/
+    Path(__file__).resolve().parent.parent.parent,  # backend_v2/
     Path(__file__).resolve().parent.parent.parent.parent,  # comfyui stack root
     Path(os.getenv("COMFY_PROVIDER_ENV_PATH", "/comfyui")),
 ]
@@ -184,10 +181,7 @@ def can_create_engine(provider: Any) -> bool:
             or os.getenv("BEAM_API_KEY")
         )
         gpu_url = (
-            config.get("gpu_url")
-            or creds.get("gpu_url")
-            or env_vars.get("BEAM_GPU_URL")
-            or os.getenv("BEAM_GPU_URL")
+            config.get("gpu_url") or creds.get("gpu_url") or env_vars.get("BEAM_GPU_URL") or os.getenv("BEAM_GPU_URL")
         )
         return bool(beam_key and gpu_url)
 
@@ -291,10 +285,7 @@ def can_create_engine(provider: Any) -> bool:
             or os.getenv("BEAM_API_KEY")
         )
         gpu_url = (
-            config.get("gpu_url")
-            or creds.get("gpu_url")
-            or env_vars.get("BEAM_GPU_URL")
-            or os.getenv("BEAM_GPU_URL")
+            config.get("gpu_url") or creds.get("gpu_url") or env_vars.get("BEAM_GPU_URL") or os.getenv("BEAM_GPU_URL")
         )
         storage_url = (
             config.get("storage_url")
@@ -333,6 +324,7 @@ def engine_supports_setup(provider: Any) -> bool:
     )
     return _registry_supports_setup(rtype)
 
+
 def _store_engine(provider_id: str, engine: InProcessEngine) -> InProcessEngine:
     """Cache `engine` under lock, returning any concurrently created entry."""
     evicted: InProcessEngine | None = None
@@ -354,7 +346,6 @@ def _store_engine(provider_id: str, engine: InProcessEngine) -> InProcessEngine:
     return engine
 
 
-
 def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InProcessEngine]:
     """
     Retrieve or construct an InProcessEngine instance for provider_id.
@@ -371,9 +362,7 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
         cached = _ENGINE_CACHE.get(provider_id)
         stored_at = _ENGINE_STORED_AT.get(provider_id)
         is_expired = (
-            cached is not None
-            and stored_at is not None
-            and (time.monotonic() - stored_at) > ENGINE_CACHE_TTL_SECONDS
+            cached is not None and stored_at is not None and (time.monotonic() - stored_at) > ENGINE_CACHE_TTL_SECONDS
         )
         if is_expired:
             _ENGINE_CACHE.pop(provider_id, None)
@@ -451,10 +440,7 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
                 or "comfy-modal-tts"
             )
             cls_name = (
-                config.get("cls_name")
-                or env_vars.get("MODAL_TTS_CLASS")
-                or os.getenv("MODAL_TTS_CLASS")
-                or "TTSWorker"
+                config.get("cls_name") or env_vars.get("MODAL_TTS_CLASS") or os.getenv("MODAL_TTS_CLASS") or "TTSWorker"
             )
             storage_cls_name = (
                 config.get("storage_cls_name")
@@ -495,17 +481,18 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
                 token_secret=token_secret,
                 app_name=app_name,
                 cls_name=cls_name,
-                hf_token=(
-                    creds.get("hf_token")
-                    or env_vars.get("HF_TOKEN")
-                    or os.getenv("HF_TOKEN")
-                    or ""
+                default_model=(
+                    config.get("default_model")
+                    or config.get("model")
+                    or env_vars.get("LLM_MODEL")
+                    or os.getenv("LLM_MODEL")
+                    or "default-model"
                 ),
+                default_rp_model=(config.get("default_rp_model") or config.get("rp_model") or "rp"),
+                default_util_model=(config.get("default_util_model") or config.get("util_model") or "util"),
+                hf_token=(creds.get("hf_token") or env_vars.get("HF_TOKEN") or os.getenv("HF_TOKEN") or ""),
                 civitai_token=(
-                    creds.get("civitai_token")
-                    or env_vars.get("CIVITAI_TOKEN")
-                    or os.getenv("CIVITAI_TOKEN")
-                    or ""
+                    creds.get("civitai_token") or env_vars.get("CIVITAI_TOKEN") or os.getenv("CIVITAI_TOKEN") or ""
                 ),
             )
             return _store_engine(provider_id, engine)
@@ -525,7 +512,7 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
                     config.get("default_model")
                     or config.get("model")
                     or env_vars.get("ANTHROPIC_MODEL")
-                     or "claude-3-5-sonnet-latest"
+                    or "claude-3-5-sonnet-latest"
                 )
                 engine = AnthropicLLMEngine(
                     provider_id=provider_id,
@@ -561,17 +548,20 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
                 return _store_engine(provider_id, engine)
             return None
 
+        # Row config wins over env: the UI-saved value must not be silently
+        # overridden by a stale process/.env value (config-first, like every
+        # other branch). Env remains the fallback for env-only deployments.
         base_url = (
-            env_vars.get("OPENAI_API_BASE")
-            or env_vars.get("BASE_URL")
-            or os.getenv("OPENAI_API_BASE")
-            or config.get("base_url")
+            config.get("base_url")
             or config.get("api_base")
             or config.get("endpoint_url")
             or config.get("openai_api_base")
             or creds.get("base_url")
             or creds.get("api_base")
             or creds.get("endpoint_url")
+            or env_vars.get("OPENAI_API_BASE")
+            or env_vars.get("BASE_URL")
+            or os.getenv("OPENAI_API_BASE")
         )
         if base_url:
             api_key = (
@@ -641,6 +631,8 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
                     or os.getenv("LLM_MODEL")
                     or "default"
                 ),
+                default_rp_model=(config.get("default_rp_model") or config.get("rp_model") or "rp"),
+                default_util_model=(config.get("default_util_model") or config.get("util_model") or "util"),
             )
         else:
             engine = RemoteTTSEngine(
@@ -691,17 +683,9 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
             agent_port=int(config.get("agent_port") or 8001),
             llm_port=int(config.get("llm_port") or 8003),
             concurrency_policy=config.get("concurrency_policy") or "auto",
-            hf_token=(
-                creds.get("hf_token")
-                or env_vars.get("HF_TOKEN")
-                or os.getenv("HF_TOKEN")
-                or ""
-            ),
+            hf_token=(creds.get("hf_token") or env_vars.get("HF_TOKEN") or os.getenv("HF_TOKEN") or ""),
             civitai_token=(
-                creds.get("civitai_token")
-                or env_vars.get("CIVITAI_TOKEN")
-                or os.getenv("CIVITAI_TOKEN")
-                or ""
+                creds.get("civitai_token") or env_vars.get("CIVITAI_TOKEN") or os.getenv("CIVITAI_TOKEN") or ""
             ),
             default_model=(
                 config.get("default_model")
@@ -710,16 +694,8 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
                 or os.getenv("LLM_MODEL")
                 or "default"
             ),
-            default_rp_model=(
-                config.get("default_rp_model")
-                or config.get("rp_model")
-                or "rp"
-            ),
-            default_util_model=(
-                config.get("default_util_model")
-                or config.get("util_model")
-                or "util"
-            ),
+            default_rp_model=(config.get("default_rp_model") or config.get("rp_model") or "rp"),
+            default_util_model=(config.get("default_util_model") or config.get("util_model") or "util"),
         )
         return _store_engine(provider_id, engine)
 
@@ -733,10 +709,7 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
             or os.getenv("BEAM_API_KEY")
         )
         gpu_url = (
-            config.get("gpu_url")
-            or creds.get("gpu_url")
-            or env_vars.get("BEAM_GPU_URL")
-            or os.getenv("BEAM_GPU_URL")
+            config.get("gpu_url") or creds.get("gpu_url") or env_vars.get("BEAM_GPU_URL") or os.getenv("BEAM_GPU_URL")
         )
         if not (beam_key and gpu_url):
             return None
@@ -752,6 +725,17 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
                 or os.getenv("BEAM_WORKSPACE_ID")
                 or ""
             ),
+            gpu_type=(
+                config.get("gpu_type")
+                or creds.get("gpu_type")
+                or env_vars.get("BEAM_GPU_TYPE")
+                or os.getenv("BEAM_GPU_TYPE")
+                or "RTX4090"
+            ),
+            default_model=(config.get("default_model") or config.get("model") or ""),
+            default_rp_model=(config.get("default_rp_model") or config.get("rp_model") or ""),
+            default_util_model=(config.get("default_util_model") or config.get("util_model") or ""),
+            default_voice=(config.get("default_voice") or config.get("voice") or ""),
         )
         return _store_engine(provider_id, engine)
 
@@ -792,6 +776,7 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
             ),
             agent_url=agent_url,
             agent_token=agent_token,
+            default_voice=(config.get("default_voice") or config.get("voice") or ""),
         )
         return _store_engine(provider_id, engine)
 
@@ -803,21 +788,8 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
             or os.getenv("MODAL_APP_NAME")
             or "comfy-modal-stack"
         )
-        hf_token = (
-            creds.get("hf_token")
-            or env_vars.get("HF_TOKEN")
-            or os.getenv("HF_TOKEN")
-        )
-        civitai_token = (
-            creds.get("civitai_token")
-            or env_vars.get("CIVITAI_TOKEN")
-            or os.getenv("CIVITAI_TOKEN")
-        )
-        # Per-provider config is the source of truth for the snapshot flag, with
-        # the per-provider env file and the process env as fallbacks. All three
-        # live in `resolve_enable_memory_snapshot`, which `ModalEngine.__init__`
-        # also calls — there was a second copy of this block here that had
-        # already drifted from the engine's on string coercion.
+        hf_token = creds.get("hf_token") or env_vars.get("HF_TOKEN") or os.getenv("HF_TOKEN")
+        civitai_token = creds.get("civitai_token") or env_vars.get("CIVITAI_TOKEN") or os.getenv("CIVITAI_TOKEN")
         if token_id and token_secret:
             engine = ModalEngine(
                 provider_id=provider_id,
@@ -826,7 +798,8 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
                 app_name=app_name,
                 hf_token=hf_token,
                 civitai_token=civitai_token,
-                enable_memory_snapshot=resolve_enable_memory_snapshot(config, env_vars),
+                fast_mode_enabled=bool(config.get("fast_mode_enabled")),
+                fast_class_name=str(config.get("fast_class_name") or "ComfyUIFastStable"),
             )
             return _store_engine(provider_id, engine)
 
@@ -839,10 +812,14 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
             or os.getenv("BEAM_API_KEY")
         )
         gpu_url = (
-            config.get("gpu_url")
-            or creds.get("gpu_url")
-            or env_vars.get("BEAM_GPU_URL")
-            or os.getenv("BEAM_GPU_URL")
+            config.get("gpu_url") or creds.get("gpu_url") or env_vars.get("BEAM_GPU_URL") or os.getenv("BEAM_GPU_URL")
+        )
+        gpu_url_fast = (
+            config.get("gpu_url_fast")
+            or creds.get("gpu_url_fast")
+            or env_vars.get("BEAM_FAST_GPU_URL")
+            or os.getenv("BEAM_FAST_GPU_URL")
+            or ""
         )
         storage_url = (
             config.get("storage_url")
@@ -871,18 +848,8 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
             or os.getenv("BEAM_WORKSPACE_ID")
             or ""
         )
-        hf_token = (
-            creds.get("hf_token")
-            or env_vars.get("HF_TOKEN")
-            or os.getenv("HF_TOKEN")
-            or ""
-        )
-        civitai_token = (
-            creds.get("civitai_token")
-            or env_vars.get("CIVITAI_TOKEN")
-            or os.getenv("CIVITAI_TOKEN")
-            or ""
-        )
+        hf_token = creds.get("hf_token") or env_vars.get("HF_TOKEN") or os.getenv("HF_TOKEN") or ""
+        civitai_token = creds.get("civitai_token") or env_vars.get("CIVITAI_TOKEN") or os.getenv("CIVITAI_TOKEN") or ""
         if beam_key and gpu_url and storage_url:
             engine = BeamEngine(
                 provider_id=provider_id,
@@ -893,6 +860,14 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
                 download_url=download_url,
                 extractor_url=extractor_url,
                 hf_token=hf_token,
+                gpu_url_fast=gpu_url_fast,
+                fast_gpu_type=(
+                    config.get("fast_gpu_type")
+                    or creds.get("fast_gpu_type")
+                    or env_vars.get("BEAM_FAST_GPU_TYPE")
+                    or os.getenv("BEAM_FAST_GPU_TYPE")
+                    or "A100"
+                ),
                 civitai_token=civitai_token,
                 gpu_type=(
                     config.get("gpu_type")
@@ -956,13 +931,8 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
             or os.getenv("REMOTE_AGENT_TOKEN")
             or ""
         )
-        if (
-            not agent_url
-            and (
-                provider_type == "remote_comfy"
-                or "remote_comfy" in provider_id
-                or "remote-comfy" in provider_id
-            )
+        if not agent_url and (
+            provider_type == "remote_comfy" or "remote_comfy" in provider_id or "remote-comfy" in provider_id
         ):
             # The old remote_comfy container defaulted REMOTE_AGENT_URL to
             # http://localhost:8001. An empty agent_url silently degrades the
@@ -983,17 +953,9 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
             stall_timeout=stall_timeout,
             agent_url=agent_url,
             agent_token=agent_token,
-            hf_token=(
-                creds.get("hf_token")
-                or env_vars.get("HF_TOKEN")
-                or os.getenv("HF_TOKEN")
-                or ""
-            ),
+            hf_token=(creds.get("hf_token") or env_vars.get("HF_TOKEN") or os.getenv("HF_TOKEN") or ""),
             civitai_token=(
-                creds.get("civitai_token")
-                or env_vars.get("CIVITAI_TOKEN")
-                or os.getenv("CIVITAI_TOKEN")
-                or ""
+                creds.get("civitai_token") or env_vars.get("CIVITAI_TOKEN") or os.getenv("CIVITAI_TOKEN") or ""
             ),
         )
         return _store_engine(provider_id, engine)

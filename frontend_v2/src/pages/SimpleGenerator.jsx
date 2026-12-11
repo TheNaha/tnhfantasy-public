@@ -12,11 +12,12 @@ import { useNavigate } from 'react-router-dom';
 import UnifiedGeneratorLayout from '../components/generator/UnifiedGeneratorLayout';
 import ResolutionSettings from '../components/generator/ResolutionSettings';
 import GenerateButtonBar from '../components/generator/GenerateButtonBar';
+import FastModeToggle from '../components/generator/FastModeToggle';
 import GenerationTelemetry from '../components/common/GenerationTelemetry';
 
 export default function SimpleGenerator() {
     const navigate = useNavigate();
-    const { store: { prompt, randomizeSeed, selectedCheckpoint } } = useGeneratorCore();
+    const { store: { prompt, randomizeSeed, selectedCheckpoint, fastMode, setFastMode } } = useGeneratorCore();
     const autoRandomizeSeed = useSettingsStore(state => state.settings.generator.autoRandomizeSeed);
 
     // Simple mode hides advanced sampling parameters (steps, CFG, sampler,
@@ -171,6 +172,8 @@ export default function SimpleGenerator() {
                     })()
                 }
                 rightColumnBottom={
+                    <div className="space-y-3">
+                        <FastModeToggle fastMode={fastMode} setFastMode={setFastMode} />
                     <GenerateButtonBar
                         generating={generating}
                         progress={progress}
@@ -188,6 +191,7 @@ export default function SimpleGenerator() {
                         onQueue={() => handleGenerate({ shouldRedirect: false, trackQueuedJob: false })}
                         onGenerateVariations={handleGenerateVariations}
                     />
+                    </div>
                 }
                 showAdvancedSampling={!isSimpleMode}
                 showAdvancedSections={!isSimpleMode}

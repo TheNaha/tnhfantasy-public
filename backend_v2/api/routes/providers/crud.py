@@ -40,8 +40,6 @@ from services.load_balancer import LoadBalancer
 logger = api_logger()
 
 
-
-
 router = APIRouter()
 
 
@@ -114,7 +112,6 @@ def _is_healthy_status(health: dict[str, Any]) -> bool:
     return bool(health.get("ready") or health.get("status") in ("healthy", "ok"))
 
 
-
 # ============================================================================
 # LOAD BALANCER CONFIG
 # ============================================================================
@@ -126,29 +123,16 @@ async def get_load_balancing_config(session: Session = Depends(get_session)):
     service = get_provider_service(session)
     config = service.get_load_balancing_config()
     stats = await service.get_load_balancer_stats()
-    return {
-        "config": {
-            "strategy": config.strategy,
-            "fallback_enabled": config.fallback_enabled
-        },
-        "stats": stats
-    }
+    return {"config": {"strategy": config.strategy, "fallback_enabled": config.fallback_enabled}, "stats": stats}
 
 
 @router.put("/config/load-balancing")
-async def update_load_balancing_config(
-    request: LoadBalancingConfigRequest,
-    session: Session = Depends(get_session)
-):
+async def update_load_balancing_config(request: LoadBalancingConfigRequest, session: Session = Depends(get_session)):
     """Update load balancing configuration."""
     service = get_provider_service(session)
     updates = {k: v for k, v in request.model_dump().items() if v is not None}
     config = await service.update_load_balancing_config(**updates)
-    return {
-        "status": "success",
-        "strategy": config.strategy,
-        "fallback_enabled": config.fallback_enabled
-    }
+    return {"status": "success", "strategy": config.strategy, "fallback_enabled": config.fallback_enabled}
 
 
 # `GET /api/v2/providers/load-balancer/stats`,
@@ -228,9 +212,7 @@ async def ping_provider(provider_id: str, session: Session = Depends(get_session
                 }
             # "ok" counts: llm_config.test_llm_provider treats healthy/ok/ready
             # as healthy, and engines report both vocabularies.
-            is_healthy = bool(
-                health.get("ready") or health.get("status") in ("healthy", "ok")
-            )
+            is_healthy = bool(health.get("ready") or health.get("status") in ("healthy", "ok"))
             return {
                 "healthy": is_healthy,
                 "worker_url": "in_process",
@@ -346,11 +328,12 @@ async def test_provider_connection(
     schema = ENGINE_SCHEMAS.get(request.type)
     worker_type = schema.get("worker_type", "image") if schema else "image"
     capabilities = schema.get("capabilities", [worker_type]) if schema else [worker_type]
-    
+
     merged_creds = dict(request.credentials or {})
     merged_config = dict(request.config or {})
     if request.id and request.id != "test-provider":
         from infrastructure.repositories import ProviderRepository
+
         repo = ProviderRepository(session)
         existing = repo.get(request.id)
         if existing:
@@ -433,12 +416,16 @@ async def test_existing_provider(provider_id: str, session: Session = Depends(ge
                 # already invalidate on write. Only __test_conn_* temp ids
                 # must be evicted (handled in /test-connection's finally).
                 is_healthy = _is_healthy_status(health)
-                telemetry = {
-                    "detected_gpu": health.get("detected_gpu"),
-                    "concurrency_policy": health.get("concurrency_policy"),
-                    "warm_workload": health.get("warm_workload"),
-                    "components": health.get("components"),
-                } if ("components" in health or "detected_gpu" in health) else None
+                telemetry = (
+                    {
+                        "detected_gpu": health.get("detected_gpu"),
+                        "concurrency_policy": health.get("concurrency_policy"),
+                        "warm_workload": health.get("warm_workload"),
+                        "components": health.get("components"),
+                    }
+                    if ("components" in health or "detected_gpu" in health)
+                    else None
+                )
                 return {
                     "healthy": is_healthy,
                     "status": health.get("status", "healthy" if is_healthy else "unhealthy"),
@@ -463,9 +450,7 @@ async def test_existing_provider(provider_id: str, session: Session = Depends(ge
 
 @router.get("/{provider_id}/models/discovered")
 async def get_provider_discovered_models(
-    provider_id: str,
-    directory: str | None = None,
-    session: Session = Depends(get_session)
+    provider_id: str, directory: str | None = None, session: Session = Depends(get_session)
 ):
     """Query live upstream models/voices exposed directly by the provider engine."""
     provider = await _get_provider_row(provider_id, session)
@@ -473,8 +458,14 @@ async def get_provider_discovered_models(
         raise NotFoundError("Provider", provider_id)
 
     from services.engines.engine_factory import can_create_engine, get_engine
+
     if not can_create_engine(provider):
-        return {"provider_id": provider_id, "models": [], "count": 0, "error": "Provider not configured for in-process engine"}
+        return {
+            "provider_id": provider_id,
+            "models": [],
+            "count": 0,
+            "error": "Provider not configured for in-process engine",
+        }
 
     engine = get_engine(provider_id, provider)
     if not engine:
@@ -485,15 +476,69 @@ async def get_provider_discovered_models(
         category = provider.category
         if category == CATEGORY_TTS:
             default_voices = [
-                {"name": "friendly", "id": "friendly", "type": "preset", "gender": "neutral", "description": "Warm, approachable tone"},
-                {"name": "professional", "id": "professional", "type": "preset", "gender": "neutral", "description": "Clear, authoritative delivery"},
-                {"name": "cheerful", "id": "cheerful", "type": "preset", "gender": "neutral", "description": "Bright, energetic tone"},
-                {"name": "calm", "id": "calm", "type": "preset", "gender": "neutral", "description": "Relaxed, soothing presence"},
-                {"name": "deep", "id": "deep", "type": "preset", "gender": "male", "description": "Rich, resonant bass"},
-                {"name": "bright", "id": "bright", "type": "preset", "gender": "female", "description": "Crisp, clear high register"},
-                {"name": "storyteller", "id": "storyteller", "type": "preset", "gender": "neutral", "description": "Expressive, narrative style"},
-                {"name": "whisper", "id": "whisper", "type": "preset", "gender": "neutral", "description": "Intimate, hushed delivery"},
-                {"name": "dramatic", "id": "dramatic", "type": "preset", "gender": "neutral", "description": "Theatrical, emotional range"},
+                {
+                    "name": "friendly",
+                    "id": "friendly",
+                    "type": "preset",
+                    "gender": "neutral",
+                    "description": "Warm, approachable tone",
+                },
+                {
+                    "name": "professional",
+                    "id": "professional",
+                    "type": "preset",
+                    "gender": "neutral",
+                    "description": "Clear, authoritative delivery",
+                },
+                {
+                    "name": "cheerful",
+                    "id": "cheerful",
+                    "type": "preset",
+                    "gender": "neutral",
+                    "description": "Bright, energetic tone",
+                },
+                {
+                    "name": "calm",
+                    "id": "calm",
+                    "type": "preset",
+                    "gender": "neutral",
+                    "description": "Relaxed, soothing presence",
+                },
+                {
+                    "name": "deep",
+                    "id": "deep",
+                    "type": "preset",
+                    "gender": "male",
+                    "description": "Rich, resonant bass",
+                },
+                {
+                    "name": "bright",
+                    "id": "bright",
+                    "type": "preset",
+                    "gender": "female",
+                    "description": "Crisp, clear high register",
+                },
+                {
+                    "name": "storyteller",
+                    "id": "storyteller",
+                    "type": "preset",
+                    "gender": "neutral",
+                    "description": "Expressive, narrative style",
+                },
+                {
+                    "name": "whisper",
+                    "id": "whisper",
+                    "type": "preset",
+                    "gender": "neutral",
+                    "description": "Intimate, hushed delivery",
+                },
+                {
+                    "name": "dramatic",
+                    "id": "dramatic",
+                    "type": "preset",
+                    "gender": "neutral",
+                    "description": "Theatrical, emotional range",
+                },
             ]
             models = default_voices
         elif category == CATEGORY_LLM:
@@ -558,10 +603,7 @@ async def get_provider_discovered_models(
 
 
 @router.get("/{provider_id}/diagnostics")
-async def get_provider_diagnostics(
-    provider_id: str,
-    session: Session = Depends(get_session)
-):
+async def get_provider_diagnostics(provider_id: str, session: Session = Depends(get_session)):
     """Fetch deep real-time diagnostics, health probing, and system telemetry."""
     provider = await _get_provider_row(provider_id, session)
     if not provider:
@@ -617,15 +659,12 @@ async def list_providers(session: Session = Depends(get_session)):
 
 
 @router.post("/")
-async def create_provider(
-    request: ProviderRequest,
-    session: Session = Depends(get_session)
-):
+async def create_provider(request: ProviderRequest, session: Session = Depends(get_session)):
     """Create a new provider."""
     _raise_for_save_errors(
         request.type,
         request.credentials,
-        _merged_save_config(request.config, request.runtime_config),
+        _merged_save_config(request.config, request.runtime_config, request.deploy_config),
     )
     service = get_provider_service(session)
     payload = request.model_dump()
@@ -640,25 +679,18 @@ async def create_provider(
 
 
 @router.get("/{provider_id}")
-async def get_provider(
-    provider_id: str,
-    session: Session = Depends(get_session)
-):
+async def get_provider(provider_id: str, session: Session = Depends(get_session)):
     """Get a provider by ID."""
     status_service = get_provider_status_service(session)
     return await status_service.build_provider_record(provider_id)
 
 
 @router.put("/{provider_id}")
-async def update_provider(
-    provider_id: str,
-    request: ProviderUpdateRequest,
-    session: Session = Depends(get_session)
-):
+async def update_provider(provider_id: str, request: ProviderUpdateRequest, session: Session = Depends(get_session)):
     """Update a provider."""
     service = get_provider_service(session)
     updates = {k: v for k, v in request.model_dump().items() if v is not None}
-    if any(k in updates for k in ("type", "credentials", "config", "runtime_config")):
+    if any(k in updates for k in ("type", "credentials", "config", "runtime_config", "deploy_config")):
         existing = await _get_provider_row(provider_id, session)
         if existing is not None:
             _raise_for_save_errors(
@@ -668,6 +700,7 @@ async def update_provider(
                     (existing.config or {}),
                     updates.get("config"),
                     updates.get("runtime_config"),
+                    updates.get("deploy_config"),
                 ),
             )
     service = get_provider_service(session)
@@ -678,6 +711,7 @@ async def update_provider(
     # Credentials/config may have rotated: drop the cached in-process engine
     # (and its health verdict) so the next use rebuilds from the new values.
     from services.engines.engine_factory import invalidate_engine
+
     invalidate_engine(provider_id)
     invalidate_provider_status_caches(provider_id)
     # `enabled` decides which providers the balancer will route to at all, so
@@ -721,11 +755,7 @@ async def update_provider(
 
 # PATCH alias for frontend compatibility
 @router.patch("/{provider_id}")
-async def patch_provider(
-    provider_id: str,
-    request: ProviderUpdateRequest,
-    session: Session = Depends(get_session)
-):
+async def patch_provider(provider_id: str, request: ProviderUpdateRequest, session: Session = Depends(get_session)):
     """Update a provider (PATCH alias)."""
     return await update_provider(provider_id, request, session)
 
@@ -756,17 +786,13 @@ async def revoke_provider_worker_token(provider_id: str, session: Session = Depe
 
 
 @router.delete("/{provider_id}")
-async def delete_provider(
-    provider_id: str,
-    session: Session = Depends(get_session)
-):
+async def delete_provider(provider_id: str, session: Session = Depends(get_session)):
     """Delete a provider."""
     service = get_provider_service(session)
     await service.delete_provider(provider_id)
     from services.engines.engine_factory import invalidate_engine
+
     invalidate_engine(provider_id)
     invalidate_provider_status_caches(provider_id)
     await _republish_known_provider_hosts()
     return {"status": "success"}
-
-

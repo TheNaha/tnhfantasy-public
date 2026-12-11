@@ -43,6 +43,7 @@ logger = get_logger("direct_comfy_engine")
 
 _STREAM_CHUNK_BYTES = 1024 * 1024  # 1 MiB
 
+
 # Ceiling on EACH of the two /health upstream probes, which run concurrently.
 # Honors REMOTE_HEALTH_PROBE_TIMEOUT / COMFYUI_HEALTH_PROBE_TIMEOUT like the
 # remote_comfy and direct_url container clients: the dispatcher's health
@@ -81,6 +82,8 @@ def _object_info_cache_ttl() -> float:
         except (TypeError, ValueError):
             pass
     return 600.0
+
+
 # Timeout for agent /get-file streams. The old remote_comfy client allowed
 # 600s (_GET_FILE_TIMEOUT_SECONDS): checkpoint reads stall longer than the
 # 60s agent-client default.
@@ -112,9 +115,20 @@ NODE_TO_DIRECTORY = {
 }
 
 MODEL_INPUT_NAMES = {
-    "ckpt_name", "model_name", "lora_name", "vae_name", "control_net_name",
-    "model_name1", "clip_name", "upscaler_name", "hypernetwork_name",
-    "embedding_name", "unet_name", "clip_name1", "clip_name2", "ipadapter_file",
+    "ckpt_name",
+    "model_name",
+    "lora_name",
+    "vae_name",
+    "control_net_name",
+    "model_name1",
+    "clip_name",
+    "upscaler_name",
+    "hypernetwork_name",
+    "embedding_name",
+    "unet_name",
+    "clip_name1",
+    "clip_name2",
+    "ipadapter_file",
 }
 
 
@@ -178,13 +192,12 @@ def _match_comfy_model_choice(requested: str, choices: list[str]) -> str | None:
     return None
 
 
-
 def _normalize_directory(directory: Optional[str]) -> str:
     value = (directory or "").strip().strip("/")
     if value == "models":
         return ""
     if value.startswith("models/"):
-        value = value[len("models/"):]
+        value = value[len("models/") :]
     return value
 
 
@@ -203,8 +216,6 @@ def normalize_comfy_url(raw: str, default: str = "http://localhost:8188") -> str
     return value.rstrip("/")
 
 
-
-
 @asynccontextmanager
 async def _ws_connect_with_retry(ws_url: str, extra_headers: Dict[str, str]):
     """Connect to ComfyUI's websocket with retries.
@@ -215,6 +226,7 @@ async def _ws_connect_with_retry(ws_url: str, extra_headers: Dict[str, str]):
     ``additional_headers`` first then falls back to ``extra_headers`` on
     TypeError for websockets version drift (workflow_executor.py:44-80).
     """
+
     def _connect(url: str):
         try:
             return websockets.connect(url, additional_headers=extra_headers, max_size=20 * 1024 * 1024)
@@ -475,8 +487,14 @@ class DirectComfyEngine(InProcessEngine):
                 if isinstance(data, dict):
                     return data.get(node_class, data)
         except Exception as exc:
-            logger.debug("direct_comfy_fetch_node_info_failed", provider_id=self.provider_id, node_class=node_class, error=str(exc))
+            logger.debug(
+                "direct_comfy_fetch_node_info_failed",
+                provider_id=self.provider_id,
+                node_class=node_class,
+                error=str(exc),
+            )
         return None
+
     async def _fetch_object_info(self) -> Dict[str, Any]:
         """Fetch and cache ComfyUI /object_info document with single-flight locking."""
         now = time.monotonic()
@@ -550,6 +568,7 @@ class DirectComfyEngine(InProcessEngine):
                             # damage one level up.
                             paths.append(f"models/{target_dir}/{model_name}")
         return sorted(set(paths))
+
     def _get_provider_ready_models_from_db(self) -> Dict[str, List[str]]:
         """Query local DB ProviderVersionStatus for models installed/ready on this provider.
 
@@ -593,9 +612,9 @@ class DirectComfyEngine(InProcessEngine):
                     if storage_path:
                         norm_sp = storage_path.replace("\\", "/").strip("/")
                         if norm_sp.startswith(f"models/{dir_key}/"):
-                            remote_choice = norm_sp[len(f"models/{dir_key}/"):]
+                            remote_choice = norm_sp[len(f"models/{dir_key}/") :]
                         elif norm_sp.startswith(f"{dir_key}/"):
-                            remote_choice = norm_sp[len(f"{dir_key}/"):]
+                            remote_choice = norm_sp[len(f"{dir_key}/") :]
                         else:
                             remote_choice = norm_sp
 
@@ -665,6 +684,7 @@ class DirectComfyEngine(InProcessEngine):
                     )
 
         return reconciled
+
     def _record_discovered_model_ready_in_db(self, directory: str, filename: str) -> None:
         """Update ProviderVersionStatus to ready when a model is verified loadable on ComfyUI."""
         try:
@@ -679,7 +699,12 @@ class DirectComfyEngine(InProcessEngine):
                 p_ids.append(self.provider_id.rsplit("_", 1)[0])
 
             base_fn = os.path.basename(filename.replace("\\", "/"))
-            candidates = {filename, base_fn, unicodedata.normalize("NFC", filename), unicodedata.normalize("NFD", filename)}
+            candidates = {
+                filename,
+                base_fn,
+                unicodedata.normalize("NFC", filename),
+                unicodedata.normalize("NFD", filename),
+            }
 
             with get_session_sync() as session:
                 stmt = (
@@ -719,10 +744,14 @@ class DirectComfyEngine(InProcessEngine):
                         )
                 session.commit()
                 LoadBalancer.invalidate_model_availability_cache(provider_id=self.provider_id)
-                logger.info("direct_comfy_discovered_model_status_recorded", provider_id=self.provider_id, directory=dir_key, filename=filename)
+                logger.info(
+                    "direct_comfy_discovered_model_status_recorded",
+                    provider_id=self.provider_id,
+                    directory=dir_key,
+                    filename=filename,
+                )
         except Exception as exc:
             logger.debug("direct_comfy_record_model_status_failed", provider_id=self.provider_id, error=str(exc))
-
 
     def _record_missing_model_in_db(self, directory: str, filename: str) -> bool:
         """Demote ProviderVersionStatus when a model is verified absent from ComfyUI /object_info."""
@@ -738,7 +767,12 @@ class DirectComfyEngine(InProcessEngine):
                 p_ids.append(self.provider_id.rsplit("_", 1)[0])
 
             base_fn = os.path.basename(filename.replace("\\", "/"))
-            candidates = {filename, base_fn, unicodedata.normalize("NFC", filename), unicodedata.normalize("NFD", filename)}
+            candidates = {
+                filename,
+                base_fn,
+                unicodedata.normalize("NFC", filename),
+                unicodedata.normalize("NFD", filename),
+            }
 
             demoted = False
             with get_session_sync() as session:
@@ -877,9 +911,7 @@ class DirectComfyEngine(InProcessEngine):
                 # license to report the comfyUI rig's loadables as the
                 # agent's storage state (the old remote_comfy returned
                 # failed here for the same reason).
-                raise RuntimeError(
-                    f"Remote agent /list-models failed for {directory}: HTTP {resp.status_code}"
-                )
+                raise RuntimeError(f"Remote agent /list-models failed for {directory}: HTTP {resp.status_code}")
             except EngineAuthError:
                 raise
             except RuntimeError:
@@ -945,8 +977,7 @@ class DirectComfyEngine(InProcessEngine):
                     )
                 if resp.status_code != 200:
                     raise RuntimeError(
-                        f"Remote agent /validate-models returned {resp.status_code} "
-                        f"for {directory}: {resp.text[:200]}"
+                        f"Remote agent /validate-models returned {resp.status_code} for {directory}: {resp.text[:200]}"
                     )
                 payload = resp.json()
                 results["by_directory"][directory] = payload
@@ -1016,10 +1047,7 @@ class DirectComfyEngine(InProcessEngine):
                 status_code=resp.status_code,
             )
         if resp.status_code != 200:
-            raise RuntimeError(
-                f"Remote agent /validate-all-models returned {resp.status_code}: "
-                f"{resp.text[:200]}"
-            )
+            raise RuntimeError(f"Remote agent /validate-all-models returned {resp.status_code}: {resp.text[:200]}")
         return normalize_validation_result(resp.json())
 
     async def get_file_stream(self, path: str) -> AsyncIterator[bytes]:
@@ -1055,9 +1083,7 @@ class DirectComfyEngine(InProcessEngine):
                     # it is, not a generic status the caller cannot act on.
                     raise FileTooLargeError(path, cap=get_file_size_cap())
                 if resp.status_code != 200:
-                    raise RuntimeError(
-                        f"Remote agent /get-file returned {resp.status_code} for {path}"
-                    )
+                    raise RuntimeError(f"Remote agent /get-file returned {resp.status_code} for {path}")
                 # Same ceiling the /view branch enforces: the agent 413s on
                 # its own cap, but a mis-typed path into a weights file must
                 # not stream unbounded into the caller when the agent's cap
@@ -1121,14 +1147,12 @@ class DirectComfyEngine(InProcessEngine):
             resp = await agent.post("/delete-file", json={"path": path}, timeout=60.0)
             if resp.status_code in (401, 403):
                 raise EngineAuthError(
-                    f"Remote agent rejected credentials for /delete-file ({path}): "
-                    f"HTTP {resp.status_code}",
+                    f"Remote agent rejected credentials for /delete-file ({path}): HTTP {resp.status_code}",
                     status_code=resp.status_code,
                 )
             if resp.status_code != 200:
                 raise RuntimeError(
-                    f"Remote agent /delete-file returned {resp.status_code} "
-                    f"for {path}: {resp.text[:200]}"
+                    f"Remote agent /delete-file returned {resp.status_code} for {path}: {resp.text[:200]}"
                 )
             # Adopt, rather than assume: the agent answers HTTP 200 with
             # {"success": false, ...} for a file it could not remove, and the
@@ -1172,14 +1196,11 @@ class DirectComfyEngine(InProcessEngine):
             resp = await agent.post("/delete-model", json={"path": path}, timeout=60.0)
             if resp.status_code in (401, 403):
                 raise EngineAuthError(
-                    f"Remote agent rejected credentials for /delete-model ({path}): "
-                    f"HTTP {resp.status_code}",
+                    f"Remote agent rejected credentials for /delete-model ({path}): HTTP {resp.status_code}",
                     status_code=resp.status_code,
                 )
             if resp.status_code != 200:
-                raise RuntimeError(
-                    f"Remote agent /delete-model returned {resp.status_code}: {resp.text[:200]}"
-                )
+                raise RuntimeError(f"Remote agent /delete-model returned {resp.status_code}: {resp.text[:200]}")
             payload = resp.json()
             return not (isinstance(payload, dict) and payload.get("success") is False)
         except EngineAuthError:
@@ -1187,7 +1208,9 @@ class DirectComfyEngine(InProcessEngine):
             # every retry, so it must not read as a transient miss.
             raise
         except Exception as exc:
-            logger.warning("direct_comfy_agent_delete_model_failed", provider_id=self.provider_id, path=path, error=str(exc))
+            logger.warning(
+                "direct_comfy_agent_delete_model_failed", provider_id=self.provider_id, path=path, error=str(exc)
+            )
             return False
 
     async def upload_file(self, filename: str, content_base64: str, directory: str = "") -> bool:
@@ -1363,8 +1386,14 @@ class DirectComfyEngine(InProcessEngine):
                 # 3. Targeted Fallback: if ComfyUI rejects with 400 validation error (e.g. "Value not in list"),
                 # fetch ONLY the affected node schema via /object_info/{node_class} (<5 KB) and retry once!
                 missing_model_on_provider = False
-                if prompt_resp.status_code == 400 and ("Value not in list" in prompt_resp.text or "not in list" in prompt_resp.text):
-                    logger.warning("direct_comfy_prompt_val_error_reconciling", provider_id=self.provider_id, error=prompt_resp.text[:300])
+                if prompt_resp.status_code == 400 and (
+                    "Value not in list" in prompt_resp.text or "not in list" in prompt_resp.text
+                ):
+                    logger.warning(
+                        "direct_comfy_prompt_val_error_reconciling",
+                        provider_id=self.provider_id,
+                        error=prompt_resp.text[:300],
+                    )
                     reconciled_after_failure = False
 
                     # Deduplicate needed node classes across the prompt graph
@@ -1391,11 +1420,15 @@ class DirectComfyEngine(InProcessEngine):
                             dir_name = NODE_TO_DIRECTORY[ctype]
                             raw_choices = self._iter_object_info_model_paths({ctype: fetched_specs[ctype]}, dir_name)
                             prefix = f"models/{dir_name}/"
-                            choices = [p[len(prefix):] if p.startswith(prefix) else p for p in raw_choices]
+                            choices = [p[len(prefix) :] if p.startswith(prefix) else p for p in raw_choices]
                             choices_basenames = {os.path.basename(c) for c in choices}
 
                             orig_inputs = nd.get("inputs", {})
-                            rec_inputs = reconciled_graph.get(_nid, {}).get("inputs", {}) if isinstance(reconciled_graph.get(_nid), dict) else {}
+                            rec_inputs = (
+                                reconciled_graph.get(_nid, {}).get("inputs", {})
+                                if isinstance(reconciled_graph.get(_nid), dict)
+                                else {}
+                            )
 
                             for input_k in MODEL_INPUT_NAMES:
                                 if input_k in orig_inputs:
@@ -1440,7 +1473,11 @@ class DirectComfyEngine(InProcessEngine):
                 # prompt that will never run.
                 if data.get("node_errors"):
                     err_msg = f"ComfyUI node validation failed: {data.get('node_errors')}"
-                    logger.error("direct_comfy_node_errors", provider_id=self.provider_id, error=str(data.get('node_errors'))[:500])
+                    logger.error(
+                        "direct_comfy_node_errors",
+                        provider_id=self.provider_id,
+                        error=str(data.get("node_errors"))[:500],
+                    )
                     yield {"event": "failed", "job_id": job_id, "message": err_msg, "retryable": False}
                     return
                 prompt_id = data.get("prompt_id")
@@ -1474,7 +1511,12 @@ class DirectComfyEngine(InProcessEngine):
                             try:
                                 await client.post("/interrupt", timeout=5.0)
                             except Exception as exc:
-                                logger.warning("direct_comfy_interrupt_failed", provider_id=self.provider_id, job_id=job_id, error=str(exc))
+                                logger.warning(
+                                    "direct_comfy_interrupt_failed",
+                                    provider_id=self.provider_id,
+                                    job_id=job_id,
+                                    error=str(exc),
+                                )
                             yield {"event": "cancelled", "job_id": job_id, "message": "Job cancelled"}
                             return
                         try:
@@ -1512,6 +1554,7 @@ class DirectComfyEngine(InProcessEngine):
                                     event_type, _img_type = struct.unpack(">II", msg[:8])
                                     if event_type == 1:
                                         from config import get_generator_preview_method
+
                                         if get_generator_preview_method() != "none":
                                             now = time.monotonic()
                                             # Adaptive skip & anti-drift strategy:
@@ -1522,7 +1565,9 @@ class DirectComfyEngine(InProcessEngine):
                                             # 2. Adaptive step stride: on fast GPUs (A100/L4 doing 10+ steps/sec),
                                             # skip intermediate frames and emit only at key milestones (~5 frames max).
                                             step_stride = max(3, total_steps // 5) if total_steps > 0 else 3
-                                            step_ok = (last_preview_step < 0) or (current_step - last_preview_step >= step_stride)
+                                            step_ok = (last_preview_step < 0) or (
+                                                current_step - last_preview_step >= step_stride
+                                            )
 
                                             # 3. Minimum time gate: enforce >= 0.8s between preview frames to prevent buffer bloat
                                             time_ok = (now - last_preview_time) >= 0.8
@@ -1635,12 +1680,22 @@ class DirectComfyEngine(InProcessEngine):
                 # Completed: fetch results from /history/{prompt_id}
                 hist_resp = await client.get(f"/history/{prompt_id}", timeout=10.0)
                 if hist_resp.status_code != 200:
-                    yield {"event": "failed", "job_id": job_id, "message": f"Failed to fetch history for prompt {prompt_id}", "retryable": True}
+                    yield {
+                        "event": "failed",
+                        "job_id": job_id,
+                        "message": f"Failed to fetch history for prompt {prompt_id}",
+                        "retryable": True,
+                    }
                     return
 
                 history_doc = hist_resp.json().get(prompt_id, {})
                 if not history_doc:
-                    yield {"event": "failed", "job_id": job_id, "message": f"Prompt not found in history for {prompt_id}", "retryable": False}
+                    yield {
+                        "event": "failed",
+                        "job_id": job_id,
+                        "message": f"Prompt not found in history for {prompt_id}",
+                        "retryable": False,
+                    }
                     return
                 # Collect image refs first, then fetch concurrently preserving
                 # order (parity with workflow_executor._collect_images_via_view_api
@@ -1686,7 +1741,9 @@ class DirectComfyEngine(InProcessEngine):
                                     duration_seconds=round(fetch_duration, 2),
                                 )
                         except Exception as exc:
-                            logger.debug("direct_comfy_agent_webp_fetch_failed", provider_id=self.provider_id, error=str(exc))
+                            logger.debug(
+                                "direct_comfy_agent_webp_fetch_failed", provider_id=self.provider_id, error=str(exc)
+                            )
 
                     if content is None:
                         view_url = f"/view?filename={urllib.parse.quote(fn)}&subfolder={urllib.parse.quote(sub)}&type={urllib.parse.quote(f_type)}"
@@ -1722,15 +1779,21 @@ class DirectComfyEngine(InProcessEngine):
                 fetched = await asyncio.gather(*[_fetch_view(r) for r in refs]) if refs else []
                 if any(item is None for item in fetched):
                     failed_count = sum(1 for item in fetched if item is None)
-                    raise RuntimeError(
-                        f"Failed to fetch {failed_count} image(s) from provider (transient /view error)"
-                    )
+                    raise RuntimeError(f"Failed to fetch {failed_count} image(s) from provider (transient /view error)")
                 outputs = [a for a in fetched if a is not None]
 
                 t_fetch_all_done = time.monotonic()
                 dispatch_ack_sec = round((t_prompt_ack - t_prompt_start), 3) if t_prompt_ack else 0.0
-                model_load_sec = round((t_first_progress - (t_first_executing or t_prompt_ack or t_prompt_start)), 2) if t_first_progress else 0.0
-                sampling_sec = round(((t_sampling_done or t_last_progress or t_fetch_all_start) - t_first_progress), 2) if t_first_progress else 0.0
+                model_load_sec = (
+                    round((t_first_progress - (t_first_executing or t_prompt_ack or t_prompt_start)), 2)
+                    if t_first_progress
+                    else 0.0
+                )
+                sampling_sec = (
+                    round(((t_sampling_done or t_last_progress or t_fetch_all_start) - t_first_progress), 2)
+                    if t_first_progress
+                    else 0.0
+                )
                 inference_sec = round(t_fetch_all_start - t_prompt_start, 2)
                 transfer_sec = round(t_fetch_all_done - t_fetch_all_start, 2)
                 total_sec = round(t_fetch_all_done - t_prompt_start, 2)
@@ -1769,12 +1832,14 @@ class DirectComfyEngine(InProcessEngine):
                         for clip in node_output.get("audio", []) or []:
                             fn = clip.get("filename")
                             if fn:
-                                audio_refs.append({
-                                    "type": "audio",
-                                    "filename": fn,
-                                    "subfolder": clip.get("subfolder", ""),
-                                    "image_type": clip.get("type", "output"),
-                                })
+                                audio_refs.append(
+                                    {
+                                        "type": "audio",
+                                        "filename": fn,
+                                        "subfolder": clip.get("subfolder", ""),
+                                        "image_type": clip.get("type", "output"),
+                                    }
+                                )
                     outputs = audio_refs
 
                 yield {
@@ -1786,7 +1851,12 @@ class DirectComfyEngine(InProcessEngine):
                 }
 
         except TimeoutError:
-            yield {"event": "failed", "job_id": job_id, "message": f"Inference timed out after {int(timeout)}s", "retryable": True}
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": f"Inference timed out after {int(timeout)}s",
+                "retryable": True,
+            }
         except asyncio.CancelledError:
             # Parity with workflow_executor: an outer cancellation still
             # best-efforts POST /interrupt so the orphaned ComfyUI run does
@@ -1810,9 +1880,13 @@ class DirectComfyEngine(InProcessEngine):
                     await client.post("/interrupt", timeout=5.0)
                 except Exception:
                     pass
-            logger.exception("direct_comfy_inference_exception", provider_id=self.provider_id, job_id=job_id, error=str(exc))
+            logger.exception(
+                "direct_comfy_inference_exception", provider_id=self.provider_id, job_id=job_id, error=str(exc)
+            )
             code = getattr(exc, "code", None)
-            is_close = isinstance(exc, websockets.exceptions.ConnectionClosed) if hasattr(websockets, "exceptions") else False
+            is_close = (
+                isinstance(exc, websockets.exceptions.ConnectionClosed) if hasattr(websockets, "exceptions") else False
+            )
             if is_close:
                 yield {
                     "event": "failed",
@@ -1864,20 +1938,72 @@ class DirectTTSEngine(DirectComfyEngine):
     manages_model_files: bool = False
     supports_discovery_reconcile: bool = False
 
+    def __init__(self, *args: Any, default_voice: str = "", **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.default_voice = (default_voice or "").strip()
+
     #: Qwen3-TTS built-in preset timbres. A ComfyUI speech rig exposes them through its
     #: own nodes, so this is the catalogue for `list_models` rather than a
     #: discovery result. Same list `api/routes/providers/crud.py` serves for
     #: `modal_tts`, so the voice picker is identical across TTS providers.
     DEFAULT_VOICES: tuple[dict[str, str], ...] = (
-        {"name": "friendly", "id": "friendly", "type": "preset", "gender": "neutral", "description": "Warm, approachable tone"},
-        {"name": "professional", "id": "professional", "type": "preset", "gender": "neutral", "description": "Clear, authoritative delivery"},
-        {"name": "cheerful", "id": "cheerful", "type": "preset", "gender": "neutral", "description": "Bright, energetic tone"},
-        {"name": "calm", "id": "calm", "type": "preset", "gender": "neutral", "description": "Relaxed, soothing presence"},
+        {
+            "name": "friendly",
+            "id": "friendly",
+            "type": "preset",
+            "gender": "neutral",
+            "description": "Warm, approachable tone",
+        },
+        {
+            "name": "professional",
+            "id": "professional",
+            "type": "preset",
+            "gender": "neutral",
+            "description": "Clear, authoritative delivery",
+        },
+        {
+            "name": "cheerful",
+            "id": "cheerful",
+            "type": "preset",
+            "gender": "neutral",
+            "description": "Bright, energetic tone",
+        },
+        {
+            "name": "calm",
+            "id": "calm",
+            "type": "preset",
+            "gender": "neutral",
+            "description": "Relaxed, soothing presence",
+        },
         {"name": "deep", "id": "deep", "type": "preset", "gender": "male", "description": "Rich, resonant bass"},
-        {"name": "bright", "id": "bright", "type": "preset", "gender": "female", "description": "Crisp, clear high register"},
-        {"name": "storyteller", "id": "storyteller", "type": "preset", "gender": "neutral", "description": "Expressive, narrative style"},
-        {"name": "whisper", "id": "whisper", "type": "preset", "gender": "neutral", "description": "Intimate, hushed delivery"},
-        {"name": "dramatic", "id": "dramatic", "type": "preset", "gender": "neutral", "description": "Theatrical, emotional range"},
+        {
+            "name": "bright",
+            "id": "bright",
+            "type": "preset",
+            "gender": "female",
+            "description": "Crisp, clear high register",
+        },
+        {
+            "name": "storyteller",
+            "id": "storyteller",
+            "type": "preset",
+            "gender": "neutral",
+            "description": "Expressive, narrative style",
+        },
+        {
+            "name": "whisper",
+            "id": "whisper",
+            "type": "preset",
+            "gender": "neutral",
+            "description": "Intimate, hushed delivery",
+        },
+        {
+            "name": "dramatic",
+            "id": "dramatic",
+            "type": "preset",
+            "gender": "neutral",
+            "description": "Theatrical, emotional range",
+        },
     )
 
     async def list_models(self, directory: str = "voices") -> list[dict[str, Any]]:
@@ -1903,10 +2029,7 @@ class DirectTTSEngine(DirectComfyEngine):
         discovered = await self._discover_voices()
         if discovered:
             return discovered
-        return [
-            {**dict(voice), "discovered": False}
-            for voice in self.DEFAULT_VOICES
-        ]
+        return [{**dict(voice), "discovered": False} for voice in self.DEFAULT_VOICES]
 
     async def _discover_voices(self) -> list[dict[str, Any]]:
         """The `voice` enum the rig's `QwenTTSSpeak` node actually accepts."""

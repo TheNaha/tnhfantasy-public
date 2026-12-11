@@ -44,10 +44,12 @@ class TestProbeModalManagement:
             get_client_async=AsyncMock(return_value=MagicMock(name="client")),
         )
 
-        fake_info = SimpleNamespace(functions={
-            "list_models_with_metadata": MagicMock(),
-            "ComfyUISnapshot": MagicMock(),
-        })
+        fake_info = SimpleNamespace(
+            functions={
+                "list_models_with_metadata": MagicMock(),
+                "ComfyUIStable": MagicMock(),
+            }
+        )
 
         def fake_info_fn():
             return fake_info
@@ -64,7 +66,7 @@ class TestProbeModalManagement:
         assert result["reachable"] is True
         assert result["app_exists"] is True
         assert result["function_count"] == 2
-        assert result["function_names"] == sorted(["ComfyUISnapshot", "list_models_with_metadata"])
+        assert result["function_names"] == sorted(["ComfyUIStable", "list_models_with_metadata"])
         # create_if_missing=False: a probe must never create anything.
         assert lookup.call_args.kwargs.get("create_if_missing") is False
 
@@ -105,9 +107,7 @@ class TestProbeModalManagement:
     async def test_no_client_never_bills(self):
         """Client build failure is summarised, not raised — the poller loop's
         guarantee (a spike never breaks a pass) is embedded in the probe."""
-        engine = MagicMock(
-            app_name="x", get_client_async=AsyncMock(side_effect=RuntimeError("no creds"))
-        )
+        engine = MagicMock(app_name="x", get_client_async=AsyncMock(side_effect=RuntimeError("no creds")))
         result = await probe.probe_modal_management(engine)
         assert result["reachable"] is False
         assert result["app_exists"] in (None, False)
@@ -145,8 +145,9 @@ class TestContainerStats:
         def boom(*args, **kwargs):
             raise RuntimeError("no network")
 
-        with patch.object(probe, "CONTAINER_STATS_ENABLED", True), patch(
-            "httpx.AsyncClient", MagicMock(side_effect=boom)
+        with (
+            patch.object(probe, "CONTAINER_STATS_ENABLED", True),
+            patch("httpx.AsyncClient", MagicMock(side_effect=boom)),
         ):
             result = await probe.probe_modal_container_stats(engine)
 
@@ -189,14 +190,11 @@ class TestGlueIntoTelemetry:
         service = ProviderTelemetryService()
         engine = AsyncMock(check_health=AsyncMock(return_value={"probed": False, "ready": True}))
         fake_probe = AsyncMock(return_value={"reachable": False})
-        with patch.object(
-            provider_probe_module(), "probe_modal_management_cached", fake_probe
-        ):
-            provider = Provider(id="mm", type="modal", enabled=True, credentials={},
-                                config={"app_name": "a"})
-            with patch("services.provider_telemetry_service.can_create_engine",
-                       return_value=True), patch(
-                "services.provider_telemetry_service.get_engine", return_value=engine
+        with patch.object(provider_probe_module(), "probe_modal_management_cached", fake_probe):
+            provider = Provider(id="mm", type="modal", enabled=True, credentials={}, config={"app_name": "a"})
+            with (
+                patch("services.provider_telemetry_service.can_create_engine", return_value=True),
+                patch("services.provider_telemetry_service.get_engine", return_value=engine),
             ):
                 await service._poll_provider(provider)
         fake_probe.assert_awaited_once_with("mm", engine)
@@ -209,14 +207,11 @@ class TestGlueIntoTelemetry:
 
         service = ProviderTelemetryService()
         engine = AsyncMock(check_health=AsyncMock(return_value={"probed": False, "ready": True}))
-        with patch.object(
-            provider_probe_module(), "probe_modal_management_cached", AsyncMock()
-        ) as fake_probe:
-            provider = Provider(id="bb", type="beam", enabled=True, credentials={},
-                                config={"app_name": "a"})
-            with patch("services.provider_telemetry_service.can_create_engine",
-                       return_value=True), patch(
-                "services.provider_telemetry_service.get_engine", return_value=engine
+        with patch.object(provider_probe_module(), "probe_modal_management_cached", AsyncMock()) as fake_probe:
+            provider = Provider(id="bb", type="beam", enabled=True, credentials={}, config={"app_name": "a"})
+            with (
+                patch("services.provider_telemetry_service.can_create_engine", return_value=True),
+                patch("services.provider_telemetry_service.get_engine", return_value=engine),
             ):
                 await service._poll_provider(provider)
         fake_probe.assert_not_called()
@@ -227,17 +222,21 @@ class TestGlueIntoTelemetry:
 
         service = ProviderTelemetryService()
         engine = AsyncMock(check_health=AsyncMock(return_value={"probed": False, "ready": True}))
-        with patch.object(
-            provider_probe_module(), "probe_modal_management_cached",
-            AsyncMock(side_effect=RuntimeError("spike exploded")),
-        ), patch.object(
-            provider_probe_module(), "forget_probe",
+        with (
+            patch.object(
+                provider_probe_module(),
+                "probe_modal_management_cached",
+                AsyncMock(side_effect=RuntimeError("spike exploded")),
+            ),
+            patch.object(
+                provider_probe_module(),
+                "forget_probe",
+            ),
         ):
-            provider = Provider(id="mm", type="modal", enabled=True, credentials={},
-                                config={"app_name": "a"})
-            with patch("services.provider_telemetry_service.can_create_engine",
-                       return_value=True), patch(
-                "services.provider_telemetry_service.get_engine", return_value=engine
+            provider = Provider(id="mm", type="modal", enabled=True, credentials={}, config={"app_name": "a"})
+            with (
+                patch("services.provider_telemetry_service.can_create_engine", return_value=True),
+                patch("services.provider_telemetry_service.get_engine", return_value=engine),
             ):
                 await service._poll_provider(provider)  # must not raise
 
@@ -248,20 +247,24 @@ class TestGlueIntoTelemetry:
 
         engine = MagicMock(check_health=AsyncMock(return_value={"ready": True}))
         engine.get_client_async = None
-        with patch.object(
-            provider_probe_module(), "probe_modal_management_cached", AsyncMock()
-        ) as fake_probe, patch(
-            "services.provider_telemetry_service.can_create_engine", return_value=True,
-        ), patch(
-            "services.provider_telemetry_service.get_engine", return_value=engine,
+        with (
+            patch.object(provider_probe_module(), "probe_modal_management_cached", AsyncMock()) as fake_probe,
+            patch(
+                "services.provider_telemetry_service.can_create_engine",
+                return_value=True,
+            ),
+            patch(
+                "services.provider_telemetry_service.get_engine",
+                return_value=engine,
+            ),
         ):
             service = ProviderTelemetryService()
-            provider = Provider(id="rr", type="remote_hybrid", enabled=True,
-                                credentials={}, config={})
+            provider = Provider(id="rr", type="remote_hybrid", enabled=True, credentials={}, config={})
             await service._poll_provider(provider)
         fake_probe.assert_not_called()
 
 
 def provider_probe_module():
     import services.provider_probe as module
+
     return module

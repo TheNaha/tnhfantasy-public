@@ -609,6 +609,22 @@ class DeployRequest(BaseModel):
         default=False,
         description="Stream deploy output line-by-line as NDJSON",
     )
+    app_name: str | None = Field(
+        default=None,
+        description=(
+            "Modal app name to deploy. Overrides the provider row's config; "
+            "set this to create a second deployment (e.g. an A100 tier next "
+            "to the L4 one) from the UI."
+        ),
+    )
+    gpu_type: str | None = Field(
+        default=None,
+        description="GPU type for the deployed worker (overrides row config).",
+    )
+    scaledown_window: int | None = Field(
+        default=None,
+        description="Keep-warm seconds for the deployed worker (overrides row config).",
+    )
 
 
 @router.get("/deploy/targets")
@@ -685,6 +701,56 @@ async def deploy_provider_target(
 
     credentials = resolved_creds if resolved_creds else None
 
+    # Row tuning forwarded to the worker deploy (gpu_type/app_name/keep-warm).
+    # Only deployable transports consume these; remote/direct rows deploy
+    # nothing here, so their config never reaches a child process.
+    deploy_env: dict[str, str] = {}
+    if provider is not None:
+        from services.provider_utils import extract_deploy_config
+
+        row_cfg = extract_deploy_config(provider.config or {})
+        ptype = (provider.type or "").lower()
+
+        def _cfg(key: str) -> str:
+            return str(row_cfg.get(key) or "").strip()
+
+        if ptype in ("beam", "beam_llm", "beam_tts"):
+            if _cfg("gpu_type"):
+                deploy_env["BEAM_GPU_TYPE"] = _cfg("gpu_type")
+            if _cfg("fast_gpu_type"):
+                deploy_env["BEAM_FAST_GPU_TYPE"] = _cfg("fast_gpu_type")
+        if ptype in ("modal", "modal_tts", "modal_llm", "modal_vllm"):
+            if _cfg("gpu_type"):
+                deploy_env["MODAL_GPU_TYPE"] = _cfg("gpu_type")
+            if _cfg("app_name"):
+                deploy_env["MODAL_APP_NAME"] = _cfg("app_name")
+            if _cfg("scaledown_window"):
+                deploy_env["MODAL_GPU_SCALEDOWN"] = _cfg("scaledown_window")
+            if _cfg("fast_gpu_type"):
+                deploy_env["MODAL_FAST_GPU_TYPE"] = _cfg("fast_gpu_type")
+        if ptype == "modal_tts" and _cfg("scaledown_window"):
+            deploy_env["MODAL_TTS_SCALEDOWN"] = _cfg("scaledown_window")
+        if ptype == "beam" and _cfg("scaledown_window"):
+            deploy_env["BEAM_GPU_KEEP_WARM"] = _cfg("scaledown_window")
+
+    # Request overrides win over row config — this is what makes a second
+    # deployment (new app name / different GPU) creatable from the UI without
+    # first editing a row to match it.
+    if request.gpu_type:
+        if transport == "beam":
+            deploy_env["BEAM_GPU_TYPE"] = request.gpu_type
+        else:
+            deploy_env["MODAL_GPU_TYPE"] = request.gpu_type
+    if request.app_name:
+        deploy_env["MODAL_APP_NAME"] = request.app_name
+    if request.scaledown_window is not None:
+        if transport == "beam":
+            deploy_env["BEAM_GPU_KEEP_WARM"] = str(request.scaledown_window)
+        elif request.target == "tts":
+            deploy_env["MODAL_TTS_SCALEDOWN"] = str(request.scaledown_window)
+        else:
+            deploy_env["MODAL_GPU_SCALEDOWN"] = str(request.scaledown_window)
+
     if request.stream:
         from fastapi.responses import StreamingResponse
         from services.provider_deploy import stream_deploy
@@ -698,6 +764,7 @@ async def deploy_provider_target(
             credentials=credentials,
             timeout=request.timeout,
             provider_id=chosen_provider_id,
+            deploy_env=deploy_env or None,
         )
         return StreamingResponse(
             generator,
@@ -715,6 +782,7 @@ async def deploy_provider_target(
             credentials=credentials,
             timeout=request.timeout,
             provider_id=chosen_provider_id,
+            deploy_env=deploy_env or None,
         )
         if chosen_provider_id:
             _invalidate_provider_runtime_caches(chosen_provider_id)

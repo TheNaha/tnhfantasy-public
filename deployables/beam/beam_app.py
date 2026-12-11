@@ -28,6 +28,7 @@ this file any more. Deploying from the repo root restores it, at the cost of
 syncing the whole checkout (add to `.beamignore` if that matters). See the
 `sys.path` bootstrap below for how the imports resolve either way.
 """
+
 # beam is the CLI alias for the beta9 Python package
 from beta9 import asgi, realtime, Image, Volume, QueueDepthAutoscaler, rest_api
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -100,9 +101,11 @@ VOL_NAME = os.getenv("BEAM_VOLUME_NAME", "comfy-storage")
 GPU_TYPE = os.getenv("BEAM_GPU_TYPE", "RTX4090")
 GPU_CPU = int(os.getenv("BEAM_GPU_CPU", "2"))
 GPU_MEMORY = os.getenv("BEAM_GPU_MEMORY", "16Gi")
-GPU_TIMEOUT = int(os.getenv("BEAM_GPU_TIMEOUT", "600"))
+GPU_TIMEOUT = int(os.getenv("BEAM_GPU_TIMEOUT", "3600"))
 GPU_KEEP_WARM = int(os.getenv("BEAM_GPU_KEEP_WARM", "40"))
 GPU_CONCURRENT = int(os.getenv("BEAM_GPU_CONCURRENT", "1"))
+GPU_FAST_TYPE = os.getenv("BEAM_FAST_GPU_TYPE", "A100")
+GPU_FAST_KEEP_WARM = int(os.getenv("BEAM_FAST_GPU_KEEP_WARM", "120"))
 
 # Storage deployment settings
 STORAGE_CPU = int(os.getenv("BEAM_STORAGE_CPU", "3"))
@@ -127,55 +130,55 @@ DOWNLOAD_CONCURRENT = int(os.getenv("BEAM_DOWNLOAD_CONCURRENT", "5"))
 DOWNLOAD_MAX_CONTAINERS = int(os.getenv("BEAM_DOWNLOAD_MAX_CONTAINERS", "3"))
 
 
-
 # =============================================================================
 # GPU Image (ComfyUI with full stack)
 # =============================================================================
 gpu_image = (
     Image(python_version="python3.12")
-    .add_commands([
-        "apt-get update && apt-get install -y git libgl1-mesa-glx libglib2.0-0"
-    ])
-    .add_python_packages([
-        "comfy-cli",
-        "fastapi", 
-        "websockets", 
-        "uvicorn", 
-        "requests",
-        "httpx",
-        "aiofiles",
-        "torch",
-        "torchvision",
-        "torchaudio",
-    ])
-    .add_commands([
-        "comfy --skip-prompt install --fast-deps --nvidia",
-        "comfy node install --fast-deps comfyui-manager",
-        "comfy node install --fast-deps comfyui-impact-pack",
-        "comfy node install --fast-deps comfyui_controlnet_aux",
-        "comfy node install --fast-deps comfyui-animatediff-evolved",
-        "rm -rf /root/comfy/ComfyUI/models /root/comfy/ComfyUI/output /root/comfy/ComfyUI/input || true",
-        "ln -sf /mnt/data/models /root/comfy/ComfyUI/models",
-        "ln -sf /mnt/data/output /root/comfy/ComfyUI/output",
-        "ln -sf /mnt/data/input /root/comfy/ComfyUI/input",
-    ])
-    .build_with_gpu(gpu="RTX4090")
+    .add_commands(["apt-get update && apt-get install -y git libgl1-mesa-glx libglib2.0-0"])
+    .add_python_packages(
+        [
+            "comfy-cli",
+            "fastapi",
+            "websockets",
+            "uvicorn",
+            "requests",
+            "httpx",
+            "aiofiles",
+            "torch",
+            "torchvision",
+            "torchaudio",
+        ]
+    )
+    .add_commands(
+        [
+            "comfy --skip-prompt install --fast-deps --nvidia",
+            "comfy node install --fast-deps comfyui-manager",
+            "comfy node install --fast-deps comfyui-impact-pack",
+            "comfy node install --fast-deps comfyui_controlnet_aux",
+            "comfy node install --fast-deps comfyui-animatediff-evolved",
+            "rm -rf /root/comfy/ComfyUI/models /root/comfy/ComfyUI/output /root/comfy/ComfyUI/input || true",
+            "ln -sf /mnt/data/models /root/comfy/ComfyUI/models",
+            "ln -sf /mnt/data/output /root/comfy/ComfyUI/output",
+            "ln -sf /mnt/data/input /root/comfy/ComfyUI/input",
+        ]
+    )
+    .build_with_gpu(gpu=GPU_TYPE)
 )
 
 
 # =============================================================================
 # CPU Image (lightweight for storage ops)
 # =============================================================================
-cpu_image = (
-    Image(python_version="python3.12")
-    .add_python_packages([
-        "fastapi", 
-        "uvicorn", 
+cpu_image = Image(python_version="python3.12").add_python_packages(
+    [
+        "fastapi",
+        "uvicorn",
         "requests",
         "httpx",
         "aiofiles",
         "safetensors",
-    ])
+    ]
 )
 
 
@@ -187,17 +190,21 @@ _comfy_port = 8188
 
 
 def _ensure_comfyui_running():
-    """Ensure ComfyUI server is running."""
+    """Ensure ComfyUI server is running. Logs `[boot]` timings like Modal's so
+    checkpoint-restore vs full-boot latency is measurable (previously the
+    GET-first check masked both paths identically)."""
     global _comfy_process
     import requests
-    
+
+    _t0 = time.time()
     try:
         response = requests.get(f"http://127.0.0.1:{_comfy_port}", timeout=2)
         if response.status_code == 200:
-            logger.info("[ComfyUI] Server already running")
+            logger.info("[boot] comfy_already_running t=%.2f" % (time.time() - _t0))
             return True
     except Exception:
         pass
+    logger.info("[boot] container_enter t=%.2f (cold path)" % (time.time() - _t0))
     fast_save_node = "/root/comfy/ComfyUI/custom_nodes/tnh_fast_save.py"
     try:
         os.makedirs(os.path.dirname(fast_save_node), exist_ok=True)
@@ -224,36 +231,37 @@ def _ensure_comfyui_running():
     logger.info("[ComfyUI] Starting server via comfy-cli...")
     cmd = ["comfy", "launch", "--background", "--", "--listen", "0.0.0.0", "--port", str(_comfy_port), "--highvram"]
     _comfy_process = subprocess.Popen(cmd)
+    logger.info("[boot] after_spawn t=%.2f" % (time.time() - _t0))
     logger.info("[ComfyUI] Waiting for server to be ready...")
-    for i in range(120):
+    for i in range(480):
         try:
             response = requests.get(f"http://127.0.0.1:{_comfy_port}", timeout=2)
             if response.status_code == 200:
-                logger.info("[ComfyUI] Server is ready!")
+                logger.info("[boot] comfy_ready t=%.2f" % (time.time() - _t0))
                 return True
         except Exception:
             pass
-        time.sleep(1)
-    
-    logger.warning("[ComfyUI] Warning - Server did not respond within 120 seconds")
+        time.sleep(0.25)
+
+    logger.warning("[boot] ComfyUI did not respond within budget t=%.2f" % (time.time() - _t0))
     return False
 
 
 def init_comfyui():
     """
     Pre-start ComfyUI when container boots.
-    
+
     This runs during on_start and is captured by checkpoint_enabled,
     so cold starts will resume from this point with ComfyUI already running.
     """
     logger.info("[on_start] Pre-starting ComfyUI server...")
-    
+
     # Ensure volume directories exist (symlinks point here)
     volume_dirs = ["/mnt/data/models", "/mnt/data/output", "/mnt/data/input"]
     for dir_path in volume_dirs:
         os.makedirs(dir_path, exist_ok=True)
         logger.info(f"[on_start] Ensured directory exists: {dir_path}")
-    
+
     _ensure_comfyui_running()
     logger.info("[on_start] ComfyUI ready for inference")
 
@@ -275,22 +283,22 @@ async def _execute_workflow(workflow_json: Dict[str, Any], port: int = 8188):
 # This section contains the inference logic used by the realtime handler.
 # =============================================================================
 
+
 async def _run_inference_realtime(workflow: Dict[str, Any]):
     """
     Execute ComfyUI workflow and yield progress updates for WebSocket streaming.
-    
+
     This is an async generator that yields JSON strings.
     The @realtime handler will send each yielded string through the WebSocket.
     """
     # Ensure ComfyUI is running (should already be from on_start/checkpoint)
     await asyncio.to_thread(_ensure_comfyui_running)
-    
+
     async for update in _execute_workflow(workflow, _comfy_port):
-        
         # Log what we're yielding
         status = update.get("status") or update.get("event", "unknown")
         logger.info(f"[_run_inference_realtime] Yielding: status={status}")
-        
+
         # Yield update as JSON string (Beam realtime expects strings)
         yield json.dumps(update)
 
@@ -350,7 +358,10 @@ async def verify_beam_token(request: Request):
 async def setup():
     """Initialize volume directories."""
     from provider_core.models import MODEL_DIRECTORIES
-    dirs = ["/mnt/data/output", "/mnt/data/input", "/mnt/data/downloads"] + [f"/mnt/data/{d}" for d in MODEL_DIRECTORIES]
+
+    dirs = ["/mnt/data/output", "/mnt/data/input", "/mnt/data/downloads"] + [
+        f"/mnt/data/{d}" for d in MODEL_DIRECTORIES
+    ]
     for d in dirs:
         os.makedirs(d, exist_ok=True)
     return ok("Setup complete", directories=dirs)
@@ -371,18 +382,18 @@ async def shared_download_model(data: dict):
         return failed("Invalid path", code=400)
 
     import asyncio
-    
+
     progress_dir = "/mnt/data/downloads"
     os.makedirs(progress_dir, exist_ok=True)
     safe_name = os.path.basename(path)
     progress_file = os.path.join(progress_dir, f"{safe_name}.json")
-    
+
     last_progress_update = [0.0]
-    
+
     def progress_callback(payload: Dict[str, Any]):
         status = payload.get("status")
         now = time.time()
-        
+
         if status == "starting":
             percent, speed_str, eta_str, downloaded_str, total_str, msg = 0, "", "", "", "", ""
         elif status == "downloading":
@@ -394,9 +405,9 @@ async def shared_download_model(data: dict):
             speed_mbps = payload.get("speed_mbps", 0.0) or 0.0
             eta_seconds = int(payload.get("eta_seconds", 0) or 0)
             percent = int(payload.get("percent", 0) or 0)
-            
-            downloaded_str = f"{downloaded_bytes / (1024 ** 2):.2f} MB"
-            total_str = f"{total_bytes / (1024 ** 2):.2f} MB" if total_bytes > 0 else "Unknown"
+
+            downloaded_str = f"{downloaded_bytes / (1024**2):.2f} MB"
+            total_str = f"{total_bytes / (1024**2):.2f} MB" if total_bytes > 0 else "Unknown"
             speed_str = f"{speed_mbps:.2f} MB/s"
             eta_str = f"{eta_seconds}s"
             msg = ""
@@ -404,23 +415,33 @@ async def shared_download_model(data: dict):
             percent, speed_str, eta_str, downloaded_str, total_str, msg = 100, "", "", "", "", "Download complete"
         elif status == "message":
             status = "error"
-            percent, speed_str, eta_str, downloaded_str, total_str, msg = 0, "", "", "", "", payload.get("message", "Download failed")
+            percent, speed_str, eta_str, downloaded_str, total_str, msg = (
+                0,
+                "",
+                "",
+                "",
+                "",
+                payload.get("message", "Download failed"),
+            )
         else:
             return
-            
+
         try:
             with open(progress_file, "w") as f:
-                json.dump({
-                    "filename": safe_name,
-                    "status": status,
-                    "percent": percent,
-                    "speed": speed_str,
-                    "eta": eta_str,
-                    "downloaded": downloaded_str,
-                    "total": total_str,
-                    "message": msg,
-                    "updated_at": now
-                }, f)
+                json.dump(
+                    {
+                        "filename": safe_name,
+                        "status": status,
+                        "percent": percent,
+                        "speed": speed_str,
+                        "eta": eta_str,
+                        "downloaded": downloaded_str,
+                        "total": total_str,
+                        "message": msg,
+                        "updated_at": now,
+                    },
+                    f,
+                )
         except Exception:
             pass
 
@@ -446,10 +467,10 @@ async def shared_download_model(data: dict):
             # the whole provider's read API with it.
             request_timeout_seconds=DOWNLOAD_HTTP_TIMEOUT,
         )
-        
+
         if res.get("status") == "success":
             await asyncio.sleep(5)
-            
+
         return res
     finally:
         if os.path.exists(progress_file):
@@ -457,6 +478,7 @@ async def shared_download_model(data: dict):
                 os.remove(progress_file)
             except Exception:
                 pass
+
 
 @storage_app.post("/download-model", dependencies=[Depends(verify_beam_token)])
 async def download_model(request: Request):
@@ -480,11 +502,13 @@ async def list_models(request: Request):
     directory = data.get("directory") or ""
 
     from models_utils import list_models_with_metadata_internal
+
     files = await list_models_with_metadata_internal("/mnt/data", directory, compute_hashes=False)
 
     # `files` is the key the worker's list_models reads, and the client re-wraps
     # it in the same dialect; both stay true.
     return ok(f"Listed {len(files)} models in {directory or '/'}", files=files)
+
 
 def _safe_storage_path(rel_path: str | None) -> str:
     # A missing `path` is a client bug, and it must not become the storage
@@ -504,11 +528,11 @@ def _safe_storage_path(rel_path: str | None) -> str:
     return resolved
 
 
-
 @storage_app.post("/delete-model", dependencies=[Depends(verify_beam_token)])
 async def delete_model(request: Request):
     import asyncio
     import shutil
+
     data = await request.json()
     path = data.get("path")
     full_path = _safe_storage_path(path)
@@ -586,6 +610,7 @@ async def get_file(request: Request):
 async def delete_file(request: Request):
     import asyncio
     import shutil
+
     data = await request.json()
     path = data.get("path")
     full_path = _safe_storage_path(path)
@@ -612,7 +637,7 @@ async def delete_file(request: Request):
         except Exception as e:
             return False, str(e)
         return True, f"Deleted {path}"
-        
+
     success, message = await asyncio.to_thread(_do_delete)
     return outcome(success, message)
 
@@ -685,13 +710,13 @@ async def validate_models(request: Request):
     from provider_core.utils import get_safe_path
     from provider_core.validation import validate_downloaded_file
     import asyncio
-    
+
     data = await request.json()
     directory = data.get("directory")
     if not directory:
         raise HTTPException(status_code=400, detail="directory is required")
     delete_invalid = data.get("delete_invalid", False)
-    
+
     try:
         target_dir = get_safe_path("/mnt/data", directory)
     except Exception as e:
@@ -699,7 +724,7 @@ async def validate_models(request: Request):
 
     if not os.path.exists(target_dir):
         return ok(f"{directory} does not exist", valid=[], invalid=[], partial=[], total=0)
-    
+
     def _validate_dir():
         valid_models = []
         invalid_models = []
@@ -718,12 +743,14 @@ async def validate_models(request: Request):
                         # A failed stat is not a verdict on the file; the sweep
                         # continues (see `server.py`'s validation note).
                         continue
-                    partial_downloads.append({
-                        "name": rel_name,
-                        "size": transient_size,
-                        "format": "partial",
-                        "issues": ["Incomplete download (temp file)"],
-                    })
+                    partial_downloads.append(
+                        {
+                            "name": rel_name,
+                            "size": transient_size,
+                            "format": "partial",
+                            "issues": ["Incomplete download (temp file)"],
+                        }
+                    )
                     continue
                 if not is_model_candidate(name):
                     continue
@@ -735,20 +762,22 @@ async def validate_models(request: Request):
                     # Same rule as `remote_agent/server.py`: one transient
                     # stat fault must not 500 the whole `/validate-models`
                     # request or abort a `delete_invalid` sweep midway.
-                    indeterminate_models.append({
-                        "name": rel_name,
-                        "size": 0,
-                        "size_mb": 0.0,
-                        "format": "unknown",
-                        "issues": [f"stat failed: {exc}"],
-                    })
+                    indeterminate_models.append(
+                        {
+                            "name": rel_name,
+                            "size": 0,
+                            "size_mb": 0.0,
+                            "format": "unknown",
+                            "issues": [f"stat failed: {exc}"],
+                        }
+                    )
                     continue
                 validation = validate_downloaded_file(full_path)
                 model_info = {
                     "name": rel_name,
                     "size": file_size,
                     "size_mb": round(file_size / (1024 * 1024), 1),
-                    "format": validation.get("format", "unknown")
+                    "format": validation.get("format", "unknown"),
                 }
                 if not validation["valid"]:
                     model_info["issues"] = [validation["error"]]
@@ -790,6 +819,7 @@ async def validate_models(request: Request):
         deleted=delete_invalid,
     )
 
+
 @storage_app.post("/validate-all-models", dependencies=[Depends(verify_beam_token)])
 async def validate_all_models(request: Request):
     """Validate all model directories in one batch call to avoid O(N) HTTP requests."""
@@ -803,10 +833,12 @@ async def validate_all_models(request: Request):
     class DummyRequest:
         def __init__(self, data):
             self._data = data
+
         async def json(self):
             return self._data
 
     from provider_core.models import MODEL_DIRECTORIES
+
     results = {"total_valid": 0, "total_invalid": 0, "total_partial": 0, "by_directory": {}}
 
     # Concurrent, not a serial loop. `validate_models` does its per-directory scan
@@ -876,47 +908,9 @@ def _realtime_token_ok(provided: str | None) -> bool:
 # Deployment Entry Points
 # =============================================================================
 
-@realtime(
-    name="comfy-gpu",
-    cpu=GPU_CPU,
-    memory=GPU_MEMORY,
-    gpu=GPU_TYPE,
-    image=gpu_image,
-    volumes=[Volume(VOL_NAME, mount_path="/mnt/data")],
-    timeout=GPU_TIMEOUT,
-    keep_warm_seconds=GPU_KEEP_WARM,
-    concurrent_requests=GPU_CONCURRENT,
-    on_start=init_comfyui,
-    checkpoint_enabled=True,  # GPU memory snapshot for fast cold starts
-)
-async def comfy_gpu(event):
-    """
-    GPU endpoint for inference via WebSocket (realtime).
 
-    Uses checkpoint restore for fast cold starts - ComfyUI is already
-    loaded and ready when the container resumes from checkpoint.
-
-    Event format: {"token": "...", "workflow": {...}}
-    Yields: Progress updates through WebSocket
-    Returns: Final {"status": "success", "images": [...]}
-
-    AUTHENTICATION. This handler bills GPU time, executes an arbitrary ComfyUI
-    graph, and reads and writes the shared `/mnt/data` volume that holds the
-    multi-GB checkpoints — and it was the only route on this deployment with no
-    gate at all. `verify_beam_token` protects `storage_app`, `download_app` and
-    `extractor_app`, but not this one, so anyone who learned the deployment URL
-    got free SDXL inference. The client was already sending
-    `Authorization: Bearer $BEAM_API_KEY` on the socket; nothing read it.
-
-    The token is read from the *payload* rather than a request context. A
-    `@realtime` handler's signature is what the SDK's decorator inspects, and the
-    beta9 context object is not available in every version this container has
-    been deployed under — a handler that took a second positional parameter
-    would fail to bind rather than fail safe. The payload channel works
-    identically on every version, and both ends change together in the same
-    commit. Comparison is constant-time.
-    """
-    # Parse event if it's a string (WebSocket sends raw JSON)
+async def _run_gpu_event(event, label: str):
+    """Shared standard/fast GPU realtime handler body."""
     if isinstance(event, str):
         try:
             event = json.loads(event)
@@ -928,31 +922,58 @@ async def comfy_gpu(event):
         return
 
     if not _realtime_token_ok(event.get("token")):
-        logger.error("[comfy_gpu] Rejected an unauthenticated inference request")
-        # Close rather than continue: a rejected call must not leave the
-        # container warm and billable.
-        yield json.dumps({
-            "status": "error",
-            "message": "Unauthorized",
-            "retryable": False,
-        })
+        logger.error(f"[{label}] Rejected an unauthenticated inference request")
+        yield json.dumps({"status": "error", "message": "Unauthorized", "retryable": False})
         return
 
     workflow = event.get("workflow", {})
-
     if not workflow:
         yield json.dumps({"status": "error", "message": "No workflow provided"})
-        return  # Exit generator early
+        return
 
-    logger.info(f"[comfy_gpu] Received workflow with {len(workflow)} nodes")
-
-    # Stream progress updates through WebSocket
-    # Note: _run_inference_realtime yields JSON strings
+    logger.info(f"[{label}] Received workflow with {len(workflow)} nodes")
     async for update_json in _run_inference_realtime(workflow):
-        logger.info("[comfy_gpu] Sending update through WebSocket")
+        logger.info(f"[{label}] Sending update through WebSocket")
         yield update_json
+    logger.info(f"[{label}] Inference complete")
 
-    logger.info("[comfy_gpu] Inference complete")
+
+@realtime(
+    name="comfy-gpu",
+    cpu=GPU_CPU,
+    memory=GPU_MEMORY,
+    gpu=GPU_TYPE,
+    image=gpu_image,
+    volumes=[Volume(VOL_NAME, mount_path="/mnt/data")],
+    timeout=GPU_TIMEOUT,
+    keep_warm_seconds=GPU_KEEP_WARM,
+    concurrent_requests=GPU_CONCURRENT,
+    on_start=init_comfyui,
+    checkpoint_enabled=True,
+)
+async def comfy_gpu(event):
+    """Standard GPU endpoint; see `_run_gpu_event` for the shared contract."""
+    async for update in _run_gpu_event(event, "comfy_gpu"):
+        yield update
+
+
+@realtime(
+    name="comfy-gpu-fast",
+    cpu=GPU_CPU,
+    memory=GPU_MEMORY,
+    gpu=GPU_FAST_TYPE,
+    image=gpu_image,
+    volumes=[Volume(VOL_NAME, mount_path="/mnt/data")],
+    timeout=GPU_TIMEOUT,
+    keep_warm_seconds=GPU_FAST_KEEP_WARM,
+    concurrent_requests=GPU_CONCURRENT,
+    on_start=init_comfyui,
+    checkpoint_enabled=True,
+)
+async def comfy_gpu_fast(event):
+    """Fast GPU endpoint in the same Beam app/volume; selected per job."""
+    async for update in _run_gpu_event(event, "comfy_gpu_fast"):
+        yield update
 
 
 @asgi(
@@ -965,7 +986,7 @@ async def comfy_gpu(event):
     keep_warm_seconds=STORAGE_KEEP_WARM,
     concurrent_requests=STORAGE_CONCURRENT,
     workers=3,
-    autoscaler=QueueDepthAutoscaler(max_containers=STORAGE_MAX_CONTAINERS, tasks_per_container=STORAGE_CONCURRENT)
+    autoscaler=QueueDepthAutoscaler(max_containers=STORAGE_MAX_CONTAINERS, tasks_per_container=STORAGE_CONCURRENT),
 )
 def comfy_storage():
     """CPU endpoint for storage operations (list, delete, validate - cheap!)."""
@@ -1012,7 +1033,7 @@ async def download_model_endpoint(request: Request):
     # onto a container that will only serve one and the rest queue behind it.
     concurrent_requests=DOWNLOAD_CONCURRENT,
     workers=DOWNLOAD_CONCURRENT,
-    autoscaler=QueueDepthAutoscaler(max_containers=DOWNLOAD_MAX_CONTAINERS, tasks_per_container=DOWNLOAD_CONCURRENT)
+    autoscaler=QueueDepthAutoscaler(max_containers=DOWNLOAD_MAX_CONTAINERS, tasks_per_container=DOWNLOAD_CONCURRENT),
 )
 def comfy_download():
     """Dedicated download endpoint for model downloads (separate scaling from storage)."""
@@ -1024,6 +1045,7 @@ def comfy_download():
 # =============================================================================
 
 extractor_app = FastAPI(title="ComfyUI Extractor Server")
+
 
 def _extract_object_info() -> dict:
     """Launch ComfyUI on the CPU, read its /object_info, shut it down.
@@ -1061,9 +1083,7 @@ def _extract_object_info() -> dict:
             # Was a bare `{"error": ...}` at HTTP 200: indistinguishable from a
             # successful extraction that happened to return no nodes, and it
             # carried no `retryable` for the worker to relay.
-            raise ExtractionNotReady(
-                "ComfyUI failed to start in CPU mode for extraction"
-            )
+            raise ExtractionNotReady("ComfyUI failed to start in CPU mode for extraction")
 
         try:
             response = requests.get(f"http://127.0.0.1:{port}/object_info", timeout=60)
@@ -1074,9 +1094,7 @@ def _extract_object_info() -> dict:
         except Exception as e:
             # A real 502, not an AttributeError: the client adopts the body through
             # `from_upstream`, which keys off `status == "error"`.
-            raise ExtractionFailed(
-                f"Extractor could not read /object_info: {e}"
-            ) from e
+            raise ExtractionFailed(f"Extractor could not read /object_info: {e}") from e
     finally:
         # Kill the server gracefully
         logger.info("[ComfyUINodeExtractor] Shutting down CPU server...")
@@ -1110,6 +1128,7 @@ async def get_object_info():
     # Success is a raw pass-through of ComfyUI's own /object_info document:
     # api/routes/nodes.py returns it verbatim to the UI.
     return data
+
 
 @rest_api(
     name="comfyui-extractor",

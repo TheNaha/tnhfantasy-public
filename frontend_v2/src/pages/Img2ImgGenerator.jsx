@@ -26,13 +26,14 @@ import { useWorkflowBuilder } from '../hooks/useWorkflowBuilder';
 import UnifiedGeneratorLayout from '../components/generator/UnifiedGeneratorLayout';
 import GenerateActionBar from '../components/generator/GenerateActionBar';
 import ResolutionSettings from '../components/generator/ResolutionSettings';
+import FastModeToggle from '../components/generator/FastModeToggle';
 
 export default function Img2ImgGenerator() {
     const location = useLocation();
     const {
         store: {
             sourceImage, denoise, setSourceImage, setDenoise, clearSourceImage,
-            selectedCheckpoint, randomizeSeed
+            selectedCheckpoint, randomizeSeed, fastMode, setFastMode
         },
     } = useGeneratorCore();
 
@@ -118,6 +119,7 @@ export default function Img2ImgGenerator() {
             }
             rightColumnBottom={
                 <>
+                    <div className="mb-3"><FastModeToggle fastMode={fastMode} setFastMode={setFastMode} /></div>
                     <GenerateActionBar
                         generating={generating}
                         progress={progress}

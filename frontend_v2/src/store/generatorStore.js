@@ -167,6 +167,10 @@ export const useGeneratorStore = create(
             // Auto-apply model settings toggle
             autoApplyModelSettings: true,
 
+            // Per-job GPU tier (Modal/Beam fast class/deployment). Persisted
+            // with the draft; sent as job metadata. Default off: standard GPU.
+            fastMode: false,
+
             // Img2Img & Inpainting State
             sourceImage: null,    // { filename, path, previewUrl, width, height, needsSync }
             denoise: 0.7,         // Denoise strength for Img2Img/Inpaint (0.0-1.0)
@@ -223,6 +227,7 @@ export const useGeneratorStore = create(
             setBatchSize: (batchSize) => set((state) => ({ batchSize, preflightTick: state.preflightTick + 1 })),
             setAspectRatioLocked: (aspectRatioLocked) => set((state) => ({ aspectRatioLocked, preflightTick: state.preflightTick + 1 })),
             setAutoApplyModelSettings: (autoApplyModelSettings) => set((state) => ({ autoApplyModelSettings, preflightTick: state.preflightTick + 1 })),
+            setFastMode: (fastMode) => set((state) => ({ fastMode, preflightTick: state.preflightTick + 1 })),
 
             // Enhanced checkpoint selection with auto-apply
             setSelectedCheckpoint: (checkpoint) => {

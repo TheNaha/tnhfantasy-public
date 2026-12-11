@@ -14,6 +14,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 try:
     import modal
+
     HAS_MODAL = True
 except ImportError:
     modal = None  # type: ignore
@@ -40,50 +41,13 @@ _RANGE_CHUNK_BYTES = 8 * 1024 * 1024  # 8 MiB per slice for large volume reads
 # Deadline for the whole get-file stream, mirroring
 # MODAL_GET_FILE_TIMEOUT_SECONDS in the modal container client (default
 # 3600s): a stalled volume read must fail instead of hanging the fetch.
-_GET_FILE_TIMEOUT_SECONDS = env_positive_float(
-    os.getenv("MODAL_GET_FILE_TIMEOUT_SECONDS"), 3600.0
-)
+_GET_FILE_TIMEOUT_SECONDS = env_positive_float(os.getenv("MODAL_GET_FILE_TIMEOUT_SECONDS"), 3600.0)
 
 # Cancel-poll window inside the inference loop. The old container client
 # checked job_tracker.is_cancelled on a 2s timeout even mid-stall
 # (modal/client.py:141-146); polling the async iterator on the same window
 # bounds cancel latency when the Modal stream goes quiet.
 _CANCEL_POLL_SECONDS = 2.0
-
-_TRUTHY = ("true", "1", "yes")
-
-
-def resolve_enable_memory_snapshot(
-    config: dict | None = None,
-    env_vars: dict | None = None,
-) -> bool:
-    """Whether a Modal image job asks for the `ComfyUISnapshot` class.
-
-    The single resolution point for `enable_memory_snapshot`. There used to be
-    two — `engine_factory` and this constructor — and they had already drifted
-    on string coercion and on whether the env fallback applied, so the same
-    provider could be built Snapshot and dispatched Stable.
-
-    Precedence is provider-row config, then the per-provider `.env.<id>` file,
-    then the process environment, then False. An explicit `None` in the config
-    means "not decided here" and falls through, which is what keeps the env
-    fallback reachable for a legacy deployment.
-
-    Defaulting to False rather than True is deliberate: the deprecated container
-    client fell back to "true" when the env was unset, so an unset variable
-    silently rented the larger snapshot image.
-    """
-    raw = (config or {}).get("enable_memory_snapshot")
-    if isinstance(raw, str):
-        return raw.strip().lower() in _TRUTHY
-    if raw is not None:
-        return bool(raw)
-    for source in ((env_vars or {}), os.environ):
-        candidate = source.get("ENABLE_MEMORY_SNAPSHOT")
-        if candidate is None or str(candidate).strip() == "":
-            continue
-        return str(candidate).strip().lower() in _TRUTHY
-    return False
 
 
 class ModalEngine(InProcessEngine):
@@ -93,6 +57,7 @@ class ModalEngine(InProcessEngine):
     #: reconciliation runner drives downloads/validation through it. LLM and
     #: TTS engines leave this False — they have no model files to reconcile.
     manages_model_files = True
+    supports_fast_mode = True
 
     def __init__(
         self,
@@ -102,7 +67,9 @@ class ModalEngine(InProcessEngine):
         app_name: str = "comfy-modal-stack",
         hf_token: Optional[str] = None,
         civitai_token: Optional[str] = None,
-        enable_memory_snapshot: Optional[bool] = None,
+        fast_mode_enabled: bool = False,
+        fast_class_name: str = "ComfyUIFastStable",
+        **_ignored: Any,
     ):
         super().__init__(provider_id)
         self.token_id = token_id.strip()
@@ -110,14 +77,8 @@ class ModalEngine(InProcessEngine):
         self.app_name = app_name or os.getenv("MODAL_APP_NAME", "comfy-modal-stack")
         self.hf_token = hf_token or os.getenv("HF_TOKEN", "")
         self.civitai_token = civitai_token or os.getenv("CIVITAI_TOKEN", "")
-        # Resolved through the shared helper so the engine's view and the
-        # dispatcher's view cannot disagree. Passing None means "not decided by
-        # the caller", which is what makes the env fallback reachable at all —
-        # `job_runner` used to pass an explicit False, which made this whole
-        # branch dead and the env var inert.
-        self.enable_memory_snapshot = resolve_enable_memory_snapshot(
-            {"enable_memory_snapshot": enable_memory_snapshot}
-        )
+        self.fast_mode_enabled = bool(fast_mode_enabled)
+        self.fast_class_name = (fast_class_name or "ComfyUIFastStable").strip()
         self._client: Optional[modal.Client] = None
         self._lock = asyncio.Lock()
 
@@ -219,27 +180,41 @@ class ModalEngine(InProcessEngine):
         self,
         workflow: Dict[str, Any],
         job_id: Optional[str] = None,
-        use_snapshot: Optional[bool] = None,
         timeout: float = 3600.0,
         **kwargs: Any,
     ) -> AsyncIterator[Dict[str, Any]]:
         """
         Execute inference directly against Modal's ComfyUI class and stream TaskEvents.
+
+        The former `ComfyUISnapshot` class was removed: as written it
+        captured no ComfyUI process (its snap hook only logged) and fell
+        back to a full cold boot on restore, paying snapshot rent for no
+        latency benefit. `use_snapshot` is still accepted via kwargs for
+        caller compatibility and ignored.
+
+        Fast mode is per-job: `fast_mode=True` in metadata/kwargs selects
+        this provider's fast class in the same deployed app. If Fast was
+        requested but this row has it disabled, fail honestly below rather
+        than silently generating on the standard GPU.
         """
-        if use_snapshot is None:
-            # The engine is the authority on its own snapshot class, resolved
-            # once at construction from provider-row config > per-provider env
-            # file > process env > False. A caller that passes an explicit bool
-            # (as `job_runner` used to) silently overrides all of that, which is
-            # how `ENABLE_MEMORY_SNAPSHOT` became a documented variable that
-            # nothing could read.
-            use_snapshot = self.enable_memory_snapshot
-        class_name = "ComfyUISnapshot" if use_snapshot else "ComfyUIStable"
+        _ = kwargs.pop("use_snapshot", None)
+        metadata = kwargs.get("metadata") if isinstance(kwargs.get("metadata"), dict) else {}
+        fast_mode = bool(kwargs.pop("fast_mode", metadata.get("fast_mode", False)))
+        if fast_mode and not self.fast_mode_enabled:
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": "Fast mode was requested, but it is disabled for this Modal provider (enable Fast Mode in provider settings and deploy the fast class).",
+                "retryable": False,
+            }
+            return
+        class_name = self.fast_class_name if fast_mode else "ComfyUIStable"
         logger.info(
             "modal_inference_start",
             provider_id=self.provider_id,
             job_id=job_id,
             target_cls=class_name,
+            fast_mode=fast_mode,
             timeout=timeout,
         )
 
@@ -288,9 +263,7 @@ class ModalEngine(InProcessEngine):
                             yield {"event": "cancelled", "job_id": job_id, "message": "Job cancelled by user"}
                             return
                         try:
-                            item = await asyncio.wait_for(
-                                queue.get(), timeout=_CANCEL_POLL_SECONDS
-                            )
+                            item = await asyncio.wait_for(queue.get(), timeout=_CANCEL_POLL_SECONDS)
                         except asyncio.TimeoutError:
                             continue
                         if item is None:
@@ -323,11 +296,7 @@ class ModalEngine(InProcessEngine):
                 "retryable": True,
             }
         except Exception as exc:
-            modal_conn_error = (
-                getattr(getattr(modal, "exception", None), "ConnectionError", ())
-                if HAS_MODAL
-                else ()
-            )
+            modal_conn_error = getattr(getattr(modal, "exception", None), "ConnectionError", ()) if HAS_MODAL else ()
             if isinstance(modal_conn_error, type) and isinstance(exc, modal_conn_error):
                 # The old container client distinguished this with its own
                 # message and retryable=True (modal/client.py:175-176).
@@ -457,16 +426,13 @@ class ModalEngine(InProcessEngine):
                     # sha256 check — silently, because every byte it did
                     # receive is valid on its own.
                     raise RuntimeError(
-                        f"Modal read_file_range returned a short read for {path}: "
-                        f"{offset} of {total_size} bytes"
+                        f"Modal read_file_range returned a short read for {path}: {offset} of {total_size} bytes"
                     )
                 offset += len(chunk)
                 yield chunk
 
             if offset < total_size:
-                raise RuntimeError(
-                    f"Modal streamed only {offset} of {total_size} bytes for {path}"
-                )
+                raise RuntimeError(f"Modal streamed only {offset} of {total_size} bytes for {path}")
 
     def download_token_for_url(self, url: str) -> Optional[str]:
         from .base import determine_download_token
@@ -591,7 +557,9 @@ class ModalEngine(InProcessEngine):
             content = base64.b64decode(content_base64)
             cap = get_upload_size_cap()
             if cap and len(content) > cap:
-                logger.warning("modal_upload_over_cap", provider_id=self.provider_id, path=filename, size=len(content), cap=cap)
+                logger.warning(
+                    "modal_upload_over_cap", provider_id=self.provider_id, path=filename, size=len(content), cap=cap
+                )
                 return False
             client = await self.get_client_async()
             FileStorage = modal.Cls.from_name(self.app_name, "FileStorage", client=client)

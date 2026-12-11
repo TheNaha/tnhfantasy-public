@@ -119,6 +119,39 @@ class TestModalEngine:
                 expected_b64 = base64.b64encode(b"fake-png-bytes").decode()
                 assert events[4]["outputs"][0]["data"] == expected_b64
 
+    @pytest.mark.asyncio
+    async def test_fast_mode_disabled_fails_honestly(self):
+        engine = ModalEngine("modal-test", "ak-123", "as-456", fast_mode_enabled=False)
+        events = [
+            ev async for ev in engine.inference(workflow={"3": {}}, job_id="job-fast-off", metadata={"fast_mode": True})
+        ]
+        assert [e["event"] for e in events] == ["failed"]
+        assert events[0]["retryable"] is False
+        assert "Fast mode" in events[0]["message"]
+
+    @pytest.mark.asyncio
+    async def test_fast_mode_selects_fast_class(self):
+        engine = ModalEngine(
+            "modal-test", "ak-123", "as-456", fast_mode_enabled=True, fast_class_name="ComfyUIFastStable"
+        )
+
+        async def fake_remote_gen(workflow):
+            yield {"status": "success", "images": []}
+
+        mock_instance = MagicMock()
+        mock_instance.run.remote_gen.aio = fake_remote_gen
+        mock_cls = MagicMock(return_value=mock_instance)
+        with patch.object(engine, "get_client"):
+            with patch("services.engines.modal_engine.modal.Cls.from_name", return_value=mock_cls) as from_name:
+                events = [
+                    ev
+                    async for ev in engine.inference(
+                        workflow={"3": {}}, job_id="job-fast-on", metadata={"fast_mode": True}
+                    )
+                ]
+        assert from_name.call_args[0][1] == "ComfyUIFastStable"
+        assert events[-1]["event"] == "completed"
+
 
 # ---------------------------------------------------------------------------
 # 2. DirectComfyEngine Tests
@@ -1558,6 +1591,33 @@ class TestBeamEngine:
         )
         assert can_create_engine(provider) is False
 
+    @pytest.mark.asyncio
+    async def test_fast_mode_without_fast_url_fails_honestly(self):
+        engine = _make_beam_engine(gpu_url_fast="")
+        events = [
+            ev
+            async for ev in engine.inference(
+                workflow={"1": {}}, job_id="job-beam-fast-off", metadata={"fast_mode": True}
+            )
+        ]
+        assert [e["event"] for e in events] == ["started", "failed"]
+        assert events[-1]["retryable"] is False
+        assert "gpu_url_fast" in events[-1]["message"]
+
+    @pytest.mark.asyncio
+    async def test_fast_mode_dials_fast_url(self):
+        engine = _make_beam_engine(gpu_url_fast="wss://fast.beam.test/run")
+        fake_ws = _FakeWS(['{"event": "completed", "outputs": []}'])
+        with patch("services.engines.beam_engine.websockets.connect", return_value=fake_ws) as connect:
+            events = [
+                ev
+                async for ev in engine.inference(
+                    workflow={"1": {}}, job_id="job-beam-fast-on", metadata={"fast_mode": True}
+                )
+            ]
+        assert connect.call_args[0][0] == "wss://fast.beam.test/run"
+        assert events[-1]["event"] == "completed"
+
 
 class TestDirectComfyAgentParity:
     def test_remote_comfy_routes_to_direct_engine_with_agent(self):
@@ -2051,7 +2111,13 @@ class TestModalEngineLifecycle:
             result = await engine.download_file("https://example.com/a.bin", "models/checkpoints/a.bin", token="t")
         assert result["status"] == "ok"
         _, kwargs = agent_client.post.call_args
-        assert kwargs["json"] == {"url": "https://example.com/a.bin", "path": "models/checkpoints/a.bin", "token": "t", "preview_url": None, "metadata": None}
+        assert kwargs["json"] == {
+            "url": "https://example.com/a.bin",
+            "path": "models/checkpoints/a.bin",
+            "token": "t",
+            "preview_url": None,
+            "metadata": None,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -3030,23 +3096,6 @@ class TestEngineAuthAndCaps:
             patch.object(engine, "get_client_async", side_effect=AssertionError("must not reach Modal")),
         ):
             assert await engine.upload_file("clip.bin", "QUJD" * 25, directory="models") is False
-
-    def test_modal_snapshot_flag_defaults_stable_and_config_wins(self):
-        from services.engines.engine_factory import get_engine
-
-        # Default: Stable (False) per registry schema, not container legacy True.
-        assert ModalEngine("m1", "ak", "as-").enable_memory_snapshot is False
-        assert ModalEngine("m2", "ak", "as-", enable_memory_snapshot=True).enable_memory_snapshot is True
-        # Factory wires per-provider config over env.
-        provider = SimpleNamespace(
-            id="modal-cfg",
-            type="modal",
-            worker_type="image",
-            capabilities=["image"],
-            credentials={"token_id": "ak", "token_secret": "as-"},
-            config={"app_name": "x", "enable_memory_snapshot": True},
-        )
-        assert get_engine("modal-cfg", provider).enable_memory_snapshot is True
 
     @pytest.mark.asyncio
     async def test_modal_get_file_auth_raises(self):

@@ -156,7 +156,7 @@ case "${TARGETS[0]}" in
     printf '  %-10s %s\n' 'image -> comfy-modal-stack' deployables/modal/image/modal_app.py
     printf '  %-10s %s\n' 'tts -> comfy-modal-tts' deployables/modal/tts/modal_app.py
     printf '  %-10s %s\n' 'llm -> tnh-llm' deployables/modal/llm/app.py
-    printf '  %-10s %s\n' 'beam -> 6 deployments' 'deployables/beam/beam_app.py (4), deployables/beam/llm_tts_app.py (2)'
+    printf '  %-10s %s\n' 'beam -> 7 deployments' 'deployables/beam/beam_app.py (5), deployables/beam/llm_tts_app.py (2)'
     echo
     note "container workers (provider_containers/) are gone; in-process engines are the only path"
     exit 0
@@ -196,14 +196,14 @@ for t in "${TARGETS[@]}"; do
       ;;
     beam)
       echo
-      echo "==> Beam workers (6 deployments)"
+      echo "==> Beam workers (7 deployments)"
       if ! check_beam; then note "skipped: preconditions not met"; rc=1; continue; fi
       # Deploy from the repo root, not from deployables/beam: these files add
       # no source to their images and every decorator syncs the working
       # directory, so workflow_executor.py / models_utils.py / provider_core /
       # provider_worker_core / remote_agent/llama_server.py have to be inside
       # it. See deployables/README.md.
-      for dep in comfy_gpu comfy_storage comfy_download comfy_extractor; do
+      for dep in comfy_gpu comfy_gpu_fast comfy_storage comfy_download comfy_extractor; do
         echo "     beam deploy deployables/beam/beam_app.py:$dep"
         [[ $DRY_RUN -eq 1 ]] && continue
         beam deploy "deployables/beam/beam_app.py:$dep" || rc=1
@@ -218,7 +218,7 @@ for t in "${TARGETS[@]}"; do
         [[ $DRY_RUN -eq 1 ]] && continue
         beam deploy "deployables/beam/llm_tts_app.py:$dep" || rc=1
       done
-      [[ $DRY_RUN -eq 0 ]] && note "publish the returned URLs into the provider row (gpu_url / storage_url / download_url / extractor_url)"
+      [[ $DRY_RUN -eq 0 ]] && note "publish the returned URLs into the provider row (gpu_url / gpu_url_fast / storage_url / download_url / extractor_url)"
       ;;
   esac
 done

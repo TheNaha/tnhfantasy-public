@@ -85,11 +85,7 @@ def _dotted(node):
 
 def _class_method_names(class_node):
     """Method names defined on a Modal class (decorator-agnostic)."""
-    return {
-        item.name
-        for item in class_node.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
+    return {item.name for item in class_node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
 
 def _is_decorated(node, *attr_names):
@@ -122,7 +118,7 @@ def _engine_lookups(source_path, class_name_defaults):
     class_methods = {}
 
     # `<var> = modal.Cls.from_name(app, "X")` and `inst = <var>()`.
-    class_handle = {}   # local var -> class name
+    class_handle = {}  # local var -> class name
     instance_handle = {}  # local var -> class name
 
     for node in ast.walk(tree):
@@ -204,10 +200,7 @@ def _modal_deployable(source_path):
         if isinstance(node, ast.ClassDef) and _is_decorated(node, "cls"):
             classes[node.name] = _class_method_names(node)
             continue
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and _is_decorated(node, "function")
-        ):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_decorated(node, "function"):
             functions.add(node.name)
 
     return app_name, classes, functions
@@ -254,11 +247,8 @@ MODAL_APPS = {
         "backend_v2/services/engines/modal_engine.py",
         "deployables/modal/image/modal_app.py",
         "comfy-modal-stack",
-        # The image engine resolves its class at dispatch from a snapshot flag
-        # (`class_name = "ComfyUISnapshot" if use_snapshot else
-        # "ComfyUIStable"`), so the AST sees only the variable. Name both.
-        {"class_name": "ComfyUIStable", "ComfyUISnapshot": "ComfyUISnapshot"},
-        ("ComfyUISnapshot", "ComfyUIStable"),
+        {"class_name": "ComfyUIStable"},
+        ("ComfyUIStable",),
     ),
     "modal_tts": (
         "backend_v2/services/engines/modal_tts_engine.py",
@@ -354,9 +344,17 @@ class TestModalNameContract:
 BEAM_EXPECTATIONS = {
     # BeamEngine (image)
     "deployables/beam/beam_app.py": {
-        "/list-models", "/get-file", "/delete-file", "/delete-model",
-        "/upload-file", "/validate-models", "/validate-all-models",
-        "/setup", "/download-model", "/object_info", "/health",
+        "/list-models",
+        "/get-file",
+        "/delete-file",
+        "/delete-model",
+        "/upload-file",
+        "/validate-models",
+        "/validate-all-models",
+        "/setup",
+        "/download-model",
+        "/object_info",
+        "/health",
     },
     # BeamLLMEngine / BeamTTSEngine websocket dialects.
     #
@@ -366,9 +364,17 @@ BEAM_EXPECTATIONS = {
     # `@realtime` cannot serve them — it binds one handler at the deployment
     # root with no path routing — so they are `@asgi` FastAPI deployments.
     "deployables/beam/llm_tts_app.py": {
-        "/llm", "/tts", "/health",
-        "/v1/chat/completions", "/v1/models", "/v1/decisions", "/v1/voices",
-        "/download-model", "/list-models", "/validate-models", "/delete-model",
+        "/llm",
+        "/tts",
+        "/health",
+        "/v1/chat/completions",
+        "/v1/models",
+        "/v1/decisions",
+        "/v1/voices",
+        "/download-model",
+        "/list-models",
+        "/validate-models",
+        "/delete-model",
     },
 }
 
@@ -390,11 +396,20 @@ class TestBeamRouteContract:
 REMOTE_EXPECTATIONS = {
     "remote_agent/server.py": {
         # Registered at module scope — every WORKER_MODE gets these.
-        "/health", "/info", "/setup", "/download-model", "/list-models",
-        "/delete-model", "/delete-file", "/get-file/{path:path}", "/upload-file",
-        "/validate-models", "/validate-all-models",
+        "/health",
+        "/info",
+        "/setup",
+        "/download-model",
+        "/list-models",
+        "/delete-model",
+        "/delete-file",
+        "/get-file/{path:path}",
+        "/upload-file",
+        "/validate-models",
+        "/validate-all-models",
         # Gated behind WORKER_MODE.
-        "/v1/chat/completions", "/synthesize",
+        "/v1/chat/completions",
+        "/synthesize",
     },
 }
 
@@ -407,6 +422,4 @@ class TestRemoteRouteContract:
         served = _served_paths(source)
         expected = REMOTE_EXPECTATIONS[rel]
         missing = expected - served
-        assert not missing, (
-            f"{rel} does not serve {sorted(missing)}."
-        )
+        assert not missing, f"{rel} does not serve {sorted(missing)}."

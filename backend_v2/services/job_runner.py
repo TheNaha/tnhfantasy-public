@@ -572,13 +572,6 @@ async def execute_job(
                     continue
 
                 total_nodes = len(job.workflow) if isinstance(job.workflow, dict) else 0
-                # Deliberately NOT read here. This used to be
-                # `provider_config.get("enable_memory_snapshot", False)` passed
-                # as an explicit bool, which is why `ModalEngine`'s own
-                # resolution — provider config > per-provider env file > process
-                # env > False — never ran and `ENABLE_MEMORY_SNAPSHOT` was inert.
-                # Passing None hands the decision to the engine, which owns it.
-                use_snapshot = None
 
                 try:
                     if runtime.mode == "in_process":
@@ -612,7 +605,6 @@ async def execute_job(
                                 job_service=job_service,
                                 total_nodes=total_nodes,
                                 timeout=timeout,
-                                use_snapshot=use_snapshot,
                                 provider_id=current_provider.id,
                             )
                         else:
@@ -625,12 +617,20 @@ async def execute_job(
                                 job_service=job_service,
                                 total_nodes=total_nodes,
                                 timeout=timeout,
-                                use_snapshot=use_snapshot,
                                 provider_id=current_provider.id,
                                 metadata=job.metadata_,
                             )
                     elif runtime.mode == "external_worker":
                         from infrastructure.worker_registry import dispatch_job_to_worker
+
+                        # Remote agents have no fast GPU tier contract: refuse
+                        # honestly instead of dispatching a standard run.
+                        if isinstance(job.metadata_, dict) and job.metadata_.get("fast_mode"):
+                            raise ProviderCallError(
+                                "Fast mode was requested, but this remote provider has no fast GPU tier. Turn Fast mode off, or use a Modal/Beam provider with Fast enabled.",
+                                provider_id=current_provider.id,
+                                is_retryable=False,
+                            )
 
                         final_result = await dispatch_job_to_worker(
                             current_provider.id,

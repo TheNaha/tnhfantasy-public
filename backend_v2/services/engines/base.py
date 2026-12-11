@@ -825,6 +825,18 @@ class InProcessEngine(ABC):
             self._cancelled_jobs.discard(job_id)
             self._active_jobs.add(job_id)
             _ACTIVE_JOB_ENGINES[job_id] = self
+        # Fast mode is per-job and never silently downgraded: an engine
+        # without a fast tier (Direct, remote worker) must refuse the job
+        # here rather than run it on whatever GPU it happens to have.
+        _metadata = kwargs.get("metadata") if isinstance(kwargs.get("metadata"), dict) else {}
+        if bool(kwargs.get("fast_mode", _metadata.get("fast_mode", False))) and not self.supports_fast_mode:
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": f"Fast mode was requested, but provider {self.provider_id!r} has no fast GPU tier. Turn Fast mode off, or use a Modal/Beam provider with Fast enabled.",
+                "retryable": False,
+            }
+            return
         try:
             async with contextlib.aclosing(self.inference(workflow, job_id=job_id, **kwargs)) as stream:
                 async for event in stream:
@@ -856,6 +868,12 @@ class InProcessEngine(ABC):
     #: rows ready, without validation or downloads. Mirrors the legacy
     #: direct_url run_reconciliation register-discovered path.
     supports_discovery_reconcile: bool = False
+
+    #: Whether this engine can honor a per-job ``fast_mode`` request (a
+    #: faster GPU class/deployment behind the same provider). Engines that
+    #: cannot must fail a fast-mode job honestly in ``run_inference``
+    #: instead of silently running it on the standard GPU.
+    supports_fast_mode: bool = False
 
     def is_job_active(self, job_id: str | None) -> bool:
         return bool(job_id) and job_id in self._active_jobs

@@ -135,7 +135,12 @@ class _ImageReducer:
         self._last_preview_progress: float = 0.0
 
     async def _persist_progress(self, **fields) -> None:
-        """Write progress and emit event immediately with zero progress throttling."""
+        """Write progress, throttled to ~20Hz for non-terminal frames.
+
+        Progress/node frames can arrive many times per second on large
+        graphs; each persist is a DB write + event emit on the consume loop.
+        Terminal-adjacent writes (status changes, previews) always flush.
+        """
         if "progress" in fields:
             self._current_progress = float(fields["progress"])
         if "overall_progress" in fields:
@@ -151,14 +156,20 @@ class _ImageReducer:
         event_extra = fields.pop("event_extra", None) or (
             {"preview": self._latest_preview} if (self._latest_preview and allow_preview) else None
         )
+        force = "status" in fields or event_extra is not None
+        now = time.monotonic()
+        if not force and now - getattr(self, "_last_persist_at", 0.0) < 0.05:
+            return
+        self._last_persist_at = now
         await self.job_service.update_job(self.job_id, event_extra=event_extra, **fields)
 
     async def __call__(self, ev: dict) -> None:
         event = ev.get("event")
-        # First frame from the provider: stamp the dispatch→first-event leg
-        # (for serverless that is the boot the user pays for). Re-stamp runs
-        # are free after the first — the guard lives in the helper.
-        await stamp_boot_seconds(self.job_service, self.job_id)
+        # Boot stamp waits for the first provider-originated frame: engines
+        # yield a synthetic `started` locally before any RPC, which would
+        # otherwise stamp ~0 and hide the real serverless cold boot.
+        if event != "started":
+            await stamp_boot_seconds(self.job_service, self.job_id)
         if event == "started":
             await self.job_service.update_job(
                 self.job_id, status=JobStatus.PRE_GENERATION, message="Queued in worker..."

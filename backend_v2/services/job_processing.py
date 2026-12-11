@@ -315,6 +315,7 @@ async def finalize_persisted_job_outputs(
                 active_job_service = job_service
             try:
                 t_proc_start = time.time()
+                deferred_enrich_paths: list[str] = []
                 for output in outputs:
                     if output.get("type") == "text":
                         continue
@@ -338,7 +339,10 @@ async def finalize_persisted_job_outputs(
                                 job_id=job_id,
                                 job_metadata=finalize_metadata,
                                 output_dir=settings.output_dir,
+                                defer_enrichment=not await_completion,
                             )
+                            if not await_completion:
+                                deferred_enrich_paths.append(path)
                         except Exception as exc:
                             logger.warning("asset_reconcile_failed", job_id=job_id, path=path, error=str(exc))
 
@@ -469,6 +473,32 @@ async def finalize_persisted_job_outputs(
                     logger.warning("asset_timings_enrich_failed", job_id=job_id, error=str(asset_err))
 
                 logger.info("job_completed", job_id=job_id, outputs=len(outputs), provider_id=provider_id)
+                if deferred_enrich_paths:
+
+                    async def _enrich_deferred(paths: list[str] = list(deferred_enrich_paths)) -> None:
+                        async with get_session_context() as enrich_session:
+                            from services.asset_reconciler import enrich_asset_thumbnails
+
+                            for p in paths:
+                                try:
+                                    await asyncio.to_thread(
+                                        enrich_asset_thumbnails,
+                                        enrich_session,
+                                        p,
+                                        user_id=settings.default_user_id,
+                                        workspace=finalize_metadata.get("workspace", "main"),
+                                        output_dir=settings.output_dir,
+                                    )
+                                except Exception as exc:
+                                    logger.warning(
+                                        "asset_enrich_deferred_failed", job_id=job_id, path=p, error=str(exc)
+                                    )
+
+                    start_background_task(
+                        _enrich_deferred(),
+                        task_name=f"asset_enrich:{job_id}",
+                        timeout=None,
+                    )
             except Exception as exc:
                 logger.error(
                     "job_finalize_failed", job_id=job_id, provider_id=provider_id, error=str(exc), exc_info=True

@@ -165,6 +165,22 @@ class _BeamLLMEngineBase(BeamEngine):
         ):
             if workflow.get(field) is not None:
                 payload[field] = workflow[field]
+        # Row defaults fill gaps the workflow left (never override a
+        # per-request value): model routing mirrors the LLM engines'
+        # rp/util placeholder resolution; voice mirrors RemoteTTSEngine.
+        if not payload.get("voice") and getattr(self, "default_voice", ""):
+            payload["voice"] = self.default_voice
+        if not payload.get("model"):
+            model = (workflow.get("model") or "").strip() if isinstance(workflow.get("model"), str) else ""
+            chosen = ""
+            if model == "util" and getattr(self, "default_util_model", ""):
+                chosen = self.default_util_model
+            elif model in ("rp", "default", "") and getattr(self, "default_rp_model", ""):
+                chosen = self.default_rp_model
+            elif getattr(self, "default_model", ""):
+                chosen = self.default_model
+            if chosen:
+                payload["model"] = chosen
         return payload
 
     def _connect(self, timeout: float):

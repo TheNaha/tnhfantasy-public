@@ -1,11 +1,9 @@
 # TNHFantasy — Project Map
 
-**Recorded commit:** `7ad1c7bd` (per-role model pins on default-provider + budget ctx guard)
-**Commit date:** 2026-12-06
-**Previous map:** `a419085d` (2026-12-05). Re-investigated the 84 commits between them: LLM resolution/Director fail-closed, pass-2 strict contracts (B-13, C1–C4, C6) + shared CRUD tails/null guards, migrations 110–117 + config restructuring, provider-core fork parity, frontend motion/fonts/sidebar tints/chat empty-state/server clock. Unchanged claims carried over; anything not re-read is marked **unverified**.
-**Working tree:** dirty — 28 modified files + 1 untracked test (`test_llm_config_resolution.py`), an in-progress LLM-resolution follow-on (~1,973 insertions). **Provenance is mixed:** claims traced from files the WIP does not touch match committed HEAD `7ad1c7bd`; claims about LLM resolution, the Director cascade, chat sending, pipeline stages, context budget, and LLM Studio/Settings were read from the **working tree** (scouts read live files), so those sections describe HEAD+WIP and may differ from committed HEAD — re-verify before trusting them. The old map's one-file `provider_client.py` WIP is committed and superseded.
-
-**Canonical live docs:** `docs/api.md` (generated route surface), `docs/backend.md` (job/LLM contracts), `docs/architecture.md`, `docs/maintenance/audit-2026-12-06.md` (newest audit; pass-2 §7), `docs/provider-core-fork-audit-2026-12-06.md`. This map is a pointer table, not a guarantee. Paths are relative to the repo root.
+**Recorded commit:** `da983892` (merge of `maint-pass-2026-12-10`; incl. `0bf1b455` living-world enrichment/presence/travel/timeline-merge)
+**Commit date:** 2026-12-10
+**Previous map:** `7ad1c7bd` (2026-12-06). Re-investigated the 49 commits / 301 files between them with four read-only scouts (timelines/worlds, chat/macro/onboarding, Dec 9–10 maint verdicts, infra delta) plus direct spot-checks. Working tree clean at recording time. Areas not re-traced this pass are carried over and marked **unverified**.
+**Canonical live docs:** `docs/api.md` (generated route surface), `docs/backend.md`, `docs/architecture.md`, `docs/maintenance/audit-2026-12-10.md` (newest maint audit), `docs/.audit/docs-audit-2026-12-10.md`. This map is a pointer table, not a guarantee. Paths are relative to the repo root; no line numbers by design.
 
 ---
 
@@ -14,12 +12,12 @@
 TNHFantasy is a self-hosted AI fantasy engine. One web app (frontend on port **5174**) over three pillars that share one data layer (the **World Vault**, PostgreSQL 16 + pgvector):
 
 1. **Image generation** — ComfyUI workflows dispatched to a provider the load balancer picks (Modal, Beam, direct ComfyUI, remote agent).
-2. **Roleplay chat** — SillyTavern-style messages with autonomous agentic turns: a director/triage layer, a statekeeper that edits world state, scene illustration, and multi-turn chaining.
+2. **Roleplay chat** — SillyTavern-style messages with autonomous agentic turns: a routing Director, a Statekeeper that edits world state, scene illustration, multi-turn chaining.
 3. **Story sandbox** — AI-Dungeon-style chapter/beat editor, AI continuations, branching, revisions, comic/webtoon export, public share links.
 
-There is **no authentication**. The backend binds loopback or one named address (`COMFY_BACKEND_BIND`); never `0.0.0.0`. The user is a single owner running it on their own host/GPU rig.
+Since the last map the cross-cutting change is the **living-world layer**: every Chat/Story now has a first-class **Timeline** of append-only tick commits, worlds have **calendars/clocks** (tick-authoritative), **membership gating** with crossover grants, **presence kinds/schedules/travel**, and a **World Hub** page. Also new: routing-only Director + `roleplay_default` charter prompt, `{{char}}` macro chips, per-field onboarding enrichment for card imports, V3-default card export with a real `tags` column, Instrument Sans font, story Statekeeper (`Story.state_snapshot`), and the Dec 9–10 maintenance fixes (§8 "fixed").
 
-Since the last map the biggest user-visible additions are: **streaming chat replies**, **structured LLM output** (`LLMResult`/`Usage`, JSON schemas for the Statekeeper and memory extraction), **Laya questions / Decision Trace** tabs in LLM Studio, **model autopopulate / batch resync**, **Image-to-Story**, **Batch Story**, **World Map**, **Relationship Timeline**, **Provider cost dashboard**, **Background Tasks** page, and error/retry states instead of silent empty screens.
+There is **no authentication**. The backend binds loopback or one named address (`COMFY_BACKEND_BIND`); never `0.0.0.0`. Single owner on their own host/GPU rig.
 
 ---
 
@@ -27,28 +25,27 @@ Since the last map the biggest user-visible additions are: **streaming chat repl
 
 | Layer | Lives in | Technology | Role |
 |---|---|---|---|
-| Frontend | `frontend_v2/` | React 19, Vite, React Router 7, Zustand (UI/drafts), React Query (all server data + realtime writes), Socket.IO client, `framer-motion` ^14.6.0 (single animation lib; no `motion` package) | UI; bun only. Self-hosted variable fonts (Inter/Fraunces/JetBrains Mono via Fontsource, wired in `main.jsx`/`index.css` token layer) |
+| Frontend | `frontend_v2/` | React 19, Vite, React Router 7, Zustand (UI/drafts), React Query (all server data + realtime writes), Socket.IO client, `framer-motion` ^14.6.0 | UI; bun only. Self-hosted variable fonts (Instrument Sans / Fraunces / JetBrains Mono via Fontsource, wired in `main.jsx`/`index.css` `@theme` tokens) |
 | Backend | `backend_v2/` | FastAPI, SQLModel, in-process provider engines, Socket.IO ASGI app | Only user-facing HTTP surface |
-| Data | PostgreSQL 16 + pgvector | SQLModel tables, no ORM-level migrations | World Vault + jobs/providers/assets |
-| Cloud workers | `deployables/` | Modal (`comfy-modal-stack`, `comfy-modal-tts`, `tnh-llm`) and 6 Beam deployments | Serverless inference; backend does not import this tree |
-| Remote agent | `remote_agent/` | Standalone runtime for a Colab/ComfyUI host, `provider_core` | Optional GPU rig reached over HTTP/WebSocket |
+| Data | PostgreSQL 16 + pgvector | SQLModel tables, ordered `MigrationStep`s in `infrastructure/migrations/steps.py` (no Alembic) | World Vault + jobs/providers/assets |
+| Cloud workers | `deployables/` | Modal (`comfy-modal-stack`, `comfy-modal-tts`, `tnh-llm`) and Beam deployments | Serverless inference; backend does not import this tree |
+| Remote agent | `remote_agent/` | Standalone runtime for a Colab/ComfyUI host, `provider_core` | Optional GPU rig over HTTP/WebSocket |
 | Scripts | `scripts/` | `preflight.sh`, `deploy.sh`, `generate_api_docs.py`, Colab notebook updater | Host operations |
 
-**Communication:** browser ↔ backend over REST (`/api`, `/api/v2`) and Socket.IO (`/socket.io`). External workers attach on `/ws/worker/{provider_id}`. There is no SSE and no `download.*` event family; model download status is polled/emitted per job.
+**Communication:** browser ↔ backend over REST (`/api`, `/api/v2`) and Socket.IO (`/socket.io`). External workers attach on `/ws/worker/{provider_id}`. No SSE, no `download.*` event family; model-download status is polled/emitted per job.
 
 **Backend entry:** `backend_v2/api/main.py` (`lifespan` → `api/lifecycle.py::startup_application`, then `process_job` into the queue). `api/app_setup.py` mounts routers, CORS, gzip, security headers, exception handlers.
 
-**Startup phases** (`startup_init phase=…` log lines are the source of truth): `database` (create_all + `MigrationStep`s through **117** under an advisory lock; 001…117 with **093 absent** — 117 drops its columns; ≈116 steps, count **unverified** programmatically) → `provider_state_cleanup` → `job_processor` → background `asset_migration` → `worker_pool` → provider-host reconciliation → `job_queue.start` → optional `warm_local_models` (`COMFY_WARM_LOCAL_MODELS`, skipped under pytest) → `provider_monitor` → `provider_telemetry` → `job_recovery` (`recover_post_processing_jobs` **before** `recover_pending_jobs`) → `scheduler` (host refresh 60 s, vacuum daily, preview prefetch, cleanup hourly, reaper 300 s, CivitAI resync, in-process reconcile) → `websocket` → `cross_process_dispatch` → `world_integration` → `startup_complete`. Shutdown reverses it; only SENT/CONNECTED/PRE_GENERATION/GENERATING jobs are re-queued.
-New tail migrations: 110 voice schema (`xtts→qwen3_tts`, `voice_preset/style/source`), 111 `provider_ws_connections` + worker-dispatch outbox/result, 112 download-progress columns, 113 `locations.map_x/map_y`, 114 job cost cents/currency, 115 repair revisions `beats`, 116 `world_edges` composite indexes, **117 drop `chats/stories.max_agentic_narrations`** (see §3/§8).
+**Startup phases** (`startup_init phase=…` log lines are the source of truth): `database` (create_all + `MigrationStep`s through **131** under an advisory lock; 001…131 with **093 absent** = **130 steps, verified by enumeration**; tail: 118 LLM capabilities + entity LLM targets (`chats/stories.llm_provider_id`+`llm_fallback_targets`), 119 `chats.director_mode`, 120 `characters.tags`, 121 world buckets/membership (shared bucket world, `personas.world_id`, scenario groups), 122 member `world_id` NOT NULL, 123 timelines + commits + `worlds.calendar` + backfilled timelines, 124 clock normalization, 125 `chats.active_branch_id`, 126 modernized built-in agent prompts (compare-and-swap, never overwrites user edits), 127 scenario primary owner, 128 tick clock (`start_tick`/`clock_tick`, calendar phase bands), 129 `characters.presence_kind`, 130 living-world enrichment/art columns, 131 `stories.state_snapshot`+`statekeeper_enabled`) → `provider_state_cleanup` → `job_processor` → background `asset_migration` → `worker_pool` → `reset_interrupted_reconciliations` (awaited, no phase marker) → `job_queue.start` → optional `warm_local_models` (`COMFY_WARM_LOCAL_MODELS` default on, skipped under pytest) → `provider_monitor` → `provider_telemetry` → `job_recovery` (`recover_post_processing_jobs` **before** `recover_pending_jobs`) → `scheduler` (provider-host refresh 60 s under explicit `provider_hosts` phase, vacuum daily, preview prefetch, `data_cleanup` hourly, job reaper 300 s, CivitAI resync, optional `idle_simulation` interval gated by `COMFY_IDLE_SIM_ENABLED` env else `ai.idleSimEnabled`) → `websocket` → `cross_process_dispatch` → `world_integration` → `startup_complete`. Shutdown: websocket → cross_process → monitor/telemetry → background tasks → scheduler → queue → `job_requeue` (only SENT/CONNECTED/PRE_GENERATION/GENERATING jobs, also clears claim/progress fields) → `engines` (`clear_engine_cache`) → guarded `http_client` close.
 
 **Route groups** (`api/routes/`): `gallery`, `jobs`, `generation`, `health`, `interrogate`, `models`, `models_external`, `nodes`, `prompts`, `providers`, `statistics`, `websocket`, `worker_ws`, `files`, `collections`, `settings`, `world_vault`.
-World Vault registration (`api/routes/world_vault/__init__.py`) mounts: `/api/v2/characters`, `/chats` (plus branch routes under `/chats`), `/lorebooks`, `/memories`, `/scenarios`, `/personas`, `/worlds`, `/stories`, `/voices`, `/world-vault` (hub + timeline + graph + util), `/locations`, `/llm`, `/agents`, `/world-vault/onboarding`. LLM/agent routers are mounted **once** (not under `/world-vault`).
+World Vault registration (`api/routes/world_vault/__init__.py`, all under `/api/v2`): `/characters`, `/chats` (plus a second `/chats` router for branches), `/lorebooks`, `/memories`, `/scenarios`, `/personas`, `/worlds`, `/stories`, `/voices`, `/locations`, `/world-vault` (hub + util), `/world-vault/graph-layout`, `/world-vault/graph-edges`, `/world-vault/onboarding`, `/llm` (mounted once), `/agents` (mounted once), and **two prefix-less routers**: `timeline.py` (`GET /api/v2/timeline`, the cross-entity Activity feed) and `timelines.py` (paths carried in handlers: `GET /chats/{id}/timeline`, `GET /stories/{id}/timeline`, `POST /timelines/{id}/rewind|time-jump|travel|merge[/preview]`, `POST /stories/{id}/branches`).
 
-**Realtime:** in-process typed event bus (`core/events.py`); Socket.IO `AsyncServer` in `api/routes/websocket.py` re-broadcasts to rooms named after `EventType` prefixes. Cross-process fan-out is PostgreSQL `LISTEN/NOTIFY` on `tnhfantasy_job_events` (small origin-tagged payloads, reconnect backoff 1 s→30 s). Replay buffer 100; per-queue broadcast cap 500 dropping rather than blocking.
+**Realtime:** in-process typed event bus (`core/events.py`); Socket.IO `AsyncServer` in `api/routes/websocket.py` re-broadcasts to rooms named after `EventType` prefixes. Cross-process fan-out is PostgreSQL `LISTEN/NOTIFY` on `tnhfantasy_job_events` (origin-tagged, reconnect backoff 1 s→30 s). Replay buffer 100; per-queue broadcast cap 500 dropping rather than blocking. Frontend `useJobsRealtime` keeps a sequence watermark (resets only after replay) and `cancelQueries`-guards patches (Dec-10 F-35).
 
-**Workers:** `api/routes/worker_ws.py` authenticates `?token=` against `provider.config["worker_token"]` (close 4001/4002), registers in memory + `provider_ws_connections`, and speaks the frame set declared in `infrastructure/worker_registry.py` (heartbeat, job_started/progress/completed/failed, get_pending_models; outbound job/cancel_job/...). Dispatch is a local future when possible, else an outbox row + `NOTIFY worker_dispatch` + wait on `worker_dispatch_result`. Heartbeat timeout 90 s.
+**Workers:** `api/routes/worker_ws.py` authenticates `?token=` against `provider.config["worker_token"]` (close 4001/4002), registers in memory + `provider_ws_connections`, speaks the frame set in `infrastructure/worker_registry.py`. Dispatch is a local future when possible, else outbox row + `NOTIFY worker_dispatch` + wait on `worker_dispatch_result`. Heartbeat timeout 90 s.
 
-**Frontend entry:** `frontend_v2/src/main.jsx` → `App.jsx`. One front door: `/` redirects to `/roleplay`. Routes are lazy; each is wrapped in an error boundary keyed so a crash resets on navigation; `/chat` and `/story` collapse param-only navigations so composers/modals survive. `GlobalHooks` owns job notifications, model-sync toasts, and the legacy-collection migration.
+**Frontend entry:** `frontend_v2/src/main.jsx` → `App.jsx`. `/` redirects to `/roleplay`. Routes are lazy, each wrapped in an error boundary keyed to reset on navigation; `/chat` and `/story` collapse param-only navigations so composers/modals survive. `GlobalHooks` owns job notifications, model-sync toasts, legacy-collection migration.
 
 ---
 
@@ -56,172 +53,167 @@ World Vault registration (`api/routes/world_vault/__init__.py`) mounts: `/api/v2
 
 ### Shell and navigation
 
-- **Sidebar** — `components/Layout.jsx`. Groups and labels:
-  - **Roleplay**: Home (`/roleplay`), Play (`/chat`), Stories (`/story`), World (`/worlds`), plus an **Expert tools** disclosure.
-  - **Image generation**: Gallery (`/gallery`), Simple Generate (`/generate`), Batch Generate (`/batch-generate`), Prompt Library (`/prompts`), Img2Img (`/img2img`), Inpaint (`/inpaint`), Advanced (`/advanced`).
-  - **Resources**: Installed Models, Discover Models, Providers, LLM Studio.
-  - **System**: Background Tasks, Statistics. Footer: Quick search (⌘/Ctrl-K), Settings, Shortcuts.
-  - **Expert tools** = `constants/navigation.js::EXPERT_TOOLS` (one shared list rendered by both the sidebar and the Roleplay front door): World Vault, World Architect, Characters, Personas, Activity, World Graph, Locations, Scenarios, Voices, Lorebooks, LLM Studio. A new entry must be added here, not hand-copied.
-- **Command palette** — `components/GlobalCommandPalette.jsx`; `NAV_ITEMS` + `EXPERT_TOOLS` + quick actions. No `/worlds` row (see §8). Shortcuts in `hooks/useKeyboardShortcuts.js`.
-- **Sidebar collapsed state** — localStorage key `tnh_sidebar_collapsed`.
-- **Sidebar accent tints** — each `NavItem` carries a per-item `accent` text colour (active item overrides with blue glow; inactive uses its accent on hover) — `components/Layout.jsx`.
-- **Provider status panel** — footer/sidebar panel from `useProvidersPageData`; summarized by `utils/providerStatus.js`.
+- **Sidebar** — `components/Layout.jsx`. Groups: **Roleplay** (Home `/roleplay`, Play `/chat`, Stories `/story`, World `/worlds`, + **Expert tools** disclosure); **Image generation** (Gallery, Simple Generate, Batch Generate, Prompt Library, Img2Img, Inpaint, Advanced); **Resources** (Installed Models, Discover Models, Providers, LLM Studio); **System** (Background Tasks, Statistics). Footer: Quick search (⌘/Ctrl-K), Settings, Shortcuts, provider status panel.
+- **Expert tools** — `constants/navigation.js::EXPERT_TOOLS` (one shared list for sidebar + Roleplay front door + palette): World Vault, World Architect, Characters, Personas, Activity, World Graph, Locations, Scenarios, Voices, Lorebooks, LLM Studio. **No Worlds or WorldHub entry** — `/worlds` is main-nav sidebar only; the palette comment claiming otherwise is stale (§8).
+- **Four "world" pages people confuse**: `/worlds` = **Worlds list** (cards → `WorldDashboardModal` quick view; card button **World Hub**); `/worlds/:worldId` = **WorldHub** (single-world page: Atlas & Locations, Cast & Schedules, Timelines DAG, Lore & Rules; no nav entry, reached from list/pill); `/world-vault` = **WorldVaultHub** ("Search everything": global counts/recent/search, not one world); `/roleplay` = **RoleplayWorkspace** (world-first landing: resume hero, worlds grid with clock ribbons, bucket sorts last).
+- **Command palette** — `components/GlobalCommandPalette.jsx`; `NAV_ITEMS` + `EXPERT_TOOLS` + quick actions. No `/worlds` row. Shortcuts in `hooks/useKeyboardShortcuts.js`.
+- **Sidebar collapsed state** — localStorage `tnh_sidebar_collapsed`. **Accent tints** — per-item `accent` colour on `NavItem` (active = blue glow).
 
 ### Screens (`App.jsx` route → page), with alternate names
 
 | URL | Page | What it is |
 |---|---|---|
-| `/roleplay` | `RoleplayWorkspace` | "Home", "Roleplay Home": launcher for chats and stories; hosts first-run onboarding; gallery-ish chat cards |
-| `/gallery` | `Dashboard` | "Gallery", "dashboard": generated images, filters, sessions, queue/failure panels, lightbox |
+| `/roleplay` | `RoleplayWorkspace` | "Home": world-first landing — resume hero (latest session + clock), quick actions, worlds grid |
+| `/worlds` | `Worlds` | world list; card opens dashboard modal (New Character/Location/Chat/Story, Timelines lanes, Crossovers w/ Revoke, calendar editor) |
+| `/worlds/:worldId` | `WorldHub` | "world page / hub / atlas": cover+Generate Cover/Map, Atlas clock scrubber + SVG map w/ travel edges + presence, Cast schedules, Timelines DAG, Lore & Rules |
+| `/gallery` | `Dashboard` | generated images, filters, sessions, queue/failure panels, lightbox |
 | `/generate` | `SimpleGenerator` | "Simple Generate", "t2i" |
-| `/img2img`, `/inpaint`, `/advanced` | corresponding generator pages | image-to-image, masked edit, raw/visual ComfyUI graph |
+| `/img2img`, `/inpaint`, `/advanced` | generator pages | image-to-image, masked edit, raw/visual graph |
 | `/batch-generate` | `BatchGenerate` | prompt-list batch generation, presets |
-| `/chat`, `/chat/:chatId` | `ChatWorkspace` | "Play", chat workspace; send/stream logic lives in `contexts/ChatWorkspaceContext.jsx` + `hooks/useChatWorkspaceMutations.js`, not the page |
-| `/story`, `/story/:id`, `/story/:id/chapter/:cid` | `StorySandbox` | "Stories", chapter/beat editor |
+| `/chat`, `/chat/:chatId` | `ChatWorkspace` | "Play"; send logic in `contexts/ChatWorkspaceContext.jsx` + `hooks/useChatWorkspaceMutations.js`; context panel in `InspectorShell` (State/Timeline tabs) |
+| `/story`, `/story/:id`, `/story/:id/chapter/:cid` | `StorySandbox` | chapter/beat editor |
 | `/read/story/:token` | `StoryReader` | public published-story reader (no nav) |
-| `/characters` | `Characters` | cast, appearances, voices, lorebook links |
-| `/personas` | `Personas` | "who you are": `{{user}}` name and global system prompt |
+| `/characters` | `Characters` | cast, appearances, voices, lorebook links, tags vs visual tags |
+| `/personas` | `Personas` | "who you are": `{{user}}` name; each persona now has a home world (soft scope, never gated) |
 | `/lorebooks` | `Lorebooks` | lore entries injected into prompts |
-| `/scenarios` | `Scenarios` | reusable starting situations |
-| `/voices` | `Voices` (page title "Voice Models") | TTS/voice presets, narration voices |
-| `/worlds` | `Worlds` | "World"/"Worlds"; renamed from Campaigns |
-| `/world-architect` | `WorldArchitect` | onboarding/blueprint import: cards, PDFs, stories, crossovers, world tick |
-| `/world-vault` | `WorldVaultHub` | "Search everything": counts, recent, relationships |
-| `/world-graph` | `RelationshipGraph` | relationship graph |
-| `/relationship-timeline` | `RelationshipTimeline` | two-character message chronology (URL-only) |
-| `/world-map/:worldId?` | `WorldMap` | draggable pins on world map (URL-only) |
-| `/locations` | `Locations` | places, imagery |
-| `/activity` | `Activity` | renamed from "World Timeline": merged messages/chapters/memories/assets |
-| `/image-to-story` | `ImageToStory` | one image → new Story + opening prose (URL-only) |
-| `/batch-story` | `BatchStory` | one premise → N chapter openings (URL-only) |
-| `/models/installed` | `InstalledModels` | "Model Manager", "Installed Models" |
-| `/models/discover` | `DiscoverModels` | CivitAI/HF search and import |
+| `/scenarios` | `Scenarios` | reusable starting situations (grouped variants, one primary) |
+| `/voices` | `Voices` ("Voice Models") | TTS/voice presets |
+| `/world-architect` | `WorldArchitect` | onboarding/blueprint import (card/document/crossover tabs), enrichment settings, crossover launch |
+| `/world-vault` | `WorldVaultHub` | "Search everything" global hub |
+| `/world-graph` | `RelationshipGraph` | entity relationship graph (stored `WorldEdge`s) — not the timeline DAG |
+| `/relationship-timeline` | `RelationshipTimeline` | two-character chronology (URL-only) |
+| `/world-map/:worldId?` | `WorldMap` | draggable pins (URL-only) — not WorldHub Atlas |
+| `/locations` | `Locations` | places, imagery, image prompts |
+| `/activity` | `Activity` | merged messages/chapters/memories/assets feed (`GET /api/v2/timeline`) |
+| `/image-to-story` | `ImageToStory` | image → new Story + prose (URL-only) |
+| `/batch-story` | `BatchStory` | premise → N chapter openings (URL-only; save step broken, §8) |
+| `/models/installed` | `InstalledModels` | "Model Manager" |
+| `/models/discover` | `DiscoverModels` | CivitAI/HF search + import |
 | `/providers` | `Providers` | provider fleet dashboard |
 | `/providers/cost` | `ProviderCostDashboard` | cost rollup (URL-only) |
-| `/llm-studio` | `LLMStudio` | "LLM Studio": models, agents, pipeline, gates, traces |
-| `/tasks` | `BackgroundTasks` | "Background Tasks", old `/settings/background-tasks` |
+| `/llm-studio` | `LLMStudio` | models, agents, pipeline, gates, traces, role routing |
+| `/tasks` | `BackgroundTasks` | job queue/health |
 | `/statistics` | `Statistics` | usage stats |
-| `/settings` | `Settings` | app/backend settings, system prompts, diagnostics |
+| `/settings` | `Settings` | app settings, system prompts, diagnostics |
 | `/prompts` | `Prompts` | prompt library |
 
-Aliases: `/avatar-gallery`→`/characters`, `/world-timeline`→`/activity`, `/campaigns`→`/worlds`, `/models`→`/models/installed`, `/settings/background-tasks`→`/tasks`.
+Aliases: `/`→`/roleplay`, `/avatar-gallery`→`/characters`, `/world-timeline`→`/activity`, `/campaigns`+`/world`→`/worlds`, `/stories`→`/story`, `/models`→`/models/installed`, `/settings/background-tasks`→`/tasks`; catch-all → NotFound.
 
-### Chat concepts (what a user may call them)
+### Chat / timeline concepts (what a user may call them)
 
-- **Play / Chat** — message thread, composer, character/agent picker, branch switcher. With no chat selected and zero messages, the pane shows an `EmptyState` ("Welcome to Roleplay": **New chat** opens the wizard, **Browse scenarios** → `/scenarios`) plus up to 3 character chips that also just open the wizard (they do not preselect the character) — `pages/ChatWorkspace.jsx`.
-- **Director / Laya / System 1** — the pre-generation decision layer (`services/decision_service.py`, `laya_runner.py`). Cascade: remote `/v1/decisions` (+ Modal/Beam Laya) → local CPU Laya → util-LLM JSON → **fails closed** (`ServiceUnavailableError`); heuristic routing survives **only** when the decisions role target is explicitly `disabled` (rules-only mode, user choice). See §4C for how callers absorb the failure.
-- **Role targets / resolved source** — canonical LLM routing: `role_targets.{rp,util,decisions}` → `{provider_id, model_id}` in `llm_config.json`, set from LLM Studio routing cards (`PUT /api/v2/llm/role-targets`). Resolution precedence: explicit override > chat/story `llm_model` pin > role target > registry primary > fail naming the role; explicit ids are honoured verbatim (no registry/served gate). `resolved.source` ∈ `override|pin|role_target|registry`. Legacy `active_*` keys and provider-config pins (`default_rp_model`/`default_util_model`) are migration inputs only. `PUT /llm/default-provider` is gone (405); its GET is an rp-only shim returning `null` when unconfigured.
-- **Triage / Audit / Chaining** — pipeline stages. Triage runs before the reply, audit after, chaining decides another autonomous turn.
-- **Gates / 16 Gates / Gate threshold** — the 16 statekeeper gate keys (`decision_schema.UPDATER_GATE_KEYS`); **55 %** is the updater gate threshold, **65 %** the illustration threshold, **40–60 %** the Laya uncertainty band where a syntax check decides.
-- **Statekeeper / Updater** — LLM job that returns a gate-filtered state delta, applied to `Chat.state_snapshot`; sole writer of state, plus episodic memory extraction.
-- **Illustrator Agent / autonomous images** — scene-image jobs triggered from the reply (max 2 per turn).
-- **Autonomous turns / chaining** — up to 4; continuation attempts up to 4 total attempts (`MAX_CONTINUATION_ATTEMPTS`, original + continuations). Limits live only in `core/pipeline_limits.py` (`DIRECTOR_TIMEOUT_SECONDS=15.0`, `MAX_ACT_OUTPUT_TOKENS=2048` act-stage default).
-- **Agent / sub-variant / prompt variant** — `AgentProfile` (`/agents`) and `variant:<slug>` prompt/sampler bundles; selected per stage.
-- **Decision Trace / Context Trace** — `DirectorTrace` rows and the message's `context_trace`; Studio's `traces` tab.
-- **Laya questions / custom questions / directive** — `LayaQuestionOverride` rows editable in Studio; a custom question emits a `directive` crossing a threshold.
-- **Narrate** — two different things: an LLM narrator turn (`request.narrate` / agent `narrator`) and a TTS narration of one message (`POST /chats/{id}/messages/{id}/narrate`).
-- **Streaming reply** — Socket.IO `job.progress` deltas rendered by `hooks/useChatStreaming.js` (100 ms throttle, 300 s stall watchdog, phase labels from `JOB_STATUS`).
+- **Timeline** — first-class lived trajectory (`timelines` row, `kind=chat|story`) through a World; exactly one per Chat/Story. The World is shared reference data and is never forked — the trajectory forks. Living on `Chat.timeline_id`/`Story.timeline_id`.
+- **Tick commit / spine dot** — `timeline_commits` row: append-only, `seq` per timeline, `parent_commit_ids` (merge = two parents), kinds `system|chat_turn|story_beat|world_tick|travel|time_jump|merge`, clock day/phase/tick/location, `snapshot_after`, `summary`, `sealed_at`. Chat-turn commits append open and are **sealed by the Statekeeper**; story commits seal at append. The **TimelineSpine** (`components/chat/TimelineSpine.jsx`) renders commits left-to-right, HEAD ringed, newest 500 window + "Load earlier". Distinct from the old **Activity feed** and from **WorldTimelineGraph** (Git-lane DAG in WorldHub Timelines tab only).
+- **Fork ("Fork from here")** — spine/graph action minting a **new Chat/Story row + new Timeline** copying up to the anchor commit; there is **no in-chat branch switching**. `Message.branch_id`/`Chat.active_branch_id` is invisible read plumbing (original thread = NULL; fork copies retagged). Spine fork button disabled on commits without `message_id`/`beat_id` (system/world_tick/travel/time_jump/merge).
+- **Rewind ("Rewind to here")** — moves `head_commit_id` only (non-destructive; future commits survive as tip) and restores that commit's snapshot for chats. Story rewind is HEAD-only. Legacy commits may have no snapshot (`snapshot_approximate`) — HEAD moves, state doesn't.
+- **Send-after-rewind auto-fork** — sending while HEAD≠tip silently forks ("After rewind") and the message lands in the new chat. Symptom: "I rewound, sent, and now I'm in a different chat".
+- **Time jump ("Time jump…")** — sets the clock (any direction) without restoring/abandoning anything; refused while rewound. Spine form sends phase only; header pill (`WorldStagePill`) sends a tick.
+- **Travel** — `POST /timelines/{id}/travel`: Dijkstra over location edges (`travel_ticks`, default 30; unreachable fallback 45 in backend, 30 in pill UI guess), advances clock, moves chat location. Strict same-world only; refused while rewound.
+- **Merge ("Merge Parallel Timelines")** — WorldTimelineGraph only: preview + execute with `target_wins`/`source_wins` over a deterministic snapshot reconcile (unions inventory/quests/relationships, 8 scalar keys, clock; everything else silently target's); optional Canon Chronicle lorebook entry. Cross-world merge needs a crossover grant either direction; rewound target refused.
+- **World tick** — three different things: (1) **manual LLM tick** (`POST /world-vault/onboarding/world-tick/{world_id}`, WorldArchitect "Simulate Destination World Tick" is preview-only with no chat → persists nothing); (2) **idle-simulation tick** (scheduler, dormant chats); (3) **phase-crossing tick commits** (no LLM, when a turn/travel lands on a `tick_phases` phase). With a target chat the tick advances its snapshot clock + `npc_whereabouts` and appends a sealed `world_tick` commit — never writes Character rows. Rewound tick forks first ("After rewind tick").
+- **Clock / calendar** — `World.calendar` JSON (`day_noun` e.g. Bell/Day/Cycle, era, `hours_per_day`×`minutes_per_hour` = ticks/day, phase **bands** `{name,start_tick}`). **Tick (minute-of-day) is authoritative**; phase is derived. Stored as `Chat.state_snapshot.world_clock {day,tick,time_of_day,location,chronology_log≤50}` + `timeline_commits.clock_*`. Editors: `WorldClock` dial (drag-scrub), `CalendarStripEditor` (phase boundaries), `WorldStagePill` header pill. Display via `utils/worldClock.js` (`resolveCalendar/formatWorldClock`) mirroring backend `timeline_service.resolve_calendar`.
+- **Director / Laya / System 1** — now **routing-only**: triage/audit/chain choose *who speaks, which variant, which gates fired, whether to chain*; they no longer steer prose. Cascade: remote `/v1/decisions` (+ Modal/Beam Laya) → local CPU Laya → util-LLM JSON → **fails closed** (`ServiceUnavailableError`; heuristic only when decisions role target is explicitly `disabled`). Send handler absorbs it → turn proceeds Director-less with only a log line. User's own per-turn `request.directive` still injects ("Player Turn Directive"); `director_directive` param is dead-but-live (never set by send path).
+- **Charter / living-world prompt** — `roleplay_default` system-prompt block injected into every chat (~650 tokens; why `SYSTEM_TOKEN_FLOOR` is 1536). Companion narrator/suggest/impersonate/illustrate/memory/story blocks share "living world, continuous timeline, consequences persist" framing. Built-in agent templates modernized by migration 126.
+- **Role targets / resolved source** — `role_targets.{rp,util,decisions} → {provider_id, model_id}` in `llm_config.json` (`PUT /api/v2/llm/role-targets`); precedence override > provider-carrying pin > model pin (provider = role target's) > role target > registry primary > fail naming the role; `resolved.source ∈ override|pin|role_target|registry`. Per-chat/story pins (`llm_model`, `llm_provider_id`, `llm_fallback_targets`) live on DB rows.
+- **Triage / Audit / Chaining** — pipeline stages; audit also owns continuation (attempts ≤4 total) and gates. **Gates**: 16 statekeeper keys; updater threshold **0.55**, illustration **0.65**, Laya uncertainty band 40–60 %.
+- **Statekeeper / Updater** — gate-filtered LLM delta applied to `Chat.state_snapshot` (and now `Story.state_snapshot` when `statekeeper_enabled`); HH:MM `story_time` derives tick on 60-min calendars. Sole *turn* writer, but rewind/time-jump/tick/travel/merge also write snapshots directly.
+- **Illustrator** — autonomous scene images (cap 2/turn via shared image counter, gate ≥0.65) plus manual **Illustrate** button: empty prompt synthesises via a `scene_prompt` LLM job; overlapping illustration for same chat+branch → **400 duplicate guard**.
+- **Presence kind** — `Character.presence_kind ∈ person|entity|place` (NULL=person): entity = ship AI/deity pinned to a station; place = world-bible card excluded from tick casts. Drives schedules + `[Present at …]` prompt section + `npc_whereabouts`.
+- **Bucket world** — the single shared `Freeform / shared` World (`is_shared_bucket`): explicit "no world". Its name/description are suppressed from prompts but its lorebooks/locations/scenario still merge in (grant-filtered). Every member table's `world_id` is NOT NULL since migration 122; a `before_insert` listener buckets worldless inserts. Persona home world is soft scope only (offered everywhere, never gated).
+- **Crossover grant** — directional `WorldEdge` (`relation_type="crossover"`, entity-world → scope-world) permitting foreign content in a scope; idempotent mint, bucket-as-scope still needs a grant *into* the bucket. Auto-granted at onboarding crossover genesis, WorldArchitect "New crossover timeline" (grant-then-mint), and context-panel gate dialog ("Crossover needed / Grant crossover") — but **not** offered in new-chat/story wizards (foreign items disabled even when a grant exists). Revoke: Worlds dashboard modal **Crossovers → Revoke**; chats keep working until next save fails the gate.
+- **Macro chips** — `{{char}}`/`{{user}}`/… render as glowing chips (`utils/macroTokens.js`, `MacroText`/`MacroTextarea`); storage keeps raw tokens, server expands at prompt build (authoritative). Cyan chip = known macro, display ctx unresolved (cosmetic); red chip = unknown macro → sent verbatim to model. Known set mirrors backend `KNOWN_MACROS`.
+- **Narrate** — LLM narrator turn (`request.narrate`) vs TTS narration of one message (`POST /chats/{id}/messages/{id}/narrate`).
+- **Streaming reply** — Socket.IO `job.progress` deltas via `hooks/useChatStreaming.js` (100 ms throttle, per-job 300 s stall watchdog, phase labels).
 
 ### Story concepts
 
 - **Chapter, beat, prose** — beats are rows (`story_beats`); `story_chapters.beats` is a render cache, `content` is prose. Only `append_beat`/`write_beats`/`sync_from_rows`/`sync_chapter_prose` may write them.
-- **Continue / retry / alternate** — Continue appends an LLM `story_continue` job; retry snapshots `pre_retry` and creates a new take in `alternates`; "select alternate" switches the active take.
+- **Continue / retry / alternate** — Continue appends a `story_continue` job; retry snapshots `pre_retry` into `alternates`; select-alternate switches take. Double-click retry now converges on one job (CAS claim + copy in one transaction, Dec-09 P5).
 - **Revision / restore** — manual snapshots (max 20/chapter); restore rewinds beats + prose.
-- **Branch** — fork a new chapter at a beat anchor.
-- **Export** — `ExportModal`: Markdown/JSON/EPUB, static comic/webtoon (PIL), and a **paid AI comic** job (`/export-comic` → CBZ/HTML with per-panel image generations). "Comic" is overloaded; see §8.
-- **Publish / share link** — `POST /stories/{id}/publish` returns a `/read/story/:token` URL; public payload strips ids/beats/lorebooks.
-- **World tick / compile to story** — in World Architect/onboarding: advance the world clock/character locations; compile a chat transcript into a Story.
+- **Fork** — spine "Fork from here" at a beat mints a **new Story + Timeline** (chapters/beats copied to anchor); there is no in-story chapter branch.
+- **Export** — `ExportModal`: Markdown/JSON/EPUB, static comic/webtoon (PIL), and **paid AI comic** (`/export-comic` → CBZ/HTML per-panel image jobs). "Comic" is overloaded (§8).
+- **Publish / share link** — `POST /stories/{id}/publish` → `/read/story/:token`; public payload strips ids/beats/lorebooks.
+- **Compile to story** — WorldArchitect/onboarding: chat transcript → Story.
+- **Batch Story / Image-to-Story** — URL-only pages; Batch generation works (client splits `### VARIANT N`) but "Continue with Selected" save still 422s (§8).
 
 ### Model manager and providers
 
-- **Installed** — `InstalledTab`: category strip, search, base-model/type/availability/NSFW/tag filters, storage breakdown, refresh, **Batch autopopulate**, **Resync all**, cleanup orphans, select-mode sync/delete, details modal with per-provider state and user tags.
-- **Discover** — `DiscoverTab`: CivitAI/HF search, URL import, version picker, Install All.
-- **Autopopulate** — match an installed file to a CivitAI model by sha256/filename and pull metadata/previews. **Resync** — re-apply CivitAI metadata in bulk (keeps user tags, deletes only `source='civitai'`).
-- **Sync / install to provider** — per-provider model availability; `pending` then in-process download and reconciliation.
-- **Providers page** — filters (All/Image/LLM/Voice/Hybrid/Needs Attention), search, transport sections, detail tabs Runtime / Active Jobs / Activity & Logs / Deploy Worker / Model Sync / Credentials / Diagnostics.
-- **Cold / cooling / warm** — inferred Modal serverless lifecycle; "cold" does not mean dispatch is broken. **Needs attention** should not include `enabled:false` (owner-paused).
+- **Installed** — `InstalledTab`: filters, storage breakdown, refresh, **Batch autopopulate**, **Resync all**, cleanup orphans, select-mode sync/delete, details modal. **Discover** — CivitAI/HF search, URL import, version picker, Install All.
+- **Autopopulate / Resync** — match installed files to CivitAI by sha256/filename and pull metadata/previews / re-apply metadata in bulk (keeps user tags).
+- **Providers page** — filters (All/Image/LLM/Voice/Hybrid/Needs Attention), transport sections, detail tabs Runtime / Active Jobs / Activity & Logs / Deploy Worker / Model Sync / Credentials / Diagnostics. `enabled:false` = owner-paused, never "broken". "Cold" is normal Modal lifecycle.
+- **LLM capabilities** — `llm_model_capabilities` table (migration 118): per-provider/model context window, tools/vision/json_schema/streaming support (NULL = unknown, gates nothing), pricing; feeds pickers + budget floors.
+- **Beam tools** — Beam LLM now forwards `tools`/`tool_choice` (backend whitelist + app type guard, Dec-10 B-31 fixed); `response_format` still dropped there (and on Anthropic/Modal — §8 matrix).
 
 ---
 
 ## 4. Key flows traced end to end
 
-### A. Image generation (click → image in gallery)
-1. Generator page (`SimpleGenerator`, `AdvancedGenerator`, …) reads its draft from `store/generatorStore.js` and calls `useGeneratorJob` → `useWorkflowBuilder(...)` / `useGenerationPreflight`.
-2. `POST /api/generate` (`kind: guided|graph`, auto `Idempotency-Key`) → `api/routes/generation.py` compiles the workflow with `WorkflowBuilder` and calls `JobSubmissionService.create_and_enqueue_job`.
-3. Submission resolves the provider, runs `ModelAvailabilityService.check_availability` (missing models → 400), `JobService.create_job` (PENDING, `JOB_CREATED`), then `queue_manager.enqueue` (`enqueued_at`, wakeup, `NOTIFY job_queue_wake`); the row is deleted if enqueue fails.
-4. Pool claim: Postgres advisory lock + `FOR UPDATE SKIP LOCKED` + `queue_priority` ascending (0 interactive, 10 background, 100 keyless) + lease timeout.
-5. `api/main.py::process_job` → `job_runner.execute_job` (FSM writes, retries with jitter/5xx cap, failover) → `engines/engine_factory` → `provider_client.call_in_process_image_provider` (`PRE_GENERATION`, `GENERATING`, progress).
-6. `job_processing.finalize_successful_job` writes output + sidecar under `output/{user}/{workspace}/YYYY/MM/DD/`, then `finalize_persisted_job_outputs` → background `complete_when_ready`: `asset_reconciler.reconcile_asset` (thumbnail/blurhash/`assets` row) → `job.completed`.
-7. Frontend `useJobsRealtime` → `invalidateGalleryAggregates`, `refetchNewestGalleryPage`, page-0 `setQueryData`, toast. Dashboard reads assets through `useGallery` (facet/search/sort/paginate) and renders via `utils/dashboardItems`.
+### A. Image generation (click → image in gallery) — carried over, unchanged in shape (**unverified** this pass except retry note)
+Generator page → `useGeneratorJob`/`useWorkflowBuilder` → `POST /api/generate` → workflow compile → provider resolve + model-availability check (missing → 400) → `JobService.create_job` + enqueue (`NOTIFY job_queue_wake`) → pool claim (advisory lock, `SKIP LOCKED`, `queue_priority`) → `process_job` → in-process engine → `finalize_successful_job` writes output + sidecar → `complete_when_ready` reconciles asset/thumbnail → `job.completed` → `useJobsRealtime` invalidates gallery aggregates + toast. Retry is now atomic: `retry_failed_job` validates models *before* a CAS claim and inserts the copy in the same transaction; enqueue failure rolls both back; concurrent retries converge on the winner's job id.
 
-### B. Model import, autopopulate, resync
-1. Discover tab → `useCivitaiSearch` → `GET /api/v2/models/external/civitai`; import card → `POST /api/v2/models/` → `model_service`/`model_civitai_sync` create or add versions.
-2. `ModelDownloader.trigger_download_to_providers` writes `pending` provider-version rows for model-managing in-process engines and starts `in_process_reconciliation`; its worker downloads under a semaphore and emits `MODEL_SYNC_*` (batch-scoped progress, not per-file bytes).
-3. Autopopulate: `GET /models/autopopulate-pending` → per-model candidates (sha256 → filename id → filtered → unfiltered → progressive words) → `POST /models/{id}/autopopulate` or `/autopopulate-all`; >5 models runs in the background with `AUTOPOPULATE_PROGRESS`. Frontend invalidates `[MODELS]`, `['model-directory']`, pending list, installed-version key.
-4. Resync: `POST /models/maintenance/resync-all` → background `RESYNC_PROGRESS` with 429 backoff. `useModelDirectories` truncates past 20 000 entries.
+### B. Model import, autopopulate, resync — carried over (**unverified** this pass except F-30)
+Discover → Civitai search → import → `pending` provider-version rows → in-process reconciliation downloads (`MODEL_SYNC_*` events). Autopopulate matches by sha256→filename→progressive words; >5 models runs in background (`AUTOPOPULATE_PROGRESS`). Resync re-applies CivitAI metadata with 429 backoff. Dec-10: failed autopopulate approval no longer deletes the pending row locally (invalidation-only).
 
-### C. Roleplay chat turn (send → stream → state → illustration)
-1. `ChatWorkspace` → `ChatWorkspaceContext.handleSendMessage` → `useSendMessage` → `POST /api/v2/chats/{id}/messages` (`Idempotency-Key`) → `chats.py::add_message` (in-process dedup) → `_send_message` inserts the user row and loads context.
-2. If the Director is enabled: `pipeline_runner.run_from("triage", ctx)` → `triage_stage` → `DecisionService.evaluate_pre_generation_triage` → Laya questions → cascade (remote/Modal/Beam → local Laya → util-LLM JSON) → `record_director_decision` writes `Chat.state_snapshot` (tension/fate/`last_director_decision`), sets `director_directive`. **Fail-closed:** if every Laya tier fails, the cascade raises `ServiceUnavailableError` (heuristic only under explicit `disabled`); the chats send handler catches it, logs `send_message_director_eval_skipped`, and the turn proceeds **without** a Director (degraded reply, no HTTP error). Post-turn, a failed audit/chain stage is isolated per-stage in `job_processing` (stage skipped, later stages still run).
-3. Actor resolution (`agent_variants.resolve_agent`) → `context_builder.build_context` (persona, RAG memories/lore, recent messages, `context_trace`) → `llm_workflow.build_chat_llm_workflow`/`build_llm_workflow` **resolves and stamps once at submission** (`resolve_llm_target`/`resolve_fallback_chain` in `services/llm_config.py`): workflow `model`/`_llm_fallback_models`/`role` + metadata `llm_model`/`llm_role`/`llm_target_source`/`preferred_provider_id`. Explicit pins collapse the chain to `[model]`; registry sources keep the ≤8 chain. `job_runner` hard-filters on the stamped model; `provider_client` consumes it verbatim (never re-resolves) and advances the stamped chain on the same provider. Context budget: an explicit caller budget wins — chats/stories pass `chat_utils.resolve_context_tokens` (per-chat `max_context_tokens` → global `ai.maxContextTokens` → 4096). Only when none is passed does `default_context_budget(kind, session)` apply: registry ctx − 2048 headroom, floor 1024; unregistered direct ids → `DEFAULT_MAX_TOKENS=4096`. HTTP returns `{user_message_id, job_id, director_decision, context_trace}`; the reply is **not** in the response.
-4. Engine (OpenAI-compatible/Anthropic/Google/Modal-llama.cpp) streams deltas; `provider_client` publishes `job.progress` → Socket.IO → `api/websocket.js` → `useChatStreaming` → `MessageTimeline`.
-5. `job_processing._finalize_llm_job` classifies the job type → `world_integration_service` writes the assistant message (`context_trace`, `token_usage`, `source_job_id`).
-6. Post-reply pipeline: `audit_stage` (18 completion gates, continuation on `finish_reason=="length"`) → `illustrate_stage` (image budget, ≤2) → `update_stage` (Statekeeper schema) → `chain_stage` (budget + re-triage). Memory extraction is enqueued when the updater is idle and the durable-memory gate ≥0.55 (or audit failed).
+### C. Roleplay chat turn (send → stream → state/commit → illustration)
+1. `ChatWorkspace` → `ChatWorkspaceContext.handleSendMessage` → `useSendMessage` → `POST /api/v2/chats/{id}/messages` (`Idempotency-Key` dedup) → `chats._send_message`. **Send-after-rewind auto-fork first** if HEAD≠tip.
+2. Prep persists user row, loads past messages (cap 200). **Triage** (only if `director_enabled`, 20 s bound): Laya cascade picks agent+variant only (fail-closed → handler logs `send_message_director_eval_skipped`, turn proceeds with default character, no HTTP error). Actor = selected agent/variant overlay or forced narrator.
+3. `context_builder.build_context`: charter → cards → variant overlay → persona → lorebook RAG → world-state → **living-world presence** → live snapshot (only when Director enabled) → opt-in fate → user directive; bucket name/description suppressed, foreign lorebooks grant-filtered; **tavern macros expanded last, server-side**.
+4. `llm_workflow.build_chat_llm_workflow` stamps model/fallback chain once at submission (pin rules §3); `job_submission_service` validates provider serves model (400 on missing/disabled/cannot-serve; resolver failures warn-and-proceed — §8). Metadata carries `context_trace`, `autonomous_turn_count=1`, `branch_id`. `request.agentic` no longer attaches tools.
+5. Engine streams deltas → `job.progress` → Socket.IO → `useChatStreaming` (throttle/watchdog; `stream_reset` on cross-provider fallback; background jobs never render as bubbles).
+6. `_finalize_llm_job` → `world_integration_service` writes the Message row → **open `chat_turn` timeline commit appended** (pre-Statekeeper snapshot).
+7. Post-turn pipeline (only if `director_enabled`, per-stage isolated): **audit** (completion + 16 gates; continuation inside audit halts the turn) → **illustrate** (gate ≥0.65, shared counter cap 2) → **update** (Statekeeper, gate ≥0.55; seals the commit with post-turn snapshot; phase-crossing may append `world_tick` commit) → **chain** (deferred to updater completion hook when an updater ran; else direct, probabilities strict 1.0/balanced 0.65/cinematic 0.50). Execution order follows `audit.next_stages`; stage numbers (update=4, illustrate=5) are labels only. Memory extraction runs only when no updater ran (audit unanswered or durable-memory gate ≥0.55); suppressed for swipe/regenerate.
+8. Manual **Illustrate**: explicit prompt → direct image job; empty → scene-prompt LLM job (tools now actually stamped) → image job; duplicate active illustration (same chat+branch) → 400.
 
-### D. Story: create → continue → export
-1. `POST /stories` creates the Story + empty Chapter 1. Chapters via `POST /stories/{id}/chapters`.
-2. Editor autosaves (2 s debounce) to `PUT /chapters/{cid}`: changed prose snapshots a `manual` revision; `absorb_prose_edit` folds prose onto beats.
-3. `POST /chapters/{cid}/continue` → `_enqueue_story_continuation`: context = up to 4 prior chapters + current beats + director preset, `build_llm_workflow(type_="story_continue")`, agentic image tool only if image budget and `max_agentic_depth`. Deliberately **no** Laya/audit/chain.
-4. Tokens stream to the editor (`useStoryStreaming`); completion appends one NARRATOR beat (idempotent on `source_job_id`).
-5. `GET /stories/{id}/export?format=md|json|epub|comic|webtoon` or `POST /chapters/{cid}/export-comic` (paid per-panel image jobs through `comic_exporter`, output under `OUTPUT_DIR/{user}/comics/comics/…`). Publish → `/read/story/:token`.
+### D. Story: create → continue → export — carried over with timeline/statekeeper deltas
+`POST /stories` (+ Chapter 1, now with own Timeline) → editor autosave (2 s) snapshots `manual` revisions → `POST /chapters/{cid}/continue`: context = prior chapters (now last-50 scan with token budget — Dec fixes) + beats + preset; stream to editor; completion appends one NARRATOR beat + sealed `story_beat` commit. Stories have `state_snapshot` (migration 131) so beats can run the unified Statekeeper; story rewind/tick asymmetries in §8. Export/publish as before.
 
-### E. Image-to-Story and Batch Story
-- **ImageToStory**: multipart image → `Stories` + empty Chapter 1 → `image_to_story` LLM job → one NARRATOR beat; UI invalidates chapters and offers "Open Story".
-- **BatchStory**: one `story_batch_generate` LLM job returns `### VARIANT N` prose; the page splits client-side. "Continue with Selected" posts a Story then a Chapter. **This currently fails with a 422** (see §8).
+### E. Onboarding enrichment (World Architect card import → world)
+1. UI (`handleAnalyzeCard` / batch ≤3 workers) → `POST /world-vault/onboarding/analyze-card` → `analyze_card_for_onboarding`: deterministic unpack → avatar vision pass → **comprehensive blueprint LLM pass** (editable `world_onboarding` prompt block; trust order card → embedded lorebook → greetings → invention) → heuristic merge (presence kind, summary, location/time, curated locations) → **per-field enrichment** (depth≠fast; one `_run_field_text` call per sparse field — personality/scenario <120 chars, world <300, locations desc/atmosphere/image_prompt thresholds; keep-if-longer; failures degrade silently to heuristics with `provenance=fallback`) → calendar/schedule rescue → provenance/completeness. **No DB writes during analysis.**
+2. Edit in UI: `CardSourceInspector` (raw card provenance), `ScenariosMappingTab` (Refine All / Enrich Greeting), `StatekeeperTurn0Tab` (tension, locked fields, tick clock editor). Granular re-runs: `extract-scenarios|extract-visual-tags|extract-statekeeper|extract-world-lore`, `enrich-field`, `enrich-stage`; "Auto-Architect All" chains them. Enrichment settings `ai.enrichmentDepth|Temperature|MaxOutputTokens|UseVision` in `config.json`; LLM mutations use a 300 s client timeout. Live kind is `world_onboarding` (`field_enrich` registration inert).
+3. Commit (`POST .../commit`): world create-or-merge by name → lorebook (embedded mapped or synthesised) → locations (+edges with `travel_ticks` 5–240) → characters (tags normalized, schedule, avatar) → opt-in NPCs → persona → scenario/chat with seeded snapshot + Timeline. Crossover tab commit auto-grants then creates chat in target world. Plain `POST /characters/import/commit` with `scope=character|world` shares the same parser/blueprint; bundles adopt their world only when the character has no real world yet.
+4. Symptom "needs a 2nd run": by design — timeouts are **not retried** (may already be billed), `fast` depth skips all field passes, ≥threshold fields count as card-authored, blueprint JSON truncation falls back to heuristics. Completeness/provenance panel is the tell; re-running analysis is safe (nothing committed).
 
-### F. Provider lifecycle
-`services/provider_service.ProviderService` creates/updates providers; `config` is merged over the stored config (a null does not remove a key). `provider_lifecycle_service.setup_provider` requires an engine and waits up to 30 s. Health: Modal tiers (container state → management plane → config verdict) then remote/direct round-trip (`/vram/status`) then inferred warm window. `LoadBalancer` gates on `healthy`; `enabled:false` is intentional. Deploy: `bash scripts/deploy.sh {list,check,image,tts,llm,beam,all} [--dry-run]`, also reachable at `POST /api/v2/providers/deploy` only when the backend runs on a host with the vendor CLI; `deploy.sh check beam` now **fails (exit 1)** without `BEAM_API_KEY` or an authenticated Beam CLI config (previously exited 0 into six auth failures). Deleting a model file from a provider is confirm-before-flip: unconfirmed main-file delete → **502**, V2 status untouched (C1). A sleeping remote LLM worker's `/models` now returns an **empty list** instead of a fabricated `{"id":"default"}` (C2); the backend's own available-models placeholder is labelled `is_placeholder:true`.
+### F. Timelines / world tick / travel / merge / crossover
+- **Spine read**: `GET /chats/{id}/timeline` (or stories) → bounded payload (COUNT + newest-500 SQL window, `?before_seq=` older pages, `head_seq` separate lookup) → `TimelineSpine` / WorldHub DAG.
+- **Fork/rewind**: spine dot → `POST /chats/{id}/branches` / `POST /stories/{id}/branches` / `POST /timelines/{id}/rewind` (confirm dialog) → `timeline_service.fork_timeline`/`snapshot_at` (first-parent walk to nearest snapshot; approximate fallback = source's current snapshot).
+- **World tick (manual)**: `run_world_tick` prepare (presence-aware cast: place excluded, entity annotated) → LLM ≤4 events + optional `new_tick` → persist (chat-only snapshot, chronology cap 30 here vs 50 elsewhere, `npc_whereabouts` per actor) → sealed `world_tick` commit; rewound → fork first. No target chat → events only, nothing persists.
+- **Travel**: `POST /timelines/{id}/travel` → `compute_travel_path` (Dijkstra) → clock advance + location move + commit. **Merge**: preview → execute (deterministic reconcile, §3) + optional Canon Chronicle entry + sealed 2-parent commit. **Crossover timeline**: `POST /worlds/crossovers/timeline` (grant either direction required) → new World inherits source calendar, genesis = merged latest lived snapshots → owner Chat/Story + Timeline.
 
-### G. Deleting a file
-`DELETE /api/files/{filename}` → `get_safe_path` → remove file + `.json` sidecar → `_delete_thumbnails` → `_soft_delete_assets` (stamp `deleted_at`; scrub `StoryChapter.image_paths`, `Message.image_path`, `CollectionImage`, session counters). All deletion paths funnel here; add new references to the scrub list here.
+### G. Provider lifecycle — carried over
+`ProviderService` CRUD (config merged, null doesn't remove keys); `setup_provider` requires an engine, waits ≤30 s. Health: Modal tiers → remote/direct `/vram/status` → inferred warm window; `LoadBalancer` gates on `healthy`; `enabled:false` intentional. Deploy via `bash scripts/deploy.sh {list,check,image,tts,llm,beam,all} [--dry-run]` or `POST /api/v2/providers/deploy` (host CLI required). Unconfirmed main-file model delete from a provider → 502 with status untouched. Sleeping remote LLM `/models` returns empty list (no fabricated placeholder).
+
+### H. Deleting a file — carried over
+`DELETE /api/files/{filename}` → safe-path → file+sidecar removal → thumbnails → `_soft_delete_assets` (stamp `deleted_at`; scrub `StoryChapter.image_paths`, `Message.image_path`, `CollectionImage`, session counters). All deletion paths funnel here; register new file references there.
 
 ---
 
 ## 5. State and data
 
-**Source of truth:** PostgreSQL 16 + pgvector. Core entities (`core/entities.py`): Character, Chat, Message, Story, StoryChapter, StoryChapterRevision, StoryBeat, Lorebook, LorebookEntry, Persona, World, Location, Scenario, VoiceModel, CharacterMemory, Provider, Job, Asset, Collection, DirectorTrace. Repositories in `infrastructure/repositories/`. Assets are also indexed in the `assets` table; output files exist on disk.
+**Source of truth:** PostgreSQL 16 + pgvector. Core entities (`core/entities.py`): Character, Chat, Message, Story, StoryChapter, StoryChapterRevision, StoryBeat, Lorebook, LorebookEntry, Persona, World, Location, Scenario, VoiceModel, CharacterMemory, Provider, Job, Asset, Collection, DirectorTrace, **Timeline, TimelineCommit, LLMModelCapability**. Repositories in `infrastructure/repositories/`. Assets are also indexed in the `assets` table; output files exist on disk.
+
+**World membership:** every member table (Character, Lorebook, Location, Scenario, VoiceModel, Story, Chat, Timeline, Persona — `world_ownership.MEMBER_TABLES`) has `world_id` NOT NULL; "no world" = the shared bucket row (cannot be deleted; world delete re-homes all members to it). Writes via `link_to_world`; forward gate `assert_world_compatible`, reverse move gate `assert_no_ungranted_references`. Persona `world_id` is home/soft scope only. `GET /worlds` returns per-world member `counts` (feeds `WorldLinkRow`).
 
 **Persisted config/state:**
-- `Chat.state_snapshot` — world clock, tension/fate, last director decision, character state. Writers must start from `updater_service.snapshot_copy`; shallow copies share nested dicts and a flush can emit no UPDATE.
-- `DATA_DIR/llm_config.json` (`services/llm_config.py`, atomic write under lock, mtime cache) — canonical **`role_targets: {rp,util,decisions} → {provider_id, model_id}`** (written by `PUT /api/v2/llm/role-targets` from LLM Studio routing cards; empty model clears that role; `disabled` legal only for `decisions`). Legacy keys `provider_id`/`model_id`/`active_rp`/`active_util`/`active_decisions` are migration inputs, dropped on first role-target write (`active_image` survives — not in the legacy list). Per-chat/story pins live on the DB rows (`Chat.llm_model`, `Story.llm_model`), not here.
-- `config.json` (`COMFY_CONFIG_PATH`) — runtime behavior (concurrency, timeouts, scheduler, image processing), UI-editable; env wins. Pass-2 removals: inert sections `worker`/`model_sync`/`downloads`/`modal`/`jobs_cleanup` and `jobs.default_limit`/`jobs.max_in_memory` are gone (stale keys in an old file load harmlessly via deep-merge but writes now 422 `extra=forbid`; `get_worker_backend_url` untouched). New surface: `roleplay.{label_speakers,narrator_prefix="[Narration]",image_prefix}`, `ai.ragMaxDistance=0.6` (set `2.0` for old unconditional top-N), `ai.memoryExtractionEnabled`, user `system_prompt_library` merged beside fixed `system_prompts`. Settings schema defaults derive from `DEFAULT_CONFIG` (drift-tested); `api.cors_origins`/`gzip_minimum_size` are flagged restart-required.
-- **System-prompt blocks** (`PUT /api/settings/system-prompts`, B-13): unknown keys → **400** listing dropped + accepted keys, nothing persisted; known key emptied → override removed, compiled default applies on read. User library CRUD under `/system-prompts/library` unchanged in shape.
-- localStorage — generator drafts, sidebar collapse, UI settings, `tnhfantasy_setup_complete`, `tnh_selected_template`; `utils/safeStorage.safeSetItem` swallows quota/private-mode throws on new writes.
-- React Query cache — all server data; defaults `staleTime` 5 min, `gcTime` 30 min, `retry` 1 for queries and **0 for mutations**, no refocus refetch. UI settings can change stale/gc only.
-
-**Frontend state rule:** Zustand holds UI/drafts (`useStore`, `generatorStore`, `settingsStore`, `worldVaultStore`, `confirmationStore`); React Query holds server data and realtime job/cache updates. Do not put server data in Zustand.
-
-**Cache keys:** World Vault keys are `buildQueryKey(QUERY_KEYS.X)` → `['world_vault', X, …]` (`constants/queryKeys.js`). Non-vault namespaces are literals: `['gallery']`, `['providers-page']`, `['models']`, `['model-directory']`, `['llm']`, `['scheduler_status']`.
-Composite invalidation: `useWorldVaultResource.invalidateVaultAggregates` (timeline/dashboard/search/entity), `invalidateWorldMembership` (whole `worlds`), entity-specific readers in `STATE_MANAGEMENT.md`; `utils/modelCacheInvalidation.invalidateModelCaches`; `useGallery.invalidateGalleryAggregates`; `useProvidersPageData.invalidateProviders`. A mutation that writes a story/character etc. without calling these leaves the sidebar/story lists stale for up to 5 min.
-
-**Ephemeral:** query cache, streamed text, modal state, queue visualization, toasts, confirmation dialogs.
-
-**Startup recovery:** PENDING/RUNNING jobs are re-enqueued (and POST_PROCESSING is completed, not re-run); preserve this when touching lifecycle code.
+- `Chat.state_snapshot` / `Story.state_snapshot` — world clock (tick-authoritative), tension/fate, characters, inventory/quests/relationships, `locked_fields`, `chronology_log`. Writers: Statekeeper (via `updater_service.snapshot_copy` — shallow copies share nested dicts and can silently emit no UPDATE), rewind, time-jump, world tick, travel, merge, crossover genesis. `timeline_commits.snapshot_after` is the per-commit record (chat = full snapshot; story = thin `{memory, chapter_id, beat_id}` + nested `state_snapshot`). `Chat`/`Story.timeline_id`, `Timeline.head_commit_id` pointers.
+- `DATA_DIR/llm_config.json` (`services/llm_config.py`, atomic write, mtime cache) — canonical `role_targets`; legacy `active_*` keys migration inputs only. `PUT /llm/default-provider` is gone (405).
+- `config.json` (`COMFY_CONFIG_PATH`, prod = `/data/config.json`; env > file > `DEFAULT_CONFIG`). Notable: `jobs.5xx_max_retries=1`, `ai.maxContextTokens` (ceiling 32768, Dec-10 aligned UI slider), `ai.ragMaxDistance=0.6`, `ai.enrichmentDepth|Temperature|MaxOutputTokens|UseVision`, `ai.idleSimEnabled`, user `system_prompt_library`, `roleplay.{label_speakers,narrator_prefix,image_prefix}`. Shipped repo `config.json` is now a minimal override; its `generator.prompt_shortcuts` is outside the write allow-list (loader deep-merges regardless) — impact **unverified**.
+- System prompts (`PUT /api/settings/system-prompts`): unknown keys → 400 nothing persisted; emptied known key removes override. 34 blocks incl. `world_*`/`onboarding_*`.
+- localStorage — generator drafts, sidebar collapse, UI settings, `utils/safeStorage` try/catch guards on writes.
+- **Frontend rule:** Zustand = UI/drafts only; React Query = all server data + realtime writes (staleTime 5 min, mutations retry 0). Vault keys `['world_vault', X, …]` via `buildQueryKey`; timelines use chats/stories-scoped keys (`useChatTimeline`/`useStoryTimeline` in `hooks/useTimeline.js` — same file also holds the Activity `useTimeline`). Composite invalidation via `invalidateVaultAggregates`/`invalidateWorldMembership`/`invalidateModelCaches`/`useGallery`; a mutation missing these leaves lists stale up to 5 min.
+- **Startup recovery:** PENDING/RUNNING jobs re-enqueued; POST_PROCESSING completed not re-run. Preserve when touching lifecycle.
 
 ---
 
 ## 6. Config and external dependencies
 
-**Env (`COMFY_*`, `.env.example*` canonical):** `COMFY_DATABASE_URL`, `OUTPUT_DIR`, `INPUT_DIR`, `COMFY_PREVIEW_CACHE_DIR`, `HF_TOKEN`, `CIVITAI_TOKEN`, `MODAL_TOKEN_ID/SECRET`, `BEAM_API_KEY`, `COMFY_CORS_ORIGINS` (`.env` beats compose's interpolated default), `COMFY_WORKER_BACKEND_URL`, `COMFY_BACKEND_BIND`, `COMFY_FRONTEND_BIND` (compose default `127.0.0.2`), `COMFY_WARM_LOCAL_MODELS`, DB pool vars, `COMFY_PROVIDER_TOKEN`. `PGVECTOR_TEST_URL` enables Postgres/pgvector tests.
-**Runtime settings** (`config.json`): job concurrency/timeouts/retries, scheduler intervals, `ai.*` (temperature, RAG/memory toggles incl. `ragMaxDistance`/`memoryExtractionEnabled`; `default_llm_model` is now only the compat fallback — the canonical resolver never reads settings), prompt blocks. **Context budget**: an explicitly passed budget wins (chats/stories: per-chat → `ai.maxContextTokens` → 4096); otherwise `default_context_budget` follows the resolved model's registry window (see §4C).
+**Env (`COMFY_*`, `.env.example*` canonical):** `COMFY_DATABASE_URL`, `OUTPUT_DIR`, `INPUT_DIR`, `COMFY_PREVIEW_CACHE_DIR`, `HF_TOKEN`, `CIVITAI_TOKEN`, `MODAL_TOKEN_ID/SECRET`, `BEAM_API_KEY`, `COMFY_CORS_ORIGINS`, `COMFY_WORKER_BACKEND_URL`, `COMFY_BACKEND_BIND`, `COMFY_FRONTEND_BIND`, `COMFY_WARM_LOCAL_MODELS` (default on), `COMFY_IDLE_SIM_ENABLED`/`COMFY_IDLE_SIM_INTERVAL_SECONDS` (lifecycle registration switch), `COMFY_UVICORN_RELOAD` (prod compose = 0), DB pool vars, `COMFY_PROVIDER_TOKEN`, upload/export caps, maintenance-sweep knobs (`COMFY_5XX_MAX_RETRIES` etc.). `PGVECTOR_TEST_URL` enables Postgres/pgvector tests. No new env blocks this window (wording-scale diff).
 
-**External services:** Modal (image, TTS, `tnh-llm` llama.cpp), Beam (GPU, storage, download, extractor, LLM, TTS), direct ComfyUI URL, remote agent, CivitAI API, HuggingFace. `modal_llm` alias `modal_vllm` is llama.cpp, not vLLM.
+**Runtime settings:** see §5. Context budget: explicit caller budget wins (chats/stories: per-chat → `ai.maxContextTokens` → 4096); otherwise follows the resolved model's registry/capability window. Pipeline limits (`core/pipeline_limits.py`): autonomous turns 4, continuation attempts 4 total, agentic images 2/turn, act tokens 2048, gates 0.55/0.65, chain probabilities 1.0/0.65/0.50, Director 15 s, triage 20 s, job inactivity 600 s.
 
-**When missing:** DB down → startup fails (migrations can't run). No Modal/Beam creds → only those providers fail; others still work. CivitAI/HF down → Discover/autopopulate/resync fail, generation unaffected. Missing required models → `POST /generate` returns 400 `MissingModelsError`, not a queued job. Engine absent → provider is `unavailable`/excluded, not crashed.
+**External services:** Modal (image, TTS, `tnh-llm` llama.cpp), Beam (GPU/storage/download/extractor/LLM/TTS), direct ComfyUI, remote agent, CivitAI, HuggingFace. `modal_llm` alias `modal_vllm` is llama.cpp, not vLLM. **When missing:** DB down → startup fails. No Modal/Beam creds → only those providers fail. CivitAI/HF down → Discover/autopopulate/resync fail, generation unaffected. Missing models → 400 `MissingModelsError`, not a queued job. Engine absent → provider `unavailable`, not crashed.
 
-**Contracts pinned by tests:** `test_deployable_contract.py` (AST both directions), `test_provider_core_parity.py` (deliberate fork, do not unify; now an active semantic contract — file-size/upload caps across deployable + remote_agent + backend copies, response-envelope parity, source-text guards against the `>=0` cap bug — see `docs/provider-core-fork-audit-2026-12-06.md`), `test_api_docs_contract.py` + `scripts/generate_api_docs.py`, `test_env_contracts.py`, `test_crud_tails.py` / `test_update_null_guards.py` / `test_settings_exposure.py`, frontend `vaultQueryKeyInvariants` / `queryErrorInvariants`.
+**Contracts pinned by tests:** `test_deployable_contract.py`, `test_provider_core_parity.py` (deliberate fork — do not unify), `test_api_docs_contract.py`, `test_env_contracts.py`, `test_crud_tails.py`/`test_update_null_guards.py`/`test_settings_exposure.py`, plus newer `test_timelines.py`, `test_timeline_merge.py`, `test_living_world_service.py`, `test_world_anchors.py`, `test_model_capabilities.py`, `test_llm_config_resolution.py` (now committed), `test_reset_roleplay_data.py`, `test_prompt_parity.py`; frontend `vaultQueryKeyInvariants`/`queryErrorInvariants`.
 
-**Docker:** `docker-compose.yml` = `db` (pgvector/pg16) → `backend_v2` (mounts `./data:/data`, `./:/comfyui:ro`, loopback `8002` plus optional `COMFY_BACKEND_BIND`) → `frontend_v2` (nginx, `5174`). Dev override mounts `./backend_v2:/app` and enables uvicorn reload; without it edits do not reach the backend. `scripts/preflight.sh` creates the external `metrics`/`proxy` networks; compose fails with an unrelated error without them.
+**Docker:** `docker-compose.yml` = `db` (pgvector/pg16) → `backend_v2` (mounts `./data:/data`, `./:/comfyui:ro`, publishes loopback `8002` + `${COMFY_BACKEND_BIND:-10.10.0.1}:8002`, `COMFY_CONFIG_PATH=/data/config.json`, `COMFY_UVICORN_RELOAD=0`, deliberate `PYTHONPATH=/data/modal_pkg`, `/api/ready` healthcheck) → `frontend_v2` (nginx, `5174`). Dev override mounts `./backend_v2:/app` + reload; without it edits don't reach the backend. `scripts/preflight.sh` creates external `metrics`/`proxy` networks. `backend_v2/scripts/reset_roleplay_data.py` wipes roleplay tables (maintenance script; behavior **unverified** this pass).
 
 ---
 
@@ -229,96 +221,116 @@ Composite invalidation: `useWorldVaultResource.invalidateVaultAggregates` (timel
 
 | User says | Look first (in order) |
 |---|---|
-| "The thing in the sidebar doesn't update" | React Query cache key/invalidation for that entity: `useWorldVaultResource`, `invalidateVaultAggregates`, `utils/modelCacheInvalidation`, `useGallery`; 5-min `staleTime` makes a missed invalidation look permanent; `EXPERT_TOOLS` for a nav mismatch |
-| "That button does nothing" | Global mutation error toast (`MutationCache.onError`), a 422 validation (`extra='forbid'` fields — BatchStory), a disabled guard (`GuardedChat`/`GuardedStory`), a route not in the sidebar → check `App.jsx` and network tab; `RouteQueryGuard` redirects on 404 |
-| "It feels slow after I import" | `in_process_reconciliation` downloads/semaphore, model sync toasts, `useModelDirectories` (20k cap), gallery page-0 refetch, `wait_for_gallery_outputs`, provider cold start (Modal `cold`) |
-| "It's stuck / spinner forever" | pre-`c7599a5f` failed fetches rendered as loading/empty; now `QueryState.QueryErrorState`; check `isError`, backend route 500, `api/client.js` timeout (408) |
-| "Chat stops mid-reply" | Socket.IO disconnect (reconnect 1→30 s), 300 s stream watchdog, `job.progress` throttle, provider timeout/`context_length` (prune-and-retry), notification origin filtering |
-| "Chat reply has no images / Statekeeper did nothing" | image budget (`MAX_AGENTIC_IMAGES`, `gate_illustrate` 0.65), updater gate 0.55, provider dropped `response_format`, Director disabled suppresses memory extraction |
-| "Images are missing after generation" | finalization/reconcile (`asset_reconciler`), `wait_for_gallery_outputs`, `POST_PROCESSING` recovery, asset soft-delete/scrub path |
-| "Story I made from Batch doesn't open" | known `sequence` 422 in `BatchStory.handleContinue` vs `ChapterCreate(extra='forbid')` |
-| "New story doesn't appear in sidebar" | missing `invalidateVaultAggregates`/STORIES invalidation in a raw-client create path |
-| "Export/comic takes forever" | paid per-panel image jobs in `comic_exporter` (up to 3 concurrent, 300 s each); static comic is PIL only |
-| "Provider shows offline but works" | telemetry polling misses, `enabled:false`, warm-window inference, `check_health` config-only; Modal "cold" is normal |
-| "Job timer starts at minutes instead of 0" | `JobCard.ElapsedTime` now uses `serverNow()` (`api/client.js`), anchored to the HTTP `Date` header, so client clock skew no longer shifts it. If a number still looks wrong, compare `metadata_.client_submitted_at` (browser) with `metadata_.api_received_at` (server) on the job row. |
-| "Settings don't stick / restart loses them" | `config.json` vs `.env` precedence; UI settings localStorage; `llm_config.json` atomic write |
-| "Chat lost its world state / clock" | `snapshot_copy` rule, `MutableList` in-place mutation, updater gate filtering |
-| "Voice presets don't apply" | Check the voice's `voice_preset` actually saved (now declared on create/update models and round-trips — `voices.py`); speak paths read `voice_preset` before `voice_profile`; migration 110 added the column (`xtts→qwen3_tts` default) |
-| "Search returns nothing for a type" | type-filtered SQL search guard; `?type=` singular vocabulary; RAG distance config (`ai.ragMaxDistance`, default 0.6 — raise toward 2.0 for old unconditional behaviour) |
-| "Chat reply is flat / Director did nothing but no error" | Director now fails closed: all Laya tiers down → `ServiceUnavailableError` caught in the send handler → turn proceeds Director-less with only a log line. Check Laya/provider health; heuristic only under explicit `disabled` role target |
-| "Wrong model answered / billed a different model than the card shows" | Role-target resolution in `services/llm_config.py` (`role_targets` → stamp at submission → hard filter at dispatch); explicit pins collapse the fallback chain. Compat wrappers still fall back to `get_default_llm_model()` — see §8 |
-| "Delete job / clear queue refuses" | Now refused while any PENDING/active job exists (cancel first); bulk delete is terminal-status-scoped — `services/job_service.py` `delete_job`/`clear_all_jobs` |
-| "Model delete from provider fails 502" | Confirm-before-flip (C1): no engine / non-in-process runtime / unconfirmed bytes → 502 with status untouched; check provider runtime + engine |
-| "Gallery/files list 400s on a big limit" | Output listing now rejects `limit > 200` with 400 instead of clamping (C4) — page with `offset`; models branch still pages to 500 |
-| "My custom OpenAI-compatible model isn't in the picker" | `GET /llm/available-models` lists only the single provider `resolve_default_provider` picks; the per-chat and Agent Studio pickers use that list. Use the Model Cluster role-card free-text Model ID (or make the provider the default); the resolver accepts arbitrary ids plus a provider pin. |
+| "The thing in the sidebar doesn't update" | React Query key/invalidation for that entity (`invalidateVaultAggregates`, model/gallery invalidators); 5-min staleTime makes a miss look permanent; nav mismatch → `EXPERT_TOOLS` |
+| "That button does nothing" | Mutation error toast; 422 `extra='forbid'` (BatchStory §8); disabled guard; route not in nav → `App.jsx` + network tab; route-guard redirect on 404 |
+| "It feels slow after I import" | `in_process_reconciliation` downloads, model-sync toasts, `useModelDirectories` 20k cap, gallery page-0 refetch, provider cold start |
+| "It's stuck / spinner forever" | `QueryErrorState` (failed fetches), backend 500, `api/client.js` timeout (408) |
+| "Chat stops mid-reply" | Socket.IO reconnect (1→30 s), 300 s per-job watchdog, provider timeout/`context_length` prune-retry, origin filtering |
+| "Reply is flat / Director did nothing, no error" | **Expected-ish now:** Director is routing-only — check `context_trace.director_decision`/`selected_agent` + Studio traces; missing decision = `send_message_director_eval_skipped` (all Laya tiers down → fail-closed → default character). Prose quality = card + variant + charter |
+| "Statekeeper did nothing / flat on Modal/Beam/Anthropic but fine on OpenAI-compat" | `response_format` dropped on Anthropic/Modal/Beam (§8 matrix); else updater gate 0.55, ungated keys dropped+logged, `locked_fields` |
+| "No images in reply" | Illustration gate 0.65, image counter cap 2, `director_enabled=false` disables whole post-turn block |
+| "Illustrate says already in progress (400)" | Duplicate guard found active `scene_prompt|scene_illustrate|chat_image` job for chat+branch (50-job scan); wait or check Background Tasks for stuck PENDING |
+| "Clock wrong: header Day 1, spine Day 7 / Bell noun wrong / jumps to midnight" | Three stores (§3 clock): seeder inherited-snapshot short-circuit, legacy `clock_tick=null` band-start renders, updater phase-only reset to band start (`updater_service`, `timeline_service`, `worldClock.js`, `WorldStagePill`); migrations 124/128 applied? (needs DB) |
+| "Literal `{{char}}` everywhere" | Cyan chip = display ctx gap (cosmetic; server still expands). Red chip = unknown macro → verbatim to model (fix token). Plain text = surface without `MacroText`. In reply text = backend verbatim tails (§8) |
+| "Enrichment failed, second run worked" | Silent per-field degradation: timeout not retried, `fast` depth, ≥threshold treated as authored, JSON truncation → heuristics. Check provenance/completeness + depth + provider health (§4E) |
+| "Tags ended up in image prompts / tags vanished on export" | Two fields: `tags` (card metadata) vs `visual_tags` (image). Check which `CharacterModal` input was edited |
+| "Export says V3 but SillyTavern shows V2" | Default/v3 exports carry **both** `chara` (V2) and `ccv3` chunks; client picks one. Expected |
+| "Bundle import didn't restore my world" | Adoption only when character has no real world; pack-shared world wins by design |
+| "I rewound and sent — now I'm in a different chat" | Send-after-rewind auto-fork (§3) — by design; story fork only with prompt + beat HEAD |
+| "Rewound but header/state didn't change" | Snapshot-less legacy commit (approximate, no restore) or story rewind (HEAD-only) |
+| "Fork button greyed on spine" | Commit kind has no `message_id`/`beat_id` (system/world_tick/travel/time_jump/merge) |
+| "World tick button did nothing / no tick dot" | No target chat (WorldArchitect destination tick = preview), `tick_phases` unset, seq-collision swallowed, or tick forked into `forked_chat_id` |
+| "'crossover grant required' / foreign item blocked" | Exact strings: timeline mint `"crossover grant required before creating a crossover timeline"`; merge `"Cross-world merge requires an active crossover grant…"`; attach `"… belongs to world '…' — grant a crossover from that world first."`; move `"… still referenced by … without a crossover grant."` Also: grant direction reversed, bucket-as-scope still needs grant, wizards disable foreign items even when granted, travel strict same-world |
+| "NPC not where tick/schedule said / present list empty" | `npc_whereabouts` dict-vs-string resolver mismatch (§8), schedule slot location_id/name mismatch, WorldHub preview scrubber defaults Day 1/first band |
+| "Travel refused: rewound / different world" | `execute_world_travel` guards; pill advertises 30 ticks where backend unreachable = 45 |
+| "Time jump blocked" | Rewound timeline (backend refusal toast; pill doesn't check client-side) |
+| "Merged timelines lost whereabouts/mood/skills" | `_reconcile_snapshots` unions only inventory/quests/relationships + 8 scalars + clock; rest silently target's |
+| "Images missing after generation" | Asset reconciler, `wait_for_gallery_outputs`, POST_PROCESSING recovery, soft-delete scrub path |
+| "Story from Batch doesn't open / Failed to create story" | Known `sequence` 422 (§8) — verified still present |
+| "New story doesn't appear in sidebar" | Missing vault invalidation on a raw-client create path |
+| "Export/comic takes forever" | Paid per-panel jobs (≤3 concurrent, 300 s each); static comic is PIL only |
+| "Provider shows offline but works" | Telemetry misses, `enabled:false` (paused), warm-window inference; Modal "cold" is normal |
+| "Job timer starts at minutes instead of 0" | `serverNow()` (`api/client.js` Date-header anchor); compare `client_submitted_at` vs `api_received_at` on the row |
+| "Settings don't stick" | `config.json` vs env precedence; `llm_config.json` atomic write; UI localStorage |
+| "Chat lost world state/clock" | `snapshot_copy` rule, `MutableList` in-place mutation, gate filtering, Director-off snapshot omission |
+| "Voice presets don't apply" | `voice_preset` saved + read before `voice_profile` (migration 110) |
+| "Search returns nothing for a type" | Type-filter SQL guard; `?type=` singular vocab; `ai.ragMaxDistance` (0.6 default; 2.0 ≈ old unconditional) |
+| "Wrong/default model answered" | Role-target resolution + compat fallbacks (§8): model-only pins take role provider; `resolve_fallback_chain` substitutes default model on resolver failure; submission warn-and-proceed |
+| "Custom OpenAI-compat model isn't in picker" | `GET /llm/available-models` lists only the default provider's models; use Model Cluster free-text Model ID or provider-scoped picker |
+| "Model delete from provider fails 502" | Confirm-before-flip: no engine / non-in-process / unconfirmed bytes → 502, status untouched |
+| "Files list 400s on big limit" | `limit > 200` rejected 400 (output listing); page with `offset` |
+| "Double-clicked retry / retry did nothing" | Fixed Dec-09: CAS claim + copy in one transaction converge on one job; missing models consume nothing |
 
 ---
 
 ## 8. Fragile or surprising (verified unless marked)
 
-- **Batch Story is broken**: `BatchStory.handleContinue` posts `{title, content, sequence: 1}`; `ChapterCreate` is `extra='forbid'` and has no `sequence`, so the chapter request 422s and the toast says "Failed to create story". Read in both files; not executed.
-- **`story_batch_generate` has no classifier**: it falls through as `chat_reply` with no `chat_id`; variant prose exists only in the job output and is never persisted server-side.
-- **Two different comics**: `?format=comic|webtoon` is a static PIL render of text+existing images; `/export-comic` is a paid AI panel generator writing under `comics/comics/…`.
-- **Pipeline order contradiction**: `audit.next_stages` runs `illustrate` before `update`, while the manifest numbers and docstring say update=4, illustrate=5. Execution follows `next_stages`.
-- **Triage writes no `DirectorTrace`**: `triage_stage` calls the evaluator without `chat_id`/turn, so Studio's "pre-generation triage" trace claim is only partly true.
-- **Structured output is provider-dependent**: only OpenAI-compatible and Google engines honor `response_format`; `ModalLlamaCPPEngine` and `external_worker` drop it silently. No schema validator and no retry — the Statekeeper/memory parsers are lenient.
-- **Director fails closed, but callers absorb it differently**: the cascade raises `ServiceUnavailableError` when all Laya tiers fail (heuristic only under explicit `disabled`). The chats send handler catches it and proceeds Director-less (no HTTP error, only a log line — a "flat reply" with no visible cause); post-turn pipeline stages are isolated per-stage. Compat wrappers (`resolve_model_for_kind`, `resolve_chat_reply_model`, `resolve_fallback_chain`) still fall back to `get_default_llm_model()` instead of failing closed, and `llm_workflow` swallows resolver exceptions to a role-only stamp — so not every path is strict.
-- **Director-off chats lost memory extraction**: the former `elif character_id` fallback in `_finalize_llm_job` is gone; with the Director disabled, no episodic memories are extracted.
-- **Pagination headers are backend-only**: `X-Total-Count/Limit/Offset/Has-More` are written but no frontend code reads them; pages still fetch whole tables. `total_rows()` runs even when no page was requested.
-- **Null guards are now consistent**: all vault update models (incl. lorebook entries) reject explicit nulls on NOT NULL columns via `reject_explicit_null` (422, row untouched). Deliberate exceptions: chats PATCH treats null as "not supplied"; nullable columns may be cleared. Shared CRUD tails live in `api/routes/world_vault/crud_tails.py` (`persist_new`/`apply_update`/`delete_entity`/`get_or_404`); chats/stories keep bespoke world-id sentinel semantics and worlds delete uses `kind=None` + detach (not the `"world"` scrub).
-- ~~Voice presets unreachable~~ — **fixed**: `VoiceModelCreate/Update` declare `voice_preset`, it round-trips, speak paths read it before `voice_profile`, and migration 110 carries the column.
-- **`useAgents` sends `include_disabled`; the route reads `enabled_only`** — ignored parameter.
-- **Personas are global**, unlike every other vault member (`world_id` absent; not in `MEMBER_TABLES`).
-- **Palette has no Worlds entry** although its comments claim `EXPERT_TOOLS` supplies one; `/worlds` is sidebar-only.
-- **Unlinked routes**: `/world-map`, `/relationship-timeline`, `/image-to-story`, `/batch-story`, `/providers/cost` have no nav/palette entry.
-- **Custom direct models are first-class**: `resolve_llm_target` accepts arbitrary ids and honours a `provider_id` pin; `can_provider_serve_model` treats direct types as serving any concrete id. `GET /llm/providers/{id}/models` + the shared `ModelPicker` feed provider-scoped suggestions into the Model Cluster cards, `ChatContextPanel`, `StoryContextPanel` and `AgentModal`, and every picker accepts free text. An explicit role target still collapses the fallback chain to `[model]` (no failover), which the Effective runtime panel shows.
-- **`ai.*` has one editor**: LLM Studio → Inference & Runtime owns sampling/context/RAG/memory/TTS/idle-sim; Settings → AI/LLM keeps the Studio links, live cluster summary and System Prompt Blocks, and points at Studio for the rest. `llm.timeout`/`llm.max_retries`/`llm.stagger_delay` remain under Settings → Backend.
-- **Per-chat model pins do not pin the provider**: submission re-resolves `resolve_llm_target(workflow["type"], session)`; a role target's `provider_id` wins even over a chat/story model pin. LLM submission validates that provider before creating a job (`job_submission_service._resolve_and_validate`): missing/disabled/provider-cannot-serve-model raises `ValidationError` → HTTP 400, except placeholder/sentinel ids incl. `disabled`. A pin still changes only the model; the provider is the role target.
-- **Two update vocabularies**: `CharacterCreateRequest` forbids extras, `CharacterUpdateRequest` ignores them — a typo'd field returns 200 and does nothing.
-- **`MutableList` + shallow-copied `state_snapshot`** loses in-place writes (see §5).
-- **`_prior_chapter_messages` limits to 4 before breaking** on the current chapter, so a late chapter can get no prior context.
-- **Worker heartbeats open a new psycopg2 connection each time** (`worker_registry.py`); only the NOTIFY publisher was pooled.
-- **`prune_stale_providers` is a no-op**; nothing writes `config["_server_last_seen_at"]`.
-- **`build_voice_clone_workflow` has no caller**; voice cloning is implemented but unreachable.
-- **`llm_trace` is write-only**; `GET /api/v2/memories` and semantic reindex routes have no frontend consumers.
-- **Working tree is dirty at this recording**: 28 modified files + 1 untracked test (in-progress LLM-resolution follow-on). Provenance is mixed (see header): untouched-file claims match HEAD `7ad1c7bd`; LLM/Director/chat/pipeline/context-budget/Studio claims were read from the working tree and describe HEAD+WIP. Re-verify those surfaces against committed HEAD before relying on them. (The previous map's one-file `provider_client.py` WIP is committed.)
-- **Job elapsed time is server-anchored** (2026-12-05): `api/client.js` records the offset from the response `Date` header and exposes `serverNow()`; `JobCard` and `JobDetailsModal` pass it to `formatElapsed`. Before this, a browser clock 3m52 fast opened every new job card at "3m 52s". The same skew still makes `client_upload_seconds` negative, so `job_processing.py` skips that telemetry (`>= 0` guard) — the timer fix does not repair that server-side field.
-- **`docs/api.md` is generated**; after router changes regenerate it or `test_api_docs_contract.py` fails.
+**Still broken (code-checked this pass):**
+- **Batch Story save**: `BatchStory.handleContinue` posts `{title, content, sequence: 1}`; `ChapterCreate` is `extra='forbid'` without `sequence` → 422 "Failed to create story". Generation half was repaired (job polling + client-side split) — paid generation now succeeds, save still fails. Verified directly.
+- **`story_batch_generate` has no classifier**: falls through as `chat_reply` (expects `chat_id`); variant prose never persisted server-side; frontend masks by reading job text.
+- **Pipeline numbering contradiction**: stages numbered update=4/illustrate=5, execution illustrate→update via `audit.next_stages` (now documented, not resolved). Continuation-inside-audit halts illustrate/update/chain that turn.
+- **Triage/chain write no `DirectorTrace`**: `triage_stage` omits `chat_id`; chaining has no `chat_id` param. Only audit traces — Studio's "pre-generation triage trace" claim is false.
+- **`response_format` matrix**: forwarded by OpenAI-compat (`strict:false`) + Google + Remote/engine-proxy; **dropped by Anthropic, Modal-llama.cpp, Beam WS**. Schema-bound jobs (Statekeeper, memory) run unconstrained on those transports. No validator/retry; lenient parsers.
+- **Fail-closed absorption**: send handler catches broad `Exception` → warning log only, Director-less turn, no user-visible flag. Compat residuals: `resolve_fallback_chain` → default model; submission `_resolve_and_validate` warns and proceeds with `target=None`; `llm_workflow` stamp failures warn-and-continue.
+- **Director-off chats**: whole post-turn block (audit/illustrate/update/chain/memory) gated on `director_enabled`; snapshot also omitted from prompts. No `elif character_id` memory fallback.
+- **Two comics**: static PIL `?format=comic|webtoon` vs paid `/export-comic` panel generator. Naming collision unchanged.
+- **Pagination headers backend-only**: `X-Total-Count/Hasmore/Limit/Offset` written, never read by frontend; pages fetch whole tables.
+- **`useAgents` mismatch (inverted)**: frontend sends `include_disabled`, route reads `enabled_only` — `include_disabled=false` silently still returns disabled agents.
+- **Palette comment lies**: claims `EXPERT_TOOLS` supplies a Worlds row; `navigation.js` has none. `/worlds` sidebar-only; WorldHub navless (§3).
+- **Unlinked routes**: `/world-map`, `/relationship-timeline`, `/image-to-story`, `/batch-story`, `/providers/cost`, `/worlds/:worldId` have no nav/palette entry.
+- **Model-only pins don't pin provider**: `llm_provider_id` decides; model-only pin takes role target's provider. Provider-carrying pins now win end-to-end (changed).
+- **Character update `extra=ignore` vs create `extra=forbid`**: typo'd fields on update 200-and-drop (own comment admits it); known fields (`group_greetings`/`creator`/`version`, `tags`/`visual_tags`/`presence_kind`) now round-trip.
+- **`MutableList` + shallow `state_snapshot` copies** still lose in-place writes; convention holds in audited writers, mechanism unchanged (full sweep **unverified**).
+- **Worker heartbeats** open a fresh psycopg2 connection per heartbeat (`worker_registry.py`, ~10 sites).
+- **`prune_stale_providers` is a deliberate no-op** (nothing writes `_server_last_seen_at`); hardened/intentional in Dec-10.
+- **Voice cloning unreachable**: `build_voice_clone_workflow` deleted (tombstone only); Voice Design/Speak is the live path.
+- **`llm_trace` write-only** (no reader). Memories sub-claim changed: `useMemories` hook now exists (page surfacing **unverified**).
+- **Persona (corrected)**: `world_id` mandatory NOT NULL + bucket-backed + in `MEMBER_TABLES` since 121/122 — but soft scope: offered everywhere, never gated ("a persona is the user"). Old map's "global" and the Dec-10 scout's "still global" are both wrong.
+- **`npc_whereabouts` shape mismatch**: tick writer stores dicts, presence resolver coerces with `str(v)` → live overrides effectively never resolve (strong code evidence; runtime **unverified**).
+- **Idle-sim on rewound chat**: refreshes original chat, ignores returned `forked_chat_id` → idle reply built pre-tick.
+- **Story asymmetries**: rewind HEAD-only (no state restore), time-jump writes no live snapshot, manual tick via `timeline_id` persists nothing. Chat tick with no chat likewise persists nothing.
+- **`append_commit` seq derives from HEAD**: callers forgetting the rewound guard collide on unique seq (tick fork-fallback deliberately relies on swallowed collision).
+- **Merge partial-write silence**: canon entry + marker message failures swallowed; service commits internally.
+- **Wizards disable foreign items even when a grant exists** (partition-based, no grant lookup). Generic graph-edge DELETE can delete a grant bypassing the dedicated revoke guard.
+- **Clock display disagreements**: pill travel fallback 30 vs backend 45 unreachable ticks; WorldHub preview hard-coded Day 1/first band; chronology caps differ by writer (tick 30 vs updater/travel/merge 50); legacy `clock_tick=null` renders at band start.
+- **Dead-but-live `director_directive`** param (never set by send path; pinned by parity test). **Duplicate-illustration guard** scans only 50 active jobs (Python-side match) — can miss under load; autonomous stage doesn't call it. **Bucket content unnamed**: bucket lore/locations inject grant-filtered while name/description suppressed. **Macro tails**: unknown/empty-persona/fixed-with-args/depth>4/scan>2000 reach model literally; `pick` not sticky per chat. **Hour-slip heuristic** in calendar normalization can scale legit tiny-tick calendars; genre-keyword fallback calendars brittle. **Two presence-kind heuristics** (plain import vs World Architect) can classify same card differently. **`_find_existing_world_by_name`** merge keying exact-name (normalisation **unverified**). **Empty-ctx macro surfaces** (`buildMacroCtx({})`) show raw `{{char}}` chips by design. **Load balancer** residual bare `except` in capability/engine probes (debug-logged only for cache probe). **TimelineSpine truncation text** may promise Load-earlier button the `has_older` gate hides (**unverified** combination). **Stale docstrings**: `TimelineCommit` "no merge endpoint", `Chat.world_id` "nullable" (both superseded by code).
+
+**Fixed Dec 9–10 (code-verified at sampled sites):** OverflowError coercion family + finite-float guards (samplers, map coords, config `_number`); migration-128 overflow; tick-phase band-name validation; atomic retry claim+create in one transaction; claim-time model validation consumes nothing; bounded spine payload (COUNT + SQL window) + Load-earlier UI; Beam `tools` forwarding + type guard; seeded templates (`api/templates_data/`, the container-path dir is gitignored); field-enrich via shared `_run_field_text` (kind registration inert); realtime sequence watermark + `cancelQueries` guards + termination catch-and-return; autopopulate failed-approval row deletion removed; storage-guard sites; `snapshot_approximate` from actual anchor; `start_day` bounds; Studio context slider capped 32768 matching backend; `_prior_chapter_messages` limit-4 starvation fixed (last-50 + budget); voice-clone dead code deleted; `prune_stale_providers` documented intentional.
+
+**Deferred per audits (not re-verified — unverified):** two crossover pipelines (I-7), genesis atomicity, `_EVENT_DISPATCH` inline commits, story-fork O(beats), whole-table vault lists, `reference_cleanup` per-FK branches, `response_format` contract decision (I-11), server-side spine pagination adoption.
+
+**Docs:** `docs/api.md` is generated — regenerate after router changes or `test_api_docs_contract.py` fails. Audit test counts (backend 4,768 passed/7 skipped; frontend 2,224/262 files after Dec-10 pass) are audit claims, not re-measured this pass.
 
 ---
 
 ## 9. How to run, build, test
 
 ```bash
-# New host
-bash scripts/preflight.sh
+bash scripts/preflight.sh   # creates external metrics/proxy networks
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
 # Containers: tnhfantasy-backend, tnhfantasy-frontend, tnhfantasy-db
 ```
 
-- Dev override mounts `./backend_v2:/app` and the repo at `/comfyui`; without it code edits do not reach the backend. Frontend **5174**; backend **8002** on loopback (optional named bind).
-- Backend tests (prefer in-container): `docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py`; single test with `::test_name`. `pytest.ini` sets `-n auto`; host OOM'd at 18 GB, so use targeted files and `-n 2` for a full run. Never run vitest concurrently with backend pytest.
-- Test gotchas: override **both** `api.deps.get_session` and `infrastructure.database.get_session`; use the `session` fixture; repo-root lookups go through `tests/repo_paths.py`; Postgres/pgvector tests need `PGVECTOR_TEST_URL`.
-- Lint: `cd backend_v2 && ruff check .` (F only, F401 on; deployables have their own `ruff.toml`; root ruff reports ~450 unrelated errors).
-- Frontend: `cd frontend_v2 && bun run verify` (= lint → test → build); single file `bun run test -- src/path/file.test.jsx`; e2e `bun run test:e2e` (own server on 5174).
+- Dev override mounts `./backend_v2:/app` and repo at `/comfyui`; without it edits don't reach the backend. Frontend **5174**; backend **8002** loopback (+ optional named bind). Backend outside Docker: `cd backend_v2 && .venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8002 --reload`.
+- Backend tests (prefer in-container): `docker exec tnhfantasy-backend python -m pytest -q tests/test_job_service.py`; single test with `::test_name`. `pytest.ini` uses `-n auto` (host OOM'd) — targeted files, `-n 2` for full run; never run vitest concurrently with pytest. June-count baseline per audits: ~4.6–4.8k tests.
+- Test gotchas: override **both** `api.deps.get_session` and `infrastructure.database.get_session`; use `session` fixture; repo-root lookups via `tests/repo_paths.py`; Postgres tests need `PGVECTOR_TEST_URL` (set in CI).
+- Lint: `cd backend_v2 && ruff check .` (F only, F401 on; run from `backend_v2/`, root ruff reports ~450 unrelated errors).
+- Frontend: `cd frontend_v2 && bun run verify` (= lint → test → build); single file `bun run test -- src/path/file.test.jsx`; e2e `bun run test:e2e` (own server on 5174; `test:e2e:ui`/`test:e2e:fullstack` splits exist).
 - Regenerate API docs after router changes: `cd backend_v2 && .venv/bin/python ../scripts/generate_api_docs.py`.
-- Deploy workers from the host: `bash scripts/deploy.sh {list,check,image,tts,llm,beam,all} [--dry-run]`.
-- Backend outside Docker: `cd backend_v2 && .venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8002 --reload`.
+- Deploy workers from host: `bash scripts/deploy.sh {list,check,image,tts,llm,beam,all} [--dry-run]`.
+- Roleplay data wipe (maintenance): `backend_v2/scripts/reset_roleplay_data.py` (behavior verified only via its tests' existence — **unverified** here).
+- CI is manual-only (`workflow_dispatch`); run checks locally.
 
 ---
 
 ## 10. Unverified or unclear
 
-- Exact runtime status codes/behavior for several claims above were read from code, not executed (no live API calls were made during this pass).
-- Whether `ModelDetailsModal`'s sync payload always carries `file_id` (rows key on `file.name`); if absent it posts empty id lists.
-- Actual provider behavior of `strict:false` JSON schemas, and `stream_options={"include_usage": true}` against Ollama/LM Studio.
-- `worker_transport_engines`' two historical env knobs and their current wiring.
-- Whether every raw `WorldMap` location write calls `invalidateLocationReaders` on every branch.
-- Exact source of the random-sort mismatch (md5 keyset page ordering vs age-weighted client ordering); both were read, the interaction at page boundaries was not executed.
-- Several UI paths (Provider detail live probe, telemetry refcount cleanup) were traced statically only.
-- `docs/features/` planning drafts were not read; they may describe unfinished behavior.
-- Director fail-closed HTTP status at `POST /llm/decisions/evaluate` and handling at `chats.py`/`agents.py` callers (grep/read evidence only); whether `DIRECTOR_TIER3_SCHEMA` still has zero callers; downstream guards when an isolated audit stage fails (missing `audit_decision` in ctx).
-- Whether any frontend picker honours `is_placeholder` on the backend available-models fallback; whether `workflow["_llm_preferred_provider_id"]` has any consumer (none found — routing flows through metadata `preferred_provider_id`); the `_pinned` placeholder list in `llm_workflow.py` omits `"decisions"`/`"same_as_util"` vs `llm_config._PLACEHOLDER_MODEL_IDS` (impact **unverified**).
-- B-13 aliasing: whether a rejected mixed system-prompt payload can mutate in-memory config before the raise (the handler does not acquire `_library_write_lock` as read); stale-client behaviour for the removed `max_agentic_narrations` field on chat/story update (422 vs ignore — update-model `extra` policy not re-read for those two).
-- Exact `MigrationStep` count (001…117 with 093 absent ≈ 116, **unverified** programmatically); on-disk `config.json` values vs `DEFAULT_CONFIG`; Google-Fonts absence in `index.html` (Fontsource self-hosting verified in `main.jsx`/`index.css` only).
-- Whether the working-tree LLM-resolution follow-on (28 modified files + untracked `test_llm_config_resolution.py`) changes any HEAD claim above: the LLM/Director/chat/pipeline/Studio sections were traced from those live files, so they already reflect HEAD+WIP; the delta vs committed HEAD was not itself traced.
+- Exact runtime status codes and live behavior were read from code, not executed (no live API/DB calls this pass); audit test counts are doc claims.
+- Whether migrations 124/128 backfills fixed any specific user's clock rows (needs DB); HTTP status for `ValidationError` (frontend comments say 400); frontend navigation landing after send-after-rewind auto-fork; whether browser 300 s abort cancels server enrichment.
+- `"timeout"` engine label plumbing in `_run_llm_text` (producer side); retry-concurrency under real multi-process load (pinned by construction, no harness); `field_enrich` kind registration is inert documentation only.
+- `CardSourceInspector` search-filter wiring (state exists, sections read unconditional); `CalendarStripEditor` host page(s); `WorldStagePill` full popover labels; `StoryHeader` pill props; `MessageItem`/`TavernMessage` macroCtx construction at call sites.
+- Whether `context_builder` injects `npc_whereabouts`/presence beyond the verified `[Present at …]` section; chat send `append_commit` call-site detail (inferred via `seal_commit` + grep); story updater phase-crossing parity (grep-level).
+- `_find_existing_world_by_name` normalisation; `generator.prompt_shortcuts` shipped-vs-allowlist impact; `reset_roleplay_data.py` behavior; `world_hub.py` search endpoint detail; `docs/api.md` regeneration status for new timeline/world routes (contract test not run).
+- Whether any picker honours `is_placeholder` on available-models fallback; pinned-provider shortcut exploitability in submission; `ModelDetailsModal` sync payload `file_id` presence; `context_builder` presence injection completeness (above).
+- Deferred audit items listed in §8 (I-7, B-25, B-40c, P-16, N-10, I-11) not re-verified this pass.
+- Carried-over areas not re-traced this pass (image pipeline internals, model-manager internals beyond F-30, provider lifecycle beyond Beam/tools, gallery internals): claims rest on the previous map + audit corroboration.

@@ -30,8 +30,8 @@ from typing import Any, Dict, List, Optional
 # The matrix is the contract the provider UI and the factory both read, so a
 # missing cell is a hole in the product rather than a surprise at dispatch.
 # --------------------------------------------------------------------------
-TRANSPORT_MODAL = "modal"    # Modal serverless (Modal SDK -> app function)
-TRANSPORT_BEAM = "beam"      # Beam serverless
+TRANSPORT_MODAL = "modal"  # Modal serverless (Modal SDK -> app function)
+TRANSPORT_BEAM = "beam"  # Beam serverless
 TRANSPORT_REMOTE = "remote"  # our own container, deployed anywhere with Docker
 TRANSPORT_DIRECT = "direct"  # straight to a hosted API protocol
 
@@ -90,14 +90,80 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "engine": "ModalEngine",
         "manages_model_files": True,
         "credentials": [
-            {"key": "token_id", "label": "Modal Token ID", "type": "password", "required": True, "placeholder": "ak-..."},
-            {"key": "token_secret", "label": "Modal Token Secret", "type": "password", "required": True, "placeholder": "as-..."},
-            {"key": "hf_token", "label": "HuggingFace Token", "type": "password", "required": False, "placeholder": "hf_..."},
-            {"key": "civitai_token", "label": "CivitAI Token", "type": "password", "required": False, "placeholder": "CivitAI API token"},
+            {
+                "key": "token_id",
+                "label": "Modal Token ID",
+                "type": "password",
+                "required": True,
+                "placeholder": "ak-...",
+            },
+            {
+                "key": "token_secret",
+                "label": "Modal Token Secret",
+                "type": "password",
+                "required": True,
+                "placeholder": "as-...",
+            },
+            {
+                "key": "hf_token",
+                "label": "HuggingFace Token",
+                "type": "password",
+                "required": False,
+                "placeholder": "hf_...",
+            },
+            {
+                "key": "civitai_token",
+                "label": "CivitAI Token",
+                "type": "password",
+                "required": False,
+                "placeholder": "CivitAI API token",
+            },
         ],
         "config": [
-            {"key": "app_name", "label": "Modal App Name", "type": "text", "default": "comfy-modal-stack", "placeholder": "comfy-modal-stack"},
-            {"key": "enable_memory_snapshot", "label": "Memory Snapshot", "type": "checkbox", "default": False, "help_text": "Use memory snapshot container if deployed"},
+            {
+                "key": "app_name",
+                "label": "Modal App Name",
+                "type": "text",
+                "default": "comfy-modal-stack",
+                "placeholder": "comfy-modal-stack",
+            },
+            {
+                "key": "gpu_type",
+                "label": "GPU Type (redeploy required)",
+                "type": "select",
+                "options": ["L4", "L40S", "A10G", "A100-40GB", "A100-80GB", "H100"],
+                "default": "L4",
+                "help_text": "Applied when this provider is deployed from the Providers page (or scripts/deploy.sh). Changing it does not affect the already-deployed app until you redeploy.",
+            },
+            {
+                "key": "scaledown_window",
+                "label": "Keep-Warm Window (seconds, redeploy)",
+                "type": "number",
+                "default": 40,
+                "help_text": "How long the GPU container stays warm after a job before scaling to zero. Applied on deploy.",
+            },
+            {
+                "key": "fast_mode_enabled",
+                "label": "Enable Fast Mode",
+                "type": "checkbox",
+                "default": False,
+                "help_text": "Publish/select ComfyUIFastStable for jobs with Fast mode on. Requires the deployed app to include that class (one redeploy after enabling in worker code).",
+            },
+            {
+                "key": "fast_class_name",
+                "label": "Fast Class Name",
+                "type": "text",
+                "default": "ComfyUIFastStable",
+                "placeholder": "ComfyUIFastStable",
+            },
+            {
+                "key": "fast_gpu_type",
+                "label": "Fast GPU Type (redeploy required)",
+                "type": "select",
+                "options": ["A100-40GB", "A100-80GB", "H100", "L40S"],
+                "default": "A100-40GB",
+                "help_text": "GPU for ComfyUIFastStable in this same Modal app/volume. Applied on deploy; job toggling itself needs no redeploy.",
+            },
         ],
         "aliases": {
             "credentials": {},
@@ -115,23 +181,92 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "engine": "BeamEngine",
         "manages_model_files": True,
         "credentials": [
-            {"key": "api_key", "label": "Beam API Key", "type": "password", "required": True, "placeholder": "beam_..."},
-            {"key": "workspace_id", "label": "Workspace ID", "type": "text", "required": False, "placeholder": "Workspace ID"},
-            {"key": "hf_token", "label": "HuggingFace Token", "type": "password", "required": False, "placeholder": "hf_..."},
-            {"key": "civitai_token", "label": "CivitAI Token", "type": "password", "required": False, "placeholder": "CivitAI API token"},
+            {
+                "key": "api_key",
+                "label": "Beam API Key",
+                "type": "password",
+                "required": True,
+                "placeholder": "beam_...",
+            },
+            {
+                "key": "workspace_id",
+                "label": "Workspace ID",
+                "type": "text",
+                "required": False,
+                "placeholder": "Workspace ID",
+            },
+            {
+                "key": "hf_token",
+                "label": "HuggingFace Token",
+                "type": "password",
+                "required": False,
+                "placeholder": "hf_...",
+            },
+            {
+                "key": "civitai_token",
+                "label": "CivitAI Token",
+                "type": "password",
+                "required": False,
+                "placeholder": "CivitAI API token",
+            },
         ],
         "config": [
-            {"key": "gpu_url", "label": "GPU Realtime / Webhook URL", "type": "text", "required": True, "placeholder": "https://...beam.run"},
-            {"key": "storage_url", "label": "Storage REST App URL", "type": "text", "required": True, "placeholder": "https://...beam.run"},
-            {"key": "download_url", "label": "Downloader URL (Optional)", "type": "text", "required": False, "placeholder": "Defaults to Storage URL"},
+            {
+                "key": "gpu_url",
+                "label": "GPU Realtime / Webhook URL",
+                "type": "text",
+                "required": True,
+                "placeholder": "https://...beam.run",
+            },
+            {
+                "key": "storage_url",
+                "label": "Storage REST App URL",
+                "type": "text",
+                "required": True,
+                "placeholder": "https://...beam.run",
+            },
+            {
+                "key": "download_url",
+                "label": "Downloader URL (Optional)",
+                "type": "text",
+                "required": False,
+                "placeholder": "Defaults to Storage URL",
+            },
             # The engine reads this for `/object_info` and it has no form field,
             # so it fell back to `storage_url` — which serves no `/object_info`
             # and 404s. The node catalogue was therefore broken for every Beam
             # provider created through the Providers modal, while
             # `scripts/deploy.sh` and `deployables/README.md` both told the
             # operator to publish the URL they had no way to enter.
-            {"key": "extractor_url", "label": "Extractor REST URL", "type": "text", "required": False, "placeholder": "https://...beam.run"},
-            {"key": "gpu_type", "label": "GPU Accelerator Type", "type": "select", "default": "RTX4090", "options": ["RTX4090", "A10G", "A100", "H100"]},
+            {
+                "key": "extractor_url",
+                "label": "Extractor REST URL",
+                "type": "text",
+                "required": False,
+                "placeholder": "https://...beam.run",
+            },
+            {
+                "key": "gpu_type",
+                "label": "GPU Accelerator Type",
+                "type": "select",
+                "default": "RTX4090",
+                "options": ["RTX4090", "A10G", "A100", "H100"],
+            },
+            {
+                "key": "gpu_url_fast",
+                "label": "Fast GPU Realtime URL (Optional)",
+                "type": "text",
+                "required": False,
+                "placeholder": "https://...beam.run",
+                "help_text": "comfy-gpu-fast endpoint in the same Beam app/volume. Required only for Fast mode jobs.",
+            },
+            {
+                "key": "fast_gpu_type",
+                "label": "Fast GPU Type (redeploy required)",
+                "type": "select",
+                "default": "A100",
+                "options": ["A100", "H100", "RTX4090"],
+            },
         ],
         "aliases": {
             "credentials": {},
@@ -149,12 +284,41 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "engine": "DirectComfyEngine",
         "manages_model_files": False,
         "credentials": [
-            {"key": "comfyui_api_key", "label": "ComfyUI API Key", "type": "password", "required": False, "placeholder": "Optional auth token"},
-            {"key": "agent_api_key", "label": "Remote Agent API Key", "type": "password", "required": False, "placeholder": "Optional agent auth token"},
+            {
+                "key": "comfyui_api_key",
+                "label": "ComfyUI API Key",
+                "type": "password",
+                "required": False,
+                "placeholder": "Optional auth token",
+            },
+            {
+                "key": "agent_api_key",
+                "label": "Remote Agent API Key",
+                "type": "password",
+                "required": False,
+                "placeholder": "Optional agent auth token",
+            },
+            {"key": "agent_token", "label": "Remote Agent Service Token", "type": "password", "required": False},
+            {"key": "hf_token", "label": "HuggingFace Token", "type": "password", "required": False},
+            {"key": "civitai_token", "label": "CivitAI Token", "type": "password", "required": False},
         ],
         "config": [
-            {"key": "comfy_url", "label": "ComfyUI Server URL", "type": "text", "required": True, "default": "http://localhost:8188", "placeholder": "http://localhost:8188"},
-            {"key": "remote_agent_url", "label": "Remote Agent Sidecar URL", "type": "text", "required": False, "placeholder": "http://remote-host:8001"},
+            {
+                "key": "comfy_url",
+                "label": "ComfyUI Server URL",
+                "type": "text",
+                "required": True,
+                "default": "http://localhost:8188",
+                "placeholder": "http://localhost:8188",
+            },
+            {
+                "key": "remote_agent_url",
+                "label": "Remote Agent Sidecar URL",
+                "type": "text",
+                "required": False,
+                "placeholder": "http://remote-host:8001",
+            },
+            {"key": "stall_timeout", "label": "Stall Timeout (seconds)", "type": "number", "default": 300},
         ],
         "aliases": {
             "credentials": {
@@ -178,14 +342,53 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "engine": "DirectComfyEngine",
         "manages_model_files": True,
         "credentials": [
-            {"key": "remote_agent_token", "label": "Remote Agent Token", "type": "password", "required": False, "placeholder": "Optional agent auth token"},
-            {"key": "comfyui_api_key", "label": "ComfyUI API Key", "type": "password", "required": False, "placeholder": "Optional Comfy API key"},
-            {"key": "hf_token", "label": "HuggingFace Token", "type": "password", "required": False, "placeholder": "hf_..."},
-            {"key": "civitai_token", "label": "CivitAI Token", "type": "password", "required": False, "placeholder": "CivitAI API token"},
+            {
+                "key": "remote_agent_token",
+                "label": "Remote Agent Token",
+                "type": "password",
+                "required": False,
+                "placeholder": "Optional agent auth token",
+            },
+            {
+                "key": "comfyui_api_key",
+                "label": "ComfyUI API Key",
+                "type": "password",
+                "required": False,
+                "placeholder": "Optional Comfy API key",
+            },
+            {
+                "key": "hf_token",
+                "label": "HuggingFace Token",
+                "type": "password",
+                "required": False,
+                "placeholder": "hf_...",
+            },
+            {
+                "key": "civitai_token",
+                "label": "CivitAI Token",
+                "type": "password",
+                "required": False,
+                "placeholder": "CivitAI API token",
+            },
         ],
         "config": [
-            {"key": "comfy_url", "label": "ComfyUI Server URL", "type": "text", "required": True, "default": "http://remote-server:8188", "placeholder": "http://remote-server:8188"},
-            {"key": "remote_agent_url", "label": "Remote Agent Sidecar URL", "type": "text", "required": False, "default": "http://remote-server:8001", "placeholder": "http://remote-server:8001"},
+            {
+                "key": "comfy_url",
+                "label": "ComfyUI Server URL",
+                "type": "text",
+                "required": True,
+                "default": "http://remote-server:8188",
+                "placeholder": "http://remote-server:8188",
+            },
+            {
+                "key": "remote_agent_url",
+                "label": "Remote Agent Sidecar URL",
+                "type": "text",
+                "required": False,
+                "default": "http://remote-server:8001",
+                "placeholder": "http://remote-server:8001",
+            },
+            {"key": "stall_timeout", "label": "Stall Timeout (seconds)", "type": "number", "default": 300},
         ],
         "aliases": {
             "credentials": {
@@ -209,15 +412,71 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "engine": "OpenAICompatLLMEngine",
         "manages_model_files": False,
         "credentials": [
-            {"key": "api_key", "label": "API Key", "type": "password", "required": False, "placeholder": "sk-... (leave empty for local Ollama)"},
+            {
+                "key": "api_key",
+                "label": "API Key",
+                "type": "password",
+                "required": False,
+                "placeholder": "sk-... (leave empty for local Ollama)",
+            },
         ],
         "config": [
-            {"key": "base_url", "label": "API Base URL", "type": "text", "required": True, "default": "http://localhost:11434/v1", "placeholder": "https://api.openai.com/v1"},
-            {"key": "model", "label": "Default Model ID", "type": "text", "required": False, "placeholder": "e.g. llama3.2, mistral, gpt-4o"},
-            {"key": "default_rp_model", "label": "RP / Story Model", "type": "text", "required": False, "placeholder": "e.g. gpt-4o, claude-3-5-sonnet-latest"},
-            {"key": "default_util_model", "label": "Fast / Utility Model", "type": "text", "required": False, "placeholder": "e.g. gpt-4o-mini, claude-3-5-haiku-latest"},
-            {"key": "temperature", "label": "Default Temperature", "type": "number", "default": 0.7, "step": 0.05, "min": 0.0, "max": 2.0},
+            {
+                "key": "base_url",
+                "label": "API Base URL",
+                "type": "text",
+                "required": True,
+                "default": "http://localhost:11434/v1",
+                "placeholder": "https://api.openai.com/v1",
+            },
+            {
+                "key": "model",
+                "label": "Default Model ID",
+                "type": "text",
+                "required": False,
+                "placeholder": "e.g. llama3.2, mistral, gpt-4o",
+            },
+            {
+                "key": "default_rp_model",
+                "label": "RP / Story Model",
+                "type": "text",
+                "required": False,
+                "placeholder": "e.g. gpt-4o, claude-3-5-sonnet-latest",
+            },
+            {
+                "key": "default_util_model",
+                "label": "Fast / Utility Model",
+                "type": "text",
+                "required": False,
+                "placeholder": "e.g. gpt-4o-mini, claude-3-5-haiku-latest",
+            },
+            {
+                "key": "temperature",
+                "label": "Default Temperature",
+                "type": "number",
+                "default": 0.7,
+                "step": 0.05,
+                "min": 0.0,
+                "max": 2.0,
+            },
             {"key": "max_output_tokens", "label": "Max Output Tokens", "type": "number", "default": 4096},
+            {"key": "top_p", "label": "Top P", "type": "number", "step": 0.05, "min": 0.0, "max": 1.0},
+            {
+                "key": "frequency_penalty",
+                "label": "Frequency Penalty",
+                "type": "number",
+                "step": 0.05,
+                "min": -2.0,
+                "max": 2.0,
+            },
+            {
+                "key": "presence_penalty",
+                "label": "Presence Penalty",
+                "type": "number",
+                "step": 0.05,
+                "min": -2.0,
+                "max": 2.0,
+            },
         ],
         "aliases": {
             "credentials": {
@@ -243,15 +502,71 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "engine": "OpenAICompatLLMEngine",
         "manages_model_files": False,
         "credentials": [
-            {"key": "api_key", "label": "API Key (Optional)", "type": "password", "required": False, "placeholder": "leave empty for local Ollama"},
+            {
+                "key": "api_key",
+                "label": "API Key (Optional)",
+                "type": "password",
+                "required": False,
+                "placeholder": "leave empty for local Ollama",
+            },
         ],
         "config": [
-            {"key": "base_url", "label": "Ollama Base URL", "type": "text", "required": True, "default": "http://localhost:11434/v1", "placeholder": "http://localhost:11434/v1"},
-            {"key": "model", "label": "Default Model ID", "type": "text", "required": False, "placeholder": "e.g. llama3.2, mistral"},
-            {"key": "default_rp_model", "label": "RP / Story Model", "type": "text", "required": False, "placeholder": "e.g. llama3.3:70b, qwen2.5:32b"},
-            {"key": "default_util_model", "label": "Fast / Utility Model", "type": "text", "required": False, "placeholder": "e.g. llama3.2:3b, qwen2.5:7b"},
-            {"key": "temperature", "label": "Default Temperature", "type": "number", "default": 0.7, "step": 0.05, "min": 0.0, "max": 2.0},
+            {
+                "key": "base_url",
+                "label": "Ollama Base URL",
+                "type": "text",
+                "required": True,
+                "default": "http://localhost:11434/v1",
+                "placeholder": "http://localhost:11434/v1",
+            },
+            {
+                "key": "model",
+                "label": "Default Model ID",
+                "type": "text",
+                "required": False,
+                "placeholder": "e.g. llama3.2, mistral",
+            },
+            {
+                "key": "default_rp_model",
+                "label": "RP / Story Model",
+                "type": "text",
+                "required": False,
+                "placeholder": "e.g. llama3.3:70b, qwen2.5:32b",
+            },
+            {
+                "key": "default_util_model",
+                "label": "Fast / Utility Model",
+                "type": "text",
+                "required": False,
+                "placeholder": "e.g. llama3.2:3b, qwen2.5:7b",
+            },
+            {
+                "key": "temperature",
+                "label": "Default Temperature",
+                "type": "number",
+                "default": 0.7,
+                "step": 0.05,
+                "min": 0.0,
+                "max": 2.0,
+            },
             {"key": "max_output_tokens", "label": "Max Output Tokens", "type": "number", "default": 4096},
+            {"key": "top_p", "label": "Top P", "type": "number", "step": 0.05, "min": 0.0, "max": 1.0},
+            {
+                "key": "frequency_penalty",
+                "label": "Frequency Penalty",
+                "type": "number",
+                "step": 0.05,
+                "min": -2.0,
+                "max": 2.0,
+            },
+            {
+                "key": "presence_penalty",
+                "label": "Presence Penalty",
+                "type": "number",
+                "step": 0.05,
+                "min": -2.0,
+                "max": 2.0,
+            },
         ],
         "aliases": {
             "credentials": {
@@ -276,14 +591,63 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "engine": "AnthropicLLMEngine",
         "manages_model_files": False,
         "credentials": [
-            {"key": "api_key", "label": "Anthropic API Key", "type": "password", "required": True, "placeholder": "sk-ant-..."},
+            {
+                "key": "api_key",
+                "label": "Anthropic API Key",
+                "type": "password",
+                "required": True,
+                "placeholder": "sk-ant-...",
+            },
         ],
         "config": [
-            {"key": "model", "label": "Default Model ID", "type": "text", "default": "claude-3-5-sonnet-latest", "placeholder": "claude-3-5-sonnet-latest"},
-            {"key": "default_rp_model", "label": "RP / Story Model", "type": "text", "required": False, "placeholder": "claude-3-5-sonnet-latest"},
-            {"key": "default_util_model", "label": "Fast / Utility Model", "type": "text", "required": False, "placeholder": "claude-3-5-haiku-latest"},
-            {"key": "temperature", "label": "Default Temperature", "type": "number", "default": 0.7, "step": 0.05, "min": 0.0, "max": 1.0},
+            {
+                "key": "model",
+                "label": "Default Model ID",
+                "type": "text",
+                "default": "claude-3-5-sonnet-latest",
+                "placeholder": "claude-3-5-sonnet-latest",
+            },
+            {
+                "key": "default_rp_model",
+                "label": "RP / Story Model",
+                "type": "text",
+                "required": False,
+                "placeholder": "claude-3-5-sonnet-latest",
+            },
+            {
+                "key": "default_util_model",
+                "label": "Fast / Utility Model",
+                "type": "text",
+                "required": False,
+                "placeholder": "claude-3-5-haiku-latest",
+            },
+            {
+                "key": "temperature",
+                "label": "Default Temperature",
+                "type": "number",
+                "default": 0.7,
+                "step": 0.05,
+                "min": 0.0,
+                "max": 1.0,
+            },
             {"key": "max_output_tokens", "label": "Max Output Tokens", "type": "number", "default": 4096},
+            {"key": "top_p", "label": "Top P", "type": "number", "step": 0.05, "min": 0.0, "max": 1.0},
+            {
+                "key": "frequency_penalty",
+                "label": "Frequency Penalty",
+                "type": "number",
+                "step": 0.05,
+                "min": -2.0,
+                "max": 2.0,
+            },
+            {
+                "key": "presence_penalty",
+                "label": "Presence Penalty",
+                "type": "number",
+                "step": 0.05,
+                "min": -2.0,
+                "max": 2.0,
+            },
         ],
         "aliases": {
             "credentials": {},
@@ -305,14 +669,63 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "engine": "GoogleLLMEngine",
         "manages_model_files": False,
         "credentials": [
-            {"key": "api_key", "label": "Google AI API Key", "type": "password", "required": True, "placeholder": "AIza..."},
+            {
+                "key": "api_key",
+                "label": "Google AI API Key",
+                "type": "password",
+                "required": True,
+                "placeholder": "AIza...",
+            },
         ],
         "config": [
-            {"key": "model", "label": "Default Model ID", "type": "text", "default": "gemini-2.0-flash", "placeholder": "gemini-2.0-flash"},
-            {"key": "default_rp_model", "label": "RP / Story Model", "type": "text", "required": False, "placeholder": "gemini-2.0-flash"},
-            {"key": "default_util_model", "label": "Fast / Utility Model", "type": "text", "required": False, "placeholder": "gemini-2.0-flash"},
-            {"key": "temperature", "label": "Default Temperature", "type": "number", "default": 0.7, "step": 0.05, "min": 0.0, "max": 2.0},
+            {
+                "key": "model",
+                "label": "Default Model ID",
+                "type": "text",
+                "default": "gemini-2.0-flash",
+                "placeholder": "gemini-2.0-flash",
+            },
+            {
+                "key": "default_rp_model",
+                "label": "RP / Story Model",
+                "type": "text",
+                "required": False,
+                "placeholder": "gemini-2.0-flash",
+            },
+            {
+                "key": "default_util_model",
+                "label": "Fast / Utility Model",
+                "type": "text",
+                "required": False,
+                "placeholder": "gemini-2.0-flash",
+            },
+            {
+                "key": "temperature",
+                "label": "Default Temperature",
+                "type": "number",
+                "default": 0.7,
+                "step": 0.05,
+                "min": 0.0,
+                "max": 2.0,
+            },
             {"key": "max_output_tokens", "label": "Max Output Tokens", "type": "number", "default": 4096},
+            {"key": "top_p", "label": "Top P", "type": "number", "step": 0.05, "min": 0.0, "max": 1.0},
+            {
+                "key": "frequency_penalty",
+                "label": "Frequency Penalty",
+                "type": "number",
+                "step": 0.05,
+                "min": -2.0,
+                "max": 2.0,
+            },
+            {
+                "key": "presence_penalty",
+                "label": "Presence Penalty",
+                "type": "number",
+                "step": 0.05,
+                "min": -2.0,
+                "max": 2.0,
+            },
         ],
         "aliases": {
             "credentials": {},
@@ -334,8 +747,20 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "engine": "ModalLlamaCPPEngine",
         "manages_model_files": True,
         "credentials": [
-            {"key": "token_id", "label": "Modal Token ID", "type": "password", "required": True, "placeholder": "ak-..."},
-            {"key": "token_secret", "label": "Modal Token Secret", "type": "password", "required": True, "placeholder": "as-..."},
+            {
+                "key": "token_id",
+                "label": "Modal Token ID",
+                "type": "password",
+                "required": True,
+                "placeholder": "ak-...",
+            },
+            {
+                "key": "token_secret",
+                "label": "Modal Token Secret",
+                "type": "password",
+                "required": True,
+                "placeholder": "as-...",
+            },
         ],
         "config": [
             # `tnh-llm` is what `deployables/modal/llm/app.py` publishes
@@ -348,9 +773,23 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
             # unreachable through the UI. It read `comfy-modal-vllm` — the name
             # of the deleted vLLM-era worker — until `test_deployable_contract`
             # compared it against the deployable.
-            {"key": "app_name", "label": "Modal App Name", "type": "text", "default": "tnh-llm", "placeholder": "tnh-llm"},
-            {"key": "cls_name", "label": "Modal Class Name", "type": "text", "default": "ChatLLM", "placeholder": "ChatLLM"},
+            {
+                "key": "app_name",
+                "label": "Modal App Name",
+                "type": "text",
+                "default": "tnh-llm",
+                "placeholder": "tnh-llm",
+            },
+            {
+                "key": "cls_name",
+                "label": "Modal Class Name",
+                "type": "text",
+                "default": "ChatLLM",
+                "placeholder": "ChatLLM",
+            },
             {"key": "model", "label": "Model ID", "type": "text", "placeholder": "Model ID"},
+            {"key": "default_rp_model", "label": "RP / Story Model", "type": "text", "required": False},
+            {"key": "default_util_model", "label": "Fast / Utility Model", "type": "text", "required": False},
         ],
         "aliases": {
             "credentials": {},
@@ -370,11 +809,44 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "engine": "ModalTTSEngine",
         "manages_model_files": False,
         "credentials": [
-            {"key": "token_id", "label": "Modal Token ID", "type": "password", "required": True, "placeholder": "ak-..."},
-            {"key": "token_secret", "label": "Modal Token Secret", "type": "password", "required": True, "placeholder": "as-..."},
+            {
+                "key": "token_id",
+                "label": "Modal Token ID",
+                "type": "password",
+                "required": True,
+                "placeholder": "ak-...",
+            },
+            {
+                "key": "token_secret",
+                "label": "Modal Token Secret",
+                "type": "password",
+                "required": True,
+                "placeholder": "as-...",
+            },
         ],
         "config": [
-            {"key": "app_name", "label": "Modal App Name", "type": "text", "default": "comfy-modal-tts", "placeholder": "comfy-modal-tts"},
+            {
+                "key": "app_name",
+                "label": "Modal App Name",
+                "type": "text",
+                "default": "comfy-modal-tts",
+                "placeholder": "comfy-modal-tts",
+            },
+            {"key": "cls_name", "label": "Worker Class Name", "type": "text", "default": "TTSWorker"},
+            {"key": "storage_cls_name", "label": "Storage Class Name", "type": "text", "default": "TTSFileStorage"},
+            {
+                "key": "gpu_type",
+                "label": "GPU Type (redeploy required)",
+                "type": "select",
+                "options": ["L4", "L40S", "A10G", "A100-40GB", "A100-80GB", "H100"],
+                "default": "L4",
+            },
+            {
+                "key": "scaledown_window",
+                "label": "Keep-Warm Window (seconds, redeploy)",
+                "type": "number",
+                "default": 300,
+            },
         ],
         "aliases": {
             "credentials": {},
@@ -405,8 +877,23 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
             {"key": "workspace_id", "label": "Workspace ID", "type": "text", "required": False},
         ],
         "config": [
-            {"key": "gpu_url", "label": "Beam LLM Realtime URL", "type": "text", "required": True, "placeholder": "https://...beam.run"},
+            {
+                "key": "gpu_url",
+                "label": "Beam LLM Realtime URL",
+                "type": "text",
+                "required": True,
+                "placeholder": "https://...beam.run",
+            },
             {"key": "default_model", "label": "Default Model", "type": "text", "required": False, "placeholder": "rp"},
+            {"key": "default_rp_model", "label": "RP / Story Model", "type": "text", "required": False},
+            {"key": "default_util_model", "label": "Fast / Utility Model", "type": "text", "required": False},
+            {
+                "key": "gpu_type",
+                "label": "GPU Type (redeploy required)",
+                "type": "select",
+                "options": ["RTX4090", "A10G", "A100", "H100"],
+                "default": "RTX4090",
+            },
         ],
         "aliases": {"credentials": {}, "config": {}},
     },
@@ -424,8 +911,22 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
             {"key": "api_key", "label": "Beam API Key", "type": "password", "required": True},
         ],
         "config": [
-            {"key": "gpu_url", "label": "Beam TTS Realtime URL", "type": "text", "required": True, "placeholder": "https://...beam.run"},
+            {
+                "key": "gpu_url",
+                "label": "Beam TTS Realtime URL",
+                "type": "text",
+                "required": True,
+                "placeholder": "https://...beam.run",
+            },
             {"key": "default_voice", "label": "Default Voice", "type": "text", "required": False},
+            {"key": "workspace_id", "label": "Workspace ID", "type": "text", "required": False},
+            {
+                "key": "gpu_type",
+                "label": "GPU Type (redeploy required)",
+                "type": "select",
+                "options": ["RTX4090", "A10G", "A100", "H100"],
+                "default": "RTX4090",
+            },
         ],
         "aliases": {"credentials": {}, "config": {}},
     },
@@ -450,8 +951,22 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
             {"key": "hf_token", "label": "HuggingFace Token", "type": "password", "required": False},
         ],
         "config": [
-            {"key": "agent_url", "label": "Container URL", "type": "text", "required": True, "placeholder": "http://gpu-box:8001"},
-            {"key": "default_model", "label": "Default Model", "type": "text", "required": False, "placeholder": "util"},
+            {
+                "key": "agent_url",
+                "label": "Container URL",
+                "type": "text",
+                "required": True,
+                "placeholder": "http://gpu-box:8001",
+            },
+            {
+                "key": "default_model",
+                "label": "Default Model",
+                "type": "text",
+                "required": False,
+                "placeholder": "util",
+            },
+            {"key": "default_rp_model", "label": "RP / Story Model", "type": "text", "required": False},
+            {"key": "default_util_model", "label": "Fast / Utility Model", "type": "text", "required": False},
         ],
         "aliases": {
             "credentials": {"agent_token": ["remote_agent_token", "token"]},
@@ -476,7 +991,13 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
             {"key": "agent_token", "label": "Service Token", "type": "password", "required": True},
         ],
         "config": [
-            {"key": "agent_url", "label": "Container URL", "type": "text", "required": True, "placeholder": "http://gpu-box:8002"},
+            {
+                "key": "agent_url",
+                "label": "Container URL",
+                "type": "text",
+                "required": True,
+                "placeholder": "http://gpu-box:8002",
+            },
             {"key": "default_voice", "label": "Default Voice", "type": "text", "required": False},
         ],
         "aliases": {
@@ -496,10 +1017,18 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
         "manages_model_files": False,
         "credentials": [
             {"key": "comfyui_api_key", "label": "ComfyUI API Key", "type": "password", "required": False},
+            {"key": "agent_token", "label": "Remote Agent Service Token", "type": "password", "required": False},
         ],
         "config": [
-            {"key": "comfy_url", "label": "ComfyUI Server URL", "type": "text", "required": True, "default": "http://localhost:8188"},
+            {
+                "key": "comfy_url",
+                "label": "ComfyUI Server URL",
+                "type": "text",
+                "required": True,
+                "default": "http://localhost:8188",
+            },
             {"key": "default_voice", "label": "Default Voice", "type": "text", "required": False},
+            {"key": "agent_url", "label": "Remote Agent Sidecar URL", "type": "text", "required": False},
         ],
         "aliases": {"credentials": {}, "config": {}},
     },
@@ -519,26 +1048,50 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
             {"key": "civitai_token", "label": "CivitAI Token", "type": "password", "required": False},
         ],
         "config": [
-            {"key": "base_url", "label": "Worker Host URL (NetBird / Tunnel)", "type": "text", "required": True, "placeholder": "http://100.x.x.x"},
+            {
+                "key": "base_url",
+                "label": "Worker Host URL (NetBird / Tunnel)",
+                "type": "text",
+                "required": True,
+                "placeholder": "http://100.x.x.x",
+            },
             {"key": "comfy_port", "label": "ComfyUI Port", "type": "number", "default": 8188},
             {"key": "agent_port", "label": "Agent Port", "type": "number", "default": 8001},
             {"key": "llm_port", "label": "LLM Port", "type": "number", "default": 8003},
-            {"key": "concurrency_policy", "label": "Concurrency / VRAM Policy", "type": "select", "options": ["auto", "exclusive", "semi_concurrent", "concurrent"], "default": "auto", "help_text": "auto: auto-detect from GPU VRAM. exclusive: VRAM swap for L4/T4. semi_concurrent: concurrent RP + Comfy for A100-40GB. concurrent: unconstrained for A100-80GB."},
+            {
+                "key": "concurrency_policy",
+                "label": "Concurrency / VRAM Policy",
+                "type": "select",
+                "options": ["auto", "exclusive", "semi_concurrent", "concurrent"],
+                "default": "auto",
+                "help_text": "auto: auto-detect from GPU VRAM. exclusive: VRAM swap for L4/T4. semi_concurrent: concurrent RP + Comfy for A100-40GB. concurrent: unconstrained for A100-80GB.",
+            },
+            {"key": "comfy_url", "label": "ComfyUI URL (override)", "type": "text", "required": False},
+            {"key": "agent_url", "label": "Agent URL (override)", "type": "text", "required": False},
+            {"key": "llm_url", "label": "LLM URL (override)", "type": "text", "required": False},
+            {"key": "default_model", "label": "Default Model", "type": "text", "required": False},
+            {"key": "default_rp_model", "label": "RP / Story Model", "type": "text", "required": False},
+            {"key": "default_util_model", "label": "Fast / Utility Model", "type": "text", "required": False},
         ],
         "aliases": {
             "credentials": {"agent_token": ["remote_agent_token", "token"]},
             "config": {"base_url": ["url", "agent_url", "remote_agent_url"]},
         },
     },
-
 }
 
 
 def get_engine_spec(provider_type: str) -> Optional[Dict[str, Any]]:
-    """Return the canonical spec for a provider type, or None when unknown."""
+    """Return the canonical spec for a provider type, or None when unknown.
+
+    Legacy alias spellings (`modal_vllm`, `openai`, ...) resolve to their
+    canonical spec here so save-validation accepts the same rows the factory
+    resolves at runtime — previously such rows 422'd on save.
+    """
     if not provider_type:
         return None
-    return ENGINE_SPECS.get(provider_type)
+    canonical = _TYPE_ALIASES.get(provider_type, provider_type)
+    return ENGINE_SPECS.get(canonical)
 
 
 # ---------------------------------------------------------------------------
@@ -549,6 +1102,7 @@ def get_engine_spec(provider_type: str) -> Optional[Dict[str, Any]]:
 # capability fallbacks that could drift independently. All three now call
 # resolve_provider_type() so the mapping lives here, next to the specs.
 # ---------------------------------------------------------------------------
+
 
 #: Legacy / shorthand type names that never got their own spec.
 def resolve_transport(provider_type: Optional[str]) -> Optional[str]:
@@ -600,13 +1154,15 @@ def matrix_cells() -> List[Dict[str, Any]]:
         for category, value in columns.items():
             types = _cell_provider_types(value)
             missing = [t for t in types if t not in ENGINE_SPECS]
-            cells.append({
-                "category": category,
-                "transport": transport,
-                "provider_types": types,
-                "provider_type": types[0] if types else None,
-                "filled": bool(types) and not missing,
-            })
+            cells.append(
+                {
+                    "category": category,
+                    "transport": transport,
+                    "provider_types": types,
+                    "provider_type": types[0] if types else None,
+                    "filled": bool(types) and not missing,
+                }
+            )
     return cells
 
 
@@ -769,25 +1325,32 @@ def resolve_provider_type(
 #: setup_models which reports False — they have no model tree. The remote
 #: cells are here because `RemoteAgentFileMixin` implements setup for all
 #: three, which is what closes the modal/remote parity gap.
-_SUPPORTS_SETUP = frozenset({
-    "modal", "beam", "direct_url", "remote_comfy", "modal_llm", "remote_hybrid",
-    # Direct TTS shares DirectComfyEngine's no-op setup; a rig with no model
-    # tree still answers True so the provider page's setup action does nothing
-    # harmful rather than failing. The rest of the new cells host a container
-    # that owns its own weights, so they inherit the base's False.
-    "direct_tts",
-    # `remote_llm` and `remote_comfy` were absent because their engines never
-    # called the sidecar's `/setup` — the route answers in every `WORKER_MODE`.
-    # `RemoteAgentFileMixin` calls it, so setup works for both.
-    #
-    # `remote_tts` is NOT here, and is not supposed to be: `RemoteTTSEngine`
-    # overrides `setup_models` to return False, matching `ModalTTSEngine`, which
-    # inherits the base's False. A TTS root holds audio, not a ComfyUI models
-    # tree, so there is nothing to initialise. Adding it would have been the
-    # wrong direction to "fix" the one remaining parity mismatch — the honest
-    # direction is TTS not doing setup on either transport.
-    "remote_llm",
-})
+_SUPPORTS_SETUP = frozenset(
+    {
+        "modal",
+        "beam",
+        "direct_url",
+        "remote_comfy",
+        "modal_llm",
+        "remote_hybrid",
+        # Direct TTS shares DirectComfyEngine's no-op setup; a rig with no model
+        # tree still answers True so the provider page's setup action does nothing
+        # harmful rather than failing. The rest of the new cells host a container
+        # that owns its own weights, so they inherit the base's False.
+        "direct_tts",
+        # `remote_llm` and `remote_comfy` were absent because their engines never
+        # called the sidecar's `/setup` — the route answers in every `WORKER_MODE`.
+        # `RemoteAgentFileMixin` calls it, so setup works for both.
+        #
+        # `remote_tts` is NOT here, and is not supposed to be: `RemoteTTSEngine`
+        # overrides `setup_models` to return False, matching `ModalTTSEngine`, which
+        # inherits the base's False. A TTS root holds audio, not a ComfyUI models
+        # tree, so there is nothing to initialise. Adding it would have been the
+        # wrong direction to "fix" the one remaining parity mismatch — the honest
+        # direction is TTS not doing setup on either transport.
+        "remote_llm",
+    }
+)
 
 
 def supports_setup(resolved_type: Optional[str]) -> bool:
@@ -849,11 +1412,7 @@ def _field_present(
             continue
         key = field["key"]
         candidates = [key] + list(section_aliases.get(key, []))
-        found = any(
-            (provided.get(c) or other_section.get(c))
-            not in (None, "")
-            for c in candidates
-        )
+        found = any((provided.get(c) or other_section.get(c)) not in (None, "") for c in candidates)
         if not found:
             missing.append(key)
     return missing
@@ -878,12 +1437,8 @@ def missing_provider_fields(
     cfg = config or {}
     aliases = spec.get("aliases", {}) or {}
     return {
-        "credentials": _field_present(
-            spec.get("credentials", []), creds, aliases.get("credentials", {}), cfg
-        ),
-        "config": _field_present(
-            spec.get("config", []), cfg, aliases.get("config", {}), creds
-        ),
+        "credentials": _field_present(spec.get("credentials", []), creds, aliases.get("credentials", {}), cfg),
+        "config": _field_present(spec.get("config", []), cfg, aliases.get("config", {}), creds),
         "unknown_type": False,
     }
 
@@ -907,12 +1462,8 @@ def validate_provider_payload(
     cfg = config or {}
     aliases = spec.get("aliases", {}) or {}
     errors: List[str] = []
-    for name in _field_present(
-        spec.get("credentials", []), creds, aliases.get("credentials", {}), cfg
-    ):
+    for name in _field_present(spec.get("credentials", []), creds, aliases.get("credentials", {}), cfg):
         errors.append(f"Missing required credential '{name}' for type '{provider_type}'")
-    for name in _field_present(
-        spec.get("config", []), cfg, aliases.get("config", {}), creds
-    ):
+    for name in _field_present(spec.get("config", []), cfg, aliases.get("config", {}), creds):
         errors.append(f"Missing required config '{name}' for type '{provider_type}'")
     return errors

@@ -49,11 +49,9 @@ EXPOSE 8002
 # The excludes below cover trees the app never imports at runtime:
 #   tests/                  the suite (nothing in api/core/services imports it)
 #   scripts/                one-off CLIs; not even a package (no __init__.py)
-#   memory_snapshot_helper/ a byte-identical copy that only the Modal image
-#                           consumes; the backend copy is test-only
 # Patterns are matched by uvicorn with pathlib.Path.match, which matches a
 # relative pattern from the right, so '**/tests/**' hits /app/tests/** at any
 # depth while leaving api/, core/, services/ and infrastructure/ watched.
 # Only *.py can trigger a reload, so non-Python caches (.pytest_cache,
 # .ruff_cache) never caused a restart and are deliberately not listed.
-CMD ["sh", "-c", "if [ \"${COMFY_UVICORN_RELOAD:-0}\" = \"1\" ] || [ \"${COMFY_UVICORN_RELOAD:-false}\" = \"true\" ]; then exec uvicorn api.main:app --host 0.0.0.0 --port 8002 --reload --reload-exclude '**/tests/**' --reload-exclude '**/scripts/**' --reload-exclude '**/memory_snapshot_helper/**'; else exec uvicorn api.main:app --host 0.0.0.0 --port 8002; fi"]
+CMD ["sh", "-c", "if [ \"${COMFY_UVICORN_RELOAD:-0}\" = \"1\" ] || [ \"${COMFY_UVICORN_RELOAD:-false}\" = \"true\" ]; then exec uvicorn api.main:app --host 0.0.0.0 --port 8002 --reload --reload-exclude '**/tests/**' --reload-exclude '**/scripts/**'; else exec uvicorn api.main:app --host 0.0.0.0 --port 8002; fi"]

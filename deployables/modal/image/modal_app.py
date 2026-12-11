@@ -53,6 +53,7 @@ from provider_worker_core.comfy_lifecycle import (
 from provider_worker_core.model_scan import scan_model_directory
 from provider_worker_core.http_client import get_http_client
 
+
 def _remove_if_present(path: str) -> None:
     """Unlink `path` if it is still there.
 
@@ -118,15 +119,21 @@ async def safe_vol_reload_aio(min_interval: float = 3.0):
 IMAGE_FETCH_FILESYSTEM = "filesystem"
 IMAGE_FETCH_VIEW_API = "view_api"
 
+
 def _get_websockets_module():
     import websockets
+
     return websockets
+
 
 def _log(logger_obj: logging.Logger | None, level: int, message: str) -> None:
     if logger_obj is not None:
         logger_obj.log(level, message)
 
-async def _connect_with_retry(ws_url: str, *, max_retries: int, initial_retry_delay_seconds: float, logger_obj: logging.Logger | None):
+
+async def _connect_with_retry(
+    ws_url: str, *, max_retries: int, initial_retry_delay_seconds: float, logger_obj: logging.Logger | None
+):
     websockets = _get_websockets_module()
     retry_delay = initial_retry_delay_seconds
     for attempt in range(max_retries):
@@ -140,13 +147,17 @@ async def _connect_with_retry(ws_url: str, *, max_retries: int, initial_retry_de
             retry_delay *= 2
     raise RuntimeError("Workflow websocket connection retries exhausted")
 
-async def _queue_prompt(server_address: str, workflow_json: Dict[str, Any], client_id: str) -> tuple[str | None, Dict[str, Any] | None]:
+
+async def _queue_prompt(
+    server_address: str, workflow_json: Dict[str, Any], client_id: str
+) -> tuple[str | None, Dict[str, Any] | None]:
     if not server_address.startswith("http://") and not server_address.startswith("https://"):
         server_address = f"http://{server_address}"
     endpoint = f"{server_address}/prompt"
     payload = {"prompt": workflow_json, "client_id": client_id}
     from provider_worker_core.http_client import get_http_client
     import httpx
+
     try:
         client = get_http_client()
         response = await client.post(endpoint, json=payload, timeout=10.0)
@@ -157,16 +168,21 @@ async def _queue_prompt(server_address: str, workflow_json: Dict[str, Any], clie
     except Exception as error:
         return None, {"status": "error", "message": f"ComfyUI rejected workflow: {error}"}
     prompt_id = response_data.get("prompt_id")
-    if not prompt_id: return None, {"status": "error", "message": "No prompt_id"}
-    if "error" in response_data: return None, {"status": "error", "message": response_data["error"]}
-    if response_data.get("node_errors"): return None, {"status": "error", "message": str(response_data.get("node_errors"))}
+    if not prompt_id:
+        return None, {"status": "error", "message": "No prompt_id"}
+    if "error" in response_data:
+        return None, {"status": "error", "message": response_data["error"]}
+    if response_data.get("node_errors"):
+        return None, {"status": "error", "message": str(response_data.get("node_errors"))}
     return prompt_id, None
+
 
 async def _get_history(server_address: str, prompt_id: str) -> tuple[Dict[str, Any] | None, str | None]:
     if not server_address.startswith("http://") and not server_address.startswith("https://"):
         server_address = f"http://{server_address}"
     endpoint = f"{server_address}/history/{prompt_id}"
     from provider_worker_core.http_client import get_http_client
+
     try:
         client = get_http_client()
         response = await client.get(endpoint, timeout=10.0)
@@ -174,11 +190,16 @@ async def _get_history(server_address: str, prompt_id: str) -> tuple[Dict[str, A
         history = response.json()
     except Exception as error:
         return None, f"Failed to fetch history: {error}"
-    if prompt_id not in history: return None, "Prompt not found in history"
+    if prompt_id not in history:
+        return None, "Prompt not found in history"
     return history[prompt_id], None
 
-def _collect_images_from_filesystem(history_data: Dict[str, Any], *, output_dir: str, temp_dir: str, logger_obj: logging.Logger | None) -> list[Dict[str, Any]]:
+
+def _collect_images_from_filesystem(
+    history_data: Dict[str, Any], *, output_dir: str, temp_dir: str, logger_obj: logging.Logger | None
+) -> list[Dict[str, Any]]:
     import base64
+
     images_output = []
     # `images` is not the only output key: `VHS_VideoCombine` (the avatar
     # animation graph) reports under `gifs` (a .webp video), some nodes under
@@ -188,24 +209,46 @@ def _collect_images_from_filesystem(history_data: Dict[str, Any], *, output_dir:
         for kind in ("images", "gifs", "videos"):
             for image in node_output.get(kind, []) or []:
                 filename = image.get("filename")
-                if not filename: continue
+                if not filename:
+                    continue
                 subfolder = image.get("subfolder") or ""
                 folder_type = image.get("type", "output")
                 base_dir = output_dir if folder_type == "output" else temp_dir
                 try:
                     filepath = get_safe_path(base_dir, os.path.join(subfolder, filename) if subfolder else filename)
                     with open(filepath, "rb") as file_obj:
-                        images_output.append({"filename": filename, "data": base64.b64encode(file_obj.read()).decode('utf-8'), "_base64_encoded": True, "type": folder_type, "subfolder": subfolder})
+                        images_output.append(
+                            {
+                                "filename": filename,
+                                "data": base64.b64encode(file_obj.read()).decode("utf-8"),
+                                "_base64_encoded": True,
+                                "type": folder_type,
+                                "subfolder": subfolder,
+                            }
+                        )
                 except Exception as error:
                     _log(logger_obj, logging.ERROR, f"Failed to read image {filename}: {error}")
     return images_output
 
-async def execute_comfy_workflow(workflow_json: Dict[str, Any], port: int = 8188, *, image_fetch_mode: str = IMAGE_FETCH_FILESYSTEM, output_dir: str = "/root/comfy/ComfyUI/output", temp_dir: str = "/root/comfy/ComfyUI/temp", stall_timeout_seconds: float = 300.0, logger: logging.Logger | None = None) -> AsyncGenerator[Dict[str, Any], None]:
+
+async def execute_comfy_workflow(
+    workflow_json: Dict[str, Any],
+    port: int = 8188,
+    *,
+    image_fetch_mode: str = IMAGE_FETCH_FILESYSTEM,
+    output_dir: str = "/root/comfy/ComfyUI/output",
+    temp_dir: str = "/root/comfy/ComfyUI/temp",
+    stall_timeout_seconds: float = 300.0,
+    logger: logging.Logger | None = None,
+) -> AsyncGenerator[Dict[str, Any], None]:
     import uuid
+
     client_id = str(uuid.uuid4())
     server_address = f"http://127.0.0.1:{port}"
     ws_url = f"ws://127.0.0.1:{port}/ws?clientId={client_id}"
-    websocket, websockets_mod = await _connect_with_retry(ws_url, max_retries=5, initial_retry_delay_seconds=1.0, logger_obj=logger)
+    websocket, websockets_mod = await _connect_with_retry(
+        ws_url, max_retries=5, initial_retry_delay_seconds=1.0, logger_obj=logger
+    )
     try:
         prompt_id, queue_error = await _queue_prompt(server_address, workflow_json, client_id)
         if queue_error:
@@ -221,20 +264,25 @@ async def execute_comfy_workflow(workflow_json: Dict[str, Any], port: int = 8188
         total_steps: int = 0
 
         while True:
-            try: message = await asyncio.wait_for(websocket.recv(), timeout=effective_stall_timeout)
+            try:
+                message = await asyncio.wait_for(websocket.recv(), timeout=effective_stall_timeout)
             except asyncio.TimeoutError:
                 # ComfyUI occasionally deadlocks mid-run on long-lived containers.
                 # Probe history once before failing the request as stalled.
                 history_probe, _ = await _get_history(server_address, prompt_id)
-                if history_probe is not None: break
-                stalled_message = (
-                    f"Workflow stalled after {int(effective_stall_timeout)}s "
-                    f"without websocket updates"
-                )
+                if history_probe is not None:
+                    break
+                stalled_message = f"Workflow stalled after {int(effective_stall_timeout)}s without websocket updates"
                 if last_prompt_node:
                     stalled_message += f" (last node: {last_prompt_node})"
                 _log(logger, logging.ERROR, stalled_message)
-                yield {"status": "error", "message": stalled_message, "code": 408, "retryable": True, "details": {"reason": "workflow_stalled", "prompt_id": prompt_id, "last_node": last_prompt_node}}
+                yield {
+                    "status": "error",
+                    "message": stalled_message,
+                    "code": 408,
+                    "retryable": True,
+                    "details": {"reason": "workflow_stalled", "prompt_id": prompt_id, "last_node": last_prompt_node},
+                }
                 return
             except websockets_mod.exceptions.ConnectionClosed as error:
                 _log(logger, logging.ERROR, f"Workflow websocket closed unexpectedly: {error}")
@@ -242,10 +290,22 @@ async def execute_comfy_workflow(workflow_json: Dict[str, Any], port: int = 8188
                     await get_http_client().post(f"{server_address}/interrupt", timeout=5.0)
                 except Exception as e:
                     _log(logger, logging.ERROR, f"Failed to send interrupt after connection closed: {e}")
-                yield {"status": "error", "message": f"WebSocket connection closed: {error}", "code": 1006, "retryable": True, "details": {"reason": "websocket_closed", "prompt_id": prompt_id}}
+                yield {
+                    "status": "error",
+                    "message": f"WebSocket connection closed: {error}",
+                    "code": 1006,
+                    "retryable": True,
+                    "details": {"reason": "websocket_closed", "prompt_id": prompt_id},
+                }
                 return
             except Exception as error:
-                yield {"status": "error", "message": f"WebSocket error: {error}", "code": 500, "retryable": False, "details": {"reason": "websocket_error", "prompt_id": prompt_id}}
+                yield {
+                    "status": "error",
+                    "message": f"WebSocket error: {error}",
+                    "code": 500,
+                    "retryable": False,
+                    "details": {"reason": "websocket_error", "prompt_id": prompt_id},
+                }
                 return
             if isinstance(message, bytes):
                 if len(message) > 8:
@@ -272,17 +332,21 @@ async def execute_comfy_workflow(workflow_json: Dict[str, Any], port: int = 8188
                         pass
                 continue
 
-            if not isinstance(message, str): continue
-            try: payload = json.loads(message)
-            except json.JSONDecodeError: continue
-            
+            if not isinstance(message, str):
+                continue
+            try:
+                payload = json.loads(message)
+            except json.JSONDecodeError:
+                continue
+
             msg_type = payload.get("type")
             msg_data = payload.get("data", {})
             msg_prompt_id = msg_data.get("prompt_id")
-            
+
             if msg_type == "executing":
                 node = msg_data.get("node")
-                if node is None and msg_prompt_id == prompt_id: break
+                if node is None and msg_prompt_id == prompt_id:
+                    break
                 if msg_prompt_id == prompt_id:
                     last_prompt_node = str(node) if node is not None else None
                     yield {"status": "executing", "node": node, "prompt_id": prompt_id}
@@ -293,7 +357,8 @@ async def execute_comfy_workflow(workflow_json: Dict[str, Any], port: int = 8188
                 total_steps = msg_data.get("max", 0)
                 yield {"status": "progress", "value": current_step, "max": total_steps, "prompt_id": prompt_id}
             elif msg_type == "execution_error":
-                yield {"status": "error", "message": str(msg_data)}; return
+                yield {"status": "error", "message": str(msg_data)}
+                return
     except asyncio.CancelledError:
         _log(logger, logging.INFO, "Workflow execution cancelled. Interrupting ComfyUI.")
         try:
@@ -305,12 +370,14 @@ async def execute_comfy_workflow(workflow_json: Dict[str, Any], port: int = 8188
         await websocket.close()
 
     if not prompt_id:
-        yield {"status": "error", "message": "Missing prompt_id"}; return
+        yield {"status": "error", "message": "Missing prompt_id"}
+        return
 
     history_data, history_error = await _get_history(server_address, prompt_id)
     if history_error:
-        yield {"status": "error", "message": history_error}; return
-        
+        yield {"status": "error", "message": history_error}
+        return
+
     images_output = _collect_images_from_filesystem(
         history_data, output_dir=output_dir, temp_dir=temp_dir, logger_obj=logger
     )
@@ -330,6 +397,7 @@ async def execute_comfy_workflow(workflow_json: Dict[str, Any], port: int = 8188
         return
 
     yield {"status": "success", "images": images_output}
+
 
 def _start_comfy_server(port: int, extra_args: list[str] = None):
     fast_save_node = "/root/comfy/ComfyUI/custom_nodes/tnh_fast_save.py"
@@ -359,20 +427,25 @@ def _start_comfy_server(port: int, extra_args: list[str] = None):
     # causing a full 90-120s reload every run with 3+ LoRAs loaded. --highvram keeps everything
     # on VRAM and eliminates the eviction cycle.
     cmd = ["comfy", "launch", "--background", "--", "--listen", "0.0.0.0", "--port", str(port), "--highvram"]
-    if extra_args: cmd.extend(extra_args)
+    if extra_args:
+        cmd.extend(extra_args)
     subprocess.Popen(cmd)
+
 
 def _wait_for_comfy_ready(port: int, timeout_seconds: float, label: str):
     import requests
+
     deadline = time.time() + max(timeout_seconds, 1.0)
     while time.time() < deadline:
         try:
             if requests.get(f"http://127.0.0.1:{port}", timeout=2).status_code == 200:
                 logger.info(f"[{label}] ComfyUI is ready")
                 return True
-        except requests.exceptions.RequestException: pass
-        time.sleep(1)
+        except requests.exceptions.RequestException:
+            pass
+        time.sleep(0.25)
     return False
+
 
 def _restart_comfy_server(port: int, label: str, timeout_seconds: float = 180.0):
     restart_comfy_process(
@@ -384,8 +457,33 @@ def _restart_comfy_server(port: int, label: str, timeout_seconds: float = 180.0)
         timeout_seconds=timeout_seconds,
     )
 
+
 def _free_comfy_memory(port: int, label: str) -> None:
     free_comfy_vram(port, label, log=logger.info)
+
+
+def _workflow_model_key(workflow_json: Dict[str, Any]) -> tuple:
+    """Stable identity of model-loading nodes in a workflow graph.
+
+    Used to decide whether the previous run's weights are still the ones this
+    run needs: if the key matches, resident VRAM weights can stay. Deliberately
+    cheap and structural — class types plus their scalar inputs — because this
+    runs on the dispatch path. Non-dict / malformed workflows key as empty.
+    """
+    if not isinstance(workflow_json, dict):
+        return ()
+    parts: list[tuple] = []
+    for node in workflow_json.values():
+        if not isinstance(node, dict):
+            continue
+        class_type = node.get("class_type") or ""
+        if not any(token in class_type for token in ("Loader", "Checkpoint", "UNET", "CLIP", "VAE", "LoRA")):
+            continue
+        inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+        scalars = tuple(sorted((k, str(v)) for k, v in inputs.items() if isinstance(v, (str, int, float))))
+        parts.append((class_type, scalars))
+    return tuple(sorted(parts))
+
 
 def _commit_within(commit_fn, timeout_seconds: float) -> None:
     """Run `commit_fn` under a ceiling, abandoning the thread if it overruns.
@@ -411,9 +509,21 @@ def _commit_within(commit_fn, timeout_seconds: float) -> None:
         executor.shutdown(wait=False)
 
 
-def capture_stall_diagnostics(port: int, label: str, details: Optional[Dict[str, Any]] = None, enabled: bool = True, diagnostics_timeout: float = 8.0, max_chars: int = 12000, volume_commit_fn = None) -> Optional[str]:
-    if not enabled: return None
-    diagnostics_path = Path("/mnt/data/diagnostics/comfyui_stalls") / f"{label.lower()}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"
+def capture_stall_diagnostics(
+    port: int,
+    label: str,
+    details: Optional[Dict[str, Any]] = None,
+    enabled: bool = True,
+    diagnostics_timeout: float = 8.0,
+    max_chars: int = 12000,
+    volume_commit_fn=None,
+) -> Optional[str]:
+    if not enabled:
+        return None
+    diagnostics_path = (
+        Path("/mnt/data/diagnostics/comfyui_stalls")
+        / f"{label.lower()}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"
+    )
     try:
         # `details` is capped before it reaches the file, not after: a stall dump
         # can carry a whole event log, and writing an unbounded blob into the
@@ -433,12 +543,16 @@ def capture_stall_diagnostics(port: int, label: str, details: Optional[Dict[str,
         diagnostics_path.parent.mkdir(parents=True, exist_ok=True)
         with open(diagnostics_path, "w", encoding="utf-8") as f:
             json.dump({"label": label, "port": port, "stall_details": details_payload}, f)
-        if volume_commit_fn: _commit_within(volume_commit_fn, diagnostics_timeout)
-    except Exception as exc: logger.error(f"Failed diagnostics: {exc}")
+        if volume_commit_fn:
+            _commit_within(volume_commit_fn, diagnostics_timeout)
+    except Exception as exc:
+        logger.error(f"Failed diagnostics: {exc}")
     return str(diagnostics_path)
+
 
 async def list_models_with_metadata_internal(base_path: str, directory: str) -> list[Dict[str, Any]]:
     import aiofiles
+
     # `get_safe_path` raises on an empty path, and the router defaults
     # `directory=""` — so a `GET /list-models` with no body raised, was caught by
     # a bare `except: return []`, and answered "no models" while Beam's identical
@@ -448,8 +562,9 @@ async def list_models_with_metadata_internal(base_path: str, directory: str) -> 
         target_dir = get_safe_path(base_path, directory) if directory else base_path
     except Exception:
         return []
-    if not os.path.exists(target_dir): return []
-    
+    if not os.path.exists(target_dir):
+        return []
+
     def _scan():
         # Raises on a failed scandir or stat. This was `except: pass`, which made
         # "the volume could not be read" indistinguishable from "no models here"
@@ -457,6 +572,7 @@ async def list_models_with_metadata_internal(base_path: str, directory: str) -> 
         return scan_model_directory(target_dir)
 
     entries, entry_set = await asyncio.to_thread(_scan)
+
     async def _proc(name: str, size: int):
         fpath = f"{directory}/{name}" if directory else name
         # `sha256` is a declared field of every listing entry and stays None: this
@@ -467,22 +583,23 @@ async def list_models_with_metadata_internal(base_path: str, directory: str) -> 
         # left accepted and ignored.
         res = {"name": name, "path": fpath, "type": "file", "size": size, "sha256": None}
         view_prefix = f"/api/view/{directory}" if directory else "/api/view"
-        if f"{os.path.splitext(name)[0]}.preview.png" in entry_set: res["preview"] = f"{view_prefix}/{os.path.splitext(name)[0]}.preview.png"
+        if f"{os.path.splitext(name)[0]}.preview.png" in entry_set:
+            res["preview"] = f"{view_prefix}/{os.path.splitext(name)[0]}.preview.png"
         meta_name = f"{os.path.splitext(name)[0]}.json"
         if meta_name in entry_set:
             res["metadata_url"] = f"{view_prefix}/{meta_name}"
             try:
-                async with aiofiles.open(os.path.join(target_dir, meta_name), 'r') as f: res["metadata"] = json.loads(await f.read())
-            except: pass
+                async with aiofiles.open(os.path.join(target_dir, meta_name), "r") as f:
+                    res["metadata"] = json.loads(await f.read())
+            except:
+                pass
         return res
+
     return await asyncio.gather(*[_proc(n, s) for n, s in entries])
 
 
 # Configure logging for Modal functions
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(levelname)s %(name)s: %(message)s'
-)
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("modal_app")
 
 
@@ -511,9 +628,7 @@ def _resolve_package_local_path(*relative: str) -> Path:
     for candidate in candidates:
         if candidate.is_dir():
             return candidate
-    raise RuntimeError(
-        f"package directory not found for Modal image build: {package_name}"
-    )
+    raise RuntimeError(f"package directory not found for Modal image build: {package_name}")
 
 
 # Shared provider_core: the same source the remote agent is built from.
@@ -524,7 +639,6 @@ PROVIDER_WORKER_CORE_LOCAL_PATH = _resolve_package_local_path("deployables", "pr
 # ComfyUI custom nodes this image installs, packaged the same way. These two ARE
 # siblings of this file by design — they are image content, not library code.
 LOAD_PROFILER_LOCAL_PATH = _HERE / "load_profiler_node"
-MEMORY_SNAPSHOT_HELPER_LOCAL_PATH = _HERE / "memory_snapshot_helper"
 
 # =============================================================================
 # Per-Function Configuration from Environment (set during modal deploy)
@@ -543,7 +657,8 @@ COMFYUI_CPU = int(os.getenv("MODAL_GPU_CPU", "2"))
 COMFYUI_TIMEOUT = int(os.getenv("MODAL_GPU_TIMEOUT", "3600"))
 COMFYUI_MAX_CONTAINERS = int(os.getenv("MODAL_GPU_MAX_CONTAINERS", "1"))
 COMFYUI_SCALEDOWN = int(os.getenv("MODAL_GPU_SCALEDOWN", "40"))
-COMFYUI_SCALEDOWN_SNAPSHOT = int(os.getenv("MODAL_GPU_SCALEDOWN_SNAPSHOT", "40"))
+COMFYUI_FAST_GPU_TYPE = os.getenv("MODAL_FAST_GPU_TYPE", "A100-40GB")
+COMFYUI_FAST_SCALEDOWN = int(os.getenv("MODAL_FAST_GPU_SCALEDOWN", "120"))
 COMFYUI_STALL_TIMEOUT_SECONDS = float(os.getenv("MODAL_COMFYUI_STALL_TIMEOUT_SECONDS", "300"))
 # Build-time accelerator for the image's `run_commands`/`uv_pip_install` steps.
 # Those four steps were hardcoded to "L4" while `COMFYUI_GPU_TYPE` above drives
@@ -552,13 +667,16 @@ COMFYUI_STALL_TIMEOUT_SECONDS = float(os.getenv("MODAL_COMFYUI_STALL_TIMEOUT_SEC
 # silently targeted the wrong one. The build follows the runtime.
 MODAL_BUILD_GPU_TYPE = os.getenv("MODAL_BUILD_GPU_TYPE", COMFYUI_GPU_TYPE)
 COMFYUI_HEALTHCHECK_TIMEOUT_SECONDS = float(os.getenv("MODAL_COMFYUI_HEALTHCHECK_TIMEOUT_SECONDS", "180"))
-COMFYUI_MAX_RUNS_BEFORE_RESTART = int(os.getenv("MODAL_COMFYUI_MAX_RUNS_BEFORE_RESTART", "10"))  # 10 = safe margin below observed ~15-run hang
+COMFYUI_MAX_RUNS_BEFORE_RESTART = int(
+    os.getenv("MODAL_COMFYUI_MAX_RUNS_BEFORE_RESTART", "10")
+)  # 10 = safe margin below observed ~15-run hang
 COMFYUI_CAPTURE_STALL_DIAGNOSTICS = os.getenv("MODAL_COMFYUI_CAPTURE_STALL_DIAGNOSTICS", "true").strip().lower() in {
-    "1", "true", "yes", "on"
+    "1",
+    "true",
+    "yes",
+    "on",
 }
-COMFYUI_STALL_DIAGNOSTICS_TIMEOUT_SECONDS = float(
-    os.getenv("MODAL_COMFYUI_STALL_DIAGNOSTICS_TIMEOUT_SECONDS", "8")
-)
+COMFYUI_STALL_DIAGNOSTICS_TIMEOUT_SECONDS = float(os.getenv("MODAL_COMFYUI_STALL_DIAGNOSTICS_TIMEOUT_SECONDS", "8"))
 COMFYUI_STALL_DIAGNOSTICS_MAX_CHARS = int(os.getenv("MODAL_COMFYUI_STALL_DIAGNOSTICS_MAX_CHARS", "12000"))
 
 # Download function settings
@@ -604,9 +722,20 @@ vol = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 image_base = (
     modal.Image.debian_slim(python_version="3.13")
     .apt_install("git", "libgl1-mesa-glx", "libglib2.0-0", "procps")
-    .uv_pip_install("comfy-cli", "fastapi", "websockets", "uvicorn", "requests", "safetensors", "py-spy", "httpx", "aiofiles", "psutil")
+    .uv_pip_install(
+        "comfy-cli",
+        "fastapi",
+        "websockets",
+        "uvicorn",
+        "requests",
+        "safetensors",
+        "py-spy",
+        "httpx",
+        "aiofiles",
+        "psutil",
+    )
     # Install ComfyUI using comfy-cli
-    .run_commands("comfy --skip-prompt install --fast-deps --nvidia --cuda-version 12.8",gpu=MODAL_BUILD_GPU_TYPE)
+    .run_commands("comfy --skip-prompt install --fast-deps --nvidia --cuda-version 12.8", gpu=MODAL_BUILD_GPU_TYPE)
     # Ensure torch sees the complete CUDA user-space library set expected by modern nodes.
     .uv_pip_install(
         "nvidia-cuda-runtime-cu12",
@@ -662,7 +791,7 @@ image_base = (
         "rm -rf /root/comfy/ComfyUI/models /root/comfy/ComfyUI/output /root/comfy/ComfyUI/input",
         "ln -s /mnt/data/models /root/comfy/ComfyUI/models",
         "ln -s /mnt/data/output /root/comfy/ComfyUI/output",
-        "ln -s /mnt/data/input /root/comfy/ComfyUI/input"
+        "ln -s /mnt/data/input /root/comfy/ComfyUI/input",
     )
     # Ensure shared provider_core utilities are present in cloud runtime.
     # Note: the image worker's workflow executor is inlined into this file.
@@ -713,32 +842,21 @@ image_download = (
     .env({"PYTHONPATH": "/", "HF_XET_HIGH_PERFORMANCE": "1"})
 )
 
-# Image for snapshot mode (includes memory_snapshot_helper + load profiler)
-image_snapshot = image_base.add_local_dir(
-    local_path=MEMORY_SNAPSHOT_HELPER_LOCAL_PATH,
-    remote_path="/root/comfy/ComfyUI/custom_nodes/memory_snapshot_helper",
-    copy=True,
-).add_local_dir(
-    local_path=LOAD_PROFILER_LOCAL_PATH,
-    remote_path="/root/comfy/ComfyUI/custom_nodes/tnh_load_profiler",
-    copy=True,
-)
-
 
 # =============================================================================
 # Shared workflow execution logic
 # =============================================================================
 
 
-
-
 def _capture_stall_diagnostics(port: int, label: str, details: Optional[Dict[str, Any]] = None) -> Optional[str]:
     return capture_stall_diagnostics(
-        port, label, details,
+        port,
+        label,
+        details,
         enabled=COMFYUI_CAPTURE_STALL_DIAGNOSTICS,
         diagnostics_timeout=COMFYUI_STALL_DIAGNOSTICS_TIMEOUT_SECONDS,
         max_chars=COMFYUI_STALL_DIAGNOSTICS_MAX_CHARS,
-        volume_commit_fn=vol.commit
+        volume_commit_fn=vol.commit,
     )
 
 
@@ -759,9 +877,126 @@ async def _execute_workflow(workflow_json: Dict[str, Any], port: int = 8188):
         yield update
 
 
+# =============================================================================
+# SHARED RUN LIFECYCLE: standard and fast GPU classes differ only by GPU.
+# =============================================================================
+class _ComfyUIRunMixin:
+    port: int = 8188
+    _label: str = "ComfyUIStable"
+
+    @modal.enter()
+    def launch_server(self):
+        os.makedirs("/mnt/data/output", exist_ok=True)
+        os.makedirs("/mnt/data/input", exist_ok=True)
+        _t0 = time.time()
+        logger.info("[boot] container_enter t=0.00")
+        _start_comfy_server(self.port)
+        logger.info("[boot] after_spawn t=%.2f" % (time.time() - _t0))
+        _wait_for_comfy_ready(self.port, COMFYUI_HEALTHCHECK_TIMEOUT_SECONDS, self._label)
+        logger.info("[boot] comfy_ready t=%.2f" % (time.time() - _t0))
+        self._completed_runs = 0
+
+    @modal.method()
+    def health(self) -> dict:
+        """On-demand reachability probe (NOT called by the poller)."""
+        import requests
+
+        try:
+            resp = requests.get(f"http://127.0.0.1:{self.port}/system_stats", timeout=5)
+            if resp.status_code == 200:
+                return {"status": "ok", "port": self.port}
+            return {"status": "unhealthy", "reason": f"http {resp.status_code}"}
+        except Exception as exc:
+            return {"status": "unhealthy", "reason": str(exc)[:200]}
+
+    @modal.method()
+    async def run(self, workflow_json: Dict[str, Any]):
+        # Refresh the volume replica so inputs uploaded by other containers
+        # (FileStorage.put_file) since container start are visible to ComfyUI.
+        # A freshly-booted container's mount is already current; an upload
+        # committed *during* boot (after mount, before this first run) would
+        # be missed without the reload, so only the very first run skips it.
+        if getattr(self, "_completed_runs", 0) > 0 or getattr(self, "_booted_vol_reloads", 0) > 0:
+            await safe_vol_reload_aio()
+        else:
+            self._booted_vol_reloads = 1
+
+        # Deferred restart: if a previous run hit the cadence, a background
+        # restart was scheduled after it (below). Join it before executing so
+        # this run never races a half-dead server. At max_containers=1 runs
+        # are serial. The stall-restart path below stays synchronous: a
+        # stalled server must be replaced before anything else touches it.
+        restart_thread = getattr(self, "_pending_restart", None)
+        if restart_thread is not None:
+            await asyncio.to_thread(restart_thread.join, 120)
+            self._pending_restart = None
+            if getattr(self, "_pending_restart_failed", False):
+                logger.warning(f"[{self._label}] Background restart failed; restarting synchronously before run")
+                await asyncio.to_thread(_restart_comfy_server, self.port, self._label)
+                self._completed_runs = 0
+                self._pending_restart_failed = False
+
+        saw_stall = False
+        stall_details = None
+        async for update in _execute_workflow(workflow_json, self.port):
+            details = update.get("details") if isinstance(update, dict) else None
+            if (
+                update.get("status") == "error"
+                and isinstance(details, dict)
+                and details.get("reason") == "workflow_stalled"
+            ):
+                saw_stall = True
+                stall_details = dict(details)
+            yield update
+
+        self._completed_runs = getattr(self, "_completed_runs", 0) + 1
+        current_models = _workflow_model_key(workflow_json)
+        # Conditional VRAM cleanup: unconditional unload-all after every run
+        # forced the next warm job to reload its checkpoint from the volume.
+        # Only free when the model set changed (new job will load different
+        # weights anyway) or on stall (fragmentation suspected). Same-model
+        # back-to-back jobs keep weights resident under --highvram.
+        if saw_stall or current_models != getattr(self, "_last_model_key", None):
+            await asyncio.to_thread(_free_comfy_memory, self.port, self._label)
+        self._last_model_key = current_models
+
+        if saw_stall:
+            diagnostics_path = await asyncio.to_thread(
+                _capture_stall_diagnostics,
+                self.port,
+                self._label,
+                stall_details,
+            )
+            if diagnostics_path:
+                logger.warning(f"[{self._label}] Stall diagnostics saved at: {diagnostics_path}")
+            await asyncio.to_thread(_restart_comfy_server, self.port, self._label)
+            self._completed_runs = 0
+            self._last_model_key = None
+        elif COMFYUI_MAX_RUNS_BEFORE_RESTART > 0 and self._completed_runs >= COMFYUI_MAX_RUNS_BEFORE_RESTART:
+            # Schedule the cadence restart in the background instead of
+            # taxing the next job with a full reboot inline. The next run
+            # joins this thread before executing (above).
+            label = self._label
+
+            def _bg_restart() -> None:
+                try:
+                    _restart_comfy_server(self.port, label)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(f"[{label}] Background restart failed: {exc}")
+                    self._pending_restart_failed = True
+                else:
+                    self._completed_runs = 0
+                    self._last_model_key = None
+
+            import threading
+
+            thread = threading.Thread(target=_bg_restart, name="comfy-cadence-restart", daemon=True)
+            thread.start()
+            self._pending_restart = thread
+
 
 # =============================================================================
-# STABLE MODE: No memory snapshot, guaranteed reliability
+# STANDARD MODE: deployed GPU from MODAL_GPU_TYPE (default L4)
 # =============================================================================
 @app.cls(
     image=image,
@@ -770,223 +1005,30 @@ async def _execute_workflow(workflow_json: Dict[str, Any], port: int = 8188):
     volumes={"/mnt/data": vol},
     timeout=COMFYUI_TIMEOUT,
     max_containers=COMFYUI_MAX_CONTAINERS,
-    scaledown_window=COMFYUI_SCALEDOWN,  # Keep warm longer since no snapshot
+    scaledown_window=COMFYUI_SCALEDOWN,
 )
-class ComfyUIStable:
-    """
-    Stable ComfyUI class without memory snapshot.
-    Slower cold starts but 100% reliable GPU access.
-    """
-    port: int = 8188
-    
-    @modal.enter()
-    def launch_server(self):
-        # Cold-start telemetry, kept permanently.
-        #
-        # Measured on Modal L4 against `comfy-modal-stack`, cold, from the first
-        # entry into the container hook to ComfyUI answering /ready:
-        #
-        #   container_enter        t=0.00
-        #   comfy-cli spawn        t=0.00   (returns immediately; it forks)
-        #   ComfyUI ready          t=44.15   <- ~42s of that is ComfyUI's own boot
-        #
-        # Modal's own reported cold time for the same request was 57.66s, so
-        # roughly 13.5s is provisioning plus image pull and ~44s is in-container.
-        # That ratio is the number that decides whether a dedicated TTS worker is
-        # worth its own deployment: a TTS-only ComfyUI has none of the image
-        # stack's boot cost, and the addressable part is the large one.
-        #
-        # The original cold start looked like it might be dominated by custom
-        # node discovery. It is not, at least not by count — this image has 8 node
-        # packs, not 60+. What it does carry is `ultralytics` (a heavy import:
-        # torch, opencv, scipy) and a `models/` directory of 531 files on the
-        # /mnt/data network volume, which ComfyUI enumerates at boot. Both are
-        # image-specific. See `docs/audit-2026-09-29.md`.
-        os.makedirs("/mnt/data/output", exist_ok=True)
-        os.makedirs("/mnt/data/input", exist_ok=True)
-        _t0 = time.time()
-        logger.info("[boot] container_enter t=0.00")
-        _start_comfy_server(self.port)
-        logger.info("[boot] after_spawn t=%.2f" % (time.time() - _t0))
-        _wait_for_comfy_ready(self.port, COMFYUI_HEALTHCHECK_TIMEOUT_SECONDS, "ComfyUIStable")
-        logger.info("[boot] comfy_ready t=%.2f" % (time.time() - _t0))
-        self._completed_runs = 0
-    
-    @modal.method()
-    def health(self) -> dict:
-        """On-demand reachability probe (NOT called by the poller)."""
-        import requests
+class ComfyUIStable(_ComfyUIRunMixin):
+    """Standard GPU class; the backend's default dispatch target."""
 
-        try:
-            resp = requests.get(f"http://127.0.0.1:{self.port}/system_stats", timeout=5)
-            if resp.status_code == 200:
-                return {"status": "ok", "port": self.port}
-            return {"status": "unhealthy", "reason": f"http {resp.status_code}"}
-        except Exception as exc:
-            return {"status": "unhealthy", "reason": str(exc)[:200]}
-
-    @modal.method()
-    async def run(self, workflow_json: Dict[str, Any]):
-        # Refresh the volume replica so inputs uploaded by other containers
-        # (FileStorage.put_file) since container start are visible to ComfyUI.
-        await safe_vol_reload_aio()
-
-        if COMFYUI_MAX_RUNS_BEFORE_RESTART > 0 and getattr(self, "_completed_runs", 0) >= COMFYUI_MAX_RUNS_BEFORE_RESTART:
-            await asyncio.to_thread(_restart_comfy_server, self.port, "ComfyUIStable")
-            self._completed_runs = 0
-
-        saw_stall = False
-        stall_details = None
-        async for update in _execute_workflow(workflow_json, self.port):
-            details = update.get("details") if isinstance(update, dict) else None
-            if update.get("status") == "error" and isinstance(details, dict) and details.get("reason") == "workflow_stalled":
-                saw_stall = True
-                stall_details = dict(details)
-            yield update
-
-        self._completed_runs = getattr(self, "_completed_runs", 0) + 1
-
-        # Per-run VRAM cleanup: ask the ComfyUI subprocess (not this driver
-        # process) to unload models and free VRAM via its /free endpoint.
-        # This mitigates KSampler hangs caused by VRAM fragmentation from
-        # LoRA patch-backup accumulation.
-        await asyncio.to_thread(_free_comfy_memory, self.port, "ComfyUIStable")
-
-        if saw_stall:
-            diagnostics_path = await asyncio.to_thread(
-                _capture_stall_diagnostics,
-                self.port,
-                "ComfyUIStable",
-                stall_details,
-            )
-            if diagnostics_path:
-                logger.warning(f"[ComfyUIStable] Stall diagnostics saved at: {diagnostics_path}")
-            await asyncio.to_thread(_restart_comfy_server, self.port, "ComfyUIStable")
-            self._completed_runs = 0
-
+    _label = "ComfyUIStable"
 
 
 # =============================================================================
-# SNAPSHOT MODE: Memory snapshot for faster cold starts (experimental)
+# FAST MODE: same app/image/volume, faster GPU class selected per job
 # =============================================================================
 @app.cls(
-    image=image_snapshot,
+    image=image,
     cpu=COMFYUI_CPU,
-    gpu=COMFYUI_GPU_TYPE,
+    gpu=COMFYUI_FAST_GPU_TYPE,
     volumes={"/mnt/data": vol},
     timeout=COMFYUI_TIMEOUT,
     max_containers=COMFYUI_MAX_CONTAINERS,
-    scaledown_window=COMFYUI_SCALEDOWN_SNAPSHOT,
-    enable_memory_snapshot=True,  # CPU/memory snapshot only, NOT GPU
+    scaledown_window=COMFYUI_FAST_SCALEDOWN,
 )
-class ComfyUISnapshot:
-    """
-    ComfyUI class with memory snapshot enabled.
-    Faster cold starts but may have GPU initialization issues.
-    """
-    port: int = 8188
-    
-    @modal.enter(snap=True)
-    def launch_for_snapshot(self):
-        # Snapshot capture can run without fully initialized CUDA runtime.
-        # Defer ComfyUI launch to snap=False restore phase to avoid hard startup failure.
-        logger.info("[ComfyUISnapshot] Snapshotting: deferring ComfyUI launch until restore phase")
-        self._completed_runs = 0
-    
-    @modal.enter(snap=False)
-    def restore_from_snapshot(self):
-        import requests
-        
-        logger.info("[ComfyUISnapshot] Restored from snapshot. Re-enabling CUDA...")
-        
-        # Re-enable CUDA device via our custom endpoint
-        try:
-            response = requests.post(f"http://127.0.0.1:{self.port}/cuda/set_device", timeout=5)
-            if response.status_code == 200:
-                logger.info("[ComfyUISnapshot] Successfully re-enabled CUDA device")
-            else:
-                logger.info(f"[ComfyUISnapshot] CUDA re-enable returned status {response.status_code}")
-        except Exception as e:
-            logger.info(f"[ComfyUISnapshot] Failed to re-enable CUDA: {e}")
-            # Server might not be running, try to restart it via comfy-cli
-            logger.info("[ComfyUISnapshot] Attempting to start ComfyUI via comfy-cli...")
-            _start_comfy_server(self.port)
-            _wait_for_comfy_ready(self.port, COMFYUI_HEALTHCHECK_TIMEOUT_SECONDS, "ComfyUISnapshot")
-        
-        # Ensure output directory is linked to volume
-        output_dir = "/root/comfy/ComfyUI/output"
-        volume_output = "/mnt/data/output"
-        
-        os.makedirs(volume_output, exist_ok=True)
-        os.makedirs("/mnt/data/input", exist_ok=True)
+class ComfyUIFastStable(_ComfyUIRunMixin):
+    """Fast GPU class in the same Modal app; selected only by fast_mode jobs."""
 
-        if os.path.islink(output_dir):
-            logger.info("[ComfyUISnapshot] Output already linked.")
-        elif os.path.isdir(output_dir):
-            logger.info("[ComfyUISnapshot] Linking output directory to volume...")
-            try:
-                import shutil
-                for f in os.listdir(output_dir):
-                    src = os.path.join(output_dir, f)
-                    dst = os.path.join(volume_output, f)
-                    if not os.path.exists(dst):
-                        shutil.move(src, dst)
-                shutil.rmtree(output_dir)
-                os.symlink(volume_output, output_dir)
-                logger.info("[ComfyUISnapshot] Output linked successfully.")
-            except Exception as e:
-                logger.info(f"[ComfyUISnapshot] Failed to link output: {e}")
-        else:
-            os.symlink(volume_output, output_dir)
-    
-    @modal.method()
-    def health(self) -> dict:
-        """On-demand reachability probe (NOT called by the poller)."""
-        import requests
-
-        try:
-            resp = requests.get(f"http://127.0.0.1:{self.port}/system_stats", timeout=5)
-            if resp.status_code == 200:
-                return {"status": "ok", "port": self.port}
-            return {"status": "unhealthy", "reason": f"http {resp.status_code}"}
-        except Exception as exc:
-            return {"status": "unhealthy", "reason": str(exc)[:200]}
-
-    @modal.method()
-    async def run(self, workflow_json: Dict[str, Any]):
-        # Refresh the volume replica so inputs uploaded by other containers
-        # (FileStorage.put_file) since container start are visible to ComfyUI.
-        await safe_vol_reload_aio()
-
-        if COMFYUI_MAX_RUNS_BEFORE_RESTART > 0 and getattr(self, "_completed_runs", 0) >= COMFYUI_MAX_RUNS_BEFORE_RESTART:
-            await asyncio.to_thread(_restart_comfy_server, self.port, "ComfyUISnapshot")
-            self._completed_runs = 0
-
-        saw_stall = False
-        stall_details = None
-        async for update in _execute_workflow(workflow_json, self.port):
-            details = update.get("details") if isinstance(update, dict) else None
-            if update.get("status") == "error" and isinstance(details, dict) and details.get("reason") == "workflow_stalled":
-                saw_stall = True
-                stall_details = dict(details)
-            yield update
-
-        self._completed_runs = getattr(self, "_completed_runs", 0) + 1
-
-        # Same per-run VRAM cleanup as ComfyUIStable
-        await asyncio.to_thread(_free_comfy_memory, self.port, "ComfyUISnapshot")
-
-        if saw_stall:
-            diagnostics_path = await asyncio.to_thread(
-                _capture_stall_diagnostics,
-                self.port,
-                "ComfyUISnapshot",
-                stall_details,
-            )
-            if diagnostics_path:
-                logger.warning(f"[ComfyUISnapshot] Stall diagnostics saved at: {diagnostics_path}")
-            await asyncio.to_thread(_restart_comfy_server, self.port, "ComfyUISnapshot")
-            self._completed_runs = 0
+    _label = "ComfyUIFastStable"
 
 
 # =============================================================================
@@ -1005,8 +1047,9 @@ class ComfyUINodeExtractor:
     CPU-only class to extract object_info from ComfyUI.
     This avoids booting expensive GPUs just to list custom nodes.
     """
+
     port: int = 8189
-    
+
     @modal.method()
     def get_object_info(self) -> Dict[str, Any]:
         import requests
@@ -1048,14 +1091,15 @@ class ComfyUINodeExtractor:
         return data
 
 
-# NOTE: Worker container now calls ComfyUIStable or ComfyUISnapshot directly
-# based on ENABLE_MEMORY_SNAPSHOT env var. No router function needed.
+# NOTE: The worker container calls ComfyUIStable directly. The former
+# ComfyUISnapshot class was removed: it captured no ComfyUI process and
+# fell back to a full cold boot on restore.
 
 
 @app.function(
-    image=image_download,       # lightweight: no CUDA, just requests+safetensors
+    image=image_download,  # lightweight: no CUDA, just requests+safetensors
     volumes={"/mnt/data": vol},
-    cpu=DOWNLOAD_CPU,           # 2 vCPU → adequate network I/O bandwidth for large safetensors
+    cpu=DOWNLOAD_CPU,  # 2 vCPU → adequate network I/O bandwidth for large safetensors
     timeout=DOWNLOAD_TIMEOUT,
     max_containers=DOWNLOAD_MAX_CONTAINERS,
 )
@@ -1075,7 +1119,7 @@ def download_model(url: str, path: str, token: str = None, preview_url: str = No
     os.makedirs(progress_dir, exist_ok=True)
     safe_name = os.path.basename(path)
     progress_file = os.path.join(progress_dir, f"{safe_name}.json")
-    
+
     def update_progress(status, percent=0, speed="", eta="", downloaded="", total="", message=""):
         try:
             data = {
@@ -1087,7 +1131,7 @@ def download_model(url: str, path: str, token: str = None, preview_url: str = No
                 "downloaded": downloaded,
                 "total": total,
                 "message": message,
-                "updated_at": time.time()
+                "updated_at": time.time(),
             }
             with open(progress_file, "w") as f:
                 json.dump(data, f)
@@ -1120,8 +1164,8 @@ def download_model(url: str, path: str, token: str = None, preview_url: str = No
             eta_seconds = int(payload.get("eta_seconds", 0) or 0)
             percent = int(payload.get("percent", 0) or 0)
 
-            downloaded_str = f"{downloaded_bytes / (1024 ** 2):.2f} MB"
-            total_str = f"{total_bytes / (1024 ** 2):.2f} MB" if total_bytes > 0 else "Unknown"
+            downloaded_str = f"{downloaded_bytes / (1024**2):.2f} MB"
+            total_str = f"{total_bytes / (1024**2):.2f} MB" if total_bytes > 0 else "Unknown"
             speed_str = f"{speed_mbps:.2f} MB/s"
 
             update_progress(
@@ -1163,7 +1207,7 @@ def download_model(url: str, path: str, token: str = None, preview_url: str = No
         if result.get("status") == "success":
             vol.commit()
             time.sleep(5)
-            
+
         return result
     finally:
         if os.path.exists(progress_file):
@@ -1172,6 +1216,7 @@ def download_model(url: str, path: str, token: str = None, preview_url: str = No
                 vol.commit()
             except Exception:
                 pass
+
 
 LIGHTWEIGHT_SCALEDOWN = 15
 
@@ -1184,12 +1229,13 @@ LIGHTWEIGHT_SCALEDOWN = 15
 # Modal container spanning a snapshot restore is not guaranteed to be the same loop
 # for. The reload is per-invocation and the guard is gone.
 
+
 @app.function(
     image=image,
-    volumes={"/mnt/data": vol}, 
+    volumes={"/mnt/data": vol},
     scaledown_window=LIGHTWEIGHT_SCALEDOWN,
     max_containers=STORAGE_MAX_CONTAINERS,
-    timeout=3600
+    timeout=3600,
 )
 @modal.concurrent(max_inputs=20, target_inputs=10)
 async def list_models_with_metadata(directory: str):
@@ -1201,12 +1247,8 @@ async def list_models_with_metadata(directory: str):
 # Model Validation (Standalone Function)
 # ============================================
 
-@app.function(
-    image=image,
-    volumes={"/mnt/data": vol},
-    timeout=VALIDATE_TIMEOUT,
-    max_containers=VALIDATE_MAX_CONTAINERS
-)
+
+@app.function(image=image, volumes={"/mnt/data": vol}, timeout=VALIDATE_TIMEOUT, max_containers=VALIDATE_MAX_CONTAINERS)
 @modal.concurrent(max_inputs=10, target_inputs=5)
 async def validate_models(directories: list[str], delete_invalid: bool = False):
     """
@@ -1218,7 +1260,7 @@ async def validate_models(directories: list[str], delete_invalid: bool = False):
     # ensure directories is a list
     if isinstance(directories, str):
         directories = [directories]
-        
+
     validation_results = {
         "total_valid": 0,
         "total_invalid": 0,
@@ -1228,7 +1270,7 @@ async def validate_models(directories: list[str], delete_invalid: bool = False):
         # something failed makes "no key" indistinguishable from "engine that does
         # not report this". The LLM twin has reported it since 2026-09-29.
         "total_indeterminate": 0,
-        "by_directory": {}
+        "by_directory": {},
     }
 
     def validate_single_file_in_dir(directory, name):
@@ -1310,6 +1352,7 @@ async def validate_models(directories: list[str], delete_invalid: bool = False):
                 },
             }
         from provider_core.validation import validate_downloaded_file
+
         validation = validate_downloaded_file(full_path)
         issues = [] if validation["valid"] else [validation["error"]]
         # An `indeterminate` result is a failed READ (EIO/ENOMEM/gcsfuse stall),
@@ -1323,7 +1366,7 @@ async def validate_models(directories: list[str], delete_invalid: bool = False):
             "name": name,
             "size": file_size,
             "size_mb": round(file_size / (1024**2), 1),
-            "format": detected_format
+            "format": detected_format,
         }
 
         if issues:
@@ -1343,7 +1386,7 @@ async def validate_models(directories: list[str], delete_invalid: bool = False):
                 side_files = [
                     os.path.splitext(full_path)[0] + ".json",
                     os.path.splitext(full_path)[0] + ".preview.png",
-                    full_path + ".sha256"
+                    full_path + ".sha256",
                 ]
                 for side_file in side_files:
                     if os.path.exists(side_file):
@@ -1356,7 +1399,7 @@ async def validate_models(directories: list[str], delete_invalid: bool = False):
 
     # Collect all file tasks
     all_file_tasks = []
-    
+
     for directory in directories:
         try:
             target_dir = get_safe_path("/mnt/data", directory)
@@ -1368,13 +1411,18 @@ async def validate_models(directories: list[str], delete_invalid: bool = False):
         if not os.path.exists(target_dir):
             validation_results["by_directory"][directory] = {"valid": 0, "invalid": 0, "partial": 0}
             continue
-            
+
         try:
             entries = os.listdir(target_dir)
             validation_results["by_directory"][directory] = {
-                "valid": 0, "invalid": 0, "partial": 0, "indeterminate": 0,
-                "valid_files": [], "invalid_files": [], "partial_files": [],
-                "indeterminate_files": []
+                "valid": 0,
+                "invalid": 0,
+                "partial": 0,
+                "indeterminate": 0,
+                "valid_files": [],
+                "invalid_files": [],
+                "partial_files": [],
+                "indeterminate_files": [],
             }
             # Create a task for each file
             for name in entries:
@@ -1441,13 +1489,13 @@ async def validate_models(directories: list[str], delete_invalid: bool = False):
 
             except Exception as e:
                 logger.error(f"File validation failed: {e}")
-    
+
     if delete_invalid:
         await vol.commit.aio()
-    
+
     summary = f"{validation_results['total_valid']} valid, {validation_results['total_invalid']} invalid"
     logger.info(f"[Validate] Batch complete: {summary}")
-    
+
     return validation_results
 
 
@@ -1456,19 +1504,14 @@ async def validate_models(directories: list[str], delete_invalid: bool = False):
 # Each account has its own volume, accessed via Modal functions
 # ============================================
 
-@app.cls(
-    image=image,
-    volumes={"/mnt/data": vol},
-    timeout=300,
-    max_containers=1,
-    scaledown_window=5
-)
+
+@app.cls(image=image, volumes={"/mnt/data": vol}, timeout=300, max_containers=1, scaledown_window=5)
 class FileStorage:
     """
     File storage operations for Modal volume.
     Each provider instance accesses its own volume via these serverless functions.
     """
-    
+
     @modal.method()
     def read_file(self, path: str) -> bytes:
         """
@@ -1480,14 +1523,14 @@ class FileStorage:
         anything with it. Callers should prefer the ranged pair.
         """
         import os
-        
+
         safe_vol_reload()
         full_path = get_safe_path("/mnt/data", path)
         logger.info(f"[FileStorage] Reading file: {full_path}")
-        
+
         if not os.path.exists(full_path):
             raise FileNotFoundError(f"File not found: {path}")
-        
+
         with open(full_path, "rb") as f:
             return f.read()
 
@@ -1525,7 +1568,7 @@ class FileStorage:
         with open(full_path, "rb") as f:
             f.seek(offset)
             return f.read(length)
-    
+
     @modal.method()
     async def delete_file(self, path: str) -> bool:
         """
@@ -1533,7 +1576,7 @@ class FileStorage:
         """
         import os
         import asyncio
-        
+
         safe_vol_reload()
         full_path = get_safe_path("/mnt/data", path)
         # `get_safe_path` only proves containment, and the storage root contains
@@ -1544,52 +1587,49 @@ class FileStorage:
         if os.path.realpath(full_path) == os.path.realpath("/mnt/data"):
             raise ValueError("Refusing to delete the storage root")
         logger.info(f"[FileStorage] Deleting file: {full_path}")
-        
+
         if not os.path.exists(full_path) and not list(pending_download_paths(full_path)):
             return False
-        
+
         try:
             if os.path.exists(full_path):
                 if os.path.isdir(full_path):
                     import shutil
+
                     await asyncio.to_thread(shutil.rmtree, full_path)
                 else:
                     await asyncio.to_thread(os.remove, full_path)
-                
+
             for stale in pipeline_artifacts(full_path):
                 await asyncio.to_thread(_remove_if_present, stale)
-                
+
             if not path.endswith((".json", ".preview.png", ".sha256")):
                 base_path, _ = os.path.splitext(full_path)
-                side_files = [
-                    base_path + ".json",
-                    base_path + ".preview.png",
-                    full_path + ".sha256"
-                ]
+                side_files = [base_path + ".json", base_path + ".preview.png", full_path + ".sha256"]
                 for side_file in side_files:
                     if os.path.exists(side_file):
                         await asyncio.to_thread(os.remove, side_file)
-            
+
             await asyncio.to_thread(vol.commit)  # Persist changes
             return True
         except Exception as e:
             logger.info(f"[FileStorage] Error deleting file: {e}")
             return False
-    
+
     @modal.method()
     def list_directory(self, directory: str) -> list[dict]:
         """
         List all files in a directory.
         """
         import os
-        
+
         safe_vol_reload()
         full_path = get_safe_path("/mnt/data", directory)
         logger.info(f"[FileStorage] Listing directory: {full_path}")
-        
+
         if not os.path.exists(full_path):
             return []
-        
+
         files = []
         for root, dirs, filenames in os.walk(full_path):
             for filename in filenames:
@@ -1599,19 +1639,19 @@ class FileStorage:
                 # Make path relative to /mnt/data
                 rel_path = os.path.relpath(filepath, "/mnt/data")
                 files.append(rel_path)
-        
+
         return files
-    
+
     @modal.method()
     def put_file(self, path: str, content: bytes) -> bool:
         """
         Write file contents to volume.
         Used for Img2Img and Inpainting source images/masks.
-        
+
         Args:
             path: File path relative to /mnt/data (e.g., "input/image.png")
             content: File contents as bytes
-            
+
         Returns:
             True if successful
         """
@@ -1653,61 +1693,56 @@ class FileStorage:
         return True
 
 
-@app.function(
-    image=image,
-    volumes={"/mnt/data": vol},
-    timeout=600,
-    scaledown_window=5,
-    max_containers=1
-)
+@app.function(image=image, volumes={"/mnt/data": vol}, timeout=600, scaledown_window=5, max_containers=1)
 @modal.concurrent(max_inputs=10, target_inputs=5)
 def setup_models():
     safe_vol_reload()
     import os
     from provider_core.models import MODEL_DIRECTORIES
+
     dirs = ["/mnt/data/output", "/mnt/data/downloads"] + [f"/mnt/data/{d}" for d in MODEL_DIRECTORIES]
     for d in dirs:
         os.makedirs(d, exist_ok=True)
         logger.debug(f"Ensured directory: {d}")
-        
+
     logger.info("Setup complete. Volume ready.")
 
     models = [
         # Upscalers
         {
             "url": "https://huggingface.co/lokCX/4x-Ultrasharp/resolve/main/4x-Ultrasharp.pth",
-            "path": "models/upscale_models/4x-Ultrasharp.pth"
+            "path": "models/upscale_models/4x-Ultrasharp.pth",
         },
         {
             "url": "https://huggingface.co/Facehugger/4x-foolhardy-Remacri/resolve/main/4x_foolhardy_Remacri.pth",
-            "path": "models/upscale_models/4x_foolhardy_Remacri.pth"
+            "path": "models/upscale_models/4x_foolhardy_Remacri.pth",
         },
         {
             "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth",
-            "path": "models/upscale_models/RealESRGAN_x4plus.pth"
+            "path": "models/upscale_models/RealESRGAN_x4plus.pth",
         },
         {
             "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
-            "path": "models/upscale_models/RealESRGAN_x4plus_anime_6B.pth"
+            "path": "models/upscale_models/RealESRGAN_x4plus_anime_6B.pth",
         },
         # ADetailer Models (Bbox)
         {
             "url": "https://huggingface.co/Bingsu/adetailer/resolve/main/face_yolov8n.pt",
-            "path": "models/ultralytics/bbox/face_yolov8n.pt"
+            "path": "models/ultralytics/bbox/face_yolov8n.pt",
         },
         {
             "url": "https://huggingface.co/Bingsu/adetailer/resolve/main/face_yolov8s.pt",
-            "path": "models/ultralytics/bbox/face_yolov8s.pt"
+            "path": "models/ultralytics/bbox/face_yolov8s.pt",
         },
         {
             "url": "https://huggingface.co/Bingsu/adetailer/resolve/main/hand_yolov8n.pt",
-            "path": "models/ultralytics/bbox/hand_yolov8n.pt"
+            "path": "models/ultralytics/bbox/hand_yolov8n.pt",
         },
         # ADetailer Models (Seg)
         {
             "url": "https://huggingface.co/Bingsu/adetailer/resolve/main/person_yolov8n-seg.pt",
-            "path": "models/ultralytics/seg/person_yolov8n-seg.pt"
-        }
+            "path": "models/ultralytics/seg/person_yolov8n-seg.pt",
+        },
     ]
 
     logger.info("Starting model setup...")
@@ -1716,7 +1751,7 @@ def setup_models():
     failed: list[dict[str, str]] = []
 
     for model in models:
-        full_path = os.path.join(base_path, model['path'])
+        full_path = os.path.join(base_path, model["path"])
         if os.path.exists(full_path):
             logger.info(f"Skipping {model['path']} (already exists)")
             continue
@@ -1733,9 +1768,9 @@ def setup_models():
         # into place, so a partial can never be mistaken for a model.
         try:
             result = download_model_to_path(
-                url=model['url'],
+                url=model["url"],
                 full_path=full_path,
-                path=model['path'],
+                path=model["path"],
                 hf_token=os.environ.get("HF_TOKEN"),
                 civitai_token=os.environ.get("CIVITAI_TOKEN"),
                 log=logger.info,

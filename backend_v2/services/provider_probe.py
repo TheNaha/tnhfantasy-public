@@ -226,8 +226,7 @@ def _container_target(engine) -> tuple[str, str] | None:
     """
     name = type(engine).__name__
     if name == "ModalEngine":
-        cls = "ComfyUISnapshot" if getattr(engine, "enable_memory_snapshot", False) else "ComfyUIStable"
-        return cls, "run"
+        return "ComfyUIStable", "run"
     if name == "ModalLlamaCPPEngine":
         return getattr(engine, "cls_name", None) or "ChatLLM", getattr(
             engine, "_container_method_name", "generate"

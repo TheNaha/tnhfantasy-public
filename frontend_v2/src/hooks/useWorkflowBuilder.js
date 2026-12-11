@@ -96,6 +96,7 @@ export function buildGeneratorPayload(mode, storeSnapshot = {}, additionalOverri
         enableLatentUpscale, latentUpscaleMultiplier,
         ipAdapters, sourceImage, denoise, maskBlur,
         growMask,
+        fastMode,
     } = snapshot;
 
     // The loras are narrowed to the backend's LoraOption shape on
@@ -151,6 +152,7 @@ export function buildGeneratorPayload(mode, storeSnapshot = {}, additionalOverri
         clip: modelOptions.clip,
         clip2: modelOptions.clip2,
         modelType: modelOptions.modelType,
+        fast_mode: Boolean(fastMode),
     };
 
     if (mode === 't2i') {

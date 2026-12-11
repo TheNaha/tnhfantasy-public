@@ -80,21 +80,36 @@ def record_deploy_result(
 #: The only deployable targets. Frozen because this dict is the security
 #: boundary: anything not a key here cannot become an argv.
 DEPLOY_TARGETS: dict[str, dict[str, str]] = {
-    "image": {"script": "scripts/deploy.sh", "artifact": "comfy-modal-stack",
-              "transport": "modal",
-              "description": "Modal ComfyUI image worker"},
-    "tts": {"script": "scripts/deploy.sh", "artifact": "comfy-modal-tts",
-            "transport": "modal",
-            "description": "Modal TTS worker"},
-    "llm": {"script": "scripts/deploy.sh", "artifact": "tnh-llm",
-            "transport": "modal",
-            "description": "Modal llama.cpp LLM worker"},
-    "beam": {"script": "scripts/deploy.sh", "artifact": "comfy-gpu + 5 more",
-             "transport": "beam",
-             "description": "all six Beam deployments"},
-    "all": {"script": "scripts/deploy.sh", "artifact": "every target",
-            "transport": "modal+beam",
-            "description": "every target whose preconditions pass"},
+    "image": {
+        "script": "scripts/deploy.sh",
+        "artifact": "comfy-modal-stack",
+        "transport": "modal",
+        "description": "Modal ComfyUI image worker",
+    },
+    "tts": {
+        "script": "scripts/deploy.sh",
+        "artifact": "comfy-modal-tts",
+        "transport": "modal",
+        "description": "Modal TTS worker",
+    },
+    "llm": {
+        "script": "scripts/deploy.sh",
+        "artifact": "tnh-llm",
+        "transport": "modal",
+        "description": "Modal llama.cpp LLM worker",
+    },
+    "beam": {
+        "script": "scripts/deploy.sh",
+        "artifact": "comfy-gpu + comfy-gpu-fast + 5 more",
+        "transport": "beam",
+        "description": "all Beam deployments including the fast GPU tier",
+    },
+    "all": {
+        "script": "scripts/deploy.sh",
+        "artifact": "every target",
+        "transport": "modal+beam",
+        "description": "every target whose preconditions pass",
+    },
 }
 
 #: Hard ceiling on captured output. A CloudFormation-style build log can run to
@@ -140,15 +155,13 @@ def repo_root() -> Path | None:
 def list_targets() -> list[dict[str, Any]]:
     """What can be deployed from here, and whether the script is even present."""
     root = repo_root()
-    return [
-        {"target": name, **spec, "available": root is not None}
-        for name, spec in sorted(DEPLOY_TARGETS.items())
-    ]
+    return [{"target": name, **spec, "available": root is not None} for name, spec in sorted(DEPLOY_TARGETS.items())]
 
 
 def _child_env(
     credentials: dict[str, Any] | None,
     provider_id: str | None = None,
+    deploy_env: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """A minimal environment carrying PATH and whatever credentials apply.
 
@@ -157,12 +170,13 @@ def _child_env(
     key that decrypts every provider's token. Neither is the vendor CLI's
     business. The vendor CLIs need HOME and PATH and nothing else; credentials
     are added by name.
+
+    `deploy_env` carries the provider row's declared worker tuning (GPU type,
+    app name, keep-warm window) from `config` — set explicitly by the deploy
+    caller, never inherited. Row values win over credentials because config is
+    the user-facing surface; both are still narrowed to the names below.
     """
-    env = {
-        key: os.environ[key]
-        for key in ("PATH", "HOME", "LANG", "TMPDIR")
-        if os.environ.get(key)
-    }
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TMPDIR") if os.environ.get(key)}
     env.setdefault("HOME", "/tmp")
     env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
     env["PYTHONUNBUFFERED"] = "1"
@@ -170,28 +184,35 @@ def _child_env(
     if provider_id:
         env["PROVIDER_ID"] = provider_id
 
-    if not credentials:
-        return env
-
-    # Credential keys the vendor CLIs read, mapped from the names the provider
-    # rows use. `api_key` covers BEAM_API_KEY, `token_id`/`token_secret` cover
-    # the Modal pair.
-    for key, value in credentials.items():
+    def _put(key: str, value: Any) -> None:
         text = str(value or "").strip()
-        if not text:
-            continue
-        env[key] = text
-        # Modal's CLI reads the standard names too.
-        if key in ("token_id", "MODAL_TOKEN_ID"):
-            env["MODAL_TOKEN_ID"] = text
-        elif key in ("token_secret", "MODAL_TOKEN_SECRET"):
-            env["MODAL_TOKEN_SECRET"] = text
-        elif key in ("api_key", "BEAM_API_KEY"):
-            env["BEAM_API_KEY"] = text
-        elif key in ("hf_token", "HF_TOKEN"):
-            env["HF_TOKEN"] = text
-        elif key in ("civitai_token", "CIVITAI_TOKEN"):
-            env["CIVITAI_TOKEN"] = text
+        if text:
+            env[key] = text
+
+    if credentials:
+        # Credential keys the vendor CLIs read, mapped from the names the provider
+        # rows use. `api_key` covers BEAM_API_KEY, `token_id`/`token_secret` cover
+        # the Modal pair.
+        for key, value in credentials.items():
+            text = str(value or "").strip()
+            if not text:
+                continue
+            env[key] = text
+            # Modal's CLI reads the standard names too.
+            if key in ("token_id", "MODAL_TOKEN_ID"):
+                env["MODAL_TOKEN_ID"] = text
+            elif key in ("token_secret", "MODAL_TOKEN_SECRET"):
+                env["MODAL_TOKEN_SECRET"] = text
+            elif key in ("api_key", "BEAM_API_KEY"):
+                env["BEAM_API_KEY"] = text
+            elif key in ("hf_token", "HF_TOKEN"):
+                env["HF_TOKEN"] = text
+            elif key in ("civitai_token", "CIVITAI_TOKEN"):
+                env["CIVITAI_TOKEN"] = text
+
+    if deploy_env:
+        for key, value in deploy_env.items():
+            _put(key, value)
     return env
 
 
@@ -204,9 +225,8 @@ def _truncate(raw: bytes) -> str:
     if len(raw) <= MAX_OUTPUT_BYTES:
         return raw.decode("utf-8", errors="replace")
     dropped = len(raw) - MAX_OUTPUT_BYTES
-    return (
-        f"... [{dropped} bytes of earlier output omitted; the tail follows]\n"
-        + raw[-MAX_OUTPUT_BYTES:].decode("utf-8", errors="replace")
+    return f"... [{dropped} bytes of earlier output omitted; the tail follows]\n" + raw[-MAX_OUTPUT_BYTES:].decode(
+        "utf-8", errors="replace"
     )
 
 
@@ -217,15 +237,13 @@ async def run_deploy(
     credentials: dict[str, Any] | None = None,
     timeout: float | None = None,
     provider_id: str | None = None,
+    deploy_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Deploy one target. Returns the script's output and exit status."""
     spec = DEPLOY_TARGETS.get(target)
     if spec is None:
         # Not a 400-shaped detail the caller should guess at: say what IS valid.
-        raise DeployError(
-            f"unknown deploy target {target!r}. Valid targets: "
-            f"{', '.join(sorted(DEPLOY_TARGETS))}"
-        )
+        raise DeployError(f"unknown deploy target {target!r}. Valid targets: {', '.join(sorted(DEPLOY_TARGETS))}")
 
     root = repo_root()
     if root is None:
@@ -254,7 +272,7 @@ async def run_deploy(
             process = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=str(root),
-                env=_child_env(credentials, provider_id=provider_id),
+                env=_child_env(credentials, provider_id=provider_id, deploy_env=deploy_env),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
             )
@@ -273,9 +291,7 @@ async def run_deploy(
                 process.kill()
                 stdout, _ = await process.communicate()
             elapsed = asyncio.get_running_loop().time() - started
-            logger.error(
-                "provider_deploy_timeout", target=target, elapsed=round(elapsed, 1)
-            )
+            logger.error("provider_deploy_timeout", target=target, elapsed=round(elapsed, 1))
             raise DeployError(
                 f"deploy of {target!r} exceeded {int(budget)}s and was terminated. "
                 f"The vendor CLI may have left partial state; check its dashboard."
@@ -392,6 +408,7 @@ async def _run_deploy_process(
     budget: float,
     credentials: dict[str, Any] | None,
     provider_id: str | None,
+    deploy_env: dict[str, str] | None = None,
 ) -> None:
     async with _deploy_lock:
         started = asyncio.get_running_loop().time()
@@ -399,7 +416,7 @@ async def _run_deploy_process(
             process = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=str(root),
-                env=_child_env(credentials, provider_id=provider_id),
+                env=_child_env(credentials, provider_id=provider_id, deploy_env=deploy_env),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
             )
@@ -504,6 +521,7 @@ async def stream_deploy(
     credentials: dict[str, Any] | None = None,
     timeout: float | None = None,
     provider_id: str | None = None,
+    deploy_env: dict[str, str] | None = None,
 ) -> AsyncIterator[str]:
     """Stream deployment logs in real time as NDJSON lines."""
     global _active_deploy, _deploy_task
@@ -516,19 +534,20 @@ async def stream_deploy(
         # Modal-image deploy, replayed its log and reported its result as its
         # own. There is one active deploy per process, so a different request
         # gets an explicit refusal instead of someone else's output.
-        same_provider = (
-            provider_id is None
-            or active.provider_id is None
-            or active.provider_id == provider_id
-        )
+        same_provider = provider_id is None or active.provider_id is None or active.provider_id == provider_id
         if active.target != target or not same_provider or active.dry_run != dry_run:
-            yield json.dumps({
-                "type": "error",
-                "error": (
-                    f"A deploy of {active.target!r} is already running for this process. "
-                    "Wait for it to finish before deploying again."
-                ),
-            }) + "\n"
+            yield (
+                json.dumps(
+                    {
+                        "type": "error",
+                        "error": (
+                            f"A deploy of {active.target!r} is already running for this process. "
+                            "Wait for it to finish before deploying again."
+                        ),
+                    }
+                )
+                + "\n"
+            )
             return
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         # Replay chunks already accumulated
@@ -550,32 +569,44 @@ async def stream_deploy(
 
     spec = DEPLOY_TARGETS.get(target)
     if spec is None:
-        yield json.dumps({
-            "type": "error",
-            "error": (
-                f"unknown deploy target {target!r}. Valid targets: "
-                f"{', '.join(sorted(DEPLOY_TARGETS))}"
-            ),
-        }) + "\n"
+        yield (
+            json.dumps(
+                {
+                    "type": "error",
+                    "error": (f"unknown deploy target {target!r}. Valid targets: {', '.join(sorted(DEPLOY_TARGETS))}"),
+                }
+            )
+            + "\n"
+        )
         return
 
     root = repo_root()
     if root is None:
-        yield json.dumps({
-            "type": "error",
-            "error": (
-                "deploy.sh is not reachable from this process. Set TNH_REPO_ROOT to "
-                "the checkout root, or run `bash scripts/deploy.sh` on the host."
-            ),
-        }) + "\n"
+        yield (
+            json.dumps(
+                {
+                    "type": "error",
+                    "error": (
+                        "deploy.sh is not reachable from this process. Set TNH_REPO_ROOT to "
+                        "the checkout root, or run `bash scripts/deploy.sh` on the host."
+                    ),
+                }
+            )
+            + "\n"
+        )
         return
 
     script = root / spec["script"]
     if not script.is_file():
-        yield json.dumps({
-            "type": "error",
-            "error": f"deploy script missing at {script}",
-        }) + "\n"
+        yield (
+            json.dumps(
+                {
+                    "type": "error",
+                    "error": f"deploy script missing at {script}",
+                }
+            )
+            + "\n"
+        )
         return
 
     if shutil.which("modal") is None and spec["transport"] != "beam" and target != "all":
@@ -600,9 +631,10 @@ async def stream_deploy(
             budget,
             credentials,
             provider_id,
+            deploy_env,
         )
     )
-    
+
     def _handle_deploy_task_done(t):
         """Ensure any uncaught exceptions in deploy process are logged."""
         global _deploy_task

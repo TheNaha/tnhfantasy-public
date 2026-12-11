@@ -189,7 +189,7 @@ def _collect_images_from_filesystem(
                 try:
                     with open(filepath, "rb") as file_obj:
                         data = file_obj.read()
-                        b64_data = base64.b64encode(data).decode('utf-8')
+                        b64_data = base64.b64encode(data).decode("utf-8")
                         images_output.append(
                             {
                                 "filename": filename,
@@ -235,11 +235,13 @@ async def _collect_images_via_view_api(
                 if not filename:
                     continue
                 subfolder = image.get("subfolder") or ""
-                requested.append({
-                    "filename": filename,
-                    "subfolder": subfolder,
-                    "type": image.get("type", "output"),
-                })
+                requested.append(
+                    {
+                        "filename": filename,
+                        "subfolder": subfolder,
+                        "type": image.get("type", "output"),
+                    }
+                )
 
     if not requested:
         return []
@@ -257,7 +259,7 @@ async def _collect_images_via_view_api(
             )
             response.raise_for_status()
             data = response.content
-            b64_data = base64.b64encode(data).decode('utf-8')
+            b64_data = base64.b64encode(data).decode("utf-8")
             return {
                 "filename": filename,
                 "data": b64_data,
@@ -295,6 +297,7 @@ async def execute_comfy_workflow(
     client_id = str(uuid.uuid4())
     if comfy_api_url:
         import urllib.parse
+
         parsed = urllib.parse.urlparse(comfy_api_url)
         # Handle ws:// vs wss:// based on http:// vs https://
         ws_scheme = "wss" if parsed.scheme == "https" else "ws"
@@ -345,16 +348,12 @@ async def execute_comfy_workflow(
                     _log(
                         logger,
                         logging.WARNING,
-                        (
-                            "Workflow websocket stalled but history is available; "
-                            "continuing with collected outputs"
-                        ),
+                        ("Workflow websocket stalled but history is available; continuing with collected outputs"),
                     )
                     break
 
                 stalled_message = (
-                    f"Workflow stalled after {int(effective_stall_timeout_seconds)}s "
-                    f"without websocket updates"
+                    f"Workflow stalled after {int(effective_stall_timeout_seconds)}s without websocket updates"
                 )
                 if last_prompt_node:
                     stalled_message += f" (last node: {last_prompt_node})"
@@ -494,10 +493,17 @@ async def execute_comfy_workflow(
         yield {"status": "error", "message": "Missing prompt_id"}
         return
 
-    if history_delay_seconds > 0:
-        await asyncio.sleep(history_delay_seconds)
-
-    history_data, history_error = await _get_history(server_address, prompt_id)
+    # History is usually ready immediately; the old fixed sleep taxed every
+    # job. Poll briefly instead: first probe at once, then 0.25s steps for up
+    # to ~1s total (or history_delay_seconds if a caller set a larger floor).
+    _history_deadline = asyncio.get_running_loop().time() + max(history_delay_seconds, 1.0)
+    while True:
+        history_data, history_error = await _get_history(server_address, prompt_id)
+        if history_data is not None:
+            break
+        if asyncio.get_running_loop().time() >= _history_deadline:
+            break
+        await asyncio.sleep(0.25)
     if history_error:
         yield {"status": "error", "message": history_error}
         return

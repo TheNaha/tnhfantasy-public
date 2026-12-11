@@ -58,6 +58,10 @@ export default function DeployTab({ provider }) {
     const [streamOutput, setStreamOutput] = useState('');
     const [streamResult, setStreamResult] = useState(null);
     const [streamError, setStreamError] = useState(null);
+    // Optional deployment overrides (Modal second-app deployments). Blank =
+    // inherit this row's config.
+    const [appNameOverride, setAppNameOverride] = useState('');
+    const [gpuTypeOverride, setGpuTypeOverride] = useState('');
 
     const target = getDeployTargetForProvider(provider);
     const details = TARGET_DETAILS[target] || {
@@ -128,6 +132,8 @@ export default function DeployTab({ provider }) {
                         target,
                         dry_run: useDryRun,
                         provider_id: provider?.id,
+                        ...(appNameOverride.trim() ? { app_name: appNameOverride.trim() } : {}),
+                        ...(gpuTypeOverride ? { gpu_type: gpuTypeOverride } : {}),
                     },
                     {
                         signal: controller.signal,
@@ -165,6 +171,8 @@ export default function DeployTab({ provider }) {
                     target,
                     dry_run: useDryRun,
                     provider_id: provider?.id,
+                    ...(appNameOverride.trim() ? { app_name: appNameOverride.trim() } : {}),
+                    ...(gpuTypeOverride ? { gpu_type: gpuTypeOverride } : {}),
                 });
                 setIsDeploying(false);
                 setStreamResult(result);
@@ -271,6 +279,30 @@ export default function DeployTab({ provider }) {
                             />
                             <span>Dry run (<code className="font-mono text-[11px] text-gray-400">--dry-run</code>)</span>
                         </label>
+
+                        {target !== 'beam' && (
+                            <>
+                                <input
+                                    type="text"
+                                    value={appNameOverride}
+                                    onChange={(e) => setAppNameOverride(e.target.value)}
+                                    disabled={isDeploying}
+                                    placeholder="New app name (blank = this row's)"
+                                    className="w-56 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1.5 text-xs text-gray-200 placeholder:text-gray-500 focus:ring-0 disabled:opacity-50"
+                                />
+                                <select
+                                    value={gpuTypeOverride}
+                                    onChange={(e) => setGpuTypeOverride(e.target.value)}
+                                    disabled={isDeploying}
+                                    className="w-56 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1.5 text-xs text-gray-200 focus:ring-0 disabled:opacity-50"
+                                >
+                                    <option value="">GPU: row default</option>
+                                    {['L4', 'L40S', 'A10G', 'A100-40GB', 'A100-80GB', 'H100'].map((gpu) => (
+                                        <option key={gpu} value={gpu}>{gpu}</option>
+                                    ))}
+                                </select>
+                            </>
+                        )}
 
                         <button
                             type="button"

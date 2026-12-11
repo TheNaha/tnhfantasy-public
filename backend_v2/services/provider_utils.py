@@ -24,11 +24,14 @@ DEPLOY_CONFIG_KEY = "deploy_config"
 # tree any more, and no engine read them.
 LEGACY_DEPLOY_CONFIG_FIELDS = {
     "app_name",
-    "enable_memory_snapshot",
     "gpu_url",
     "storage_url",
     "download_url",
     "gpu_type",
+    "fast_mode_enabled",
+    "fast_class_name",
+    "fast_gpu_type",
+    "gpu_url_fast",
     # `direct_url` / `remote_comfy` engines resolve their ComfyUI root from the
     # provider row's `config` (`engine_factory.py` reads `config.get("comfy_url")`).
     # It was missing here, so the Providers page's Runtime tab read

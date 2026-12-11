@@ -734,9 +734,18 @@ class LoadBalancer:
         # A provider that does not advertise the job's sampler or scheduler
         # cannot run it — never select it, fail over instead.
         if sampler_name or scheduler_name:
+            # Probe in parallel: serial 1.5s-capped extractor calls (one per
+            # candidate) taxed selection on every capability-cache expiry,
+            # and a cold serverless extractor cannot boot inside 1.5s anyway.
+            caps_by_id = dict(
+                zip(
+                    [p.id for p in providers],
+                    await asyncio.gather(*[self._get_provider_capabilities(p) for p in providers]),
+                )
+            )
             capped_providers = []
             for p in providers:
-                caps = await self._get_provider_capabilities(p)
+                caps = caps_by_id.get(p.id)
                 if sampler_name is not None:
                     supported = provider_supports_sampler(caps, sampler_name)
                     if supported is False:

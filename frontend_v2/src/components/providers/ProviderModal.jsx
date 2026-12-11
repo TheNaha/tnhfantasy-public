@@ -493,7 +493,7 @@ export default function ProviderModal({ provider, onClose, onSave, saveProvider 
                                     const val = formData.deploy_config?.[field.key] ?? field.default ?? '';
                                     if (field.type === 'checkbox') {
                                         return (
-                                            <Field key={field.key} label={field.label}>
+                                            <Field key={field.key} label={field.label} helpText={field.help_text}>
                                                 <label className="inline-flex h-12 items-center gap-3 rounded-lg border border-gray-700 bg-gray-800/60 px-4 text-sm text-gray-200 cursor-pointer">
                                                     <input
                                                         type="checkbox"
@@ -508,7 +508,7 @@ export default function ProviderModal({ provider, onClose, onSave, saveProvider 
                                     }
                                     if (field.type === 'select') {
                                         return (
-                                            <Field key={field.key} label={field.label}>
+                                            <Field key={field.key} label={field.label} helpText={field.help_text}>
                                                 <select
                                                     value={val}
                                                     onChange={(event) => updateDeployConfig({ [field.key]: event.target.value })}
@@ -523,7 +523,7 @@ export default function ProviderModal({ provider, onClose, onSave, saveProvider 
                                     }
                                     if (field.type === 'number') {
                                         return (
-                                            <Field key={field.key} label={field.label}>
+                                            <Field key={field.key} label={field.label} helpText={field.help_text}>
                                                 <input
                                                     type="number"
                                                     min={field.min}
@@ -538,7 +538,7 @@ export default function ProviderModal({ provider, onClose, onSave, saveProvider 
                                         );
                                     }
                                     return (
-                                        <Field key={field.key} label={field.label}>
+                                            <Field key={field.key} label={field.label} helpText={field.help_text}>
                                             <input
                                                 type="text"
                                                 value={val}
@@ -625,11 +625,12 @@ function Section({ title, children }) {
     );
 }
 
-function Field({ label, children }) {
+function Field({ label, children, helpText }) {
     return (
         <label className="block space-y-2">
             <span className="text-sm font-medium text-gray-300">{label}</span>
             {children}
+            {helpText ? <span className="block text-xs text-gray-500">{helpText}</span> : null}
         </label>
     );
 }

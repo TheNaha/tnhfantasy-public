@@ -37,7 +37,6 @@ logger = get_logger("asset_reconciler")
 DEFAULT_USER_ID = DEFAULT_USER_ID_FALLBACK
 
 
-
 # Schema version stamped onto every asset row's `metadata_` by
 # `_compact_metadata`. Bump when the compacted shape changes incompatibly.
 METADATA_VERSION = "2.0"
@@ -424,7 +423,9 @@ def upsert_asset(
     cannot be set inconsistently by a caller.
     """
     dialect_name = session.get_bind().dialect.name
-    dialect_insert = pg_insert if dialect_name == "postgresql" else sqlite_insert if dialect_name == "sqlite" else insert
+    dialect_insert = (
+        pg_insert if dialect_name == "postgresql" else sqlite_insert if dialect_name == "sqlite" else insert
+    )
     stat_columns = derive_stat_columns(metadata)
     stmt = dialect_insert(Asset).values(
         relative_path=relative_path,
@@ -475,6 +476,7 @@ def reconcile_asset(
     job_id: str | None = None,
     job_metadata: dict | None = None,
     output_dir: str | None = None,
+    defer_enrichment: bool = False,
 ) -> bool:
     """Upsert a single image file into the assets index. True when indexed.
 
@@ -516,32 +518,31 @@ def reconcile_asset(
             logger.debug("image_dimensions_read_failed", path=full_path, error=str(exc))
 
         thumbnail_relative_path = None
-        try:
-            # Reuse an existing thumbnail when one already sits at the expected
-            # partitioned path (13k-file migrations re-run over the same tree).
-            expected_thumb = None
-            try:
-                thumb_dir = get_output_path(output_dir, subdir="thumb", user_id=user_id, workspace=ws)
-                expected_thumb = os.path.join(thumb_dir, f"{os.path.splitext(filename)[0]}.webp")
-            except Exception as exc:
-                logger.debug("thumb_path_build_failed", error=str(exc))
-            if expected_thumb and os.path.exists(expected_thumb):
-                thumbs = {"medium": expected_thumb}
-            else:
-                thumbs = generate_thumbnails(
-                    full_path, output_base_dir=output_dir, user_id=user_id, workspace=ws
-                )
-            tpath = thumbs.get("medium") or thumbs.get("thumb")
-            if tpath and output_dir:
-                thumbnail_relative_path = os.path.relpath(tpath, output_dir).replace("\\", "/")
-        except Exception as e:
-            logger.warning("asset_thumb_failed", path=full_path, error=str(e))
-
         blurhash = None
-        try:
-            blurhash = encode_blurhash(full_path)
-        except Exception as exc:
-            logger.debug("blurhash_failed", path=full_path, error=str(exc))
+        if not defer_enrichment:
+            try:
+                # Reuse an existing thumbnail when one already sits at the expected
+                # partitioned path (13k-file migrations re-run over the same tree).
+                expected_thumb = None
+                try:
+                    thumb_dir = get_output_path(output_dir, subdir="thumb", user_id=user_id, workspace=ws)
+                    expected_thumb = os.path.join(thumb_dir, f"{os.path.splitext(filename)[0]}.webp")
+                except Exception as exc:
+                    logger.debug("thumb_path_build_failed", error=str(exc))
+                if expected_thumb and os.path.exists(expected_thumb):
+                    thumbs = {"medium": expected_thumb}
+                else:
+                    thumbs = generate_thumbnails(full_path, output_base_dir=output_dir, user_id=user_id, workspace=ws)
+                tpath = thumbs.get("medium") or thumbs.get("thumb")
+                if tpath and output_dir:
+                    thumbnail_relative_path = os.path.relpath(tpath, output_dir).replace("\\", "/")
+            except Exception as e:
+                logger.warning("asset_thumb_failed", path=full_path, error=str(e))
+
+            try:
+                blurhash = encode_blurhash(full_path)
+            except Exception as exc:
+                logger.debug("blurhash_failed", path=full_path, error=str(exc))
 
         relative_path = os.path.relpath(full_path, output_dir).replace("\\", "/") if output_dir else full_path
 
@@ -579,6 +580,63 @@ def reconcile_asset(
         except Exception:  # a closed/broken session cannot roll back either
             logger.debug("asset_reconcile_rollback_failed", path=full_path)
         logger.error("asset_reconcile_failed", path=full_path, error=str(e), tb=traceback.format_exc())
+        return False
+
+
+def enrich_asset_thumbnails(
+    session,
+    full_path: str,
+    *,
+    user_id: str = DEFAULT_USER_ID,
+    workspace: str | None = None,
+    output_dir: str | None = None,
+) -> bool:
+    """Fill thumbnail + blurhash for an already-indexed asset (deferred path).
+
+    Called after `reconcile_asset(defer_enrichment=True)` has upserted the row
+    and the job has completed. Idempotent: reuse an existing thumbnail file,
+    recompute blurhash only when missing, then patch the row in place.
+    """
+    try:
+        output_dir = output_dir or os.environ.get("OUTPUT_DIR", "")
+        filename = os.path.basename(full_path)
+        if not full_path.lower().endswith(".png") or not output_dir:
+            return False
+        ws = workspace or "main"
+        expected_thumb = None
+        try:
+            thumb_dir = get_output_path(output_dir, subdir="thumb", user_id=user_id, workspace=ws)
+            expected_thumb = os.path.join(thumb_dir, f"{os.path.splitext(filename)[0]}.webp")
+        except Exception as exc:
+            logger.debug("thumb_path_build_failed", error=str(exc))
+        if expected_thumb and os.path.exists(expected_thumb):
+            thumbs = {"medium": expected_thumb}
+        else:
+            thumbs = generate_thumbnails(full_path, output_base_dir=output_dir, user_id=user_id, workspace=ws)
+        tpath = thumbs.get("medium") or thumbs.get("thumb")
+        thumb_rel = os.path.relpath(tpath, output_dir).replace("\\", "/") if tpath else None
+        blurhash = None
+        try:
+            blurhash = encode_blurhash(full_path)
+        except Exception as exc:
+            logger.debug("blurhash_failed", path=full_path, error=str(exc))
+        relative_path = os.path.relpath(full_path, output_dir).replace("\\", "/")
+        row = session.exec(select(Asset).where(Asset.relative_path == relative_path)).first()
+        if row is None:
+            return False
+        if thumb_rel:
+            row.thumbnail_relative_path = thumb_rel
+        if blurhash:
+            row.blurhash = blurhash
+        session.add(row)
+        session.commit()
+        return True
+    except Exception as e:
+        try:
+            session.rollback()
+        except Exception:
+            pass
+        logger.warning("asset_enrich_failed", path=full_path, error=str(e))
         return False
 
 
@@ -696,7 +754,9 @@ def move_existing_assets(output_dir: str, db_session_factory, *, user_id: str = 
 
                 # Move thumbnail if it exists in the legacy flat thumb tree
                 # (root/thumb/YYYY/MM/DD/<file>.webp) into the partition mirror.
-                flat_thumb = os.path.join(root, "thumb", f"{y}", f"{m}", f"{d}", os.path.basename(filename).replace(".png", ".webp"))
+                flat_thumb = os.path.join(
+                    root, "thumb", f"{y}", f"{m}", f"{d}", os.path.basename(filename).replace(".png", ".webp")
+                )
                 if os.path.exists(flat_thumb):
                     thumb_target_dir = os.path.join(root, user_id, ws, "thumb", str(y), str(m), str(d))
                     thumb_target = os.path.join(thumb_target_dir, os.path.basename(flat_thumb))

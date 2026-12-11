@@ -21,6 +21,7 @@ import { GENERATOR_MODEL_REQUESTS } from '../constants/modelDirectories';
 import { useWorkflowBuilder } from '../hooks/useWorkflowBuilder';
 import UnifiedGeneratorLayout from '../components/generator/UnifiedGeneratorLayout';
 import GenerateActionBar from '../components/generator/GenerateActionBar';
+import FastModeToggle from '../components/generator/FastModeToggle';
 
 const EMPTY_MODELS = [];
 
@@ -32,7 +33,7 @@ export default function InpaintGenerator() {
             selectedCheckpoint, 
             setSourceImage, setDenoise, setMaskImage, setMaskBlur,
             clearSourceImage,
-            randomizeSeed
+            randomizeSeed, fastMode, setFastMode
         },
     } = useGeneratorCore();
 
@@ -222,6 +223,7 @@ export default function InpaintGenerator() {
             }
             rightColumnBottom={
                 <>
+                    <div className="mb-3"><FastModeToggle fastMode={fastMode} setFastMode={setFastMode} /></div>
                     <GenerateActionBar
                         generating={generating}
                         progress={progress}

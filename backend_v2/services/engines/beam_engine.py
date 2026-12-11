@@ -37,8 +37,13 @@ logger = get_logger("beam_engine")
 
 # Through the shared tolerant reader: `int(os.getenv(...))` turns a typo in a
 # deployment env file into a boot crash for the whole backend.
-_WS_MAX_SIZE_MB = env_positive_int(os.getenv("WS_MAX_SIZE_MB"), 20)
+_WS_MAX_SIZE_MB = env_positive_int(os.getenv("WS_MAX_SIZE_MB"), 64)
 _WS_OPEN_TIMEOUT = env_positive_int(os.getenv("WS_OPEN_TIMEOUT"), 120)
+# Cold boots can exceed one WS-open attempt. Retrying the connect inside the
+# engine (instead of failing the job) lets job_runner's retry budget stay for
+# real generation failures. Bounded by the overall job timeout.
+_WS_OPEN_ATTEMPTS = env_positive_int(os.getenv("WS_OPEN_ATTEMPTS"), 3)
+_WS_OPEN_BACKOFF_BASE_SECONDS = 2.0
 _STREAM_CHUNK_BYTES = 1024 * 1024  # 1 MiB
 
 
@@ -58,6 +63,7 @@ class BeamEngine(InProcessEngine):
     """In-process compute engine for Beam serverless workers."""
 
     manages_model_files = True
+    supports_fast_mode = True
 
     def __init__(
         self,
@@ -73,6 +79,12 @@ class BeamEngine(InProcessEngine):
         gpu_type: str = "RTX4090",
         ws_max_size_mb: int = _WS_MAX_SIZE_MB,
         ws_open_timeout: int = _WS_OPEN_TIMEOUT,
+        default_model: str = "",
+        default_rp_model: str = "",
+        default_util_model: str = "",
+        default_voice: str = "",
+        gpu_url_fast: str = "",
+        fast_gpu_type: str = "A100",
     ):
         super().__init__(provider_id)
         self.api_key = (api_key or "").strip()
@@ -90,6 +102,12 @@ class BeamEngine(InProcessEngine):
         self.hf_token = hf_token or os.getenv("HF_TOKEN", "")
         self.civitai_token = civitai_token or os.getenv("CIVITAI_TOKEN", "")
         self.gpu_type = gpu_type
+        self.gpu_url_fast = (gpu_url_fast or "").strip().rstrip("/")
+        self.fast_gpu_type = fast_gpu_type
+        self.default_model = (default_model or "").strip()
+        self.default_rp_model = (default_rp_model or "").strip()
+        self.default_util_model = (default_util_model or "").strip()
+        self.default_voice = (default_voice or "").strip()
         self.ws_max_size_mb = max(1, int(ws_max_size_mb))
         self.ws_open_timeout = max(1, int(ws_open_timeout))
         self._http: Optional[httpx.AsyncClient] = None
@@ -116,6 +134,7 @@ class BeamEngine(InProcessEngine):
             self._background_tasks.clear()
         if self._http and not self._http.is_closed:
             await self._http.aclose()
+
     async def check_health(self) -> Dict[str, Any]:
         """Local-only check: never ping the serverless deployment.
 
@@ -163,12 +182,24 @@ class BeamEngine(InProcessEngine):
     ) -> AsyncIterator[Dict[str, Any]]:
         """Execute a workflow against the Beam GPU realtime endpoint.
 
-        ``use_snapshot`` is accepted and ignored: Beam's snapshot deployment
-        is a different app, chosen at the provider level, not per request.
+        ``use_snapshot`` is accepted and ignored (checkpointing is deployment-level).
+        Fast mode selects `gpu_url_fast` (comfy-gpu-fast) for this job only;
+        if it is not configured, fail honestly rather than using standard GPU.
         """
         _ = use_snapshot
-        logger.info("beam_inference_start", provider_id=self.provider_id, job_id=job_id)
+        metadata = kwargs.get("metadata") if isinstance(kwargs.get("metadata"), dict) else {}
+        fast_mode = bool(kwargs.pop("fast_mode", metadata.get("fast_mode", False)))
+        target_gpu_url = self.gpu_url_fast if fast_mode else self.gpu_url
+        logger.info("beam_inference_start", provider_id=self.provider_id, job_id=job_id, fast_mode=fast_mode)
         yield {"event": "started", "job_id": job_id, "provider_id": self.provider_id}
+        if fast_mode and not target_gpu_url:
+            yield {
+                "event": "failed",
+                "job_id": job_id,
+                "message": "Fast mode was requested, but this Beam provider has no Fast GPU URL configured (set gpu_url_fast to the comfy-gpu-fast endpoint).",
+                "retryable": False,
+            }
+            return
 
         # Same floor the container applied: a non-positive timeout clamps to
         # 1s instead of failing every poll immediately (beam/client.py:114).
@@ -194,25 +225,64 @@ class BeamEngine(InProcessEngine):
                 queue: asyncio.Queue = asyncio.Queue()
 
                 async def _fetcher() -> None:
-                    try:
-                        headers = {"Authorization": f"Bearer {self.api_key}"}
+                    # A cold Beam container boots inside the WS handshake: the
+                    # 120s open timeout was surfacing slow boots as retryable
+                    # job failures (burning a retry + failure streak and paying
+                    # a second cold boot). Retry the OPEN here, bounded by the
+                    # job timeout, so job_runner's retry budget stays for real
+                    # generation failures. Auth errors are not retried.
+                    last_exc: Exception | None = None
+                    for attempt in range(max(1, _WS_OPEN_ATTEMPTS)):
+                        if await _is_cancelled():
+                            return
                         try:
-                            ws_ctx = websockets.connect(
-                                self.gpu_url,
-                                max_size=self.ws_max_size_mb * 1024 * 1024,
-                                additional_headers=headers,
-                                open_timeout=self.ws_open_timeout,
+                            headers = {"Authorization": f"Bearer {self.api_key}"}
+                            try:
+                                ws_ctx = websockets.connect(
+                                    target_gpu_url,
+                                    max_size=self.ws_max_size_mb * 1024 * 1024,
+                                    additional_headers=headers,
+                                    open_timeout=self.ws_open_timeout,
+                                )
+                            except TypeError:
+                                # websockets version drift: older/newer builds
+                                # name the kwarg extra_headers (same fallback
+                                # DirectComfyEngine uses).
+                                ws_ctx = websockets.connect(
+                                    target_gpu_url,
+                                    max_size=self.ws_max_size_mb * 1024 * 1024,
+                                    extra_headers=headers,
+                                    open_timeout=self.ws_open_timeout,
+                                )
+                            break
+                        except Exception as exc:  # noqa: BLE001 - classified below
+                            last_exc = exc
+                            if is_auth_error(exc):
+                                await queue.put(exc)
+                                return
+                            if attempt + 1 >= max(1, _WS_OPEN_ATTEMPTS):
+                                logger.warning(
+                                    "beam_ws_open_failed",
+                                    provider_id=self.provider_id,
+                                    job_id=job_id,
+                                    attempts=attempt + 1,
+                                    error=str(exc),
+                                )
+                                await queue.put(exc)
+                                return
+                            logger.info(
+                                "beam_ws_open_retry",
+                                provider_id=self.provider_id,
+                                job_id=job_id,
+                                attempt=attempt + 1,
+                                error=str(exc),
                             )
-                        except TypeError:
-                            # websockets version drift: older/newer builds
-                            # name the kwarg extra_headers (same fallback
-                            # DirectComfyEngine uses).
-                            ws_ctx = websockets.connect(
-                                self.gpu_url,
-                                max_size=self.ws_max_size_mb * 1024 * 1024,
-                                extra_headers=headers,
-                                open_timeout=self.ws_open_timeout,
-                            )
+                            await asyncio.sleep(_WS_OPEN_BACKOFF_BASE_SECONDS * (2**attempt))
+                    else:  # pragma: no cover - loop always breaks or returns
+                        if last_exc is not None:
+                            await queue.put(last_exc)
+                        return
+                    try:
                         async with ws_ctx as ws:
                             # The token travels in the payload as well as the
                             # header: `comfy_gpu` is a @realtime handler whose
@@ -342,9 +412,7 @@ class BeamEngine(InProcessEngine):
         """
         client = self.get_http_client()
         try:
-            resp = await client.post(
-                f"{self.storage_url}/list-models", json={"directory": directory}, timeout=timeout
-            )
+            resp = await client.post(f"{self.storage_url}/list-models", json={"directory": directory}, timeout=timeout)
             if resp.status_code in (401, 403):
                 raise EngineAuthError(
                     f"Beam storage rejected credentials for /list-models ({directory}): "
@@ -400,9 +468,7 @@ class BeamEngine(InProcessEngine):
         """
         http_client = self.get_http_client()
         max_bytes = get_file_size_cap()
-        req = http_client.build_request(
-            "POST", f"{self.storage_url}/get-file", json={"path": path}, timeout=120.0
-        )
+        req = http_client.build_request("POST", f"{self.storage_url}/get-file", json={"path": path}, timeout=120.0)
         resp = await http_client.send(req, stream=True)
         try:
             if resp.status_code != 200:
@@ -411,8 +477,7 @@ class BeamEngine(InProcessEngine):
                     raise FileNotFoundError(f"File not found on Beam storage: {path}")
                 if resp.status_code in (401, 403):
                     raise EngineAuthError(
-                        f"Beam storage rejected credentials for /get-file ({path}): "
-                        f"HTTP {resp.status_code}",
+                        f"Beam storage rejected credentials for /get-file ({path}): HTTP {resp.status_code}",
                         status_code=resp.status_code,
                     )
                 raise RuntimeError(f"Beam storage returned {resp.status_code} for {path}")
@@ -456,19 +521,15 @@ class BeamEngine(InProcessEngine):
     async def _delete_via(self, endpoint: str, path: str) -> bool:
         client = self.get_http_client()
         try:
-            resp = await client.post(
-                f"{self.storage_url}/{endpoint}", json={"path": path}, timeout=60.0
-            )
+            resp = await client.post(f"{self.storage_url}/{endpoint}", json={"path": path}, timeout=60.0)
             if resp.status_code in (401, 403):
                 raise EngineAuthError(
-                    f"Beam storage rejected credentials for /{endpoint} ({path}): "
-                    f"HTTP {resp.status_code}",
+                    f"Beam storage rejected credentials for /{endpoint} ({path}): HTTP {resp.status_code}",
                     status_code=resp.status_code,
                 )
             if resp.status_code != 200:
                 raise RuntimeError(
-                    f"Beam storage /{endpoint} returned {resp.status_code} "
-                    f"for {path}: {resp.text[:200]}"
+                    f"Beam storage /{endpoint} returned {resp.status_code} for {path}: {resp.text[:200]}"
                 )
             # Adopt, rather than assume: the storage app answers HTTP 200 with
             # success:false for a file it could not remove.
@@ -477,7 +538,9 @@ class BeamEngine(InProcessEngine):
         except (EngineAuthError, RuntimeError):
             raise
         except Exception as exc:
-            logger.warning("beam_delete_failed", provider_id=self.provider_id, path=path, endpoint=endpoint, error=str(exc))
+            logger.warning(
+                "beam_delete_failed", provider_id=self.provider_id, path=path, endpoint=endpoint, error=str(exc)
+            )
             return False
 
     async def delete_file(self, path: str) -> bool:
@@ -555,8 +618,7 @@ class BeamEngine(InProcessEngine):
                 )
             if resp.status_code != 200:
                 raise RuntimeError(
-                    f"Beam storage /validate-models returned {resp.status_code} "
-                    f"for {directory}: {resp.text[:200]}"
+                    f"Beam storage /validate-models returned {resp.status_code} for {directory}: {resp.text[:200]}"
                 )
             payload = resp.json()
             results["by_directory"][directory] = payload
@@ -589,10 +651,7 @@ class BeamEngine(InProcessEngine):
                 status_code=resp.status_code,
             )
         if resp.status_code != 200:
-            raise RuntimeError(
-                f"Beam storage /validate-all-models returned {resp.status_code}: "
-                f"{resp.text[:200]}"
-            )
+            raise RuntimeError(f"Beam storage /validate-all-models returned {resp.status_code}: {resp.text[:200]}")
         return normalize_validation_result(resp.json())
 
     async def setup_models(self) -> bool:
