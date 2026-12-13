@@ -74,9 +74,11 @@ export default function Dashboard() {
     const { data: activeCollectionImages = [] } = useCollectionImages(activeCollection);
     
     const addImagesToCollectionMutation = useAddImagesToCollection();
+    const { mutateAsync: addImagesToCollectionAsync } = addImagesToCollectionMutation;
     const moveImagesMutation = useMoveImagesBetweenCollections();
     const [moveSelectionMode, setMoveSelectionMode] = useState(false);
     const removeImagesFromCollectionMutation = useRemoveImagesFromCollection();
+    const { mutateAsync: removeImagesFromCollectionAsync } = removeImagesFromCollectionMutation;
 
     const collectionsWithImages = useMemo(() => {
         if (!activeCollection || !collections[activeCollection]) return collections;
@@ -91,13 +93,13 @@ export default function Dashboard() {
 
     const addToCollection = useCallback(async (collectionId, images) => {
         const imagesArray = Array.isArray(images) ? images : [images];
-        await addImagesToCollectionMutation.mutateAsync({ collectionId, images: imagesArray });
-    }, [addImagesToCollectionMutation]);
+        await addImagesToCollectionAsync({ collectionId, images: imagesArray });
+    }, [addImagesToCollectionAsync]);
 
     const removeFromCollection = useCallback(async (collectionId, images) => {
         const imagesArray = Array.isArray(images) ? images : [images];
-        await removeImagesFromCollectionMutation.mutateAsync({ collectionId, images: imagesArray });
-    }, [removeImagesFromCollectionMutation]);
+        await removeImagesFromCollectionAsync({ collectionId, images: imagesArray });
+    }, [removeImagesFromCollectionAsync]);
 
     const cancelJob = useCallback(async (jobId) => {
         try {
@@ -550,14 +552,16 @@ export default function Dashboard() {
             toast.error(err?.message || 'Failed to clear job history');
             return;
         }
-        // Invalidate the whole `jobs` subtree, not just `['jobs','active']`.
-        // The failed-jobs banner reads `['jobs','failed']` and the queue panel
+        // Invalidate the job-state views, not just `['jobs','active']`: the
+        // failed-jobs banner reads `['jobs','failed']` and the queue panel
         // reads `['jobs','queue']`; neither was touched here, so both kept
         // rendering rows for jobs the server had just deleted, and
         // `refetchOnWindowFocus` is globally off, so it was not a
-        // self-healing staleness. The sibling single-delete path
-        // (`useDashboardModals`) already invalidated `['jobs']`.
-        await queryClient.invalidateQueries({ queryKey: ['jobs'] });
+        // self-healing staleness. Named keys (F-38): the bare `['jobs']`
+        // prefix also refetched the cost dashboard and all per-job details.
+        await queryClient.invalidateQueries({ queryKey: ['jobs', 'active'] });
+        await queryClient.invalidateQueries({ queryKey: ['jobs', 'failed'] });
+        await queryClient.invalidateQueries({ queryKey: ['jobs', 'queue'] });
         refetch();
     }, [confirm, queryClient, refetch]);
 

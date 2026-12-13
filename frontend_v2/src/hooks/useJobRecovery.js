@@ -17,10 +17,20 @@ export const FAILED_JOBS_QUERY_KEY = ['jobs', 'failed'];
 
 const DEFAULT_LIMIT = 10;
 
-/** Invalidate everything that renders job state, in one place. */
+/**
+ * Invalidate everything that renders job state, in one place.
+ *
+ * Named keys, not the bare `['jobs']` prefix (F-38, 2026-12-13): the prefix
+ * also matched `['jobs','cost-dashboard']` and every per-job detail query,
+ * refetching the cost page and all open job details on any recovery action.
+ * Per-job detail (`['jobs', id]`) refreshes through the realtime layer on
+ * the resulting JOB_* event, so the lists below are the whole surface here.
+ */
 function invalidateJobViews(queryClient) {
     return () => {
-        queryClient.invalidateQueries({ queryKey: ['jobs'] });
+        queryClient.invalidateQueries({ queryKey: ['jobs', 'active'] });
+        queryClient.invalidateQueries({ queryKey: ['jobs', 'failed'] });
+        queryClient.invalidateQueries({ queryKey: ['jobs', 'queue'] });
         // Newest page only, not the bare ['gallery'] prefix: that walks every
         // page already loaded, sequentially, for one job state change. The
         // gallery is an infinite query, so a prefix invalidation is a request

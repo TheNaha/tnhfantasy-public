@@ -11,7 +11,13 @@ export function useDashboardModals({ queryClient }) {
     const deleteJob = useCallback(async (jobId) => {
         try {
             await jobsApi.delete(jobId);
-            queryClient.invalidateQueries({ queryKey: ['jobs'] });
+            // Named keys (F-38): the bare ['jobs'] prefix also refetched the
+            // cost dashboard and every open per-job detail. The deleted job's
+            // own detail key is removed below instead of invalidated.
+            queryClient.invalidateQueries({ queryKey: ['jobs', 'active'] });
+            queryClient.invalidateQueries({ queryKey: ['jobs', 'failed'] });
+            queryClient.invalidateQueries({ queryKey: ['jobs', 'queue'] });
+            queryClient.removeQueries({ queryKey: ['jobs', jobId] });
             // A DELETION, not an addition: the item is gone, so the whole
             // listing has to be re-read. But a full invalidation of an
             // infinite query refetches EVERY loaded page, one after the
@@ -27,9 +33,13 @@ export function useDashboardModals({ queryClient }) {
     const retryJob = useCallback(async (jobId) => {
         try {
             const result = await jobsApi.retry(jobId);
-            // A retried job is re-enqueued — refresh the job cache, the active
-            // list and the queue panel, not just the gallery.
-            queryClient.invalidateQueries({ queryKey: ['jobs'] });
+            // A retried job is re-enqueued — refresh the job-state views and
+            // this job's detail, not just the gallery. Named keys (F-38):
+            // no bare ['jobs'] prefix (that also hit the cost dashboard).
+            queryClient.invalidateQueries({ queryKey: ['jobs', 'active'] });
+            queryClient.invalidateQueries({ queryKey: ['jobs', 'failed'] });
+            queryClient.invalidateQueries({ queryKey: ['jobs', 'queue'] });
+            queryClient.invalidateQueries({ queryKey: ['jobs', jobId] });
             // A DELETION, not an addition: the item is gone, so the whole
             // listing has to be re-read. But a full invalidation of an
             // infinite query refetches EVERY loaded page, one after the

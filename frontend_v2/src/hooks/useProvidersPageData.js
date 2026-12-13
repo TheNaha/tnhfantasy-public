@@ -187,8 +187,11 @@ async function ensureProvidersRealtime(queryClient) {
 
         unsubs.push(ws.on(ws.EventTypes.RECONCILIATION_STARTED, patchReconciliation));
         unsubs.push(ws.on(ws.EventTypes.RECONCILIATION_PROGRESS, patchReconciliation));
-        unsubs.push(ws.on(ws.EventTypes.RECONCILIATION_COMPLETED, (event) => {
-            patchReconciliation(event);
+        unsubs.push(ws.on(ws.EventTypes.RECONCILIATION_COMPLETED, async (event) => {
+            // Awaited (F-2): the old fire-and-forget let the invalidate below
+            // land before cancelQueries+patch, so a refetch could resurrect
+            // the pre-reconciliation state over the patched one.
+            await patchReconciliation(event);
             queryClient.invalidateQueries({ queryKey: PROVIDERS_PAGE_QUERY_KEYS.providers });
             queryClient.invalidateQueries({ queryKey: ['models'] });
             // And the cache the GENERATOR reads from.

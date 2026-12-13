@@ -106,7 +106,8 @@ const QueueVisualization = memo(function QueueVisualization({ onJobClick }) {
                     >
                         <div className="px-5 pb-5 space-y-3">
                             {/* Timeline Bar - Using flex for proper job layout */}
-                            <div className="flex h-10 bg-[#0B0E14] rounded-xl overflow-hidden gap-0.5 shadow-inner" aria-hidden="true">
+                            {/* Not aria-hidden (F-6): the pending segments below are real buttons; hiding the subtree from AT made them focusable-but-invisible to screen readers. The running segments are plain divs and stay quiet on their own. */}
+                            <div className="flex h-10 bg-[#0B0E14] rounded-xl overflow-hidden gap-0.5 shadow-inner">
                                 {runningJobs.map(job => (
                                     <div
                                         key={`timeline-${job.id}`}

@@ -11,6 +11,42 @@ import MacroText from '../common/MacroText';
 import ContextTracePanel from './ContextTracePanel';
 import { useConfirmation } from '../../store/confirmationStore';
 
+/** One-line chips for a message's tool calls. Was copy-pasted into the
+ *  assistant and tool branches and had already diverged (padding, the
+ *  Array.isArray guard). The orchestrator-depth badge stays with the
+ *  assistant branch, which is the only one that carries it. */
+function ToolCallChips({ toolCalls, compact = false }) {
+    if (!Array.isArray(toolCalls) || toolCalls.length === 0) return null;
+    return (
+        <>
+            {toolCalls.map((tc, idx) => {
+                const fn = tc.function || {};
+                let argsPreview = '';
+                try {
+                    const args = typeof fn.arguments === 'string'
+                        ? JSON.parse(fn.arguments)
+                        : (fn.arguments || {});
+                    argsPreview = Object.values(args)
+                        .filter(Boolean).map(String).join(' · ').slice(0, 80);
+                } catch {
+                    argsPreview = '';
+                }
+                return (
+                    <span
+                        key={`${tc.id ?? `tc-${idx}`}-${idx}`}
+                        title="Agentic tool call"
+                        className={`inline-flex items-center gap-1 px-2 ${compact ? 'py-1' : 'py-0.5'} rounded-lg bg-gray-800/40 border border-gray-700 text-xs text-purple-300 font-mono`}
+                    >
+                        <Activity size={compact ? 10 : 9} />
+                        {fn.name || 'tool'}
+                        {argsPreview ? `: ${argsPreview}` : ''}
+                    </span>
+                );
+            })}
+        </>
+    );
+}
+
 const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat, canRegenerate, onEdit, onDelete, onRegenerate, onRollback, onPin, onSwipe, onGenerateSwipe, onAvatarClick, onGenerateTTS, onIllustrate, illustratePending = false, ttsEnabled = false, voices = [], chatTtsVoiceId, characterVoiceId }) {
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(msg.content);
@@ -85,6 +121,8 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
             {msg.role !== 'user' && msg.role !== 'system' && (
                 <button
                     type="button"
+                    disabled={!linkedCharacter?.avatar_path}
+                    aria-label={linkedCharacter?.name ? `View ${linkedCharacter.name}'s avatar` : 'Character avatar'}
                     onClick={() => linkedCharacter?.avatar_path && onAvatarClick?.(getAvatarUrl(linkedCharacter.id))}
                     className={clsx(
                         "w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-blue-500/20 to-purple-500/20 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden self-end",
@@ -164,7 +202,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                                 {ttsEnabled && meta.audio_path && (
                                     <audio src={assetUrl(meta.audio_path)} controls className="h-8 rounded w-full max-w-xs mt-1" />
                                 )}
-                                {msg.tool_calls?.length > 0 && (
+                                {Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0 && (
                                     <div className="flex flex-wrap items-center gap-1.5">
                                         {typeof meta.orchestrator_depth === 'number' && (
                                             <span
@@ -175,30 +213,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                                                 Step {meta.orchestrator_depth}/{5}
                                             </span>
                                         )}
-                                        {msg.tool_calls.map((tc, idx) => {
-                                            const fn = tc.function || {};
-                                            let argsPreview = '';
-                                            try {
-                                                const args = typeof fn.arguments === 'string'
-                                                    ? JSON.parse(fn.arguments)
-                                                    : (fn.arguments || {});
-                                                argsPreview = Object.values(args)
-                                                    .filter(Boolean).map(String).join(' · ').slice(0, 80);
-                                            } catch {
-                                                argsPreview = '';
-                                            }
-                                            return (
-                                                <span
-                                                    key={`${tc.id ?? `tc-${idx}`}-${idx}`}
-                                                    title="Agentic tool call"
-                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-500/10 border border-purple-500/25 text-xs text-purple-300 font-mono"
-                                                >
-                                                    <Activity size={9} />
-                                                    {fn.name || 'tool'}
-                                                    {argsPreview ? `: ${argsPreview}` : ''}
-                                                </span>
-                                            );
-                                        })}
+                                        <ToolCallChips toolCalls={msg.tool_calls} />
                                     </div>
                                 )}
                                 <ContextTracePanel trace={meta.context_trace} meta={meta} msg={msg} />
@@ -243,30 +258,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                             </div>
                         ) : msg.kind === 'tool' ? (
                             <div className="flex flex-wrap items-center gap-1.5">
-                                {Array.isArray(msg.tool_calls) && msg.tool_calls.map((tc, idx) => {
-                                    const fn = tc.function || {};
-                                    let argsPreview = '';
-                                    try {
-                                        const args = typeof fn.arguments === 'string'
-                                            ? JSON.parse(fn.arguments)
-                                            : (fn.arguments || {});
-                                        argsPreview = Object.values(args)
-                                            .filter(Boolean).map(String).join(' · ').slice(0, 80);
-                                    } catch {
-                                        argsPreview = '';
-                                    }
-                                    return (
-                                        <span
-                                            key={`${tc.id ?? `tc-${idx}`}-${idx}`}
-                                            title="Agentic tool call"
-                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-500/10 border border-purple-500/25 text-xs text-purple-300 font-mono"
-                                        >
-                                            <Activity size={10} />
-                                            {fn.name || 'tool'}
-                                            {argsPreview ? `: ${argsPreview}` : ''}
-                                        </span>
-                                    );
-                                })}
+                                <ToolCallChips toolCalls={msg.tool_calls} compact />
                             </div>
                         ) : (
                             <div className={clsx("px-3 sm:px-4 py-3 rounded-2xl text-sm leading-relaxed break-words", isNarrator ? "bg-purple-500/10 text-purple-100/90 border border-purple-500/20 rounded-tl-sm italic" : "bg-yellow-500/10 text-yellow-200/80 border border-yellow-500/15 rounded-tl-sm text-xs italic")}>
