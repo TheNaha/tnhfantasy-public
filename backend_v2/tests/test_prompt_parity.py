@@ -150,6 +150,30 @@ def test_director_no_longer_steers_actor_context():
     assert "Fate Check:" not in chain.split("directives.append")[0] or "custom_directives" in chain
 
 
+def test_onboarding_field_fallbacks_match_config_seeds():
+    """The `_enrichment_prompt(key, FALLBACK)` constants must not drift from
+    the seeded config blocks they stand in for (2026-12-13 D-1).
+
+    The location-detail copy had drifted to a two-line prompt while the
+    config seed (and both parsers) expect a third IMAGE_PROMPT line — if
+    the seed were ever dropped, enrichment would silently stop filling
+    image prompts. Pin every field fallback against its seed.
+    """
+    from services import world_onboarding_service as wos
+
+    defaults = DEFAULT_CONFIG["system_prompts"]
+    pairs = (
+        (wos._PERSONALITY_FIELD_PROMPT, "onboarding_personality"),
+        (wos._SCENARIO_FIELD_PROMPT, "onboarding_scenario"),
+        (wos._WORLD_DESCRIPTION_FIELD_PROMPT, "onboarding_world_description"),
+        (wos._LOCATION_DETAIL_FIELD_PROMPT, "onboarding_location_detail"),
+        (wos._MES_EXAMPLE_FIELD_PROMPT, "onboarding_mes_example"),
+        (wos._LORE_SYNTHESIS_PROMPT, "onboarding_lore_synthesis"),
+    )
+    for constant, key in pairs:
+        assert constant == defaults[key], f"{key!r} fallback drifted from its config seed"
+
+
 def test_world_onboarding_fallback_matches_default():
     """The service's hardcoded fallback must not drift from the seeded default.
 
