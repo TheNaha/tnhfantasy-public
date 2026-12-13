@@ -122,6 +122,23 @@ services:
       # DEFAULT_CONFIG), so it is the line that actually governs the policy.
       - COMFY_CORS_ORIGINS=${COMFY_CORS_ORIGINS:-["http://localhost:5174","http://localhost:8002","http://127.0.0.1:5174","https://comfy.lan.thenaha.my.id","https://10.10.0.1","http://10.10.0.1:5174"]}
       - COMFY_UVICORN_RELOAD=0
+      # Memory tuning (2026-12-14): the worker runs ~40 threads; without a
+      # cap, glibc keeps a per-thread arena and freed heap strands there
+      # instead of returning to the OS (measured 1.35 GiB RSS, 98% anon,
+      # pool/caches already bounded). Cap arenas and lower the trim
+      # threshold so idle memory is handed back.
+      - MALLOC_ARENA_MAX=2
+      - MALLOC_TRIM_THRESHOLD_=131072
+      # Pool defaults are 30+30 in database.py; single-user load needs far
+      # fewer. 10+10 still covers API + job offloads + ticks without
+      # queueing on pool_timeout. Override in .env if you raise workers.
+      - COMFY_DB_POOL_SIZE=${COMFY_DB_POOL_SIZE:-10}
+      - COMFY_DB_MAX_OVERFLOW=${COMFY_DB_MAX_OVERFLOW:-10}
+      # CPU model warm-up (embedding + Laya) preloads ~1.3 GiB at boot
+      # (measured 2026-12-14: RSS 501 MB -> 1.79 GB in the warm step).
+      # Lazy on-demand load costs ~25 s on the first RAG/decision call;
+      # set to 1 if boot latency matters more than resident RAM.
+      - COMFY_WARM_LOCAL_MODELS=${COMFY_WARM_LOCAL_MODELS:-0}
       - COMFY_PROVIDER_ENV_PATH=/comfyui
       # /data/modal_pkg is a site-packages copy that predates `modal>=1.5.0`
       # landing in backend_v2/requirements.txt. A fresh `docker build` installs
