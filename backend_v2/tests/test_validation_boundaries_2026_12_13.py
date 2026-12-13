@@ -101,6 +101,29 @@ def test_director_mode_mirror_preserves_client_snapshot(client, session):
     assert chat.director_mode == "wild"
 
 
+def test_progress_notify_pacing_gate(monkeypatch):
+    """P-4: progress-type NOTIFYs coalesce per job; terminal always passes."""
+    from core import events
+
+    events._last_progress_notify_at.clear()
+    now = [1000.0]
+    monkeypatch.setattr(events.time, "monotonic", lambda: now[0])
+
+    assert events._should_notify_cross_process(events.EventType.JOB_PROGRESS, "job-1") is True
+    now[0] += 0.1
+    assert events._should_notify_cross_process(events.EventType.JOB_PROGRESS, "job-1") is False
+    assert events._should_notify_cross_process(events.EventType.JOB_UPDATED, "job-1") is False
+    # A different job is not paced by job-1's clock.
+    assert events._should_notify_cross_process(events.EventType.JOB_PROGRESS, "job-2") is True
+    # Terminal events always notify, immediately.
+    assert events._should_notify_cross_process(events.EventType.JOB_COMPLETED, "job-1") is True
+    assert events._should_notify_cross_process(events.EventType.JOB_FAILED, "job-1") is True
+    # After the interval, progress notifies again.
+    now[0] += events.PROGRESS_NOTIFY_INTERVAL_SECONDS
+    assert events._should_notify_cross_process(events.EventType.JOB_PROGRESS, "job-1") is True
+    events._last_progress_notify_at.clear()
+
+
 def test_math_is_finite_guard_sanity():
     # The validators lean on math.isfinite; keep the assumption explicit.
     assert math.isfinite(0.7)
