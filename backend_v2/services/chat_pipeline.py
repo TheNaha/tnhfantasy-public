@@ -87,9 +87,9 @@ class PipelineStage:
 PIPELINE_STAGES: tuple[PipelineStage, ...] = (
     PipelineStage(
         id="triage",
-        name="Stage 1: Pre-Generation Triage (Routing)",
+        name="Stage 1: Laya Pre-Turn Router",
         owner="laya",
-        description="Routes the turn: which agent speaks next and which situational sub-variant fits. Pacing, tension, and fate reads are recorded as telemetry only and never injected into the actor's context.",
+        description="Fast System 1 router: decides which present character (or Narrator) speaks next and which situational sub-variant fits. Drops unused pacing telemetry so Actor context stays clean.",
         target_role="director",
         input_type="transcript_and_context",
         output_type="triage_decision",
@@ -114,9 +114,9 @@ PIPELINE_STAGES: tuple[PipelineStage, ...] = (
     ),
     PipelineStage(
         id="audit",
-        name="Stage 3: Post-Generation Audit & Gating",
+        name="Stage 3: Laya Post-Turn Reflex & Domain Gating",
         owner="laya",
-        description="Audits the generated response for completion (triggering seamless continuation if cut off) and evaluates the 16 Statekeeper gates.",
+        description="Fast System 1 post-turn check: verifies response completion (continuing if truncated) and fires the 4 coarse Statekeeper domains (scene_and_time, characters, world_and_memory, illustrate).",
         target_role="director",
         input_type="generated_text_and_snapshot",
         output_type="audit_decision",

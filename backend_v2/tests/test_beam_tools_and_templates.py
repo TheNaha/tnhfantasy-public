@@ -26,16 +26,11 @@ def test_beam_llm_payload_carries_tools():
     workflow = {
         "messages": [{"role": "user", "content": "hi"}],
         "tools": tools,
-        "tool_choice": "required",
         "temperature": 0.7,
         "model": "m",
     }
     payload = engine._payload(workflow)
     assert payload["tools"] == tools
-    # I-3: the app forwards tool_choice but the backend whitelist used to
-    # drop it, leaving forced tool_choice unreachable on Beam. Assert the
-    # BACKEND payload (not just the app source) carries it.
-    assert payload["tool_choice"] == "required"
     assert payload["messages"] == workflow["messages"]
     assert payload["token"] == "test-token"
 

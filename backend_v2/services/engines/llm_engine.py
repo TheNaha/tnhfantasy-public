@@ -1667,7 +1667,15 @@ class AnthropicLLMEngine(InProcessEngine):
         if workflow.get("top_p") is not None:
             payload["top_p"] = workflow["top_p"]
         if system_prompt:
-            payload["system"] = system_prompt.strip()
+            sys_text = system_prompt.strip()
+            if sys_text:
+                payload["system"] = [
+                    {
+                        "type": "text",
+                        "text": sys_text,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ]
 
         timeout = clamp_timeout(timeout, default=120.0)
         logger.info("llm_inference_start", provider_id=self.provider_id, job_id=job_id, model=model)

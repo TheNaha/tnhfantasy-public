@@ -43,9 +43,23 @@ describe('StoryEditor', () => {
         render(<StoryEditor {...baseProps} wordCountGoal={1000} isPreviewMode={true} />);
         expect(screen.queryByText(/Goal:/)).not.toBeInTheDocument();
     });
+    it('renders rich WYSIWYG prose by default and toggles Source mode', () => {
+        const onToggleSourceMode = vi.fn();
+        render(
+            <StoryEditor
+                {...baseProps}
+                editorContent={'*A quiet morning*\n\n> A beat callout'}
+                onToggleSourceMode={onToggleSourceMode}
+            />
+        );
+        expect(screen.getByText('A quiet morning').tagName).toBe('EM');
+        expect(screen.getByText('A beat callout').closest('blockquote')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Markdown Source' }));
+        expect(onToggleSourceMode).toHaveBeenCalledTimes(1);
+    });
 });
 
-describe('StoryEditor formatting toolbar', () => {
+describe('StoryEditor formatting toolbar (Source mode)', () => {
     // Until 2026-10-13 every one of these buttons was inert. `useSelectionWrap`
     // created its own ref, the destructuring at the call site discarded it, and
     // `wrap` returned null every time — so the toolbar rendered, looked live, and
@@ -71,7 +85,7 @@ describe('StoryEditor formatting toolbar', () => {
     it('wraps the selection in the markers', () => {
         const ref = React.createRef();
         const onEditorChange = vi.fn();
-        render(<StoryEditor {...baseProps} textareaRef={ref} onEditorChange={onEditorChange} />);
+        render(<StoryEditor {...baseProps} isSourceMode={true} textareaRef={ref} onEditorChange={onEditorChange} />);
 
         const textarea = screen.getByLabelText('Chapter content');
         typeInto(textarea, 'Once upon a time', 5, 10);
@@ -86,7 +100,7 @@ describe('StoryEditor formatting toolbar', () => {
 
     it('inserts the fallback when nothing is selected', () => {
         const onEditorChange = vi.fn();
-        render(<StoryEditor {...baseProps} onEditorChange={onEditorChange} />);
+        render(<StoryEditor {...baseProps} isSourceMode={true} onEditorChange={onEditorChange} />);
         const textarea = screen.getByLabelText('Chapter content');
         typeInto(textarea, baseProps.editorContent, 0, 0);
 
@@ -98,7 +112,7 @@ describe('StoryEditor formatting toolbar', () => {
 
     it('inserts a line-start marker at the start of the line, not mid-word', () => {
         const onEditorChange = vi.fn();
-        render(<StoryEditor {...baseProps} onEditorChange={onEditorChange} />);
+        render(<StoryEditor {...baseProps} isSourceMode={true} onEditorChange={onEditorChange} />);
         const textarea = screen.getByLabelText('Chapter content');
         typeInto(textarea, 'first line\nsecond line', 14, 17);
 

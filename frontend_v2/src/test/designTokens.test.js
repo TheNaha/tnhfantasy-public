@@ -102,16 +102,10 @@ describe('colour literals are not growing', () => {
         // when this test was written. The scale exists so they can be migrated;
         // this stops the number going the other way in the meantime. Lower it
         // when you do a migration pass.
-        //
-        // 2026-12-11: budget 400 -> 410. The living-world commit added the
-        // WorldTimelineGraph/WorldHub SVG components whose commit-kind and
-        // lane palettes are data ink (stroke/fill attributes have no token
-        // layer to reference), landing at a measured 410. Recorded here so
-        // the next increment is a decision, not drift.
         const hexish = FILES
             .filter((f) => !f.endsWith('.css'))
             .reduce((n, f) => n + [...readFileSync(f, 'utf8').matchAll(/#[0-9a-fA-F]{6}\b|rgba?\(\s*\d/g)].length, 0);
-        expect(hexish, 'hardcoded colours are creeping back in').toBeLessThanOrEqual(410);
+        expect(hexish, 'hardcoded colours are creeping back in').toBeLessThanOrEqual(400);
     });
 });
 

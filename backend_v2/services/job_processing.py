@@ -784,10 +784,11 @@ async def _finalize_llm_job(
                 triggered_gates=triggered_gates,
                 commit_id=commit_id,
             )
+            _usage_out = [{"usage": final_result["usage"]}] if final_result.get("usage") else []
             await finalize_persisted_job_outputs(
                 job_service=job_service,
                 job_id=job_id,
-                outputs=[],
+                outputs=_usage_out,
                 provider_id=provider_id,
                 load_balancer=load_balancer,
                 process_image_background_fn=None,
@@ -809,10 +810,11 @@ async def _finalize_llm_job(
                 triggered_gates=triggered_gates,
                 commit_id=commit_id,
             )
+        _usage_out = [{"usage": final_result["usage"]}] if final_result.get("usage") else []
         await finalize_persisted_job_outputs(
             job_service=job_service,
             job_id=job_id,
-            outputs=[],
+            outputs=_usage_out,
             provider_id=provider_id,
             load_balancer=load_balancer,
             process_image_background_fn=None,
@@ -824,6 +826,23 @@ async def _finalize_llm_job(
                 "applied": applied_summary,
             },
         )
+        # Decoupled Scene-Transition Narrator (runs independently of max_autonomous_turns
+        # whenever Location, Time Phase, or Weather shifts, with a 3-message cooldown).
+        if not pending_chain and chat_id and hasattr(job_service, "session") and job_service.session:
+            try:
+                from services.pipeline_stages import maybe_enqueue_scene_transition_narrator
+
+                await maybe_enqueue_scene_transition_narrator(
+                    job_service.session,
+                    job_service=job_service,
+                    chat_id=chat_id,
+                    character_id=character_id,
+                    triggered_gates=triggered_gates,
+                    applied_summary=applied_summary if isinstance(applied_summary, dict) else None,
+                    branch_id=(job.metadata_ or {}).get("branch_id"),
+                )
+            except Exception as narr_exc:
+                logger.warning("scene_transition_narrator_hook_failed", chat_id=chat_id, error=str(narr_exc))
         if pending_chain and chat_id and hasattr(job_service, "session") and job_service.session:
             try:
                 # The chain that the Statekeeper deferred. It runs HERE, in
@@ -872,10 +891,11 @@ async def _finalize_llm_job(
                 character_id,
                 memories,
             )
+        _usage_out = [{"usage": final_result["usage"]}] if final_result.get("usage") else []
         await finalize_persisted_job_outputs(
             job_service=job_service,
             job_id=job_id,
-            outputs=[],
+            outputs=_usage_out,
             provider_id=provider_id,
             load_balancer=load_balancer,
             process_image_background_fn=None,
@@ -1135,22 +1155,48 @@ async def _finalize_llm_job(
                     if _reply is None:
                         logger.warning("timeline_commit_skipped_no_reply", job_id=job_id, chat_id=_chat_id)
                     else:
-                        _snap = _copy.deepcopy(_chat.state_snapshot or {})
+                        from core.entities import World as _World
+                        from services.updater_service import snapshot_copy as _snap_copy
+
+                        _snap = _snap_copy(_chat.state_snapshot)
                         _clock = _snap.get("world_clock") if isinstance(_snap.get("world_clock"), dict) else {}
+                        _tl_world = _session.get(_World, _timeline.world_id) if _timeline.world_id else None
+                        _new_day, _new_tick, _new_phase = _ts.advance_clock_ticks(
+                            _tl_world,
+                            day=_clock.get("day") if isinstance(_clock.get("day"), int) else _timeline.start_day,
+                            tick=_clock.get("tick") if isinstance(_clock.get("tick"), int) else _timeline.start_tick,
+                            phase=_clock.get("time_of_day") or _timeline.start_phase,
+                            delta_ticks=_ts.CHAT_TURN_BASELINE_TICKS,
+                        )
+                        _clock["day"] = _new_day
+                        _clock["tick"] = _new_tick
+                        _clock["time_of_day"] = _new_phase
+                        if _chat.story_location and not _clock.get("location"):
+                            _clock["location"] = _chat.story_location
+                        _snap["world_clock"] = _clock
+                        _chat.state_snapshot = _snap
+                        _chat.story_time = _ts.format_clock_tick(_tl_world, _new_day, _new_tick)
+                        _session.add(_chat)
                         _ts.append_commit(
                             _session,
                             _timeline,
                             kind="chat_turn",
                             message_id=_reply.id,
-                            snapshot_after=_snap or None,
-                            clock_day=_clock.get("day") if isinstance(_clock.get("day"), int) else None,
-                            clock_phase=_clock.get("time_of_day"),
-                            clock_tick=_clock.get("tick") if isinstance(_clock.get("tick"), int) else None,
+                            snapshot_after=_copy.deepcopy(_snap),
+                            clock_day=_new_day,
+                            clock_phase=_new_phase,
+                            clock_tick=_new_tick,
                             clock_location_id=_chat.location_id,
                             clock_location_label=_clock.get("location") or _chat.story_location,
                             summary=_snap.get("scene_summary"),
                         )
                         _session.commit()
+                        try:
+                            from services.episodic_memory_service import compress_chat_episodes_if_needed
+
+                            await compress_chat_episodes_if_needed(_session, _chat.id, force=False)
+                        except Exception:
+                            pass
         except Exception as _exc:
             try:
                 _session.rollback()

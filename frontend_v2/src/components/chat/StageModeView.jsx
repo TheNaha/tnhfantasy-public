@@ -7,7 +7,7 @@ import {
 import { getAvatarUrl } from '../../hooks/useWorldVault';
 import { assetUrl } from '../../utils/assetUrl';
 import ModalOverlay from '../common/ModalOverlay';
-import MacroText from '../common/MacroText';
+import TavernMessage from './TavernMessage';
 import { buildMacroCtx } from '../../utils/macroTokens';
 export default function StageModeView({
     isOpen,
@@ -17,6 +17,7 @@ export default function StageModeView({
     linkedCharacter,
     characters = [],
     chatImages = [],
+    fallbackBackdropUrl = null,
     activeStreams = [],
     onSendMessage,
     onGenerateTTS,
@@ -29,14 +30,14 @@ export default function StageModeView({
         return new Map(characters.map(c => [c.id, c]));
     }, [characters]);
 
-    // Latest scene image for backdrop
+    // Latest scene image for backdrop, falling back to active Location / World cover
     const backdropImage = useMemo(() => {
         if (chatImages && chatImages.length > 0) {
             const latest = chatImages[0];
             return latest.url || latest.thumbnail_url || (latest.path ? assetUrl(latest.path) : null);
         }
-        return null;
-    }, [chatImages]);
+        return fallbackBackdropUrl || null;
+    }, [chatImages, fallbackBackdropUrl]);
 
     // Active streaming message if running
     const streamingStream = useMemo(() => {
@@ -74,6 +75,11 @@ export default function StageModeView({
         const char = currentMessage.character_id ? characterMap.get(currentMessage.character_id) : null;
         return char || linkedCharacter;
     }, [currentMessage, characterMap, linkedCharacter, activeChat]);
+
+    const stageCharacter = useMemo(() => {
+        if (speaker && !speaker.isUser) return speaker;
+        return linkedCharacter || null;
+    }, [speaker, linkedCharacter]);
 
     const snapshot = activeChat?.state_snapshot || {};
     const mood = snapshot.character_mood || 'curious_attentive';
@@ -176,19 +182,19 @@ export default function StageModeView({
                     </div>
                 </div>
 
-                {/* Central Stage: Character Portrait Sprite */}
+                {/* Central Stage: Character Portrait Sprite (stays visible during user turns) */}
                 <div className="relative z-10 flex-1 flex items-end justify-center pb-2 px-4 pointer-events-none">
-                    {speaker && !speaker.isUser && (
+                    {stageCharacter && (
                         <motion.div
                             initial={{ y: 30, opacity: 0 }}
                             animate={{ y: 0, opacity: 1 }}
                             transition={{ duration: 0.5, ease: 'easeOut' }}
                             className="relative max-h-[60vh] flex flex-col items-center pointer-events-auto"
                         >
-                            {speaker.avatar_path ? (
+                            {stageCharacter.avatar_path ? (
                                 <img
-                                    src={getAvatarUrl(speaker.id)}
-                                    alt={speaker.name}
+                                    src={getAvatarUrl(stageCharacter.id)}
+                                    alt={stageCharacter.name}
                                     className="max-h-[50vh] sm:max-h-[58vh] object-contain drop-shadow-[0_15px_30px_rgba(0,0,0,0.8)] filter brightness-95 rounded-2xl border border-white/10"
                                 />
                             ) : (
@@ -246,9 +252,13 @@ export default function StageModeView({
                         </div>
 
                         {/* Dialogue Prose */}
-                        <div className="min-h-[60px] max-h-36 overflow-y-auto custom-scrollbar text-sm sm:text-base text-gray-100 leading-relaxed font-serif">
+                        <div className="min-h-[60px] max-h-44 overflow-y-auto custom-scrollbar text-gray-100 leading-relaxed">
                             {currentMessage ? (
-                                <p className="whitespace-pre-wrap"><MacroText text={currentMessage.content} ctx={buildMacroCtx({ char: (characterMap.get(currentMessage.character_id)?.name) || linkedCharacter?.name || '', user: activeChat?.persona_name || '' })} /></p>
+                                <TavernMessage
+                                    content={currentMessage.content}
+                                    variant={currentMessage.role === 'user' ? 'user' : 'default'}
+                                    macroCtx={buildMacroCtx({ char: (characterMap.get(currentMessage.character_id)?.name) || linkedCharacter?.name || '', user: activeChat?.persona_name || '' })}
+                                />
                             ) : (
                                 <p className="text-gray-500 italic">Dialogue appears here as the story unfolds. Begin below!</p>
                             )}
@@ -266,7 +276,7 @@ export default function StageModeView({
                                         handleSend();
                                     }
                                 }}
-                                placeholder={`Respond to ${speaker?.name || 'the scene'}...`}
+                                placeholder={`Respond to ${stageCharacter?.name || 'the scene'}...`}
                                 className="flex-1 px-3 py-2 bg-gray-900/80 border border-white/10 rounded-xl text-xs sm:text-sm text-gray-200 placeholder-gray-500 focus:outline-none focus:border-purple-500/60"
                             />
                             <button

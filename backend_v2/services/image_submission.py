@@ -35,8 +35,6 @@ async def submit_image_job(
     extra_metadata: dict[str, Any] | None = None,
     preferred_provider_id: str | None = None,
     spec: Any = None,
-    width: int = 1024,
-    height: int = 1024,
 ) -> Any:
     """Build, validate, create and enqueue an image job.
 
@@ -84,8 +82,6 @@ async def submit_image_job(
             checkpoint=resolved_checkpoint,
             lora=lora,
             filename_prefix=filename_prefix,
-            width=width,
-            height=height,
             source=source,
             workspace=workspace,
             chat_id=chat_id,

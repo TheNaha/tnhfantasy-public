@@ -8,7 +8,7 @@ import { getAvatarUrl } from '../../hooks/useWorldVault';
 import useSettingsStore from '../../store/settingsStore';
 import { useChatWorkspace } from '../../contexts/ChatWorkspaceContext';
 
-export default function MessageTimeline() {
+export default function MessageTimeline({ fontSize = 'md' }) {
     const context = useChatWorkspace();
     const {
         messages, listItems, rowVirtualizer, linkedCharacter, activeChat,
@@ -64,6 +64,7 @@ export default function MessageTimeline() {
                     voices={voices}
                     chatTtsVoiceId={activeChat?.tts_voice_id}
                     characterVoiceId={speaker?.voice_model_id}
+                    fontSize={fontSize}
                 />
             );
         }

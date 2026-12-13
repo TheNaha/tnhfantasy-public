@@ -178,15 +178,9 @@ def _ensure_chat_timeline(session: Session, chat):
         chat_id=chat.id,
         name=chat.name,
     )
-    # Id-only projection (I-7): the backfill appends one commit per
-    # message and never reads content/alternates, so materializing full
-    # Message rows for a thousand-turn chat was pure waste.
-    existing_ids = session.exec(
-        _select(Message.id)
-        .where(Message.chat_id == chat.id)
-        .order_by(Message.created_at, Message.id)
+    existing = session.exec(
+        _select(Message).where(Message.chat_id == chat.id).order_by(Message.created_at, Message.id)
     ).all()
-    existing = [type("MsgRef", (), {"id": mid}) for mid in existing_ids]
     for i, m in enumerate(existing):
         is_final = i == len(existing) - 1
         timeline_service.append_commit(
@@ -223,32 +217,18 @@ def _resolve_anchor_commit(session: Session, chat, timeline, anchor: Message):
         )
     ).first()
     if commit is None:
-        # Bounded predecessor lookup (I-7): the newest commit on this
-        # timeline whose message sorts strictly before the anchor,
-        # resolved in SQL instead of loading every commit + every
-        # message of the chat. Falls back to the genesis commit (the
-        # first by seq) when no predecessor exists — same semantics as
-        # the old load-all scan.
-        TC = timeline_service.TimelineCommit
-        commit = session.exec(
-            _select(TC)
-            .join(Message, TC.message_id == Message.id)
-            .where(
-                TC.timeline_id == timeline.id,
-                TC.message_id.is_not(None),
-                (Message.created_at < anchor.created_at)
-                | ((Message.created_at == anchor.created_at) & (Message.id < anchor.id)),
-            )
-            # seq DESC tiebreak: two commits can reference one message
-            # (sealed + genesis-shadow); the newest commit on that
-            # message is the live one (2026-12-11 review).
-            .order_by(Message.created_at.desc(), Message.id.desc(), TC.seq.desc())
-            .limit(1)
-        ).first()
-        if commit is None:
-            commit = session.exec(
-                _select(TC).where(TC.timeline_id == timeline.id).order_by(TC.seq.asc()).limit(1)
-            ).first()
+        commits = timeline_service.commits_of(session, timeline)
+        by_msg = {m.id: m for m in session.exec(_select(Message).where(Message.chat_id == chat.id)).all()}
+        anchor_key = (anchor.created_at, anchor.id)
+        commit = commits[0] if commits else None
+        for c in commits:
+            if not c.message_id:
+                continue  # genesis carries no message; never an anchor
+            m = by_msg.get(c.message_id)
+            if m is not None and (m.created_at, m.id) < anchor_key:
+                commit = c
+            else:
+                break
     if commit is None:
         return None, None, True
     snapshot, _ = timeline_service.snapshot_at(session, commit)

@@ -108,7 +108,6 @@ def _seed_clock_tick(world_id: str | None, time_label: str, session: Session | N
         logger.warning("seed_clock_tick_failed", world_id=world_id, error=str(exc))
         return None
 
-
 def _resolve_monotonic_clock(
     cal: Dict[str, Any],
     *,
@@ -141,7 +140,9 @@ def _resolve_monotonic_clock(
     from services.timeline_service import phase_at_tick, tick_of_phase
 
     ticks_per_day = cal["ticks_per_day"]
-    prior_valid = isinstance(prior_tick, int) and not isinstance(prior_tick, bool) and 0 <= prior_tick < ticks_per_day
+    prior_valid = (
+        isinstance(prior_tick, int) and not isinstance(prior_tick, bool) and 0 <= prior_tick < ticks_per_day
+    )
     if explicit_tick is not None:
         if prior_valid and new_day == prior_day and explicit_tick < prior_tick:
             new_day = prior_day + 1
@@ -770,6 +771,22 @@ def build_state_updater_prompt(
         )
     if "story_location" in allowed:
         schema_lines.append('  "story_location": "updated location name if changed, else null"')
+    if "location_states" in allowed:
+        schema_lines.append(
+            '  "location_states": {"Location Name": {"status": "short condition e.g. Damaged / Closed / Crowded", "summary": "1 sentence on what changed at this location"}}'
+        )
+    if "npc_whereabouts" in allowed:
+        schema_lines.append(
+            '  "npc_whereabouts": {"Character Name": {"location": "where they moved/went", "activity": "what they are doing there"}}'
+        )
+    if "npc_schedule_overrides" in allowed:
+        schema_lines.append(
+            '  "npc_schedule_overrides": {"Character Name": [{"phase": "Morning|Afternoon|Evening|Night", "location_name": "new routine location", "activity": "new recurring activity", "reason": "why their daily routine changed (only for lasting shifts)"}]}'
+        )
+    if "world_flags" in allowed:
+        schema_lines.append(
+            '  "world_flags": [{"key": "short_snake_key", "summary": "1 concise sentence describing a lasting consequence or major world change"}]'
+        )
     if "weather" in allowed:
         schema_lines.append('  "weather": "updated weather or environmental conditions if changed, else null"')
     if "character_skills_add" in allowed:
@@ -1343,10 +1360,19 @@ def _apply_updater_result(
                 ).first()
             if matched_loc is None and snapshot.get("auto_create_locations", True):
                 # Materialize a new Location row in the World Vault automatically
+                _weather_note = str(deltas.get("weather") or snapshot.get("weather") or "").strip()
+                _time_note = str(deltas.get("story_time") or chat.story_time or "").strip()
+                _summary_raw = str(deltas.get("scene_summary") or "").strip()
+                _loc_desc = (
+                    f"{loc_clean} is a newly visited setting in this world. "
+                    + (f"First encountered during {_time_note.lower()}" if _time_note else "First encountered during active roleplay")
+                    + (f" under {_weather_note.lower()} conditions. " if _weather_note else ". ")
+                    + (_summary_raw if _summary_raw else f"An emerging part of the world around {chat.name}.")
+                )
                 matched_loc = Location(
                     name=loc_clean,
-                    description=deltas.get("scene_summary") or f"Discovered during roleplay in {chat.name}.",
-                    atmosphere=deltas.get("story_time") or chat.story_time or "Atmospheric roleplay setting",
+                    description=_loc_desc,
+                    atmosphere=_weather_note or _time_note or "Atmospheric roleplay setting",
                     tags=["auto-discovered"],
                     world_id=chat.world_id,
                     created_at=now,
@@ -1573,11 +1599,25 @@ def _apply_updater_result(
 
     # 2b. Multi-Target Relationships & WorldEdge Graph Sync
     user_label = (chat.persona_name or "User").strip() or "User"
+    _user_aliases = {"{{user}}", "user", user_label.lower()}
     current_rels: List[Dict[str, Any]] = coerce_dict_list(snapshot.get("relationships"))
     rel_by_target: Dict[str, Dict[str, Any]] = {}
     for r in current_rels:
         if isinstance(r, dict) and r.get("target_name"):
-            rel_by_target[str(r["target_name"]).strip().lower()] = dict(r)
+            raw_key = str(r["target_name"]).strip().lower()
+            is_user_rel = raw_key in _user_aliases or str(r.get("target_type") or "").lower() == "user"
+            canon_key = user_label.lower() if is_user_rel else raw_key
+            item = dict(r)
+            if is_user_rel:
+                item["target_name"] = user_label
+                item["target_type"] = "user"
+                if chat.persona_id and not item.get("target_id"):
+                    item["target_id"] = chat.persona_id
+            # Prefer richer entry if both {{user}} and Persona name existed
+            if canon_key not in rel_by_target or len(str(item.get("status") or "")) >= len(
+                str(rel_by_target[canon_key].get("status") or "")
+            ):
+                rel_by_target[canon_key] = item
 
     # Keep primary user relationship synced if relationship_status changed
     if snapshot.get("relationship_status"):
@@ -1600,19 +1640,16 @@ def _apply_updater_result(
             t_status = str(r_up.get("status") or "").strip()
             if not t_name or not t_status or t_status.lower() == "null":
                 continue
-            t_key = t_name.lower()
+            is_user_up = t_name.lower() in _user_aliases or str(r_up.get("target_type") or "").lower() == "user"
+            t_key = user_label.lower() if is_user_up else t_name.lower()
             entry = rel_by_target.get(t_key) or {
-                "target_name": t_name,
-                "target_type": str(r_up.get("target_type") or ("user" if t_key == user_label.lower() else "character")),
-                "target_id": r_up.get("target_id"),
+                "target_name": user_label if is_user_up else t_name,
+                "target_type": "user" if is_user_up else str(r_up.get("target_type") or "character"),
+                "target_id": (chat.persona_id if is_user_up else r_up.get("target_id")),
                 "affinity": 50,
             }
             entry["status"] = t_status
-            if (
-                isinstance(r_up.get("affinity"), (int, float))
-                and r_up["affinity"] == r_up["affinity"]
-                and abs(r_up["affinity"]) != float("inf")
-            ):
+            if isinstance(r_up.get("affinity"), (int, float)) and r_up["affinity"] == r_up["affinity"] and abs(r_up["affinity"]) != float("inf"):
                 entry["affinity"] = max(0, min(100, int(r_up["affinity"])))
             rel_by_target[t_key] = entry
 
@@ -1746,6 +1783,7 @@ def _apply_updater_result(
                 target_lorebook_id = char_obj.lorebook_ids[0]
 
         if target_lorebook_id:
+            _created_lore_entries: List[LorebookEntry] = []
             for item in new_lore[:3]:
                 if not isinstance(item, dict):
                     continue
@@ -1760,14 +1798,114 @@ def _apply_updater_result(
                     content=content,
                     category=str(item.get("category") or "lore"),
                     tags=["auto-discovered"],
+                    always_on=False,
+                    enabled=True,
                     created_at=now,
                     updated_at=now,
                 )
                 session.add(entry)
+                session.flush()
+                _created_lore_entries.append(entry)
                 lore_created += 1
             if lore_created:
                 session.commit()
                 applied_fields.append("new_lore")
+                try:
+                    from services.rag_spaces_service import embed_entity_into_active_spaces
+
+                    for _ent in _created_lore_entries:
+                        _txt = f"{' '.join(_ent.keys or [])} {_ent.content or ''}".strip()
+                        embed_entity_into_active_spaces(
+                            session,
+                            entity_type="lorebook_entry",
+                            entity_id=_ent.id,
+                            text=_txt,
+                        )
+                except Exception as _emb_exc:
+                    logger.warning("auto_discovered_lore_embed_failed", chat_id=chat_id, error=str(_emb_exc))
+
+    # 5a-2. Track named emergent NPCs not yet in the World's Character table so the UI
+    # can offer a 1-click "Promote to World Cast" chip without polluting Cast with extras.
+    if chat.world_id:
+        _existing_cast_low = {
+            (c.name or "").strip().lower()
+            for c in session.exec(select(Character).where(Character.world_id == chat.world_id)).all()
+            if c.name
+        }
+        _ignore_npc_low = {
+            "{{user}}",
+            "user",
+            (chat.persona_name or "").strip().lower(),
+            "stranger",
+            "passerby",
+            "crowd",
+            "clerk",
+            "barista",
+            "guard",
+            "waiter",
+            "waitress",
+            "driver",
+            "narrator",
+        }
+        _disc_list: List[Dict[str, Any]] = coerce_dict_list(snapshot.get("discovered_npcs"))
+        _disc_by_low: Dict[str, Dict[str, Any]] = {
+            str(d.get("name") or "").strip().lower(): dict(d)
+            for d in _disc_list
+            if isinstance(d, dict) and d.get("name")
+        }
+        _wc_day = (snapshot.get("world_clock") or {}).get("day", 1) if isinstance(snapshot.get("world_clock"), dict) else 1
+        _candidate_npcs: List[tuple[str, str]] = []
+        for _ru in (deltas.get("relationships_update") or []) if isinstance(deltas.get("relationships_update"), list) else []:
+            if isinstance(_ru, dict) and str(_ru.get("target_type") or "").lower() != "user":
+                _nm = str(_ru.get("target_name") or "").strip()
+                if _nm:
+                    _candidate_npcs.append((_nm, str(_ru.get("status") or "").strip()))
+        _wb_raw = deltas.get("npc_whereabouts")
+        if isinstance(_wb_raw, dict):
+            for _nm, _loc_val in _wb_raw.items():
+                if isinstance(_nm, str) and _nm.strip():
+                    _candidate_npcs.append((_nm.strip(), f"Seen at {_loc_val}" if isinstance(_loc_val, str) else ""))
+        _disc_changed = False
+        for _nm, _note in _candidate_npcs:
+            _low = _nm.lower()
+            if len(_nm) < 2 or _low in _existing_cast_low or _low in _ignore_npc_low:
+                continue
+            if _low in _disc_by_low:
+                _disc_by_low[_low]["mentions"] = int(_disc_by_low[_low].get("mentions") or 1) + 1
+                if _note:
+                    _disc_by_low[_low]["summary"] = _note[:240]
+                if chat.story_location:
+                    _disc_by_low[_low]["last_location"] = chat.story_location
+            else:
+                _disc_by_low[_low] = {
+                    "name": _nm[:80],
+                    "summary": _note[:240] or f"Encountered in {chat.story_location or chat.name}",
+                    "first_seen_day": _wc_day,
+                    "last_location": chat.story_location or "",
+                    "mentions": 1,
+                }
+            _disc_changed = True
+        if _disc_changed:
+            snapshot["discovered_npcs"] = list(_disc_by_low.values())[:20]
+            applied_fields.append("discovered_npcs")
+
+    # 5b. Canonical living-world deltas (npc_whereabouts, npc_schedule_overrides,
+    # location_states, world_flags) merged through the single TimelineState module.
+    _lw_delta_keys = ("npc_whereabouts", "npc_schedule_overrides", "location_states", "world_flags")
+    _lw_deltas = {k: deltas[k] for k in _lw_delta_keys if k in deltas and deltas[k]}
+    if _lw_deltas:
+        from services.timeline_state import merge_state_deltas
+
+        _wc_cur = snapshot.get("world_clock") if isinstance(snapshot.get("world_clock"), dict) else {}
+        snapshot = merge_state_deltas(
+            snapshot,
+            _lw_deltas,
+            day=_wc_cur.get("day") if isinstance(_wc_cur.get("day"), int) else 1,
+            phase=_wc_cur.get("time_of_day") if isinstance(_wc_cur.get("time_of_day"), str) else None,
+        )
+        for _k in _lw_deltas:
+            if _k not in applied_fields:
+                applied_fields.append(_k)
 
     summary_parts: List[str] = []
     if "emotional_tone" in applied_fields:
@@ -1802,6 +1940,23 @@ def _apply_updater_result(
         summary_parts.append(f"{lore_created} lorebook entr{'y' if lore_created == 1 else 'ies'} added")
 
     action_summary = "; ".join(summary_parts) if summary_parts else "State confirmed consistent (no changes needed)"
+
+    # 5b. Canonical living-world deltas (npc_whereabouts, npc_schedule_overrides,
+    # location_states, world_flags) merged through the single TimelineState module.
+    _lw_delta_keys = ("npc_whereabouts", "npc_schedule_overrides", "location_states", "world_flags")
+    _lw_deltas = {k: deltas[k] for k in _lw_delta_keys if k in deltas and deltas[k]}
+    if _lw_deltas:
+        from services.timeline_state import merge_state_deltas
+
+        snapshot = merge_state_deltas(
+            snapshot,
+            _lw_deltas,
+            day=clock.get("day") if isinstance(clock.get("day"), int) else 1,
+            phase=clock.get("time_of_day") if isinstance(clock.get("time_of_day"), str) else None,
+        )
+        for _k in _lw_deltas:
+            if _k not in applied_fields:
+                applied_fields.append(_k)
 
     last_updater_result = {
         "applied": True,
@@ -1903,9 +2058,7 @@ def _apply_updater_result(
                     # timeline fact.
                     try:
                         _world_row = session.get(World, chat.world_id) if chat.world_id else None
-                        _cross_phase = (
-                            _seal_clock.get("time_of_day") if isinstance(_seal_clock.get("time_of_day"), str) else None
-                        )
+                        _cross_phase = _seal_clock.get("time_of_day") if isinstance(_seal_clock.get("time_of_day"), str) else None
                         if (
                             _world_row is not None
                             and _cross_phase
@@ -1919,9 +2072,7 @@ def _apply_updater_result(
                                 snapshot_after=copy.deepcopy(snapshot),
                                 clock_day=_seal_clock.get("day") if isinstance(_seal_clock.get("day"), int) else None,
                                 clock_phase=_cross_phase,
-                                clock_tick=_seal_clock.get("tick")
-                                if isinstance(_seal_clock.get("tick"), int)
-                                else None,
+                                clock_tick=_seal_clock.get("tick") if isinstance(_seal_clock.get("tick"), int) else None,
                                 clock_location_id=chat.location_id,
                                 clock_location_label=_seal_clock.get("location") or chat.story_location,
                                 summary=f"Phase crossing: {_cross_phase}",
@@ -1952,136 +2103,52 @@ def _apply_updater_result(
 
 
 _STORY_GATE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (
-        "gate_world_clock",
-        (
-            "dawn",
-            "morning",
-            "noon",
-            "afternoon",
-            "evening",
-            "dusk",
-            "night",
-            "midnight",
-            "hour",
-            "hours",
-            "next day",
-            "days later",
-            "sunrise",
-            "sunset",
-            "slept",
-            "woke",
-        ),
-    ),
-    (
-        "gate_location_or_scene",
-        (
-            "entered",
-            "arrived",
-            "walked into",
-            "stepped into",
-            "traveled",
-            "left the",
-            "reached the",
-            "tavern",
-            "castle",
-            "forest",
-            "harbor",
-            "hall",
-            "chamber",
-            "street",
-            "city",
-        ),
-    ),
-    (
-        "gate_weather_environment",
-        ("rain", "storm", "snow", "fog", "mist", "wind", "thunder", "sunlight", "blizzard", "heat"),
-    ),
-    (
-        "gate_inventory_or_items",
-        (
-            "picked up",
-            "handed",
-            "gave",
-            "took the",
-            "drew",
-            "equipped",
-            "dropped",
-            "lost the",
-            "coin",
-            "key",
-            "letter",
-            "blade",
-            "potion",
-            "relic",
-            "map",
-        ),
-    ),
-    (
-        "gate_physical_condition",
-        ("wounded", "bleeding", "injured", "exhausted", "healed", "bruised", "scar", "poison", "tired", "collapsed"),
-    ),
-    (
-        "gate_character_outfit",
-        ("wearing", "changed into", "cloak", "armor", "dress", "robe", "coat", "uniform", "removed"),
-    ),
-    (
-        "gate_relationship_dynamic",
-        (
-            "trusted",
-            "betrayed",
-            "kissed",
-            "embraced",
-            "vowed",
-            "promised",
-            "argued",
-            "reconciled",
-            "forgave",
-            "ally",
-            "enemy",
-        ),
-    ),
-    (
-        "gate_quests_or_goals",
-        ("quest", "mission", "objective", "goal", "vow", "search for", "must find", "promised to", "task"),
-    ),
-    (
-        "gate_lore_discovery",
-        ("ancient", "legend", "prophecy", "secret", "history", "chronicle", "forbidden", "revealed"),
-    ),
+    ("gate_world_clock", ("dawn", "morning", "noon", "afternoon", "evening", "dusk", "night", "midnight", "hour", "hours", "next day", "days later", "sunrise", "sunset", "slept", "woke")),
+    ("gate_location_or_scene", ("entered", "arrived", "walked into", "stepped into", "traveled", "left the", "reached the", "tavern", "castle", "forest", "harbor", "hall", "chamber", "street", "city")),
+    ("gate_weather_environment", ("rain", "storm", "snow", "fog", "mist", "wind", "thunder", "sunlight", "blizzard", "heat")),
+    ("gate_inventory_or_items", ("picked up", "handed", "gave", "took the", "drew", "equipped", "dropped", "lost the", "coin", "key", "letter", "blade", "potion", "relic", "map")),
+    ("gate_physical_condition", ("wounded", "bleeding", "injured", "exhausted", "healed", "bruised", "scar", "poison", "tired", "collapsed")),
+    ("gate_character_outfit", ("wearing", "changed into", "cloak", "armor", "dress", "robe", "coat", "uniform", "removed")),
+    ("gate_relationship_dynamic", ("trusted", "betrayed", "kissed", "embraced", "vowed", "promised", "argued", "reconciled", "forgave", "ally", "enemy")),
+    ("gate_quests_or_goals", ("quest", "mission", "objective", "goal", "vow", "search for", "must find", "promised to", "task")),
+    ("gate_lore_discovery", ("ancient", "legend", "prophecy", "secret", "history", "chronicle", "forbidden", "revealed")),
     ("gate_social_status", ("bounty", "knight", "exile", "wanted", "promoted", "noble", "outlaw", "reputation")),
     ("gate_durable_memory", ("remembered", "confessed", "truth", "never forget", "swore", "secretly")),
 )
 
 
 def infer_story_beat_gates(prose: str) -> List[str]:
-    """Infer which of Laya's 16 Statekeeper gates apply to a Story beat."""
+    """Infer coarse Statekeeper domains + legacy gates for a Story beat."""
     text = (prose or "").strip()
     if len(text) < 20:
         return []
     low = text.lower()
-    gates: List[str] = ["gate_world_clock", "gate_character_mood", "gate_current_activity", "gate_scene_tone"]
+    gates: List[str] = [
+        "scene_and_time",
+        "characters",
+        "world_and_memory",
+        "gate_world_clock",
+        "gate_character_mood",
+        "gate_current_activity",
+        "gate_scene_tone",
+    ]
     for gate_key, cues in _STORY_GATE_PATTERNS:
         if any(cue in low for cue in cues) and gate_key not in gates:
             gates.append(gate_key)
     return gates
 
 
-def _story_updater_read_phase(
+async def enqueue_story_state_updater_if_needed(
     session: Session,
+    *,
     story_id: str,
-    chapter_id: Optional[str],
-    beat_content: str,
-    force: bool,
+    chapter_id: Optional[str] = None,
+    beat_content: str = "",
+    job_service: Any,
     commit_id: Optional[str] = None,
-):
-    """Sync read phase of `enqueue_story_state_updater_if_needed` (runs via run_db).
-
-    The story twin (2026-12-11 B-8): the chat twin's reads moved off the
-    event loop in B-40b, but this copy kept inline `session.get` calls and
-    is awaited on-loop from `_finalize_llm_job`. Returns a plain dict of
-    primitives, or `None` when there is nothing to enqueue.
-    """
+    force: bool = False,
+) -> Optional[str]:
+    """Enqueue a background `state_updater` job on the `util` role for a Story beat."""
     story = session.get(Story, story_id)
     if not story:
         return None
@@ -2128,58 +2195,20 @@ def _story_updater_read_phase(
     char_ids = story.character_ids or []
     if char_ids:
         primary_char = session.get(Character, char_ids[0])
+    char_name = primary_char.name if primary_char else (story.title or "Protagonist")
+    user_name = story.persona_name or "Narrator"
 
     snap = snapshot_copy(getattr(story, "state_snapshot", None))
     clock = coerce_dict(snap.get("world_clock"))
-    return {
-        "persona_name": story.persona_name,
-        "char_name": primary_char.name if primary_char else (story.title or "Protagonist"),
-        "primary_char_id": primary_char.id if primary_char else None,
-        "available_expressions": list((getattr(primary_char, "expressions", None) or {}).keys())
-        if primary_char
-        else None,
-        "snap": snap,
-        "clock_location": clock.get("location"),
-        "clock_time": clock.get("time_of_day"),
-        "recent_lines": recent_lines,
-        "triggered": triggered,
-        "commit_id": commit_id,
-    }
-
-
-async def enqueue_story_state_updater_if_needed(
-    session: Session,
-    *,
-    story_id: str,
-    chapter_id: Optional[str] = None,
-    beat_content: str = "",
-    job_service: Any,
-    commit_id: Optional[str] = None,
-    force: bool = False,
-) -> Optional[str]:
-    """Enqueue a background `state_updater` job on the `util` role for a Story beat."""
-    from infrastructure.db_executor import run_db
-
-    read = await run_db(_story_updater_read_phase, session, story_id, chapter_id, beat_content, force, commit_id)
-    if read is None:
-        return None
-
-    char_name = read["char_name"]
-    user_name = read["persona_name"] or "Narrator"
-    triggered = read["triggered"]
-    snap = read["snap"]
-    recent_lines = read["recent_lines"]
-    primary_char_id = read["primary_char_id"]
-
     prompt = build_state_updater_prompt(
         character_name=char_name,
         user_name=user_name,
-        current_location=read["clock_location"],
-        current_time=read["clock_time"],
+        current_location=clock.get("location"),
+        current_time=clock.get("time_of_day"),
         state_snapshot=snap,
         recent_lines=recent_lines,
         triggered_gates=triggered,
-        available_expressions=read["available_expressions"],
+        available_expressions=list((getattr(primary_char, "expressions", None) or {}).keys()) if primary_char else None,
     )
 
     system_prompt, samplers = _resolve_updater_agent_prompt(
@@ -2199,7 +2228,7 @@ async def enqueue_story_state_updater_if_needed(
         ],
         type_="state_updater",
         story_id=story_id,
-        character_id=primary_char_id,
+        character_id=primary_char.id if primary_char else None,
         workspace="story",
         source="state_updater",
         model=resolve_llm_target("state_updater", session).model_id,
@@ -2214,7 +2243,7 @@ async def enqueue_story_state_updater_if_needed(
         extra_metadata={
             "story_id": story_id,
             "chapter_id": chapter_id,
-            "commit_id": read.get("commit_id") or commit_id,
+            "commit_id": commit_id,
             "triggered_gates": triggered,
         },
     )
@@ -2367,16 +2396,12 @@ def _apply_story_updater_result(
     _pre_delta_phase = prev_phase
     try:
         day_delta = int(deltas.get("clock_day_delta") or 0)
-    except (TypeError, ValueError, OverflowError):
-        # OverflowError: `Infinity` arrives via json.loads (B-2 story twin).
+    except (TypeError, ValueError):
         day_delta = 0
-    # Finite-but-huge deltas (1e308) would push the day past any sane
-    # bound; clamp to the PG INTEGER ceiling like the commit path does.
-    day_delta = max(0, min(day_delta, 2_147_483_647))
-    cur_day += day_delta
     if day_delta > 0:
+        cur_day += day_delta
         applied_fields.append("clock_day_delta")
-    _new_day = max(1, min(cur_day, 2_147_483_647))
+    _new_day = max(1, cur_day)
     # Monotonic tick resolution, same contract as the chat path: a
     # phase-only label keeps the prior tick inside its band and never
     # rewinds same-day to a band start behind it (see
@@ -2513,11 +2538,7 @@ def _apply_story_updater_result(
             entry = rel_by_target.get(key) or {"target_name": t_name, "target_type": "character", "affinity": 50}
             if r_up.get("status"):
                 entry["status"] = str(r_up["status"]).strip()
-            if (
-                isinstance(r_up.get("affinity"), (int, float))
-                and r_up["affinity"] == r_up["affinity"]
-                and abs(r_up["affinity"]) != float("inf")
-            ):
+            if isinstance(r_up.get("affinity"), (int, float)):
                 entry["affinity"] = max(0, min(100, int(r_up["affinity"])))
             rel_by_target[key] = entry
         snapshot["relationships"] = list(rel_by_target.values())
@@ -2556,6 +2577,23 @@ def _apply_story_updater_result(
             if lore_created:
                 applied_fields.append("new_lore")
 
+    # 5b. Canonical living-world deltas (npc_whereabouts, npc_schedule_overrides,
+    # location_states, world_flags) merged through the single TimelineState module.
+    _lw_delta_keys = ("npc_whereabouts", "npc_schedule_overrides", "location_states", "world_flags")
+    _lw_deltas = {k: deltas[k] for k in _lw_delta_keys if k in deltas and deltas[k]}
+    if _lw_deltas:
+        from services.timeline_state import merge_state_deltas
+
+        snapshot = merge_state_deltas(
+            snapshot,
+            _lw_deltas,
+            day=clock.get("day") if isinstance(clock.get("day"), int) else 1,
+            phase=clock.get("time_of_day") if isinstance(clock.get("time_of_day"), str) else None,
+        )
+        for _k in _lw_deltas:
+            if _k not in applied_fields:
+                applied_fields.append(_k)
+
     last_updater_result = {
         "applied": True,
         "timestamp": now.isoformat(),
@@ -2590,11 +2628,7 @@ def _apply_story_updater_result(
                 )
             )
             if target_commit is not None and target_commit.timeline_id == timeline.id:
-                existing_snap = (
-                    copy.deepcopy(target_commit.snapshot_after)
-                    if isinstance(target_commit.snapshot_after, dict)
-                    else {}
-                )
+                existing_snap = copy.deepcopy(target_commit.snapshot_after) if isinstance(target_commit.snapshot_after, dict) else {}
                 existing_snap["state_snapshot"] = copy.deepcopy(snapshot)
                 existing_snap["memory"] = story.memory
                 target_commit.snapshot_after = existing_snap

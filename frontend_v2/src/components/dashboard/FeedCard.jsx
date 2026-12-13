@@ -540,20 +540,10 @@ const FeedCard = memo(function FeedCard({
         })}
       >
         <div
-          role="button"
-          tabIndex={0}
-          aria-label={selectionMode ? `Select ${item.name}` : `Open ${item.name}`}
           className="relative group cursor-pointer bg-black/50"
           onClick={() => {
             if (selectionMode) onSelect(itemPath);
             else onClick(item);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              if (selectionMode) onSelect(itemPath);
-              else onClick(item);
-            }
           }}
         >
           <ProgressiveImage

@@ -1,0 +1,534 @@
+"""Canonical TimelineState schema and World Hub overlay engine.
+
+Single source of truth for the mutable per-timeline world state shared across:
+- Roleplay Chat (`Chat.state_snapshot`)
+- Story Sandbox (`Story.state_snapshot`)
+- Timeline Commits (`TimelineCommit.state_snapshot`)
+- Living World Presence (`living_world_service.resolve_world_presence`)
+- Statekeeper (`updater_service`)
+- Context Builder (`context_builder.build_system_prompt_sections`)
+- World Hub Active Timeline Overlay (`GET /api/v2/worlds/{world_id}/hub`)
+
+Base World tables (`World`, `Location`, `Character`, `WorldEdge`) remain the
+Genesis / Canon (Day 0) record. Every active timeline carries structured deltas
+inside `state_snapshot`, and only explicit `Promote to Canon` writes those
+deltas back to the base tables.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+from sqlmodel import Session, select
+
+from core.entities import Character, Location, World
+
+# ── Coarse Statekeeper Domains (System 1 -> Statekeeper) ────────────────────
+# Replaces 16 noisy micro-gates with 4 clear domains.
+COARSE_STATE_DOMAINS: tuple[str, ...] = (
+    "scene_and_time",
+    "characters",
+    "world_and_memory",
+    "illustrate",
+)
+
+# Backwards-compatible mapping from coarse domains to Statekeeper field names.
+DOMAIN_TO_UPDATER_FIELDS: dict[str, tuple[str, ...]] = {
+    "scene_and_time": (
+        "story_location",
+        "story_time",
+        "world_clock",
+        "location_states",
+        "scene_summary",
+    ),
+    "characters": (
+        "character_mood",
+        "character_expression",
+        "current_activity",
+        "character_outfit",
+        "relationship_status",
+        "relationships",
+        "npc_whereabouts",
+        "npc_schedule_overrides",
+        "inventory",
+        "character_skills",
+        "user_skills",
+        "emotional_tone",
+        "scene_tension",
+    ),
+    "world_and_memory": (
+        "world_flags",
+        "new_memories",
+        "new_lore",
+    ),
+    "illustrate": (),
+}
+
+# Map legacy 16 Laya audit gates into the 4 coarse domains so older prompts or
+# callers continue working seamlessly.
+LEGACY_GATE_TO_DOMAIN: dict[str, str] = {
+    "gate_story_location": "scene_and_time",
+    "gate_story_time": "scene_and_time",
+    "gate_world_clock": "scene_and_time",
+    "gate_scene_summary": "scene_and_time",
+    "gate_character_mood": "characters",
+    "gate_current_activity": "characters",
+    "gate_character_outfit": "characters",
+    "gate_relationship_status": "characters",
+    "gate_relationships": "characters",
+    "gate_inventory": "characters",
+    "gate_character_skills": "characters",
+    "gate_user_skills": "characters",
+    "gate_emotional_tone": "characters",
+    "gate_scene_tension": "characters",
+    "gate_new_memories": "world_and_memory",
+    "gate_new_lore": "world_and_memory",
+}
+
+
+def domains_to_allowed_fields(domains: dict[str, bool] | list[str] | set[str]) -> set[str]:
+    """Expand coarse domain flags into the allowed Statekeeper output fields."""
+    allowed: set[str] = set()
+    if isinstance(domains, dict):
+        active = [k for k, v in domains.items() if v]
+    else:
+        active = list(domains or [])
+    for dom in active:
+        for field in DOMAIN_TO_UPDATER_FIELDS.get(str(dom), ()):
+            allowed.add(field)
+    return allowed
+
+
+def legacy_gates_to_domains(gates: dict[str, Any] | None, threshold: float = 0.5) -> dict[str, bool]:
+    """Collapse legacy 16 numeric/bool gates (or already-coarse flags) into the 4 domains."""
+    out = {d: False for d in COARSE_STATE_DOMAINS}
+    if not isinstance(gates, dict):
+        return out
+    for dom in COARSE_STATE_DOMAINS:
+        val = gates.get(dom)
+        if isinstance(val, bool):
+            out[dom] = val
+        elif isinstance(val, (int, float)) and val >= threshold:
+            out[dom] = True
+    for gate_key, dom in LEGACY_GATE_TO_DOMAIN.items():
+        val = gates.get(gate_key)
+        if isinstance(val, bool) and val:
+            out[dom] = True
+        elif isinstance(val, (int, float)) and val >= threshold:
+            out[dom] = True
+    return out
+
+
+# ── Normalization Helpers ───────────────────────────────────────────────────
+
+def normalize_whereabouts_entry(raw: Any) -> dict[str, Any] | None:
+    """Normalize a single `npc_whereabouts` value (string or dict) into a canonical dict."""
+    if isinstance(raw, str):
+        loc = raw.strip()
+        if not loc:
+            return None
+        return {"location": loc, "activity": "Present (live scene)"}
+    if isinstance(raw, dict):
+        loc = str(raw.get("location") or raw.get("station") or "").strip()
+        if not loc:
+            return None
+        entry: dict[str, Any] = {"location": loc}
+        if raw.get("station"):
+            entry["station"] = str(raw["station"]).strip()
+        if isinstance(raw.get("day"), int):
+            entry["day"] = raw["day"]
+        if isinstance(raw.get("phase"), str) and raw["phase"].strip():
+            entry["phase"] = raw["phase"].strip()
+        if isinstance(raw.get("activity"), str) and raw["activity"].strip():
+            entry["activity"] = raw["activity"].strip()
+        return entry
+    return None
+
+
+def extract_whereabouts_map(state_snapshot: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """Return `{char_name_lower: normalized_whereabouts_dict}` from any snapshot."""
+    if not isinstance(state_snapshot, dict):
+        return {}
+    raw_wb = state_snapshot.get("npc_whereabouts")
+    if not isinstance(raw_wb, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for name, val in raw_wb.items():
+        key = str(name or "").strip().lower()
+        if not key:
+            continue
+        norm = normalize_whereabouts_entry(val)
+        if norm is not None:
+            norm["actor"] = str(name).strip()
+            out[key] = norm
+    return out
+
+
+def normalize_schedule_overrides(state_snapshot: dict[str, Any] | None) -> dict[str, list[dict[str, Any]]]:
+    """Return `{char_name_lower: [override_slot, ...]}` from `state_snapshot['npc_schedule_overrides']`."""
+    if not isinstance(state_snapshot, dict):
+        return {}
+    raw = state_snapshot.get("npc_schedule_overrides")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for char_name, slots in raw.items():
+        key = str(char_name or "").strip().lower()
+        if not key or not isinstance(slots, list):
+            continue
+        cleaned: list[dict[str, Any]] = []
+        for slot in slots:
+            if not isinstance(slot, dict):
+                continue
+            phase = str(slot.get("phase") or "").strip()
+            loc_name = str(slot.get("location_name") or slot.get("location") or "").strip()
+            activity = str(slot.get("activity") or "").strip()
+            if not phase and not loc_name:
+                continue
+            item: dict[str, Any] = {
+                "phase": phase,
+                "location_name": loc_name,
+                "activity": activity,
+                "overridden": True,
+            }
+            if slot.get("location_id"):
+                item["location_id"] = str(slot["location_id"])
+            if isinstance(slot.get("start_tick"), int):
+                item["start_tick"] = slot["start_tick"]
+            if isinstance(slot.get("end_tick"), int):
+                item["end_tick"] = slot["end_tick"]
+            if isinstance(slot.get("reason"), str) and slot["reason"].strip():
+                item["reason"] = slot["reason"].strip()
+            cleaned.append(item)
+        if cleaned:
+            out[key] = cleaned
+    return out
+
+
+def effective_character_schedule(
+    character_name: str,
+    base_schedule: list[dict[str, Any]] | None,
+    state_snapshot: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Overlay timeline `npc_schedule_overrides` on top of `Character.schedule`.
+
+    Returns `(effective_slots, has_overrides)`.
+    """
+    base = [copy.deepcopy(s) for s in (base_schedule or []) if isinstance(s, dict)]
+    overrides_map = normalize_schedule_overrides(state_snapshot)
+    char_overrides = overrides_map.get((character_name or "").strip().lower())
+    if not char_overrides:
+        return base, False
+
+    by_phase: dict[str, int] = {}
+    for idx, slot in enumerate(base):
+        ph = str(slot.get("phase") or "").strip().lower()
+        if ph:
+            by_phase[ph] = idx
+
+    for ov in char_overrides:
+        ph = str(ov.get("phase") or "").strip().lower()
+        if ph and ph in by_phase:
+            merged = {**base[by_phase[ph]], **ov, "overridden": True}
+            base[by_phase[ph]] = merged
+        else:
+            base.append(dict(ov))
+    return base, True
+
+
+def normalize_location_states(state_snapshot: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """Return `{loc_name_lower: {location, status, summary, updated_day}}`."""
+    if not isinstance(state_snapshot, dict):
+        return {}
+    raw = state_snapshot.get("location_states")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for loc_name, val in raw.items():
+        name_clean = str(loc_name or "").strip()
+        if not name_clean:
+            continue
+        if isinstance(val, str) and val.strip():
+            out[name_clean.lower()] = {
+                "location": name_clean,
+                "status": val.strip()[:80],
+                "summary": "",
+                "updated_day": None,
+            }
+        elif isinstance(val, dict):
+            status = str(val.get("status") or "").strip()[:80]
+            summary = str(val.get("summary") or "").strip()[:240]
+            if not status and not summary:
+                continue
+            out[name_clean.lower()] = {
+                "location": name_clean,
+                "status": status or "Changed",
+                "summary": summary,
+                "updated_day": val.get("updated_day") if isinstance(val.get("updated_day"), int) else None,
+            }
+    return out
+
+
+def normalize_world_flags(state_snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Return normalized list of `{key, value, summary, day}` world consequences."""
+    if not isinstance(state_snapshot, dict):
+        return []
+    raw = state_snapshot.get("world_flags")
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            key = item.strip()[:80]
+            if key.lower() not in seen:
+                seen.add(key.lower())
+                out.append({"key": key, "value": True, "summary": key, "day": None})
+        elif isinstance(item, dict):
+            key = str(item.get("key") or item.get("summary") or "").strip()[:80]
+            if not key or key.lower() in seen:
+                continue
+            seen.add(key.lower())
+            out.append(
+                {
+                    "key": key,
+                    "value": item.get("value", True),
+                    "summary": str(item.get("summary") or key).strip()[:220],
+                    "day": item.get("day") if isinstance(item.get("day"), int) else None,
+                }
+            )
+    return out
+
+
+def normalize_timeline_state(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """Return a deep-copied `state_snapshot` with canonical living-world fields normalized."""
+    snap = copy.deepcopy(raw) if isinstance(raw, dict) else {}
+    if isinstance(snap.get("npc_whereabouts"), dict):
+        norm_wb: dict[str, Any] = {}
+        for k, v in snap["npc_whereabouts"].items():
+            name = str(k or "").strip()
+            entry = normalize_whereabouts_entry(v)
+            if name and entry is not None:
+                norm_wb[name] = entry
+        snap["npc_whereabouts"] = norm_wb
+    if isinstance(snap.get("location_states"), dict):
+        norm_ls: dict[str, Any] = {}
+        for entry in normalize_location_states(snap).values():
+            norm_ls[entry["location"]] = {
+                "status": entry["status"],
+                "summary": entry["summary"],
+                "updated_day": entry["updated_day"],
+            }
+        snap["location_states"] = norm_ls
+    if isinstance(snap.get("world_flags"), list):
+        snap["world_flags"] = normalize_world_flags(snap)
+    return snap
+
+
+def merge_state_deltas(
+    base_snapshot: dict[str, Any] | None,
+    deltas: dict[str, Any] | None,
+    *,
+    day: int | None = None,
+    phase: str | None = None,
+) -> dict[str, Any]:
+    """Merge structured living-world deltas onto a fresh deep copy of `base_snapshot`."""
+    snap = normalize_timeline_state(base_snapshot)
+    if not isinstance(deltas, dict) or not deltas:
+        return snap
+
+    wc = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
+    eff_day = day if isinstance(day, int) else (wc.get("day") if isinstance(wc.get("day"), int) else 1)
+    eff_phase = phase or (wc.get("time_of_day") if isinstance(wc.get("time_of_day"), str) else None)
+
+    # 1. npc_whereabouts
+    raw_wb = deltas.get("npc_whereabouts")
+    if isinstance(raw_wb, dict) and raw_wb:
+        wb = dict(snap.get("npc_whereabouts") or {}) if isinstance(snap.get("npc_whereabouts"), dict) else {}
+        for actor, val in raw_wb.items():
+            actor_name = str(actor or "").strip()
+            entry = normalize_whereabouts_entry(val)
+            if actor_name and entry is not None:
+                entry.setdefault("day", eff_day)
+                if eff_phase and "phase" not in entry:
+                    entry["phase"] = eff_phase
+                wb[actor_name] = entry
+        snap["npc_whereabouts"] = wb
+
+    # 2. npc_schedule_overrides
+    raw_sched = deltas.get("npc_schedule_overrides")
+    if isinstance(raw_sched, dict) and raw_sched:
+        existing = (
+            copy.deepcopy(snap.get("npc_schedule_overrides"))
+            if isinstance(snap.get("npc_schedule_overrides"), dict)
+            else {}
+        )
+        for actor, slots in raw_sched.items():
+            actor_name = str(actor or "").strip()
+            if not actor_name or not isinstance(slots, list):
+                continue
+            cur_slots = list(existing.get(actor_name) or [])
+            by_phase = {str(s.get("phase") or "").strip().lower(): i for i, s in enumerate(cur_slots) if isinstance(s, dict)}
+            for slot in slots:
+                if not isinstance(slot, dict):
+                    continue
+                ph = str(slot.get("phase") or "").strip()
+                loc = str(slot.get("location_name") or slot.get("location") or "").strip()
+                act = str(slot.get("activity") or "").strip()
+                if not ph and not loc:
+                    continue
+                clean_slot = {
+                    "phase": ph,
+                    "location_name": loc,
+                    "activity": act,
+                    "reason": str(slot.get("reason") or "").strip()[:160],
+                    "updated_day": eff_day,
+                }
+                if ph.lower() in by_phase:
+                    cur_slots[by_phase[ph.lower()]] = clean_slot
+                else:
+                    by_phase[ph.lower()] = len(cur_slots)
+                    cur_slots.append(clean_slot)
+            if cur_slots:
+                existing[actor_name] = cur_slots
+        snap["npc_schedule_overrides"] = existing
+
+    # 3. location_states
+    raw_ls = deltas.get("location_states")
+    if isinstance(raw_ls, dict) and raw_ls:
+        ls = dict(snap.get("location_states") or {}) if isinstance(snap.get("location_states"), dict) else {}
+        for loc_name, val in raw_ls.items():
+            name = str(loc_name or "").strip()
+            if not name:
+                continue
+            if isinstance(val, str) and val.strip():
+                ls[name] = {"status": val.strip()[:80], "summary": "", "updated_day": eff_day}
+            elif isinstance(val, dict):
+                status = str(val.get("status") or "").strip()[:80]
+                summary = str(val.get("summary") or "").strip()[:240]
+                if status or summary:
+                    ls[name] = {
+                        "status": status or "Changed",
+                        "summary": summary,
+                        "updated_day": val.get("updated_day") if isinstance(val.get("updated_day"), int) else eff_day,
+                    }
+        snap["location_states"] = ls
+
+    # 4. world_flags
+    raw_flags = deltas.get("world_flags")
+    if isinstance(raw_flags, list) and raw_flags:
+        merged_flags = normalize_world_flags(snap)
+        by_key = {f["key"].lower(): i for i, f in enumerate(merged_flags)}
+        for item in raw_flags:
+            if isinstance(item, str) and item.strip():
+                k = item.strip()[:80]
+                rec = {"key": k, "value": True, "summary": k, "day": eff_day}
+            elif isinstance(item, dict):
+                k = str(item.get("key") or item.get("summary") or "").strip()[:80]
+                if not k:
+                    continue
+                rec = {
+                    "key": k,
+                    "value": item.get("value", True),
+                    "summary": str(item.get("summary") or k).strip()[:220],
+                    "day": item.get("day") if isinstance(item.get("day"), int) else eff_day,
+                }
+            else:
+                continue
+            if rec["key"].lower() in by_key:
+                merged_flags[by_key[rec["key"].lower()]] = rec
+            else:
+                by_key[rec["key"].lower()] = len(merged_flags)
+                merged_flags.append(rec)
+        snap["world_flags"] = merged_flags[-25:]
+
+    return snap
+
+
+# ── World Hub Active Timeline Overlay ───────────────────────────────────────
+
+def resolve_world_overlay(
+    session: Session,
+    world_id: str,
+    state_snapshot: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Compute live overlaid presence, routines, location states, and consequences for World Hub."""
+    from services.living_world_service import resolve_world_presence
+
+    world = session.get(World, world_id)
+    if not world:
+        return {}
+
+    snap = normalize_timeline_state(state_snapshot)
+    wc = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
+    tick = wc.get("tick") if isinstance(wc.get("tick"), int) else None
+    phase = wc.get("time_of_day") if isinstance(wc.get("time_of_day"), str) else None
+
+    presence = resolve_world_presence(
+        session,
+        world_id,
+        tick=tick,
+        phase=phase,
+        state_snapshot=snap if snap else None,
+    )
+
+    loc_states = normalize_location_states(snap)
+    world_flags = normalize_world_flags(snap)
+    chronology = wc.get("chronology_log") if isinstance(wc.get("chronology_log"), list) else []
+
+    # Map relationships by lowercased target name
+    rel_map: dict[str, dict[str, Any]] = {}
+    if isinstance(snap.get("relationships"), list):
+        for r in snap["relationships"]:
+            if isinstance(r, dict) and r.get("target_name"):
+                rel_map[str(r["target_name"]).strip().lower()] = r
+
+    # Index presence card by character_id
+    presence_by_char: dict[str, dict[str, Any]] = {}
+    for cards in (presence.get("by_location") or {}).values():
+        for card in cards:
+            presence_by_char[card["character_id"]] = card
+    for card in presence.get("roaming") or []:
+        presence_by_char[card["character_id"]] = card
+
+    characters = list(session.exec(select(Character).where(Character.world_id == world_id)).all())
+    locations = list(session.exec(select(Location).where(Location.world_id == world_id)).all())
+
+    char_overlays: dict[str, dict[str, Any]] = {}
+    for ch in characters:
+        eff_sched, has_override = effective_character_schedule(ch.name, getattr(ch, "schedule", None), snap)
+        pcard = presence_by_char.get(ch.id) or {}
+        rel = rel_map.get((ch.name or "").strip().lower())
+        char_overlays[ch.id] = {
+            "current_location_id": pcard.get("location_id"),
+            "current_location_name": pcard.get("location_name"),
+            "current_activity": pcard.get("activity"),
+            "presence_source": pcard.get("source"),
+            "effective_schedule": eff_sched,
+            "routine_modified": has_override,
+            "relationship_live": rel,
+        }
+
+    loc_overlays: dict[str, dict[str, Any]] = {}
+    for loc in locations:
+        st = loc_states.get((loc.name or "").strip().lower())
+        loc_overlays[loc.id] = {
+            "present_characters": (presence.get("by_location") or {}).get(loc.id, []),
+            "live_status": st["status"] if st else None,
+            "live_summary": st["summary"] if st else None,
+            "updated_day": st["updated_day"] if st else None,
+        }
+
+    return {
+        "world_clock": {
+            "day": wc.get("day", 1) if isinstance(wc.get("day"), int) else 1,
+            "tick": presence.get("tick"),
+            "phase": presence.get("phase"),
+            "location": wc.get("location"),
+        },
+        "characters": char_overlays,
+        "locations": loc_overlays,
+        "world_flags": world_flags,
+        "chronology_log": chronology[-15:],
+    }

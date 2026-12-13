@@ -47,10 +47,10 @@ def rag_enabled() -> bool:
     return bool(ai_block.get("ragEnabled", True))
 
 
-# Fallback when the config read fails. Matches the shipped default in
-# `config.py` DEFAULT_CONFIG, so an unreadable config behaves like a default one
-# rather than silently disabling retrieval or silently enabling noise.
-_RAG_MAX_DISTANCE_FALLBACK = 0.6
+# Fallback when the config read fails. Tightened to 0.48 so unrelated
+# character hobbies/lore do not leak into off-topic scenes via loose cosine
+# matches while clearly relevant entries still trigger.
+_RAG_MAX_DISTANCE_FALLBACK = 0.48
 
 
 def rag_max_distance() -> float:
@@ -178,6 +178,7 @@ def search_lorebook_entries(
     limit: int = 5,
     q_vec: list[float] | None = None,
     q_vec_computed: bool = False,
+    skip_reranker: bool = False,
 ) -> list[LorebookEntry]:
     """Retrieve the top-``limit`` most relevant entries across lorebooks.
 
@@ -204,6 +205,21 @@ def search_lorebook_entries(
     query = (query or "").strip()
     if not lorebook_ids:
         return []
+
+    # Dynamic Multi-Space Hybrid RRF + CPU Cross-Encoder Reranker path
+    if rag_on and query and _is_postgres(session):
+        try:
+            from services.rag_spaces_service import get_active_and_fallback_spaces, hybrid_rerank_lorebook_entries
+
+            _act_sp, _fb_sp = get_active_and_fallback_spaces(session)
+            if (_act_sp and _act_sp.vector_count > 0) or (_fb_sp and _fb_sp.vector_count > 0):
+                _hybrid_entries, _meta = hybrid_rerank_lorebook_entries(
+                    session, lorebook_ids, query, limit=limit, skip_reranker=skip_reranker
+                )
+                if _hybrid_entries:
+                    return _hybrid_entries
+        except Exception as _hybrid_exc:
+            logger.debug("multi_space_lorebook_fallback_to_legacy", error=str(_hybrid_exc))
 
     if not q_vec_computed:
         q_vec = _try_embedding(query) if (rag_on and query and _is_postgres(session)) else None
@@ -299,63 +315,25 @@ def search_lorebook_entries(
             continue
 
         if not query:
-            for e in entries[:limit]:
-                # A DISABLED entry never reaches the prompt — not even
-                # through the blank-query path, which returns entries by
-                # recency rather than by relevance.
-                if (
-                    e.id not in seen
-                    and len(results) < limit
-                    and entry_is_enabled(e)
-                ):
-                    seen.add(e.id)
-                    results.append(e)
+            # Blank query: only return always-on core world rules, never dump
+            # random keyed trivia into an empty scene.
             _append_keyless(session, lb_id, seen, results, limit, len(results))
             continue
 
         matched: list[LorebookEntry] = []
         for e in entries[:scan_cap]:
-            # Keyless entries are "always on" — `context_builder` injects them
-            # unconditionally — so they match whatever the query is. A DISABLED
-            # entry never matches, and a `selective` entry needs a secondary
-            # key as well. `entry_matches_keys` is the single definition of
-            # those rules.
+            # Always-on entries and entries whose trigger keys match the scene.
             if entry_matches_keys(e, query):
                 if e.id not in seen and len(results) + len(matched) < limit:
                     seen.add(e.id)
                     matched.append(e)
-                # The break belongs HERE, not only in the keyed branch below it.
-                # It used to be inside the keyed arm, so a lorebook with many
-                # keyless entries appended every one of them and blew through the
-                # caller's `limit` by 10x.
                 if len(results) + len(matched) >= limit:
                     break
 
-        if not matched:
-            # Nothing matched the query, so the caller's context would be
-            # empty. The fallback fills it with the book's newest entries.
-            #
-            # A DISABLED entry is not one of them: the user turned it off, and
-            # "never leave the prompt empty" is not a licence to switch it
-            # back on. The keyword path checked `enabled` through
-            # `entry_matches_keys`, so before this the two paths disagreed —
-            # and the semantic path, which is the one that runs in production,
-            # did not check it at all.
-            for e in entries[:limit]:
-                if (
-                    e.id not in seen
-                    and len(results) + len(matched) < limit
-                    and entry_is_enabled(e)
-                ):
-                    seen.add(e.id)
-                    matched.append(e)
-
+        # Strict gating: if nothing matched the query, do NOT dump arbitrary
+        # newest entries into the prompt (that caused unrelated hobbies/lore
+        # like "loves chess" to be injected during unrelated scenes).
         results.extend(matched)
-        # Keyless entries are always-on, and the scan above only sees the newest
-        # `scan_cap` rows — so an always-on fact written early in a SillyTavern
-        # import was invisible forever. That is the worst direction for a
-        # "constant" entry: it is supposed to always apply. Fetch them oldest
-        # first so age does not decide visibility.
         _append_keyless(session, lb_id, seen, results, limit, len(results))
 
     # The probability gate, applied ONCE, here.
@@ -382,6 +360,18 @@ def entry_is_enabled(entry: LorebookEntry) -> bool:
     disabled entry activated anyway.
     """
     return bool(getattr(entry, "enabled", True))
+
+
+def entry_is_always_on(entry: LorebookEntry) -> bool:
+    """Whether this entry is a Core World Rule (always-on) vs triggered reference lore.
+
+    True when explicitly flagged `always_on=True`, OR when the entry has no
+    trigger keys (SillyTavern `constant: true` convention).
+    """
+    if bool(getattr(entry, "always_on", False)):
+        return True
+    keys = [k for k in (entry.keys or []) if k]
+    return not keys
 
 
 def entry_passes_probability(entry: LorebookEntry, *, roll: float | None = None) -> bool:
@@ -443,9 +433,10 @@ def entry_matches_keys(entry: LorebookEntry, query: str) -> bool:
     if not entry_is_enabled(entry):
         return False
 
-    keys = [k for k in (entry.keys or []) if k]
-    if not keys:
+    if entry_is_always_on(entry):
         return True
+
+    keys = [k for k in (entry.keys or []) if k]
 
     case_sensitive = bool(getattr(entry, "case_sensitive", False))
     haystack = query if case_sensitive else query.lower()
@@ -499,11 +490,13 @@ def _append_keyless(
     if remaining <= 0:
         return
     try:
+        from sqlalchemy import or_
+
         keyless = session.exec(
             select(LorebookEntry)
             .where(
                 LorebookEntry.lorebook_id == lorebook_id,
-                LorebookEntry.keys == [],
+                or_(LorebookEntry.always_on.is_(True), LorebookEntry.keys == []),
             )
             .order_by(LorebookEntry.created_at.asc())
             .limit(remaining)
@@ -512,10 +505,7 @@ def _append_keyless(
         logger.debug("keyless_entry_query_skipped", lorebook_id=lorebook_id, error=str(exc))
         return
     for entry in keyless:
-        # A DISABLED entry never activates, even when it is keyless. The
-        # `enabled` flag was dropped on import, so a SillyTavern entry with
-        # `enabled: false` was always-on here.
-        if not entry.keys and entry_is_enabled(entry) and entry.id not in seen:
+        if entry_is_always_on(entry) and entry_is_enabled(entry) and entry.id not in seen:
             seen.add(entry.id)
             results.append(entry)
 

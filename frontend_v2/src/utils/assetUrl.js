@@ -31,7 +31,15 @@ function apiPath(path) {
 }
 
 export function assetUrl(filename) {
-    return apiPath(`/api/view/output/${encodeAssetPath(filename)}`);
+    if (!filename) return '';
+    const str = String(filename);
+    if (/^https?:\/\//i.test(str) || str.startsWith('/static/')) {
+        return str;
+    }
+    if (str.startsWith('/api/')) {
+        return apiPath(str);
+    }
+    return apiPath(`/api/view/output/${encodeAssetPath(str)}`);
 }
 
 

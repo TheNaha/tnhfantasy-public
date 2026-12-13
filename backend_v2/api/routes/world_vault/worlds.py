@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 from pydantic import field_validator
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, model_validator
 
 from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
@@ -131,7 +131,41 @@ def list_worlds(
         for world_id, total in rows:
             if world_id in counts:
                 counts[world_id][label] = int(total)
-    return [{**w.model_dump(), "counts": counts[w.id]} for w in worlds]
+
+    # Batch-fetch visual fallback art (location images + character avatars) so
+    # every World card has rich artwork even before generating a dedicated cover.
+    world_ids = [w.id for w in worlds]
+    loc_art_by_world: dict[str, str] = {}
+    char_avatars_by_world: dict[str, list[dict]] = {wid: [] for wid in world_ids}
+    if world_ids:
+        for wid, img in session.exec(
+            select(Location.world_id, Location.image_path)
+            .where(Location.world_id.in_(world_ids), Location.image_path.is_not(None))
+        ).all():
+            if wid and img and wid not in loc_art_by_world:
+                loc_art_by_world[wid] = img
+        for wid, cid, cname, av in session.exec(
+            select(Character.world_id, Character.id, Character.name, Character.avatar_path)
+            .where(Character.world_id.in_(world_ids))
+        ).all():
+            if wid in char_avatars_by_world and len(char_avatars_by_world[wid]) < 4:
+                char_avatars_by_world[wid].append({"id": cid, "name": cname, "avatar_path": av})
+
+    out = []
+    for w in worlds:
+        avatars = char_avatars_by_world.get(w.id, [])
+        first_avatar = next((f"/api/v2/characters/{a['id']}/avatar" for a in avatars if a.get("avatar_path")), None)
+        resolved_cover = w.cover_image_path or loc_art_by_world.get(w.id) or first_avatar
+        out.append(
+            {
+                **w.model_dump(),
+                "counts": counts[w.id],
+                "resolved_cover_image_path": resolved_cover,
+                "preview_avatars": avatars,
+                "is_bucket": bool(getattr(w, "is_default", False)) or (w.name or "").strip().lower().startswith("freeform"),
+            }
+        )
+    return out
 
 
 @router.get("/{world_id}")
@@ -208,13 +242,15 @@ def delete_world(
 
 @router.get("/{world_id}/dashboard")
 def get_world_dashboard(
-    world_id: str, session: Session = Depends(get_session), world_repo: WorldRepository = Depends(get_world_repo)
+    world_id: str,
+    timeline_id: str | None = "latest",
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
 ):
-    """What is in this world, resolved through the FKs.
+    """What is in this world, resolved through the FKs, overlaid with the active timeline by default.
 
-    The old version joined the six id arrays against the tables. It now reads
-    `world_id` on each member, which is the same indexed lookup and cannot
-    desync from the roster the world page shows.
+    Pass `timeline_id=canon` for the untouched Day-0 Genesis state, `timeline_id=latest` (default)
+    for the most recently active timeline, or an explicit `timeline_id`.
     """
     world = get_or_404(world_repo.get(world_id), "World", world_id)
 
@@ -225,6 +261,76 @@ def get_world_dashboard(
     lorebooks = members_of(session, world_id, Lorebook)
     scenarios = members_of(session, world_id, Scenario)
     voices = members_of(session, world_id, VoiceModel)
+    from core.entities import Persona
+    from services import timeline_service
+    from services.timeline_state import resolve_world_overlay
+
+    personas = list(session.exec(select(Persona).where(Persona.world_id == world_id)).all())
+
+    # Resolve available timelines and the active overlay view (Canon vs Live Timeline)
+    world_timelines = list(
+        session.exec(
+            select(Timeline)
+            .where(Timeline.world_id == world_id)
+            .order_by(Timeline.updated_at.desc())
+        ).all()
+    )
+    available_timelines = [
+        {
+            "id": tl.id,
+            "name": tl.name,
+            "chat_id": tl.chat_id,
+            "story_id": tl.story_id,
+            "updated_at": tl.updated_at.isoformat() if tl.updated_at else None,
+        }
+        for tl in world_timelines
+    ]
+
+    selected_tl: Timeline | None = None
+    req_tl = (timeline_id or "latest").strip()
+    if req_tl.lower() != "canon":
+        if req_tl.lower() == "latest":
+            selected_tl = world_timelines[0] if world_timelines else None
+        else:
+            selected_tl = next((tl for tl in world_timelines if tl.id == req_tl), None)
+
+    overlay: dict = {}
+    active_view: dict = {
+        "mode": "canon",
+        "timeline_id": None,
+        "timeline_name": None,
+        "chat_id": None,
+        "story_id": None,
+        "head_commit_seq": None,
+        "world_clock": None,
+    }
+    if selected_tl is not None:
+        head = timeline_service.head_commit(session, selected_tl)
+        lived_state: dict = {}
+        if head is not None and isinstance(head.snapshot_after, dict):
+            if isinstance(head.snapshot_after.get("state_snapshot"), dict):
+                lived_state = head.snapshot_after["state_snapshot"]
+            else:
+                lived_state = head.snapshot_after
+        elif selected_tl.chat_id:
+            tl_chat = session.get(Chat, selected_tl.chat_id)
+            if tl_chat and isinstance(tl_chat.state_snapshot, dict):
+                lived_state = tl_chat.state_snapshot
+        elif selected_tl.story_id:
+            tl_story = session.get(Story, selected_tl.story_id)
+            if tl_story and isinstance(tl_story.state_snapshot, dict):
+                lived_state = tl_story.state_snapshot
+
+        overlay = resolve_world_overlay(session, world_id, lived_state)
+        active_view = {
+            "mode": "timeline",
+            "timeline_id": selected_tl.id,
+            "timeline_name": selected_tl.name,
+            "chat_id": selected_tl.chat_id,
+            "story_id": selected_tl.story_id,
+            "head_commit_seq": head.seq if head is not None else 0,
+            "world_clock": overlay.get("world_clock"),
+        }
 
     loc_ids = [l.id for l in locations]
     location_edges = []
@@ -250,8 +356,44 @@ def get_world_dashboard(
             if e.target_entity_id in loc_ids
         ]
 
+    char_ids = [c.id for c in characters]
+    character_edges = []
+    if char_ids:
+        raw_char_edges = session.exec(
+            select(WorldEdge).where(
+                WorldEdge.source_entity_type == "character",
+                WorldEdge.target_entity_type == "character",
+                WorldEdge.source_entity_id.in_(char_ids),
+            )
+        ).all()
+        character_edges = [
+            {
+                "id": e.id,
+                "source_character_id": e.source_entity_id,
+                "target_character_id": e.target_entity_id,
+                "relation_type": e.relation_type,
+                "label": e.label,
+            }
+            for e in raw_char_edges
+            if e.target_entity_id in char_ids
+        ]
+
+    resolved_cover = (
+        world.cover_image_path
+        or next((l.image_path for l in locations if l.image_path), None)
+        or next((f"/api/v2/characters/{c.id}/avatar" for c in characters if c.avatar_path), None)
+    )
+
+    char_overlays = overlay.get("characters") or {}
+    loc_overlays = overlay.get("locations") or {}
+
     return {
         "world": world,
+        "resolved_cover_image_path": resolved_cover,
+        "active_view": active_view,
+        "available_timelines": available_timelines,
+        "world_flags": overlay.get("world_flags") or [],
+        "chronology_log": overlay.get("chronology_log") or [],
         "characters": [
             {
                 "id": c.id,
@@ -260,11 +402,30 @@ def get_world_dashboard(
                 "presence_kind": getattr(c, "presence_kind", None),
                 "summary": getattr(c, "summary", None),
                 "description": c.description,
+                "personality": c.personality,
+                "first_mes": c.first_mes,
                 "default_location": c.default_location,
                 "default_time": c.default_time,
-                "schedule": getattr(c, "schedule", None) or [],
+                "schedule": (char_overlays.get(c.id) or {}).get("effective_schedule")
+                if char_overlays.get(c.id)
+                else (getattr(c, "schedule", None) or []),
+                "base_schedule": getattr(c, "schedule", None) or [],
+                "routine_modified": bool((char_overlays.get(c.id) or {}).get("routine_modified")),
+                "current_location_name": (char_overlays.get(c.id) or {}).get("current_location_name"),
+                "current_activity": (char_overlays.get(c.id) or {}).get("current_activity"),
+                "relationship_live": (char_overlays.get(c.id) or {}).get("relationship_live"),
             }
             for c in characters
+        ],
+        "personas": [
+            {
+                "id": p.id,
+                "name": p.name,
+                "description": p.description,
+                "avatar_path": getattr(p, "avatar_path", None),
+                "world_id": p.world_id,
+            }
+            for p in personas
         ],
         "stories": [{"id": s.id, "title": s.title, "timeline_id": s.timeline_id} for s in stories],
         "chats": [{"id": c.id, "name": c.name, "character_id": c.character_id, "timeline_id": c.timeline_id} for c in chats],
@@ -279,12 +440,39 @@ def get_world_dashboard(
                 "map_x": l.map_x,
                 "map_y": l.map_y,
                 "tags": l.tags or [],
+                "live_status": (loc_overlays.get(l.id) or {}).get("live_status"),
+                "live_summary": (loc_overlays.get(l.id) or {}).get("live_summary"),
+                "present_characters": (loc_overlays.get(l.id) or {}).get("present_characters") or [],
             }
             for l in locations
         ],
         "location_edges": location_edges,
+        "character_edges": character_edges,
         "lorebooks": [{"id": l.id, "name": l.name, "description": l.description} for l in lorebooks],
-        "scenarios": [{"id": s.id, "name": s.name, "description": s.description} for s in scenarios],
+        "scenarios": [
+            {
+                "id": s.id,
+                "name": s.name,
+                "description": s.description,
+                "prompt_template": s.prompt_template,
+                "scenario_kind": getattr(s, "scenario_kind", "opening") or "opening",
+                "is_primary": s.is_primary,
+                "character_id": s.character_id,
+                "character_ids": getattr(s, "character_ids", None) or [],
+                "location_id": getattr(s, "location_id", None),
+                "start_day": getattr(s, "start_day", None),
+                "start_tick": getattr(s, "start_tick", None),
+                "start_phase": getattr(s, "start_phase", None),
+                "lorebook_ids": getattr(s, "lorebook_ids", None) or [],
+                "suggested_persona_id": getattr(s, "suggested_persona_id", None),
+                "opening_message": getattr(s, "opening_message", None),
+                "cover_image_path": getattr(s, "cover_image_path", None),
+                "source_timeline_id": getattr(s, "source_timeline_id", None),
+                "source_commit_id": getattr(s, "source_commit_id", None),
+                "handoff_summary": getattr(s, "handoff_summary", None),
+            }
+            for s in scenarios
+        ],
         "voices": [{"id": v.id, "name": v.name} for v in voices],
     }
 
@@ -696,11 +884,8 @@ def delete_crossover(
 class WorldArtGenerateRequest(BaseModel):
     art_kind: str = "cover"  # "cover" | "map"
     prompt: str | None = None
-    checkpoint: str | None = None
-    # Bounds (B-6): the old handler passed these straight into a workflow
-    # builder; unbounded values reached provider payloads unchecked.
-    width: int = Field(default=1280, ge=64, le=4096)
-    height: int = Field(default=720, ge=64, le=4096)
+    width: int = 1280
+    height: int = 720
 
 
 @router.post("/{world_id}/generate-art")
@@ -734,26 +919,24 @@ async def generate_world_art(
                 "cinematic fantasy environment art, atmospheric lighting, painterly detail, no text"
             )
     prompt_text = (req.prompt if req and req.prompt else default_prompt).strip()
+    width = req.width if req else 1280
+    height = req.height if req else 720
 
-    # Submission goes through submit_image_job like the sibling location
-    # route. The previous body imported services.comfy_workflows, which
-    # never existed — every call 500'd before doing any work (CRIT-1).
-    # Completion is handled by world_integration_service._handle_world_art
-    # via the "world_art" source metadata below.
-    from services.image_submission import submit_image_job
+    from api.deps import get_job_service
+    from services.comfy_workflows import build_t2i_workflow
+    from services.job_queue import queue_manager
 
-    job = await submit_image_job(
-        session,
-        prompt=prompt_text,
-        checkpoint=(req.checkpoint if req else None),
-        filename_prefix="WorldArt",
-        source="world_art",
-        workspace="world",
-        width=(req.width if req else 1280),
-        height=(req.height if req else 720),
-        extra_metadata={"world_id": world.id, "art_kind": art_kind, "prompt": prompt_text},
-    )
-    return {"job_id": job.id, "status": "queued", "world_id": world.id, "art_kind": art_kind, "prompt": prompt_text}
+    job_service = get_job_service(session)
+    workflow = build_t2i_workflow(prompt=prompt_text, width=width, height=height)
+    metadata = {
+        "source": "world_art",
+        "world_id": world.id,
+        "art_kind": art_kind,
+        "prompt": prompt_text,
+    }
+    job = await job_service.create_job(task_type="image", workflow=workflow, metadata=metadata)
+    await queue_manager.enqueue(job.id, task_type="image")
+    return {"job_id": job.id, "world_id": world.id, "art_kind": art_kind, "prompt": prompt_text}
 
 
 @router.get("/{world_id}/presence")
@@ -793,3 +976,725 @@ def get_world_timeline_graph(
 
     capped = max(10, min(int(commits_per_timeline), 300))
     return timeline_service.build_world_timeline_graph(session, world_id, commits_per_timeline=capped)
+
+
+@router.post("/{world_id}/re-enrich")
+def re_enrich_world(
+    world_id: str,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
+    """Upgrade an existing World in-place with Living World Persona, Scenario bundles, and Lorebook hygiene."""
+    from datetime import datetime, timezone
+    from core.entities import LorebookEntry, Persona
+    from services import timeline_service
+    from services.world_onboarding_service import _infer_persona_from_card, _infer_time_from_text
+
+    world = get_or_404(world_repo.get(world_id), "World", world_id)
+    characters = members_of(session, world_id, Character)
+    locations = members_of(session, world_id, Location)
+    lorebooks = members_of(session, world_id, Lorebook)
+    scenarios = members_of(session, world_id, Scenario)
+    personas = list(session.exec(select(Persona).where(Persona.world_id == world_id)).all())
+
+    cal = timeline_service.resolve_calendar(world)
+    default_phase = cal["phases"][0]["name"] if cal.get("phases") else "Evening"
+    default_tick = timeline_service.tick_of_phase(cal, default_phase)
+    primary_char = characters[0] if characters else None
+    default_loc = locations[0] if locations else None
+    all_char_ids = [c.id for c in characters]
+    all_lb_ids = [lb.id for lb in lorebooks]
+    now = datetime.now(timezone.utc)
+
+    personas_created = 0
+    world_persona = personas[0] if personas else None
+    if world_persona is None:
+        inferred = (
+            _infer_persona_from_card(
+                primary_char.name,
+                primary_char.description or "",
+                primary_char.scenario or "",
+                primary_char.first_mes or "",
+                getattr(primary_char, "suggested_persona", None),
+            )
+            if primary_char
+            else {}
+        )
+        pname = str(inferred.get("name") or inferred.get("role_title") or f"{world.name} Protagonist").strip()[:60]
+        pdesc = (
+            str(inferred.get("description") or "").strip()
+            or f"A protagonist living in {world.name}."
+        )
+        world_persona = Persona(
+            name=pname,
+            description=pdesc,
+            world_id=world.id,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(world_persona)
+        session.flush()
+        personas_created += 1
+
+    scenarios_upgraded = 0
+    scenarios_created = 0
+    loc_by_name = {(l.name or "").strip().lower(): l for l in locations}
+
+    for scen in scenarios:
+        changed = False
+        if not getattr(scen, "scenario_kind", None):
+            scen.scenario_kind = "opening"
+            changed = True
+        if not (scen.character_ids or []) and all_char_ids:
+            scen.character_ids = [scen.character_id] if scen.character_id else all_char_ids[:4]
+            changed = True
+        scen_prose = scen.opening_message or scen.prompt_template or ""
+        if not scen.location_id and locations:
+            matched_loc = None
+            low_prose = scen_prose.lower()
+            for lname, lobj in loc_by_name.items():
+                if len(lname) >= 3 and lname in low_prose:
+                    matched_loc = lobj
+                    break
+            if matched_loc is None and primary_char and primary_char.default_location:
+                matched_loc = loc_by_name.get(primary_char.default_location.strip().lower())
+            scen.location_id = (matched_loc or default_loc).id
+            changed = True
+        if scen.start_day is None:
+            scen.start_day = 1
+            changed = True
+        if not scen.start_phase:
+            inferred_time = _infer_time_from_text(scen_prose, scen.description or "")
+            raw_phase = (
+                inferred_time
+                or (primary_char.default_time if primary_char and primary_char.default_time else None)
+                or default_phase
+            )
+            scen.start_phase = timeline_service.snap_phase(world, raw_phase)
+            changed = True
+        if scen.start_tick is None:
+            scen.start_tick = timeline_service.tick_of_phase(cal, scen.start_phase)
+            changed = True
+        if not (scen.lorebook_ids or []) and all_lb_ids:
+            scen.lorebook_ids = all_lb_ids
+            changed = True
+        if not scen.suggested_persona_id and world_persona:
+            scen.suggested_persona_id = world_persona.id
+            changed = True
+        if not scen.opening_message and scen.scenario_kind == "opening":
+            scen.opening_message = scen.prompt_template or (primary_char.first_mes if primary_char else None)
+            changed = True
+        if changed:
+            scen.updated_at = now
+            session.add(scen)
+            scenarios_upgraded += 1
+
+    # If the world has no scenarios at all but has a character with first_mes / alternate_greetings, mint First Scenarios
+    if not scenarios and primary_char:
+        greetings = [g for g in [primary_char.first_mes, *(primary_char.alternate_greetings or [])] if g and str(g).strip()]
+        if not greetings:
+            greetings = [f"Begin your journey in {world.name} with {primary_char.name}."]
+        for idx, gtext in enumerate(greetings[:8]):
+            scen = Scenario(
+                name=f"{primary_char.name} — Opening" if idx == 0 else f"{primary_char.name} — Alternate Start #{idx}",
+                description=f"Starting scenario in {world.name}.",
+                prompt_template=str(gtext).strip(),
+                opening_message=str(gtext).strip(),
+                world_id=world.id,
+                character_id=primary_char.id,
+                character_ids=all_char_ids[:4],
+                location_id=default_loc.id if default_loc else None,
+                start_day=1,
+                start_phase=default_phase,
+                start_tick=default_tick,
+                lorebook_ids=all_lb_ids,
+                suggested_persona_id=world_persona.id if world_persona else None,
+                scenario_kind="opening",
+                is_primary=(idx == 0),
+                variant_index=idx,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(scen)
+            scenarios_created += 1
+
+    # Lorebook hygiene: keyless entries -> always_on=True, keyed entries -> always_on=False (if not explicitly set)
+    lore_entries_updated = 0
+    if all_lb_ids:
+        lb_entries = list(
+            session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id.in_(all_lb_ids))).all()
+        )
+        for e in lb_entries:
+            keys = [k for k in (e.keys or []) if k]
+            if not keys and not e.always_on:
+                e.always_on = True
+                session.add(e)
+                lore_entries_updated += 1
+
+    session.commit()
+    return {
+        "world_id": world.id,
+        "personas_created": personas_created,
+        "scenarios_upgraded": scenarios_upgraded,
+        "scenarios_created": scenarios_created,
+        "lore_entries_updated": lore_entries_updated,
+    }
+
+
+WORLD_ART_PRESETS: dict[str, dict] = {
+    "illustrious": {
+        "label": "Illustrious XL",
+        "dialect": "danbooru",
+        "quality_prefix": "masterpiece, best quality, absurdres, highres, detailed background",
+        "negative_prompt": "lowres, bad quality, worst quality, text, watermark, signature, logo, blurry, jpeg artifacts, username, artist name, bad anatomy, extra digits",
+        "steps": 28,
+        "cfg": 5.5,
+        "sampler_name": "euler_ancestral",
+        "scheduler": "normal",
+    },
+    "pony": {
+        "label": "Pony XL",
+        "dialect": "danbooru",
+        "quality_prefix": "score_9, score_8_up, score_7_up, source_anime, masterpiece, detailed background",
+        "negative_prompt": "score_6, score_5, score_4, lowres, bad quality, worst quality, text, watermark, signature, blurry, 3d, realistic, photo, bad anatomy",
+        "steps": 28,
+        "cfg": 6.0,
+        "sampler_name": "euler_ancestral",
+        "scheduler": "normal",
+    },
+    "sdxl": {
+        "label": "SDXL",
+        "dialect": "natural",
+        "quality_prefix": "masterpiece, best quality, rich atmospheric lighting, cinematic composition",
+        "negative_prompt": "lowres, blurry, worst quality, text, watermark, signature, deformed, bad anatomy",
+        "steps": 26,
+        "cfg": 6.5,
+        "sampler_name": "dpmpp_2m",
+        "scheduler": "karras",
+    },
+    "flux": {
+        "label": "Flux",
+        "dialect": "natural",
+        "quality_prefix": "",
+        "negative_prompt": "",
+        "steps": 24,
+        "cfg": 3.5,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+    },
+}
+
+_ART_KIND_DIMENSIONS: dict[str, tuple[int, int]] = {
+    "cover": (1216, 832),
+    "map": (1024, 1024),
+    "location": (1216, 832),
+    "scenario": (1216, 832),
+    "avatar": (832, 1216),
+    "persona": (832, 1216),
+}
+
+
+class ArtStudioTarget(BaseModel):
+    kind: str  # "cover" | "map" | "location" | "scenario" | "avatar" | "persona"
+    target_id: str | None = None
+
+
+class ArtStudioSuggestRequest(BaseModel):
+    model_family: str = "illustrious"
+    style_hint: str = ""
+    targets: list[ArtStudioTarget] = []
+
+
+class ArtStudioBatchItem(BaseModel):
+    kind: str  # "cover" | "map" | "location" | "scenario" | "avatar"
+    target_id: str | None = None
+    prompt: str
+    negative_prompt: str | None = None
+    width: int | None = None
+    height: int | None = None
+
+
+class ArtStudioBatchGenerateRequest(BaseModel):
+    model_family: str = "illustrious"
+    checkpoint: str | None = None
+    lora: str | None = None
+    style_hint: str = ""
+    negative_prompt: str | None = None
+    steps: int | None = None
+    cfg: float | None = None
+    sampler_name: str | None = None
+    scheduler: str | None = None
+    items: list[ArtStudioBatchItem] = []
+
+
+@router.post("/{world_id}/art-studio/suggest-prompts")
+async def suggest_world_art_prompts(
+    world_id: str,
+    req: ArtStudioSuggestRequest,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
+    """Use the LLM to author model-family-native prompts (Illustrious/Pony Danbooru tags or SDXL/Flux prose)."""
+    from services.world_onboarding_service import _run_llm_json
+
+    world = get_or_404(world_repo.get(world_id), "World", world_id)
+    family = (req.model_family or "illustrious").strip().lower()
+    if family not in WORLD_ART_PRESETS:
+        family = "illustrious"
+    preset = WORLD_ART_PRESETS[family]
+    style_hint = (req.style_hint or "").strip()
+
+    from core.entities import Persona
+
+    locations = {l.id: l for l in members_of(session, world_id, Location)}
+    scenarios = {s.id: s for s in members_of(session, world_id, Scenario)}
+    characters = {c.id: c for c in members_of(session, world_id, Character)}
+    personas = {p.id: p for p in session.exec(select(Persona).where(Persona.world_id == world_id)).all()}
+
+    # Build target descriptors
+    resolved_targets: list[dict] = []
+    for idx, t in enumerate(req.targets[:24]):
+        kind = (t.kind or "").strip().lower()
+        if kind not in _ART_KIND_DIMENSIONS:
+            continue
+        w_dim, h_dim = _ART_KIND_DIMENSIONS[kind]
+        label = kind.title()
+        context_text = ""
+        if kind == "cover":
+            label = f"{world.name} — Cover Banner"
+            context_text = f"World establishing landscape for {world.name}: {(world.description or '')[:360]}"
+        elif kind == "map":
+            label = f"{world.name} — Atlas Map"
+            loc_names = ", ".join(l.name for l in list(locations.values())[:8])
+            context_text = (
+                f"Textless top-down illustrated fantasy cartography map of {world.name} showing visual landmarks only "
+                f"(rivers, roads, buildings, terrain representing {loc_names}; NO text, NO words, NO letters, NO labels). "
+                f"Setting: {(world.description or '')[:220]}"
+            )
+        elif kind == "location" and t.target_id in locations:
+            loc = locations[t.target_id]
+            label = loc.name
+            context_text = f"Empty scenery for location '{loc.name}': {(loc.description or '')[:260]} Atmosphere: {(loc.atmosphere or '')[:140]}"
+        elif kind == "scenario" and t.target_id in scenarios:
+            sc = scenarios[t.target_id]
+            loc = locations.get(sc.location_id) if sc.location_id else None
+            label = sc.name
+            context_text = f"Scene illustration for scenario '{sc.name}' ({sc.start_phase or 'Day'} at {loc.name if loc else world.name}): {(sc.description or sc.opening_message or '')[:260]}"
+        elif kind == "avatar" and t.target_id in characters:
+            ch = characters[t.target_id]
+            label = ch.name
+            context_text = f"Character portrait for {ch.name} ({ch.presence_kind or 'person'}): {(ch.summary or ch.description or '')[:320]}"
+        elif kind == "persona" and t.target_id in personas:
+            pr = personas[t.target_id]
+            label = pr.name
+            context_text = f"Protagonist / player persona portrait for {pr.name} in {world.name}: {(pr.description or '')[:320]}"
+        else:
+            continue
+
+        resolved_targets.append({
+            "index": idx,
+            "kind": kind,
+            "target_id": t.target_id,
+            "label": label,
+            "context": context_text,
+            "width": w_dim,
+            "height": h_dim,
+        })
+
+    if not resolved_targets:
+        return {"model_family": family, "preset": preset, "prompts": []}
+
+    dialect_instr = (
+        "Write crisp comma-separated Danbooru booru tags (e.g., `scenery, no humans, indoors, afternoon light, concrete stairwell, dust particles`). "
+        "For cover/map/location items ALWAYS include `scenery, no humans, no text`. "
+        "For avatar items write a clean upper-body portrait tag list (`1girl` or `1boy` or `solo`, hair, eyes, outfit, expression, lighting, simple atmospheric background). "
+        "Do NOT include quality prefix tags like masterpiece/score_9 (those are prepended automatically)."
+        if preset["dialect"] == "danbooru"
+        else "Write vivid, concise visual art descriptions (1-2 sentences, concrete lighting, lens/framing, materials, mood). "
+        "For cover/map/location items keep them empty of people (`no people, no text`)."
+    )
+    import config as _app_config
+
+    _blocks = _app_config.get_system_prompt_blocks()
+    _base_art_prompt = (
+        _blocks.get("world_art_studio")
+        or _app_config.DEFAULT_CONFIG["system_prompts"]["world_art_studio"]
+    )
+    sys_prompt = (
+        f"{_base_art_prompt}\n"
+        f"Target model family: {preset['label']} ({preset['dialect']} dialect). {dialect_instr}\n"
+        "Return strict JSON only (no markdown): {\"prompts\": [{\"index\": 0, \"prompt\": \"...\"}]}"
+    )
+    items_block = "\n".join(
+        f"{item['index']}. [{item['kind']}] {item['label']} — {item['context']}"
+        for item in resolved_targets
+    )
+    user_prompt = (
+        f"World: {world.name}\n"
+        + (f"Global Visual Style Hint: {style_hint}\n" if style_hint else "")
+        + f"\nTargets to write prompts for:\n{items_block}"
+    )
+
+    llm_by_idx: dict[int, str] = {}
+    try:
+        parsed, _ = await _run_llm_json(
+            session,
+            kind="world_onboarding",
+            system_prompt=sys_prompt,
+            user_content=user_prompt,
+            max_output_tokens=2000,
+            temperature=0.35,
+            timeout=60.0,
+        )
+        if isinstance(parsed, dict) and isinstance(parsed.get("prompts"), list):
+            for p in parsed["prompts"]:
+                if isinstance(p, dict) and isinstance(p.get("index"), int) and p.get("prompt"):
+                    llm_by_idx[p["index"]] = str(p["prompt"]).strip()
+    except Exception:
+        pass
+
+    prefix_parts = [p for p in (preset["quality_prefix"], style_hint) if p]
+    prefix = ", ".join(prefix_parts)
+    out = []
+    for item in resolved_targets:
+        body = llm_by_idx.get(item["index"]) or item["context"]
+        if preset["dialect"] == "danbooru" and item["kind"] in ("cover", "map", "location") and "no humans" not in body.lower():
+            body = f"scenery, no humans, {body}, no text"
+        if item["kind"] == "map" and "no text" not in body.lower():
+            body = f"{body}, no text, no letters, no labels, textless map"
+        full_prompt = f"{prefix}, {body}" if prefix else body
+        neg_prompt = preset["negative_prompt"]
+        if item["kind"] == "map":
+            extra_map_neg = "text, letters, words, labels, typography, calligraphy, English text, title, banner text"
+            neg_prompt = f"{neg_prompt}, {extra_map_neg}" if neg_prompt else extra_map_neg
+        out.append({
+            "kind": item["kind"],
+            "target_id": item["target_id"],
+            "label": item["label"],
+            "prompt": full_prompt[:700],
+            "negative_prompt": neg_prompt,
+            "width": item["width"],
+            "height": item["height"],
+        })
+
+    return {
+        "model_family": family,
+        "preset": preset,
+        "prompts": out,
+    }
+
+
+@router.post("/{world_id}/art-studio/batch-generate")
+async def batch_generate_world_art(
+    world_id: str,
+    req: ArtStudioBatchGenerateRequest,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
+    """Queue a batch of ComfyUI jobs (Cover, Map, Locations, Scenarios, NPC Avatars) with full model-family settings."""
+    from config import resolve_default_checkpoint
+    from core.workflow_builder import build_image_job_workflow
+    from services.job_submission_service import JobSubmissionService
+    from services.model_availability_service import ModelAvailabilityService
+
+    world = get_or_404(world_repo.get(world_id), "World", world_id)
+    if not req.items:
+        raise ValidationError("At least one illustration item is required")
+
+    family = (req.model_family or "illustrious").strip().lower()
+    preset = WORLD_ART_PRESETS.get(family, WORLD_ART_PRESETS["illustrious"])
+
+    steps = int(req.steps) if req.steps is not None else int(preset["steps"])
+    cfg = float(req.cfg) if req.cfg is not None else float(preset["cfg"])
+    sampler_name = (req.sampler_name or preset["sampler_name"]).strip()
+    scheduler = (req.scheduler or preset["scheduler"]).strip()
+    default_neg = req.negative_prompt if req.negative_prompt is not None else preset["negative_prompt"]
+
+    availability = ModelAvailabilityService(session)
+    fallback_ckpt = req.checkpoint or resolve_default_checkpoint()
+    resolved_ckpt = availability.get_available_checkpoint(fallback_ckpt) or fallback_ckpt
+
+    # Save studio profile on the World so preferences persist
+    art_prompts = dict(world.art_prompts or {}) if isinstance(world.art_prompts, dict) else {}
+    art_prompts["studio_profile"] = {
+        "model_family": family,
+        "checkpoint": resolved_ckpt,
+        "lora": req.lora or "",
+        "style_hint": (req.style_hint or "").strip(),
+        "negative_prompt": default_neg,
+        "steps": steps,
+        "cfg": cfg,
+        "sampler_name": sampler_name,
+        "scheduler": scheduler,
+    }
+    world.art_prompts = art_prompts
+    world.updated_at = datetime.now(timezone.utc)
+    session.add(world)
+    session.commit()
+
+    submission = JobSubmissionService(session)
+    queued: list[dict] = []
+    for item in req.items[:24]:
+        kind = (item.kind or "").strip().lower()
+        if kind not in _ART_KIND_DIMENSIONS or not (item.prompt or "").strip():
+            continue
+        def_w, def_h = _ART_KIND_DIMENSIONS[kind]
+        w_dim = int(item.width or def_w)
+        h_dim = int(item.height or def_h)
+        neg = item.negative_prompt if item.negative_prompt is not None else default_neg
+
+        extra_meta: dict = {"world_id": world.id, "art_studio_family": family}
+        source = "world_art"
+        char_id: str | None = None
+        if kind in ("cover", "map"):
+            source = "world_art"
+            extra_meta["art_kind"] = kind
+        elif kind == "location" and item.target_id:
+            source = "location_image"
+            extra_meta["location_id"] = item.target_id
+        elif kind == "scenario" and item.target_id:
+            source = "scenario_cover"
+            extra_meta["scenario_id"] = item.target_id
+        elif kind == "avatar" and item.target_id:
+            source = "character_avatar"
+            char_id = item.target_id
+        elif kind == "persona" and item.target_id:
+            source = "persona_avatar"
+            extra_meta["persona_id"] = item.target_id
+        else:
+            continue
+
+        workflow, metadata = build_image_job_workflow(
+            prompt=item.prompt.strip(),
+            negative=neg,
+            checkpoint=resolved_ckpt,
+            lora=req.lora or None,
+            filename_prefix=f"world_{kind}_{world.id[:8]}",
+            width=w_dim,
+            height=h_dim,
+            steps=steps,
+            cfg=cfg,
+            sampler_name=sampler_name,
+            scheduler=scheduler,
+            source=source,
+            workspace="roleplay",
+            character_id=char_id,
+            extra_metadata=extra_meta,
+        )
+        job = await submission.create_and_enqueue_job(workflow, metadata=metadata, task_type="image")
+        queued.append({
+            "job_id": job.id,
+            "kind": kind,
+            "target_id": item.target_id,
+            "status": job.status,
+        })
+
+    return {
+        "world_id": world.id,
+        "model_family": family,
+        "checkpoint": resolved_ckpt,
+        "queued_count": len(queued),
+        "jobs": queued,
+    }
+
+
+@router.post("/{world_id}/lorekeeper/consolidate")
+async def consolidate_world_memories(
+    world_id: str,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
+    """Run the off-path Lorekeeper Agent to consolidate and deduplicate long-term character memories."""
+    import config as _app_config
+    from core.entities import AgentProfile, CharacterMemory
+    from services.world_onboarding_service import _run_llm_json
+
+    world = get_or_404(world_repo.get(world_id), "World", world_id)
+    chars = members_of(session, world_id, Character)
+    char_ids = [c.id for c in chars]
+    if not char_ids:
+        return {"world_id": world.id, "reviewed": 0, "consolidated_groups": 0, "removed_duplicates": 0}
+
+    agent = session.exec(
+        select(AgentProfile).where(AgentProfile.slug == "lorekeeper")
+    ).first()
+    _blocks = _app_config.get_system_prompt_blocks()
+    sys_prompt = (
+        _blocks.get("lorekeeper_consolidate")
+        or (agent.system_prompt_template if agent and agent.system_prompt_template else None)
+        or _app_config.DEFAULT_CONFIG["system_prompts"]["lorekeeper_consolidate"]
+    )
+
+    reviewed = 0
+    consolidated_groups = 0
+    removed_duplicates = 0
+    now = datetime.now(timezone.utc)
+
+    emb_svc = None
+    try:
+        from services.embedding_service import get_embedding_service
+
+        emb_svc = get_embedding_service()
+    except Exception:
+        emb_svc = None
+
+    for ch in chars:
+        mems = list(
+            session.exec(
+                select(CharacterMemory)
+                .where(CharacterMemory.character_id == ch.id)
+                .order_by(CharacterMemory.created_at.desc())
+                .limit(40)
+            ).all()
+        )
+        if len(mems) < 4:
+            continue
+        reviewed += len(mems)
+        mem_by_id = {m.id: m for m in mems}
+        mem_lines = "\n".join(
+            f"- id={m.id} (importance={m.importance:.2f}): {(m.content or '').strip()[:260]}"
+            for m in mems
+        )
+        parsed, _ = await _run_llm_json(
+            session,
+            kind="world_onboarding",
+            system_prompt=sys_prompt,
+            user_content=f"World: {world.name}\nCharacter: {ch.name}\n\nMemories:\n{mem_lines}",
+            max_output_tokens=1400,
+            temperature=0.2,
+            timeout=60.0,
+        )
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("consolidated"), list):
+            continue
+
+        for group in parsed["consolidated"]:
+            if not isinstance(group, dict):
+                continue
+            merged_ids = [mid for mid in (group.get("merged_ids") or []) if mid in mem_by_id]
+            new_content = str(group.get("content") or "").strip()
+            if len(merged_ids) < 2 or not new_content:
+                continue
+            try:
+                imp = max(0.1, min(1.0, float(group.get("importance", 0.7))))
+            except (TypeError, ValueError):
+                imp = 0.7
+            vec = emb_svc.generate_embedding(new_content) if emb_svc is not None else None
+            keeper = mem_by_id[merged_ids[0]]
+            keeper.content = new_content[:1200]
+            keeper.importance = imp
+            if vec:
+                keeper.embedding = vec
+            keeper.last_accessed_at = now
+            session.add(keeper)
+            for dup_id in merged_ids[1:]:
+                session.delete(mem_by_id[dup_id])
+                removed_duplicates += 1
+            consolidated_groups += 1
+
+    session.commit()
+    return {
+        "world_id": world.id,
+        "reviewed": reviewed,
+        "consolidated_groups": consolidated_groups,
+        "removed_duplicates": removed_duplicates,
+    }
+
+
+@router.post("/{world_id}/overseer/audit")
+async def run_world_lore_overseer(
+    world_id: str,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
+    """Run the Lore Overseer (World Judge) agent on an existing World to audit livability and fill concrete gaps."""
+    get_or_404(world_repo.get(world_id), "World", world_id)
+    from services.world_architect import run_overseer_on_world
+
+    return await run_overseer_on_world(session, world_id)
+
+
+@router.post("/{world_id}/reroll")
+async def reroll_world(
+    world_id: str,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
+    """Single-click Full Reroll of an existing World using the uncapped 3-Wave Architect & 30-45 Encyclopedia Lorebook."""
+    get_or_404(world_repo.get(world_id), "World", world_id)
+    from services.world_architect import reroll_world_from_scratch
+
+    return await reroll_world_from_scratch(session, world_id)
+
+
+class PromoteDiscoveredNpcRequest(BaseModel):
+    name: str
+    summary: str | None = None
+    default_location: str | None = None
+    chat_id: str | None = None
+
+
+@router.post("/{world_id}/npcs/promote")
+def promote_discovered_npc(
+    world_id: str,
+    payload: PromoteDiscoveredNpcRequest,
+    session: Session = Depends(get_session),
+    world_repo: WorldRepository = Depends(get_world_repo),
+):
+    """Promote an emergent NPC discovered during roleplay into a full World Cast Character."""
+    world = get_or_404(world_repo.get(world_id), "World", world_id)
+    clean_name = (payload.name or "").strip()
+    if not clean_name:
+        raise ValidationError("NPC name is required")
+
+    existing = session.exec(
+        select(Character).where(
+            Character.world_id == world_id,
+            func.lower(Character.name) == clean_name.lower(),
+        )
+    ).first()
+    now = datetime.now(timezone.utc)
+    if existing is None:
+        lorebooks = members_of(session, world_id, Lorebook)
+        summary_text = (payload.summary or "").strip() or f"A recurring character encountered in {world.name}."
+        existing = Character(
+            name=clean_name[:80],
+            summary=summary_text[:300],
+            description=summary_text,
+            presence_kind="person",
+            default_location=(payload.default_location or "").strip() or None,
+            world_id=world_id,
+            lorebook_ids=[lb.id for lb in lorebooks],
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(existing)
+        session.flush()
+
+    # Remove from chat's discovered_npcs list if chat_id was supplied
+    if payload.chat_id:
+        chat = session.get(Chat, payload.chat_id)
+        if chat and isinstance(chat.state_snapshot, dict):
+            from services.updater_service import snapshot_copy
+
+            snap = snapshot_copy(chat.state_snapshot)
+            disc = snap.get("discovered_npcs")
+            if isinstance(disc, list):
+                snap["discovered_npcs"] = [
+                    d for d in disc if not (isinstance(d, dict) and str(d.get("name") or "").strip().lower() == clean_name.lower())
+                ]
+                chat.state_snapshot = snap
+                chat.updated_at = now
+                session.add(chat)
+
+    session.commit()
+    session.refresh(existing)
+    return {
+        "promoted": True,
+        "character": {
+            "id": existing.id,
+            "name": existing.name,
+            "summary": existing.summary,
+            "default_location": existing.default_location,
+            "world_id": existing.world_id,
+        },
+    }

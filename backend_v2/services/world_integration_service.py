@@ -814,22 +814,37 @@ async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> 
         if isinstance(trace, dict) and trace.get("v") == 1:
             msg_metadata["context_trace"] = trace
 
-        # Capture output token usage telemetry
+        # Capture output + prompt + KV-cache token usage telemetry
         output_tokens = None
+        provider_prompt_tokens = None
+        cached_tokens = None
         for out in job_data.get("outputs") or []:
-            if isinstance(out, dict) and out.get("usage"):
-                output_tokens = out["usage"].get("completion_tokens")
+            if isinstance(out, dict) and isinstance(out.get("usage"), dict):
+                u = out["usage"]
+                if u.get("completion_tokens") is not None:
+                    output_tokens = u.get("completion_tokens")
+                if u.get("prompt_tokens") is not None:
+                    provider_prompt_tokens = u.get("prompt_tokens")
+                if u.get("cached_tokens") is not None:
+                    cached_tokens = u.get("cached_tokens")
         if output_tokens is None and content:
             from services.context_builder import estimate_tokens
 
             output_tokens = estimate_tokens(content)
 
-        prompt_tokens = trace.get("total_input_tokens") if isinstance(trace, dict) else None
-        msg_metadata["token_usage"] = {
+        prompt_tokens = (
+            provider_prompt_tokens
+            if provider_prompt_tokens is not None
+            else (trace.get("total_input_tokens") if isinstance(trace, dict) else None)
+        )
+        tok_usage: dict[str, Any] = {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": output_tokens,
             "total_tokens": (prompt_tokens or 0) + (output_tokens or 0) if prompt_tokens is not None else output_tokens,
         }
+        if cached_tokens is not None:
+            tok_usage["cached_tokens"] = cached_tokens
+        msg_metadata["token_usage"] = tok_usage
 
         if metadata.get("continuation_of_job_id"):
             await _append_chat_continuation(job_data, session, content, msg_metadata, metadata)
@@ -1865,6 +1880,87 @@ async def _handle_world_art(job_data: dict[str, Any], session: Any = None):
             await _write(active_session)
 
 
+async def _handle_scenario_cover(job_data: dict[str, Any], session: Any = None):
+    """Attach completed scenario cover art to `Scenario.cover_image_path`."""
+    meta = _job_metadata(job_data)
+    scenario_id = meta.get("scenario_id")
+    first_path = _first_output_path(job_data)
+    if not scenario_id or not first_path:
+        return
+    from core.entities import Scenario
+
+    async def _write(active_session):
+        scen = active_session.get(Scenario, scenario_id)
+        if scen is None:
+            return
+        scen.cover_image_path = first_path
+        scen.updated_at = datetime.now(timezone.utc)
+        active_session.add(scen)
+        active_session.commit()
+
+    if session is not None:
+        await _write(session)
+    else:
+        from infrastructure.deps import get_session_context
+
+        async with get_session_context() as active_session:
+            await _write(active_session)
+
+
+async def _handle_character_avatar(job_data: dict[str, Any], session: Any = None):
+    """Attach completed generated NPC avatar art to `Character.avatar_path`."""
+    meta = _job_metadata(job_data)
+    character_id = meta.get("character_id")
+    first_path = _first_output_path(job_data)
+    if not character_id or not first_path:
+        return
+    from core.entities import Character
+
+    async def _write(active_session):
+        char = active_session.get(Character, character_id)
+        if char is None:
+            return
+        char.avatar_path = first_path
+        char.updated_at = datetime.now(timezone.utc)
+        active_session.add(char)
+        active_session.commit()
+
+    if session is not None:
+        await _write(session)
+    else:
+        from infrastructure.deps import get_session_context
+
+        async with get_session_context() as active_session:
+            await _write(active_session)
+
+
+async def _handle_persona_avatar(job_data: dict[str, Any], session: Any = None):
+    """Attach completed generated persona portrait art to `Persona.avatar_path`."""
+    meta = _job_metadata(job_data)
+    persona_id = meta.get("persona_id")
+    first_path = _first_output_path(job_data)
+    if not persona_id or not first_path:
+        return
+    from core.entities import Persona
+
+    async def _write(active_session):
+        persona = active_session.get(Persona, persona_id)
+        if persona is None:
+            return
+        persona.avatar_path = first_path
+        persona.updated_at = datetime.now(timezone.utc)
+        active_session.add(persona)
+        active_session.commit()
+
+    if session is not None:
+        await _write(session)
+    else:
+        from infrastructure.deps import get_session_context
+
+        async with get_session_context() as active_session:
+            await _write(active_session)
+
+
 _EVENT_DISPATCH: dict[str, Any] = {
     "impersonation": _handle_impersonation,
     "suggest_reply": _handle_suggest_reply,
@@ -1886,6 +1982,9 @@ _EVENT_DISPATCH: dict[str, Any] = {
     "character_expression": _handle_character_expression,
     "location_image": _handle_location_image,
     "world_art": _handle_world_art,
+    "scenario_cover": _handle_scenario_cover,
+    "character_avatar": _handle_character_avatar,
+    "persona_avatar": _handle_persona_avatar,
 }
 
 # Job kinds whose completed output is recoverable by replaying the handler.

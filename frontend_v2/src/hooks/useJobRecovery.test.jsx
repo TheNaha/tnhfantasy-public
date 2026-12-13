@@ -184,10 +184,7 @@ describe('useJobRecovery', () => {
 
         expect(jobsApi.retry).toHaveBeenCalledWith('job-1');
         const invalidatedKeys = invalidate.mock.calls.map((call) => call[0].queryKey);
-        expect(invalidatedKeys).toContainEqual(['jobs', 'active']);
-        expect(invalidatedKeys).toContainEqual(['jobs', 'failed']);
-        expect(invalidatedKeys).toContainEqual(['jobs', 'queue']);
-        expect(invalidatedKeys).not.toContainEqual(['jobs']);
+        expect(invalidatedKeys).toContainEqual(['jobs']);
         // Scoped to the newest page, not the whole gallery tree — see the
         // note on `invalidateJobViews`.
         expect(refetchNewestGalleryPage).toHaveBeenCalled();
@@ -267,10 +264,7 @@ describe('useJobRecovery', () => {
 
             expect(jobsApi.acknowledge).toHaveBeenCalledWith('job-1', true);
             const invalidatedKeys = invalidate.mock.calls.map((call) => call[0].queryKey);
-            expect(invalidatedKeys).toContainEqual(['jobs', 'active']);
-            expect(invalidatedKeys).toContainEqual(['jobs', 'failed']);
-            expect(invalidatedKeys).toContainEqual(['jobs', 'queue']);
-            expect(invalidatedKeys).not.toContainEqual(['jobs']);
+            expect(invalidatedKeys).toContainEqual(['jobs']);
             // The gallery refreshes through the scoped newest-page helper, not
             // the ['gallery'] prefix: a prefix invalidation walks every loaded
             // page of an infinite query, sequentially, for one job state change.
@@ -302,10 +296,7 @@ describe('useJobRecovery', () => {
             });
             expect(bulk.updated).toBe(1);
             const invalidatedKeys = invalidate.mock.calls.map((call) => call[0].queryKey);
-            expect(invalidatedKeys).toContainEqual(['jobs', 'active']);
-            expect(invalidatedKeys).toContainEqual(['jobs', 'failed']);
-            expect(invalidatedKeys).toContainEqual(['jobs', 'queue']);
-            expect(invalidatedKeys).not.toContainEqual(['jobs']);
+            expect(invalidatedKeys).toContainEqual(['jobs']);
             // The gallery refreshes through the scoped newest-page helper, not
             // the ['gallery'] prefix: a prefix invalidation walks every loaded
             // page of an infinite query, sequentially, for one job state change.

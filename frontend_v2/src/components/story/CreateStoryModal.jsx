@@ -166,7 +166,7 @@ export default React.memo(function CreateStoryModal({ title, onTitleChange, onCo
                             <p className="text-xs text-cyan-300/90 truncate" data-testid="create-story-clock-preview">
                                 {formatWorldClock(worldCal, startDay || 1, effectiveTick)}
                             </p>
-                            <p className="text-2xs text-gray-500">Scrub the dial to anchor when this story timeline begins.</p>
+                            <p className="text-[11px] text-gray-500">Scrub the dial to anchor when this story timeline begins.</p>
                         </div>
                     </div>
                 </div>

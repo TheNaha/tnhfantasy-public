@@ -182,7 +182,7 @@ function ProviderListItem({
             onClick={() => onSelect?.(provider.id)}
             role="button"
             tabIndex={0}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect?.(provider.id); } }}
+            onKeyDown={(e) => e.key === 'Enter' && onSelect?.(provider.id)}
         >
             <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                 {/* `sm:min-w-[14rem]` is load-bearing. `min-w-0` alone sets this

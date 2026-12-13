@@ -99,23 +99,9 @@ def resolve_world_presence(
 
     loc_by_id = {loc.id: loc for loc in locations}
     loc_by_name = {loc.name.strip().lower(): loc for loc in locations if loc.name}
-    overrides = {}
-    if isinstance(state_snapshot, dict) and isinstance(state_snapshot.get("npc_whereabouts"), dict):
-        for _k, _v in state_snapshot["npc_whereabouts"].items():
-            _name = str(_k).strip().lower()
-            if not _name:
-                continue
-            # The world tick writes dicts ({location/station, day, phase});
-            # older/hand-written state uses bare strings. Accept both —
-            # stringifying the dict (the old code) produced a repr that
-            # never matched a location name, silently disabling the
-            # override for every tick-written whereabouts entry (B-1).
-            if isinstance(_v, dict):
-                _loc = str(_v.get("location") or _v.get("station") or "").strip()
-            else:
-                _loc = str(_v or "").strip()
-            if _loc:
-                overrides[_name] = _loc
+    from services.timeline_state import effective_character_schedule, extract_whereabouts_map
+
+    overrides = extract_whereabouts_map(state_snapshot)
 
     by_location: dict[str, list[dict[str, Any]]] = {loc.id: [] for loc in locations}
     roaming: list[dict[str, Any]] = []
@@ -125,20 +111,25 @@ def resolve_world_presence(
         activity: str = ""
         source = "default"
 
-        # 1. Explicit live state_snapshot whereabouts override wins
+        # 1. Explicit live state_snapshot whereabouts override wins (supports both str and dict shapes)
         ov = overrides.get((char.name or "").strip().lower())
         if ov:
-            matched_loc = loc_by_name.get(ov.lower())
-            activity = "Present (live scene)"
-            source = "override"
+            ov_loc = str(ov.get("location") or ov.get("station") or "").strip()
+            if ov_loc:
+                matched_loc = loc_by_name.get(ov_loc.lower())
+                activity = str(ov.get("activity") or "Present (live scene)").strip()
+                source = "override"
 
-        # 2. Schedule match for the requested tick/phase
-        if matched_loc is None and isinstance(char.schedule, list):
-            for slot in char.schedule:
+        # 2. Schedule match for the requested tick/phase (with per-timeline routine overrides)
+        if matched_loc is None:
+            eff_sched, has_sched_override = effective_character_schedule(
+                char.name or "", getattr(char, "schedule", None), state_snapshot
+            )
+            for slot in eff_sched:
                 if _tick_in_schedule_entry(slot, resolved_tick, resolved_phase, cal):
                     matched_loc = _match_location_for_slot(slot, loc_by_id, loc_by_name)
                     activity = str(slot.get("activity") or "").strip()
-                    source = "schedule"
+                    source = "schedule_override" if (has_sched_override and slot.get("overridden")) else "schedule"
                     if matched_loc is not None:
                         break
 
@@ -220,17 +211,12 @@ def compute_travel_path(
     if to_location_id not in loc_map:
         raise NotFoundError("Location", to_location_id)
 
-    # Filter to this world's edges at the SQL level (the dashboard route
-    # does the same); loading every connects_to edge in the DB and
-    # filtering in Python pulls other worlds' rows for nothing (I-2).
     edges = list(
         session.exec(
             select(WorldEdge).where(
                 WorldEdge.source_entity_type == "location",
                 WorldEdge.target_entity_type == "location",
                 WorldEdge.relation_type == CONNECTS_TO_RELATION,
-                WorldEdge.source_entity_id.in_(list(loc_map)),
-                WorldEdge.target_entity_id.in_(list(loc_map)),
             )
         ).all()
     )
@@ -244,7 +230,7 @@ def compute_travel_path(
         meta = edge.edge_metadata if isinstance(edge.edge_metadata, dict) else {}
         try:
             cost = max(1, int(meta.get("travel_ticks") or DEFAULT_TRAVEL_TICKS))
-        except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError):
             cost = DEFAULT_TRAVEL_TICKS
         label = edge.label or meta.get("terrain") or "path"
         adj[src].append((dst, cost, label))
@@ -337,11 +323,7 @@ def execute_world_travel(
     clock = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
 
     cal = timeline_service.resolve_calendar(world)
-    from services.updater_service import coerce_int
-
-    cur_day = coerce_int(
-        clock.get("day") or (head.clock_day if head else None) or timeline.start_day or 1, 1
-    )
+    cur_day = int(clock.get("day") or (head.clock_day if head else None) or timeline.start_day or 1)
     if isinstance(clock.get("tick"), int):
         cur_tick = clock["tick"]
     elif head and isinstance(head.clock_tick, int):
@@ -450,7 +432,8 @@ def execute_world_travel(
     )
 
     # Emit a world_tick commit if travel crossed into a configured tick_phase
-    if new_phase != prev_phase and new_phase in timeline_service.tick_phases_for(world):
+    crossed_tick_phase = new_phase != prev_phase and new_phase in timeline_service.tick_phases_for(world)
+    if crossed_tick_phase:
         timeline_service.append_commit(
             session,
             timeline,
@@ -466,6 +449,18 @@ def execute_world_travel(
         )
 
     session.commit()
+
+    # Auto-schedule lightweight off-screen NPC simulation when travel crosses a
+    # configured tick phase (respects `ai.autoWorldTicks`, tracked background task).
+    auto_tick_scheduled = False
+    if crossed_tick_phase:
+        auto_tick_scheduled = schedule_auto_world_tick(
+            world_id=timeline.world_id,
+            timeline_id=timeline.id,
+            active_chat_id=owner_chat.id if owner_chat is not None else None,
+            time_advance_label=f"Travel to {dest.name} ({new_phase})",
+        )
+
     present = resolve_present_characters(
         session,
         timeline.world_id,
@@ -486,4 +481,53 @@ def execute_world_travel(
             "formatted": formatted_clock,
         },
         "present_characters": present,
+        "crossed_tick_phase": crossed_tick_phase,
+        "auto_tick_scheduled": auto_tick_scheduled,
     }
+
+
+def schedule_auto_world_tick(
+    *,
+    world_id: str,
+    timeline_id: str | None = None,
+    active_chat_id: str | None = None,
+    time_advance_label: str = "+1 Phase",
+) -> bool:
+    """Schedule a tracked async off-screen world tick if an event loop is running and auto ticks are enabled."""
+    import asyncio
+    import config as app_config
+
+    try:
+        ai_cfg = (app_config.get_config() or {}).get("ai") or {}
+        if not bool(ai_cfg.get("autoWorldTicks", True)):
+            return False
+    except Exception:
+        return False
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # Sync caller / unit test without an event loop — skip background dispatch cleanly.
+        return False
+
+    from infrastructure.background_tasks import start_background_task
+
+    async def _run_tick() -> None:
+        from infrastructure.database import get_session_sync
+        from services.world_onboarding_service import run_world_tick
+
+        with get_session_sync() as bg_session:
+            await run_world_tick(
+                bg_session,
+                world_id=world_id,
+                time_advance_label=time_advance_label,
+                active_chat_id=active_chat_id,
+                timeline_id=timeline_id,
+            )
+
+    start_background_task(
+        _run_tick(),
+        task_name=f"auto_world_tick:{world_id[:8]}:{timeline_id[:8] if timeline_id else 'world'}",
+        timeout=90.0,
+    )
+    return True

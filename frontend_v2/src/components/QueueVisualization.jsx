@@ -106,8 +106,7 @@ const QueueVisualization = memo(function QueueVisualization({ onJobClick }) {
                     >
                         <div className="px-5 pb-5 space-y-3">
                             {/* Timeline Bar - Using flex for proper job layout */}
-                            {/* Not aria-hidden (F-6): the pending segments below are real buttons; hiding the subtree from AT made them focusable-but-invisible to screen readers. The running segments are plain divs and stay quiet on their own. */}
-                            <div className="flex h-10 bg-[#0B0E14] rounded-xl overflow-hidden gap-0.5 shadow-inner">
+                            <div className="flex h-10 bg-[#0B0E14] rounded-xl overflow-hidden gap-0.5 shadow-inner" aria-hidden="true">
                                 {runningJobs.map(job => (
                                     <div
                                         key={`timeline-${job.id}`}
@@ -128,16 +127,14 @@ const QueueVisualization = memo(function QueueVisualization({ onJobClick }) {
 
                                 {/* Pending jobs */}
                                 {pendingJobs.map((job) => (
-                                    <button
+                                    <div
                                         key={job.id}
-                                        type="button"
-                                        aria-label={`Pending job ${job.position}: ${job.prompt || 'Pending'}`}
                                         className="h-full bg-gray-700 border-l-2 border-gray-600 flex items-center justify-center cursor-pointer hover:bg-gray-600 transition-colors min-w-[50px] flex-1"
                                         onClick={() => onJobClick?.(job.id)}
                                         title={job.prompt || 'Pending...'}
                                     >
                                         <span className="text-xs text-gray-400">#{job.position}</span>
-                                    </button>
+                                    </div>
                                 ))}
                             </div>
 

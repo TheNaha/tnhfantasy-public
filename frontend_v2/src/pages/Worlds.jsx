@@ -23,6 +23,7 @@ import MacroText from '../components/common/MacroText';
 import MacroTextarea from '../components/common/MacroTextarea';
 import { buildMacroCtx } from '../utils/macroTokens';
 import { assetUrl } from '../utils/assetUrl';
+import EnterWorldModal from '../components/chat/EnterWorldModal';
 
 const FORM_FIELDS = [
     { key: 'name', label: 'Name', type: 'text', required: true, placeholder: 'World name' },
@@ -47,6 +48,8 @@ export default function Worlds() {
     const [editingWorld, setEditingWorld] = useState(null);
     const [form, setForm] = useState(DEFAULT_FORM);
     const [selectedWorld, setSelectedWorld] = useState(null);
+    const [enterWorldConfig, setEnterWorldConfig] = useState(null); // { worldId, mode }
+    const [showLegacyBucket, setShowLegacyBucket] = useState(false);
 
     // `isError` is load-bearing, not decoration. The `/api/v2/campaigns` 404 that
     // this page replaces had no error branch at all, so a failed fetch rendered
@@ -68,6 +71,19 @@ export default function Worlds() {
             (w.description && w.description.toLowerCase().includes(q))
         );
     }, [worlds, searchQuery]);
+
+    const { realWorlds, bucketWorlds } = useMemo(() => {
+        const real = [];
+        const bucket = [];
+        for (const w of filteredWorlds) {
+            if (w.is_bucket || (w.name || '').trim().toLowerCase().startsWith('freeform')) {
+                bucket.push(w);
+            } else {
+                real.push(w);
+            }
+        }
+        return { realWorlds: real, bucketWorlds: bucket };
+    }, [filteredWorlds]);
 
     const resetForm = () => {
         setForm({ ...DEFAULT_FORM, calendar: resolveCalendar(null) });
@@ -217,23 +233,63 @@ export default function Worlds() {
                     type="roleplay"
                     icon={Globe2}
                     title="No worlds yet"
-                    description="Create your first world to start organizing your vault."
+                    description="Import a SillyTavern card or create your first world to start living in it."
                     primaryLabel="New World"
                     onAction={() => { resetForm(); setShowForm(true); }}
                 />
             ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {filteredWorlds.map((world) => (
-                        <WorldCard
-                            key={world.id}
-                            world={world}
-                            onEdit={handleEdit}
-                            onDelete={handleDelete}
-                            onOpen={setSelectedWorld}
-                            onOpenHub={() => navigate(`/worlds/${world.id}`)}
-                        />
-                    ))}
+                <div className="space-y-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {realWorlds.map((world) => (
+                            <WorldCard
+                                key={world.id}
+                                world={world}
+                                onEdit={handleEdit}
+                                onDelete={handleDelete}
+                                onOpen={setSelectedWorld}
+                                onOpenHub={() => navigate(`/worlds/${world.id}`)}
+                                onEnterWorld={() => setEnterWorldConfig({ worldId: world.id, mode: 'chat' })}
+                            />
+                        ))}
+                    </div>
+
+                    {bucketWorlds.length > 0 && (
+                        <div className="rounded-xl border border-white/10 bg-gray-900/40 overflow-hidden">
+                            <button
+                                type="button"
+                                onClick={() => setShowLegacyBucket((v) => !v)}
+                                className="w-full flex items-center justify-between px-4 py-3 text-xs font-medium text-gray-400 hover:text-white hover:bg-white/5 transition-colors"
+                            >
+                                <span>Unassigned / Legacy Bucket ({bucketWorlds.length})</span>
+                                <ChevronRight size={14} className={showLegacyBucket ? 'rotate-90 transition-transform' : 'transition-transform'} />
+                            </button>
+                            {showLegacyBucket && (
+                                <div className="p-4 pt-2 border-t border-white/5 grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    {bucketWorlds.map((world) => (
+                                        <WorldCard
+                                            key={world.id}
+                                            world={world}
+                                            onEdit={handleEdit}
+                                            onDelete={handleDelete}
+                                            onOpen={setSelectedWorld}
+                                            onOpenHub={() => navigate(`/worlds/${world.id}`)}
+                                            onEnterWorld={() => setEnterWorldConfig({ worldId: world.id, mode: 'chat' })}
+                                        />
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    )}
                 </div>
+            )}
+
+            {enterWorldConfig && (
+                <EnterWorldModal
+                    isOpen={Boolean(enterWorldConfig)}
+                    initialWorldId={enterWorldConfig.worldId}
+                    initialMode={enterWorldConfig.mode}
+                    onClose={() => setEnterWorldConfig(null)}
+                />
             )}
 
             <AnimatePresence>
@@ -253,7 +309,13 @@ export default function Worlds() {
                 {selectedWorld && (
                     <WorldDashboardModal
                         worldId={selectedWorld.id}
+                        worldPreview={selectedWorld}
                         onClose={() => setSelectedWorld(null)}
+                        onEnterWorld={(mode = 'chat') => {
+                            const id = selectedWorld.id;
+                            setSelectedWorld(null);
+                            setEnterWorldConfig({ worldId: id, mode });
+                        }}
                         onNavigate={(path, state) => { setSelectedWorld(null); navigate(path, state ? { state } : undefined); }}
                     />
                 )}
@@ -262,26 +324,42 @@ export default function Worlds() {
     );
 }
 
-function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub }) {
+function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub, onEnterWorld }) {
     const cal = resolveCalendar(world);
-    const coverSrc = world.cover_image_path ? assetUrl(world.cover_image_path) : null;
+    const coverSrc = (world.resolved_cover_image_path || world.cover_image_path)
+        ? assetUrl(world.resolved_cover_image_path || world.cover_image_path)
+        : null;
+    const previewAvatars = world.preview_avatars || [];
     return (
         <motion.div
             layout
-            role="button"
-            tabIndex={0}
-            aria-label={`Open ${world.name}`}
             onClick={() => onOpen(world)}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(world); } }}
             className="rounded-2xl border border-white/10 bg-gray-900/60 hover:bg-gray-800/70 hover:border-cyan-400/30 transition-all group cursor-pointer overflow-hidden flex flex-col"
         >
-            <div className="relative h-32 w-full overflow-hidden bg-gradient-to-br from-slate-800 via-indigo-950/70 to-cyan-950/60">
+            <div className="relative h-36 w-full overflow-hidden bg-gradient-to-br from-slate-800 via-indigo-950/70 to-cyan-950/60">
                 {coverSrc ? (
                     <img src={coverSrc} alt={world.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
                 ) : (
                     <div className="absolute inset-0 opacity-40 bg-[radial-gradient(circle_at_25%_25%,rgba(34,211,238,0.35),transparent_55%),radial-gradient(circle_at_80%_75%,rgba(168,85,247,0.3),transparent_50%)]" />
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/40 to-transparent" />
+                <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/45 to-transparent" />
+                {previewAvatars.length > 0 && (
+                    <div className="absolute top-2.5 left-3 flex -space-x-2">
+                        {previewAvatars.slice(0, 4).map((a) => (
+                            <div
+                                key={a.id}
+                                title={a.name}
+                                className="w-7 h-7 rounded-full border-2 border-gray-950 overflow-hidden bg-gray-800 flex items-center justify-center text-[10px] font-bold text-cyan-200 shadow"
+                            >
+                                {a.avatar_path ? (
+                                    <img src={`/api/v2/characters/${a.id}/avatar`} alt={a.name} className="w-full h-full object-cover object-top" />
+                                ) : (
+                                    (a.name || '?')[0]
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                )}
                 <div className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                     <button onClick={(e) => { e.stopPropagation(); onOpen(world); }} className="p-1.5 bg-gray-950/70 backdrop-blur text-gray-300 hover:text-cyan-300 rounded-lg border border-white/10" title="Open">
                         <ChevronRight size={13} />
@@ -297,15 +375,26 @@ function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub }) {
                     <div className="min-w-0">
                         <h3 className="font-bold text-base text-white line-clamp-2 sm:truncate drop-shadow">{world.name}</h3>
                     </div>
-                    {onOpenHub && (
-                        <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); onOpenHub(); }}
-                            className="shrink-0 px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/35 text-2xs font-semibold text-cyan-200 backdrop-blur transition-colors"
-                        >
-                            World Hub
-                        </button>
-                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                        {onEnterWorld && (
+                            <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); onEnterWorld(); }}
+                                className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-[11px] font-bold text-gray-950 shadow transition-colors"
+                            >
+                                Play
+                            </button>
+                        )}
+                        {onOpenHub && (
+                            <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); onOpenHub(); }}
+                                className="px-2.5 py-1 rounded-lg bg-gray-950/70 hover:bg-gray-900 border border-white/20 text-[11px] font-semibold text-gray-100 backdrop-blur transition-colors"
+                            >
+                                Hub
+                            </button>
+                        )}
+                    </div>
                 </div>
             </div>
             <div className="p-4 flex-1 flex flex-col justify-between gap-3">
@@ -409,116 +498,395 @@ function WorldFormModal({ world, form, setForm, onSave, onClose, isSubmitting })
     );
 }
 
-function WorldDashboardModal({ worldId, onClose, onNavigate }) {
+function WorldDashboardModal({ worldId, worldPreview, onClose, onEnterWorld, onNavigate }) {
     const { data, isLoading, isError } = useWorldDashboard(worldId);
+    const [descExpanded, setDescExpanded] = useState(false);
+
+    const world = data?.world || worldPreview || null;
+    const cal = useMemo(() => resolveCalendar(world), [world]);
+    const coverPath =
+        data?.resolved_cover_image_path ||
+        data?.world?.cover_image_path ||
+        worldPreview?.resolved_cover_image_path ||
+        worldPreview?.cover_image_path ||
+        null;
+    const coverSrc = coverPath ? assetUrl(coverPath) : null;
+
+    const characters = data?.characters || [];
+    const locations = data?.locations || [];
+    const chats = data?.chats || [];
+    const stories = data?.stories || [];
+    const descriptionText = world?.description || '';
+    const isLongDescription = descriptionText.length > 220 || descriptionText.includes('\n');
 
     // ModalOverlay owns Escape + backdrop click.
     return (
-        <ModalOverlay onClose={onClose} className="z-50 bg-black/60 backdrop-blur-sm">
+        <ModalOverlay onClose={onClose} className="z-50 bg-black/70 backdrop-blur-sm p-3 sm:p-6">
             <motion.div
                 role="dialog"
                 aria-modal="true"
                 aria-label="World dashboard"
-                initial={{ opacity: 0, scale: 0.95, y: 10 }}
+                initial={{ opacity: 0, scale: 0.96, y: 12 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95, y: 10 }}
-                className="bg-gray-900 border border-white/10 rounded-2xl p-6 w-full max-w-2xl shadow-2xl max-h-[80vh] overflow-y-auto"
+                exit={{ opacity: 0, scale: 0.96, y: 12 }}
+                className="bg-gray-950 border border-white/10 rounded-2xl w-full max-w-5xl shadow-2xl max-h-[88vh] overflow-hidden flex flex-col"
             >
-                <div className="flex items-center justify-between mb-4">
-                    <h2 className="text-lg font-semibold text-white">{data?.world?.name || 'World Dashboard'}</h2>
-                    <button onClick={onClose} aria-label="Close world dashboard" className="text-gray-400 hover:text-white">
-                        <X size={20} />
-                    </button>
+                {/* Hero Cover Banner */}
+                <div className="relative h-44 sm:h-52 w-full shrink-0 overflow-hidden bg-gradient-to-br from-slate-900 via-indigo-950/80 to-cyan-950/70">
+                    {coverSrc ? (
+                        <img
+                            src={coverSrc}
+                            alt={world?.name || 'World cover'}
+                            className="w-full h-full object-cover"
+                        />
+                    ) : (
+                        <div className="absolute inset-0 opacity-50 bg-[radial-gradient(circle_at_20%_25%,rgba(34,211,238,0.35),transparent_55%),radial-gradient(circle_at_80%_75%,rgba(168,85,247,0.3),transparent_50%)]" />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/55 to-black/20" />
+
+                    {/* Top controls */}
+                    <div className="absolute top-3 right-3 flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => onNavigate(`/worlds/${worldId}`)}
+                            className="px-3 py-1.5 rounded-lg bg-gray-950/70 hover:bg-gray-900 border border-white/15 text-xs font-medium text-gray-200 backdrop-blur transition-colors flex items-center gap-1.5"
+                        >
+                            <Globe2 size={13} className="text-cyan-300" /> Full World Hub
+                        </button>
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            aria-label="Close world dashboard"
+                            className="p-1.5 rounded-lg bg-gray-950/70 hover:bg-gray-900 border border-white/15 text-gray-300 hover:text-white backdrop-blur transition-colors"
+                        >
+                            <X size={18} />
+                        </button>
+                    </div>
+
+                    {/* Title & Calendar over banner */}
+                    <div className="absolute bottom-4 left-6 right-6">
+                        <div className="flex items-center gap-2 text-[11px] text-cyan-200/80 mb-1">
+                            <span className="inline-block h-1.5 w-1.5 rounded-full bg-cyan-400" />
+                            <span>
+                                {cal.era_name ? `${cal.era_name} · ` : ''}
+                                {cal.hours_per_day}h days · {cal.phases.length} phases
+                            </span>
+                        </div>
+                        <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight drop-shadow">
+                            {world?.name || 'World Dashboard'}
+                        </h2>
+                    </div>
                 </div>
 
-                {isLoading ? (
-                    <div className="space-y-6">
-                        <div className="grid grid-cols-2 gap-4">
-                            {[1, 2, 3, 4].map(i => (
-                                <div key={i} className="bg-gray-800/40 rounded-xl p-4 border border-white/5 animate-pulse">
-                                    <div className="h-5 bg-gray-700 rounded w-1/3 mb-4" />
-                                    <div className="space-y-2">
-                                        <div className="h-8 bg-gray-700 rounded w-full" />
-                                        <div className="h-8 bg-gray-700 rounded w-full" />
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-                ) : isError ? (
-                    <p role="alert" className="text-sm text-red-300">
-                        Could not load this world's contents. The counts below would be a guess, so they are not shown.
-                    </p>
-                ) : (
-                    <div className="space-y-6">
-                        {data?.world?.description && (
-                            <p className="text-sm text-gray-400"><MacroText text={data.world.description} ctx={buildMacroCtx({})} /></p>
+                {/* Scrollable Body */}
+                <div className="flex-1 overflow-y-auto p-6 space-y-6">
+                    {/* Clamped Description + Action Bar */}
+                    <div className="space-y-4">
+                        {descriptionText && (
+                            <div>
+                                <p className={`text-sm text-gray-300/90 leading-relaxed ${descExpanded ? '' : 'line-clamp-3'}`}>
+                                    <MacroText text={descriptionText} ctx={buildMacroCtx({})} />
+                                </p>
+                                {isLongDescription && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setDescExpanded((v) => !v)}
+                                        className="mt-1 text-xs font-medium text-cyan-400 hover:text-cyan-300 transition-colors"
+                                    >
+                                        {descExpanded ? 'Show less' : 'Read more'}
+                                    </button>
+                                )}
+                            </div>
                         )}
-                        <div className="flex flex-wrap gap-2">
+
+                        {/* One primary button (New Chat), the rest secondary */}
+                        <div className="flex flex-wrap items-center gap-2">
                             <button
-                                onClick={() => onNavigate('/characters', { worldId, createCharacter: true })}
-                                className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-purple-500/15 text-purple-300 rounded-lg hover:bg-purple-500/25 transition-colors"
+                                type="button"
+                                onClick={() => onEnterWorld ? onEnterWorld('chat') : onNavigate('/chat', { worldId, newChat: true })}
+                                className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-cyan-500 text-slate-950 rounded-lg hover:bg-cyan-400 shadow-sm shadow-cyan-500/20 transition-colors"
                             >
-                                <Plus size={13} /> New Character
+                                <MessageSquare size={14} /> New Chat
                             </button>
                             <button
-                                onClick={() => onNavigate('/locations', { worldId, createLocation: true })}
-                                className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-white/5 text-gray-300 rounded-lg hover:bg-white/10 transition-colors"
+                                type="button"
+                                onClick={() => onEnterWorld ? onEnterWorld('story') : onNavigate('/story', { worldId, newStory: true })}
+                                className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white/5 border border-white/10 text-gray-200 rounded-lg hover:bg-white/10 transition-colors"
                             >
-                                <Plus size={13} /> New Location
+                                <BookOpen size={13} className="text-emerald-400" /> New Story
                             </button>
                             <button
-                                onClick={() => onNavigate('/chat', { worldId, newChat: true })}
-                                className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-white/5 text-gray-300 rounded-lg hover:bg-white/10 transition-colors"
+                                type="button"
+                                onClick={() => onNavigate(`/worlds/${worldId}`, { tab: 'cast' })}
+                                className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white/5 border border-white/10 text-gray-300 rounded-lg hover:bg-white/10 transition-colors"
                             >
-                                <MessageSquare size={13} /> New Chat
+                                <Plus size={13} className="text-purple-400" /> New Character
                             </button>
                             <button
-                                onClick={() => onNavigate('/story', { worldId, newStory: true })}
-                                className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-white/5 text-gray-300 rounded-lg hover:bg-white/10 transition-colors"
+                                type="button"
+                                onClick={() => onNavigate(`/worlds/${worldId}`, { tab: 'atlas' })}
+                                className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white/5 border border-white/10 text-gray-300 rounded-lg hover:bg-white/10 transition-colors"
                             >
-                                <BookOpen size={13} /> New Story
+                                <Plus size={13} className="text-amber-400" /> New Location
                             </button>
                         </div>
-                        <div className="grid grid-cols-2 gap-4">
-                            <DashboardSection title="Characters" items={data?.characters || []} onNavigate={(cid) => onNavigate(`/characters#char-${cid}`)} icon={Users} />
-                            <DashboardSection title="Stories" items={data?.stories || []} onNavigate={(sid) => onNavigate(`/story/${sid}`)} icon={BookOpen} />
-                            <DashboardSection title="Chats" items={data?.chats || []} onNavigate={(cid) => onNavigate(`/chat/${cid}`)} icon={MessageSquare} />
-                            <DashboardSection title="Locations" items={data?.locations || []} onNavigate={() => onNavigate(`/locations`)} icon={MapPin} />
-                        </div>
-                        <WorldTimelinesSection worldId={worldId} onNavigate={onNavigate} />
-                        <WorldCrossoversSection worldId={worldId} onNavigate={onNavigate} />
                     </div>
-                )}
+
+                    {isLoading ? (
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                            <div className="lg:col-span-7 space-y-4">
+                                <div className="h-32 bg-gray-900/60 rounded-xl border border-white/5 animate-pulse" />
+                                <div className="h-32 bg-gray-900/60 rounded-xl border border-white/5 animate-pulse" />
+                            </div>
+                            <div className="lg:col-span-5 space-y-3">
+                                <div className="h-14 bg-gray-900/60 rounded-xl border border-white/5 animate-pulse" />
+                                <div className="h-14 bg-gray-900/60 rounded-xl border border-white/5 animate-pulse" />
+                                <div className="h-14 bg-gray-900/60 rounded-xl border border-white/5 animate-pulse" />
+                            </div>
+                        </div>
+                    ) : isError ? (
+                        <p role="alert" className="text-sm text-red-300">
+                            Could not load this world's contents. The counts below would be a guess, so they are not shown.
+                        </p>
+                    ) : (
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                            {/* Left Column: Visual Cast & Locations */}
+                            <div className="lg:col-span-7 space-y-5">
+                                <CharactersGridSection
+                                    characters={characters}
+                                    onSelect={() => onNavigate(`/worlds/${worldId}`, { tab: 'cast' })}
+                                    onAdd={() => onNavigate(`/worlds/${worldId}`, { tab: 'cast' })}
+                                />
+                                <LocationsGridSection
+                                    locations={locations}
+                                    onSelect={() => onNavigate(`/worlds/${worldId}`, { tab: 'atlas' })}
+                                    onAdd={() => onNavigate(`/worlds/${worldId}`, { tab: 'atlas' })}
+                                />
+                            </div>
+
+                            {/* Right Column: Chats, Stories, Timelines, Crossovers */}
+                            <div className="lg:col-span-5 space-y-3">
+                                <CompactSessionSection
+                                    title="Chats"
+                                    icon={MessageSquare}
+                                    accentClass="text-cyan-400"
+                                    items={chats}
+                                    emptyActionLabel="Start a chat"
+                                    onEmptyAction={() => onEnterWorld ? onEnterWorld('chat') : onNavigate('/chat', { worldId, newChat: true })}
+                                    onSelect={(id) => onNavigate(`/chat/${id}`)}
+                                />
+                                <CompactSessionSection
+                                    title="Stories"
+                                    icon={BookOpen}
+                                    accentClass="text-emerald-400"
+                                    items={stories}
+                                    emptyActionLabel="Start a story"
+                                    onEmptyAction={() => onEnterWorld ? onEnterWorld('story') : onNavigate('/story', { worldId, newStory: true })}
+                                    onSelect={(id) => onNavigate(`/story/${id}`)}
+                                />
+                                <WorldTimelinesSection
+                                    worldId={worldId}
+                                    onNavigate={onNavigate}
+                                    onStartOne={() => onEnterWorld ? onEnterWorld('chat') : onNavigate('/chat', { worldId, newChat: true })}
+                                />
+                                <WorldCrossoversSection worldId={worldId} />
+                            </div>
+                        </div>
+                    )}
+                </div>
             </motion.div>
         </ModalOverlay>
     );
 }
 
-function DashboardSection({ title, items, onNavigate, icon: Icon }) {
-    return (
-        <div className="p-4 bg-gray-800/40 border border-white/10 rounded-xl">
-            <h3 className="text-sm font-medium text-gray-300 mb-3 flex items-center gap-2">
-                <Icon size={14} /> {title} ({items.length})
-            </h3>
-            {items.length === 0 ? (
-                <p className="text-xs text-gray-500">None yet</p>
-            ) : (
-                <div className="space-y-2">
-                    {items.slice(0, 5).map((item, idx) => (
-                        <button
-                            key={idx}
-                            onClick={() => onNavigate(item.id)}
-                            className="w-full text-left text-xs text-gray-400 hover:text-white truncate p-1.5 rounded hover:bg-white/5 transition-colors"
-                        >
-                            {item.name || item.title || item.id.slice(0, 8)}
-                        </button>
-                    ))}
-                    {items.length > 5 && (
-                        <p className="text-xs text-gray-500">+{items.length - 5} more</p>
-                    )}
+function CharactersGridSection({ characters, onSelect, onAdd }) {
+    if (characters.length === 0) {
+        return (
+            <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-white/10 bg-gray-900/50">
+                <div className="flex items-center gap-2 text-xs text-gray-400 min-w-0">
+                    <Users size={14} className="text-purple-400 shrink-0" />
+                    <span className="font-medium text-gray-200">Characters (0)</span>
+                    <span className="text-gray-600" aria-hidden="true">·</span>
+                    <span className="text-gray-500">None yet</span>
                 </div>
-            )}
+                <button
+                    type="button"
+                    onClick={onAdd}
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-purple-300 transition-colors"
+                >
+                    + Add character
+                </button>
+            </div>
+        );
+    }
+
+    return (
+        <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                    <Users size={14} className="text-purple-400" /> Characters ({characters.length})
+                </h3>
+                {characters.length > 6 && (
+                    <span className="text-[11px] text-gray-500">Showing 6 of {characters.length}</span>
+                )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {characters.slice(0, 6).map((char) => {
+                    const tagline = char.summary || char.personality || char.description || char.default_location || 'Character';
+                    return (
+                        <button
+                            key={char.id}
+                            type="button"
+                            onClick={() => onSelect(char.id)}
+                            className="flex items-center gap-3 p-2.5 rounded-xl border border-white/10 bg-gray-900/60 hover:bg-gray-800/80 hover:border-purple-400/30 transition-all text-left group"
+                        >
+                            <div className="w-12 h-12 rounded-xl overflow-hidden bg-gray-800 border border-white/10 shrink-0 flex items-center justify-center text-sm font-bold text-purple-300">
+                                {char.avatar_path ? (
+                                    <img
+                                        src={`/api/v2/characters/${char.id}/avatar`}
+                                        alt={char.name}
+                                        className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
+                                    />
+                                ) : (
+                                    (char.name || '?')[0]
+                                )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                                <div className="text-sm font-semibold text-white truncate group-hover:text-cyan-200 transition-colors">
+                                    {char.name}
+                                </div>
+                                <p className="text-xs text-gray-400 truncate mt-0.5">
+                                    {tagline}
+                                </p>
+                            </div>
+                        </button>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+function LocationsGridSection({ locations, onSelect, onAdd }) {
+    if (locations.length === 0) {
+        return (
+            <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-white/10 bg-gray-900/50">
+                <div className="flex items-center gap-2 text-xs text-gray-400 min-w-0">
+                    <MapPin size={14} className="text-amber-400 shrink-0" />
+                    <span className="font-medium text-gray-200">Locations (0)</span>
+                    <span className="text-gray-600" aria-hidden="true">·</span>
+                    <span className="text-gray-500">None yet</span>
+                </div>
+                <button
+                    type="button"
+                    onClick={onAdd}
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-amber-300 transition-colors"
+                >
+                    + Add location
+                </button>
+            </div>
+        );
+    }
+
+    return (
+        <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                    <MapPin size={14} className="text-amber-400" /> Locations ({locations.length})
+                </h3>
+                {locations.length > 6 && (
+                    <button
+                        type="button"
+                        onClick={onSelect}
+                        className="text-[11px] text-cyan-400 hover:text-cyan-300 transition-colors"
+                    >
+                        View all {locations.length} →
+                    </button>
+                )}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {locations.slice(0, 6).map((loc) => (
+                    <button
+                        key={loc.id}
+                        type="button"
+                        onClick={onSelect}
+                        className="relative h-24 rounded-xl overflow-hidden border border-white/10 bg-gradient-to-br from-slate-800 via-gray-900 to-amber-950/40 hover:border-amber-400/40 transition-all text-left group"
+                    >
+                        {loc.image_path ? (
+                            <img
+                                src={assetUrl(loc.image_path)}
+                                alt={loc.name}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            />
+                        ) : (
+                            <div className="w-full h-full flex items-center justify-center opacity-25">
+                                <MapPin size={22} className="text-amber-300" />
+                            </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-gray-950/90 via-gray-950/35 to-transparent" />
+                        <div className="absolute bottom-2 left-2.5 right-2.5">
+                            <div className="text-xs font-semibold text-white line-clamp-2 drop-shadow">
+                                {loc.name}
+                            </div>
+                        </div>
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+function CompactSessionSection({ title, icon: Icon, accentClass, items, emptyActionLabel, onEmptyAction, onSelect }) {
+    if (items.length === 0) {
+        return (
+            <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-white/10 bg-gray-900/50">
+                <div className="flex items-center gap-2 text-xs text-gray-400 min-w-0">
+                    <Icon size={14} className={`${accentClass} shrink-0`} />
+                    <span className="font-medium text-gray-200">{title} (0)</span>
+                    <span className="text-gray-600" aria-hidden="true">·</span>
+                    <span className="text-gray-500">None yet</span>
+                </div>
+                <button
+                    type="button"
+                    onClick={onEmptyAction}
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-cyan-300 transition-colors"
+                >
+                    {emptyActionLabel}
+                </button>
+            </div>
+        );
+    }
+
+    return (
+        <div className="p-4 bg-gray-900/60 border border-white/10 rounded-xl">
+            <div className="flex items-center justify-between mb-2.5">
+                <h3 className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                    <Icon size={14} className={accentClass} /> {title} ({items.length})
+                </h3>
+                <button
+                    type="button"
+                    onClick={onEmptyAction}
+                    className="text-[11px] text-cyan-400 hover:text-cyan-300 transition-colors"
+                >
+                    + New
+                </button>
+            </div>
+            <div className="space-y-1.5">
+                {items.slice(0, 5).map((item, idx) => (
+                    <button
+                        key={item.id || idx}
+                        type="button"
+                        onClick={() => onSelect(item.id)}
+                        className="w-full flex items-center justify-between gap-2 text-left text-xs text-gray-300 hover:text-white px-2.5 py-2 rounded-lg bg-gray-800/40 hover:bg-gray-800 transition-colors"
+                    >
+                        <span className="truncate font-medium">{item.name || item.title || item.id.slice(0, 8)}</span>
+                        <ChevronRight size={13} className="text-gray-500 shrink-0" />
+                    </button>
+                ))}
+                {items.length > 5 && (
+                    <p className="text-[11px] text-gray-500 pt-1">+{items.length - 5} more</p>
+                )}
+            </div>
         </div>
     );
 }
@@ -545,17 +913,27 @@ function WorldCrossoversSection({ worldId }) {
         }
     };
 
+    if (!isLoading && !isError && grants.length === 0) {
+        return (
+            <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-white/10 bg-gray-900/40" data-testid="world-crossovers">
+                <div className="flex items-center gap-2 text-xs text-gray-400 min-w-0">
+                    <Globe2 size={14} className="text-gray-500 shrink-0" />
+                    <span className="font-medium text-gray-300">Crossovers (0)</span>
+                    <span className="text-gray-500 truncate">· Isolated world</span>
+                </div>
+            </div>
+        );
+    }
+
     return (
-        <div className="p-4 bg-gray-800/40 border border-white/10 rounded-xl" data-testid="world-crossovers">
-            <h3 className="text-sm font-medium text-gray-300 mb-3 flex items-center gap-2">
+        <div className="p-4 bg-gray-900/60 border border-white/10 rounded-xl" data-testid="world-crossovers">
+            <h3 className="text-sm font-semibold text-gray-200 mb-2.5 flex items-center gap-2">
                 <Globe2 size={14} /> Crossovers ({grants.length})
             </h3>
             {isLoading ? (
                 <p className="text-xs text-gray-500">Loading…</p>
             ) : isError ? (
                 <p className="text-xs text-red-300">Could not load crossovers.</p>
-            ) : grants.length === 0 ? (
-                <p className="text-xs text-gray-500">No crossovers. Content from other worlds can only be used here behind an explicit grant — attaching something foreign in a chat or story will offer one.</p>
             ) : (
                 <div className="space-y-2">
                     {grants.map((grant) => (
@@ -582,7 +960,7 @@ function WorldCrossoversSection({ worldId }) {
     );
 }
 
-function WorldTimelinesSection({ worldId, onNavigate }) {
+function WorldTimelinesSection({ worldId, onNavigate, onStartOne }) {
     const { data, isLoading, isError } = useWorldTimelines(worldId);
     const timelines = useMemo(() => data?.timelines || [], [data]);
     const cal = useMemo(() => resolveCalendar(data?.calendar ? { calendar: data.calendar } : null), [data]);
@@ -604,17 +982,37 @@ function WorldTimelinesSection({ worldId, onNavigate }) {
 
     const clockOf = (commit) => (commit ? formatWorldClock(cal, commit.clock_day ?? 1, commit.clock_tick ?? null, commit.clock_phase || undefined) : null);
 
+    if (!isLoading && !isError && timelines.length === 0) {
+        return (
+            <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-white/10 bg-gray-900/50" data-testid="world-timelines">
+                <div className="flex items-center gap-2 text-xs text-gray-400 min-w-0">
+                    <History size={14} className="text-cyan-400 shrink-0" />
+                    <span className="font-medium text-gray-200">Timelines (0)</span>
+                    <span className="text-gray-600" aria-hidden="true">·</span>
+                    <span className="text-gray-500">None yet</span>
+                </div>
+                {onStartOne && (
+                    <button
+                        type="button"
+                        onClick={onStartOne}
+                        className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-cyan-300 transition-colors"
+                    >
+                        Start one
+                    </button>
+                )}
+            </div>
+        );
+    }
+
     return (
-        <div className="p-4 bg-gray-800/40 border border-white/10 rounded-xl" data-testid="world-timelines">
-            <h3 className="text-sm font-medium text-gray-300 mb-3 flex items-center gap-2">
-                <History size={14} /> Timelines ({timelines.length})
+        <div className="p-4 bg-gray-900/60 border border-white/10 rounded-xl" data-testid="world-timelines">
+            <h3 className="text-sm font-semibold text-gray-200 mb-2.5 flex items-center gap-2">
+                <History size={14} className="text-cyan-400" /> Timelines ({timelines.length})
             </h3>
             {isLoading ? (
                 <p className="text-xs text-gray-500">Loading timelines…</p>
             ) : isError ? (
                 <p className="text-xs text-red-300">Could not load this world's timelines.</p>
-            ) : timelines.length === 0 ? (
-                <p className="text-xs text-gray-500">No life lived here yet. Start a chat or a story and its timeline will appear as a lane.</p>
             ) : (
                 <div className="space-y-2">
                     {timelines.map((t) => {

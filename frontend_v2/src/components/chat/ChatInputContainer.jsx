@@ -50,6 +50,32 @@ export default function ChatInputContainer({
     const [fateSkill, setFateSkill] = useState('Persuasion');
     const [showSteerBar, setShowSteerBar] = useState(false);
     const [steerDraft, setSteerDraft] = useState('');
+    const [composerHeight, setComposerHeight] = useState(() => {
+        try {
+            const raw = localStorage.getItem('tnh_chat_composer_h');
+            const parsed = raw ? Number(raw) : null;
+            return parsed && parsed >= 32 && parsed <= 340 ? parsed : null;
+        } catch {
+            return null;
+        }
+    });
+
+    const handleComposerResizeMouseDown = useCallback((e) => {
+        e.preventDefault();
+        const startY = e.clientY;
+        const startH = composerHeight || textareaRef?.current?.offsetHeight || 44;
+        const onMove = (ev) => {
+            const next = Math.max(32, Math.min(340, startH + (startY - ev.clientY)));
+            setComposerHeight(next);
+            try { localStorage.setItem('tnh_chat_composer_h', String(Math.round(next))); } catch { /* ignore */ }
+        };
+        const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+    }, [composerHeight, textareaRef]);
 
     // Escape dismisses the tools popover through the shared dialog registry
     // (topmost-only), the same pattern every other overlay uses.
@@ -104,7 +130,22 @@ export default function ChatInputContainer({
     }, [showMoreTools, showFateMenu, showSteerBar, setShowMoreTools]);
 
     return (
-        <div className="px-3 sm:px-4 lg:px-6 py-3 sm:py-4 pb-4 border-t border-white/5 bg-gray-900/40 backdrop-blur-md shrink-0">
+        <div className="relative px-3 sm:px-4 lg:px-6 pt-2.5 pb-4 border-t border-white/5 bg-gray-900/55 backdrop-blur-md shrink-0">
+            {/* Draggable top-edge resize handle for composer height */}
+            <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize message composer"
+                title="Drag up/down to resize composer (double-click to reset)"
+                onMouseDown={handleComposerResizeMouseDown}
+                onDoubleClick={() => {
+                    setComposerHeight(null);
+                    try { localStorage.removeItem('tnh_chat_composer_h'); } catch { /* ignore */ }
+                }}
+                className="absolute inset-x-0 -top-1 h-2.5 cursor-ns-resize flex items-center justify-center group/resize z-20"
+            >
+                <div className="w-10 h-1 rounded-full bg-white/15 group-hover/resize:bg-cyan-400/70 transition-colors" />
+            </div>
             <div className="max-w-4xl mx-auto">
                 {pendingAttachment && (
                     <div className="mb-2 flex items-center gap-2 px-3 py-2 bg-blue-500/10 border border-blue-500/20 rounded-xl text-sm text-blue-300">
@@ -225,14 +266,15 @@ export default function ChatInputContainer({
                     </div>
                 )}
 
-                <div className="relative">
-                    {activeChat?.additional_character_ids?.length > 0 && (
-                        <div className="absolute -top-10 right-0 flex items-center gap-2 bg-gray-900/80 backdrop-blur border border-gray-700 rounded-lg px-2 py-1 shadow-xl">
-                            <span className="text-xs font-medium text-gray-400 uppercase tracking-wider">Reply as:</span>
+                {/* Docked Reply-As selector (in-flow above composer so it never overlaps the last message's buttons) */}
+                {activeChat?.additional_character_ids?.length > 0 && (
+                    <div className="mb-1.5 flex items-center justify-end">
+                        <div className="inline-flex items-center gap-2 bg-gray-900/80 border border-white/10 rounded-lg px-2.5 py-1 shadow-sm">
+                            <span className="text-[11px] font-medium text-gray-400 uppercase tracking-wider">Reply as:</span>
                             <select
                                 value={targetCharacterId}
                                 onChange={(e) => setTargetCharacterId(e.target.value)}
-                                className="bg-transparent text-xs text-blue-300 font-medium focus:outline-none appearance-none cursor-pointer"
+                                className="bg-transparent text-xs text-blue-300 font-medium focus:outline-none appearance-none cursor-pointer max-w-[220px] truncate"
                             >
                                 <option value="">{activeChat.character_id ? characters.find(c => c.id === activeChat.character_id)?.name || 'Default' : 'Default'}</option>
                                 {activeChat.additional_character_ids.map(id => {
@@ -244,7 +286,10 @@ export default function ChatInputContainer({
                                 <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg>
                             </div>
                         </div>
-                    )}
+                    </div>
+                )}
+
+                <div className="relative">
                     <CommandPalette
                         message={message}
                         activeCommand={activeCommand}
@@ -277,6 +322,7 @@ export default function ChatInputContainer({
                         disabled={isGeneratingReply || sendMessageMutation.isPending || !activeChatId}
                         activeCommand={activeCommand}
                         onClearCommand={() => { setActiveCommand(null); setMessage(activeCommand.cmd + ' ' + message); }}
+                        composerHeight={composerHeight}
                     />
 
                     {/* Left Button */}

@@ -137,7 +137,7 @@ function DiscoveredAssetsPanel({ provider }) {
                         {assets.map((item, idx) => (
                             <div key={idx} className="px-4 py-2 flex items-center justify-between text-xs text-gray-300 font-mono">
                                 <span className="truncate">{item.name || item.id || String(item)}</span>
-                                {item.accent && <span className="text-gray-500 text-2xs uppercase ml-2">{item.gender} • {item.accent}</span>}
+                                {item.accent && <span className="text-gray-500 text-[11px] uppercase ml-2">{item.gender} • {item.accent}</span>}
                             </div>
                         ))}
                     </div>

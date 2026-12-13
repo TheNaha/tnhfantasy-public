@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
-    GitBranch, Play, ImageIcon, Loader2, Wand2, PenLine,
-    Maximize2, ScrollText, RotateCcw, History, Compass, Target, X,
+    GitBranch, Play, ImageIcon, Loader2, Wand2,
+    RotateCcw, History, Compass, Target, X,
 } from 'lucide-react';
 import clsx from 'clsx';
 import QuickTunePopover from '../workspace/QuickTunePopover';
@@ -33,7 +33,6 @@ export default React.memo(function StoryActionBar({
     canRetryLast,
     onRetryLast,
     onOpenRevisions,
-    onAiAction,
     isIllustrating,
     onIllustrate,
     beatInput,
@@ -156,40 +155,8 @@ export default React.memo(function StoryActionBar({
                     )}
                 </div>
 
-                {/* Right Instrument Cluster: Segmented AI Edit + QuickTune + Revisions */}
+                {/* Right Instrument Cluster: QuickTune + Revisions (selection AI edits live in TipTap BubbleMenu) */}
                 <div className="flex items-center gap-1.5 shrink-0">
-                    {onAiAction && (
-                        <div className="inline-flex items-center rounded-lg border border-white/10 bg-gray-800/80 overflow-hidden" role="group" aria-label="AI prose edits">
-                            <button
-                                type="button"
-                                onClick={() => onAiAction('rewrite')}
-                                disabled={isStreaming}
-                                className={clsx("p-1.5 text-indigo-300 transition-colors", isStreaming ? "opacity-40 cursor-not-allowed" : "hover:bg-indigo-500/20")}
-                                title="Rewrite the selected text with AI"
-                            >
-                                <PenLine size={13} />
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => onAiAction('expand')}
-                                disabled={isStreaming}
-                                className={clsx("p-1.5 text-purple-300 border-l border-white/10 transition-colors", isStreaming ? "opacity-40 cursor-not-allowed" : "hover:bg-purple-500/20")}
-                                title="Expand the selected text with more detail"
-                            >
-                                <Maximize2 size={13} />
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => onAiAction('summarize')}
-                                disabled={isStreaming}
-                                className={clsx("p-1.5 text-emerald-300 border-l border-white/10 transition-colors", isStreaming ? "opacity-40 cursor-not-allowed" : "hover:bg-emerald-500/20")}
-                                title="Summarize the selected text (or whole chapter)"
-                            >
-                                <ScrollText size={13} />
-                            </button>
-                        </div>
-                    )}
-
                     {activeStory?.id && onUpdateStory && (
                         <QuickTunePopover
                             mode="story"

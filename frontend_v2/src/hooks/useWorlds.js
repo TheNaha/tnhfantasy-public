@@ -33,10 +33,14 @@ export const useWorlds = () => {
  * column is. This route joins the index against the tables, which is why it
  * exists separately from the list.
  */
-export const useWorldDashboard = (worldId) => {
+export const useWorldDashboard = (worldId, timelineId = 'latest') => {
+    const tlParam = timelineId || 'latest';
     return useQuery({
-        queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'dashboard'),
-        queryFn: ({ signal }) => api.get(`/api/v2/worlds/${worldId}/dashboard`, { signal }),
+        queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'dashboard', tlParam),
+        queryFn: ({ signal }) => {
+            const q = tlParam && tlParam !== 'latest' ? `?timeline_id=${encodeURIComponent(tlParam)}` : '';
+            return api.get(`/api/v2/worlds/${worldId}/dashboard${q}`, { signal });
+        },
         enabled: !!worldId,
     });
 };

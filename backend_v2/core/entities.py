@@ -13,7 +13,6 @@ from sqlmodel import Column, Field, Relationship, SQLModel
 from pydantic import field_validator
 
 from core.exceptions import ValidationError
-from core.pipeline_limits import MAX_AUTONOMOUS_TURNS
 
 # JSON stored as JSONB on PostgreSQL (indexable/queryable), plain JSON elsewhere.
 JSONColumn = JSON().with_variant(JSONB(), "postgresql")
@@ -1470,7 +1469,7 @@ class Chat(SQLModel, table=True):
     director_enabled: bool = Field(default=True)
     director_mode: str = Field(default="steered")  # "steered", "wild", "manual"
     director_autonomy_level: str = Field(default="balanced")  # "strict", "balanced", "cinematic"
-    max_autonomous_turns: int = Field(default=MAX_AUTONOMOUS_TURNS)  # See core.pipeline_limits
+    max_autonomous_turns: int = Field(default=0)  # 0 = 1:1 user/char turns (opt-in up to MAX_AUTONOMOUS_TURNS)
     state_snapshot: dict = Field(default_factory=dict, sa_column=Column(JSONColumn))
 
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -1619,6 +1618,11 @@ class LorebookEntry(SQLModel, table=True):
     # flag was DROPPED on import — so a card with a disabled entry had it
     # activated anyway. There was no column to hold it.
     enabled: bool = Field(default=True)
+    # Explicit Core World Rule flag: when True, this entry always injects
+    # regardless of keywords/query. Keyless entries also remain always-on for
+    # SillyTavern `constant: true` compatibility; keyed entries with
+    # `always_on=False` ONLY fire when their keys or tight semantic match hit.
+    always_on: bool = Field(default=False)
     # Secondary trigger words, for SillyTavern's `selective` matching: the
     # entry fires when a primary key AND a secondary key both match.
     #
@@ -1659,6 +1663,24 @@ class Scenario(SQLModel, table=True):
     # The group's canonical opening (variant 0). `world_scenario` prefers it
     # over the created_at/id coin flip the batch timestamps used to force.
     is_primary: bool = Field(default=False, index=True)
+    # Playable Scenario Bundle fields:
+    # - `scenario_kind`: "opening" (Turn-0 First Scenario) | "transfer" (Timeline checkpoint/handoff)
+    # - Recommended launch defaults so 1 click autopopulates cast, place, time, lore, persona, and state.
+    scenario_kind: str = Field(default="opening", index=True)
+    character_ids: list[str] = Field(default=[], sa_column=Column(JSONColumn))
+    location_id: str | None = Field(default=None, foreign_key="locations.id", index=True)
+    start_day: int | None = Field(default=None)
+    start_tick: int | None = Field(default=None)
+    start_phase: str | None = Field(default=None)
+    lorebook_ids: list[str] = Field(default=[], sa_column=Column(JSONColumn))
+    suggested_persona_id: str | None = Field(default=None, foreign_key="personas.id", index=True)
+    opening_message: str | None = Field(default=None, sa_column=Column(Text))
+    initial_state_snapshot: dict[str, Any] = Field(default={}, sa_column=Column(JSONColumn))
+    cover_image_path: str | None = Field(default=None)
+    # Transfer / Timeline Scenario provenance (populated when scenario_kind == "transfer")
+    source_timeline_id: str | None = Field(default=None, foreign_key="timelines.id", index=True)
+    source_commit_id: str | None = Field(default=None, foreign_key="timeline_commits.id", index=True)
+    handoff_summary: str | None = Field(default=None, sa_column=Column(Text))
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -1670,6 +1692,7 @@ class Persona(SQLModel, table=True):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     name: str = Field(index=True)
     description: str | None = Field(default=None, sa_column=Column(Text))
+    avatar_path: str | None = Field(default=None)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     # Home world (soft scope): offered everywhere with a badge, never gated —
     # a persona is the user, and crossovers should not fight the user.
@@ -2266,3 +2289,61 @@ class WorldEdge(SQLModel, table=True):
             unique=True,
         ),
     )
+
+
+class EmbeddingSpace(SQLModel, table=True):
+    """Registered embedding model/space (remote OpenAI-compatible or local CPU)."""
+
+    __tablename__ = "embedding_spaces"
+    id: str = Field(primary_key=True)  # e.g. "omniroute-gemini-embedding-2", "local-bge-small-en-v1-5"
+    name: str = Field(index=True)
+    backend: str = Field(default="local_sentence_transformers")  # "openai_compatible" | "local_sentence_transformers"
+    provider_id: str | None = Field(default=None, index=True)  # e.g. "omniroute" for remote spaces
+    model_name: str = Field(index=True)
+    dimensions: int | None = Field(default=None)
+    is_active: bool = Field(default=False, index=True)
+    is_fallback: bool = Field(default=False, index=True)
+    status: str = Field(default="empty")  # "empty" | "building" | "ready" | "error"
+    vector_count: int = Field(default=0)
+    last_built_at: datetime | None = Field(default=None)
+    last_error: str | None = Field(default=None, sa_column=Column(Text))
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class EmbeddingVector(SQLModel, table=True):
+    """Multi-model vector store supporting arbitrary native dimensions per space."""
+
+    __tablename__ = "embedding_vectors"
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    space_id: str = Field(foreign_key="embedding_spaces.id", index=True)
+    entity_type: str = Field(index=True)  # "lorebook_entry" | "character_memory" | "timeline_episode"
+    entity_id: str = Field(index=True)
+    dimensions: int = Field(default=0)
+    embedding: list[float] | None = Field(default=None, exclude=True, sa_column=Column(Vector()))
+    content_hash: str | None = Field(default=None, index=True)
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index(
+            "idx_embedding_vector_unique",
+            "space_id",
+            "entity_type",
+            "entity_id",
+            unique=True,
+        ),
+    )
+
+
+class TimelineEpisode(SQLModel, table=True):
+    """Rolling compressed episodic summary for long-running Chats & Timelines."""
+
+    __tablename__ = "timeline_episodes"
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    timeline_id: str | None = Field(default=None, foreign_key="timelines.id", index=True)
+    chat_id: str = Field(foreign_key="chats.id", index=True)
+    world_id: str | None = Field(default=None, foreign_key="worlds.id", index=True)
+    turn_start: int = Field(default=1)
+    turn_end: int = Field(default=1)
+    summary: str = Field(sa_column=Column(Text))
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

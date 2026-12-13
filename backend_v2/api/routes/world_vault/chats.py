@@ -292,7 +292,7 @@ class UpdateChatRequest(BaseModel):
     # route answered 200. The Strict/Balanced/Cinematic selector was a no-op
     # and the "up to 4 turns" budget could not be configured.
     director_autonomy_level: str | None = None
-    max_autonomous_turns: int | None = Field(default=None, ge=1, le=MAX_AUTONOMOUS_TURNS)
+    max_autonomous_turns: int | None = Field(default=None, ge=0, le=MAX_AUTONOMOUS_TURNS)
     state_snapshot: dict | None = None
 
     @field_validator("director_mode")
@@ -351,7 +351,7 @@ class CreateChatRequest(BaseModel):
     # its autonomy could not be given one later without a PATCH, which is a
     # worse way to start than editing it.
     director_autonomy_level: str | None = None
-    max_autonomous_turns: int | None = Field(default=None, ge=1, le=MAX_AUTONOMOUS_TURNS)
+    max_autonomous_turns: int | None = Field(default=None, ge=0, le=MAX_AUTONOMOUS_TURNS)
     state_snapshot: dict | None = None
     # Timeline start (Step 3 of the timeline plan): resolved into the chat's
     # Timeline at creation; either may be omitted (defaults Day 1 / the
@@ -1037,16 +1037,7 @@ def create_chat(
     initial_snapshot = snapshot_copy(inherited_snapshot) if inherited_snapshot else {}
     if isinstance(req.state_snapshot, dict) and req.state_snapshot:
         initial_snapshot.update(snapshot_copy(req.state_snapshot))
-    if (
-        character
-        or scenario
-        or req.override_greeting
-        or req.state_snapshot
-        or anchor_commit
-        or req.require_anchor
-        or location_id
-        or story_location
-    ):
+    if character or scenario or req.override_greeting or req.state_snapshot or anchor_commit or req.require_anchor or location_id or story_location:
         initial_snapshot = seed_initial_state_snapshot(
             session=session,
             character=character,
@@ -1084,7 +1075,7 @@ def create_chat(
         # default rather than being written as null.
         director_autonomy_level=req.director_autonomy_level or "balanced",
         max_autonomous_turns=(
-            req.max_autonomous_turns if req.max_autonomous_turns is not None else MAX_AUTONOMOUS_TURNS
+            req.max_autonomous_turns if req.max_autonomous_turns is not None else 0
         ),
         state_snapshot=initial_snapshot,
     )
@@ -1138,8 +1129,7 @@ def create_chat(
             kind="chat",
             chat_id=chat.id,
             name=chat.name,
-            start_day=resolved_start_day
-            or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
+            start_day=resolved_start_day or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
             start_phase=_explicit_phase or _effective_phase,
             start_tick=resolved_start_tick,
             start_location_id=location_id,
@@ -1253,7 +1243,8 @@ async def get_chat_system_prompt(
     # `def` — but everything they need is read up front, in a worker thread.
     chat, past_messages, characters = await asyncio.to_thread(_chat_context_prep_sync, session, chat_repo, chat_id)
 
-    # One assembly through the unified context builder.
+    # One assembly through the unified context builder (skip CPU reranker on
+    # read-only system-prompt preview so it never contends with active turns).
     system_prompt, context, sections = await asyncio.to_thread(
         build_context,
         session,
@@ -1261,6 +1252,7 @@ async def get_chat_system_prompt(
         chat,
         past_messages,
         characters=characters,
+        skip_reranker=True,
     )
 
     return {
@@ -1273,6 +1265,43 @@ async def get_chat_system_prompt(
         "context_tokens": estimate_tokens("\n".join(m.get("content", "") for m in context)),
         "sections": sections,
     }
+
+
+@router.get("/{chat_id}/episodes")
+def list_chat_episodes(
+    chat_id: str,
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+):
+    """List compressed rolling episodic summaries (`TimelineEpisode`) for this chat."""
+    from core.entities import TimelineEpisode
+
+    chat = chat_repo.get(chat_id)
+    if not chat:
+        raise NotFoundError("Chat", chat_id)
+    episodes = list(
+        session.exec(
+            select(TimelineEpisode)
+            .where(TimelineEpisode.chat_id == chat_id)
+            .order_by(TimelineEpisode.turn_start.asc())
+        ).all()
+    )
+    return {"chat_id": chat_id, "episodes": [ep.model_dump() for ep in episodes]}
+
+
+@router.post("/{chat_id}/compress-episodes")
+async def compress_chat_episodes(
+    chat_id: str,
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+):
+    """Manually trigger Rolling Episodic Memory compression on the oldest unsummarized turns."""
+    chat = chat_repo.get(chat_id)
+    if not chat:
+        raise NotFoundError("Chat", chat_id)
+    from services.episodic_memory_service import compress_chat_episodes_if_needed
+
+    return await compress_chat_episodes_if_needed(session, chat_id, force=True)
 
 
 @router.patch("/{chat_id}", response_model=Chat)
@@ -1447,18 +1476,7 @@ def update_chat(
     if "director_mode" in update_fields and update_fields["director_mode"]:
         # Mirror into the snapshot: the pipeline/updater read director_mode
         # from state_snapshot, so the column and the snapshot must not drift.
-        # snapshot_copy, not dict(): a shallow copy shares nested dicts
-        # (world_clock, …) with the ORM's loaded value, so the new dict
-        # compares equal on flush and the write is silently lost. When the
-        # client supplied its own state_snapshot in the same PATCH it is
-        # the base (discarding it would lose client state); the mirror is
-        # applied on top either way.
-        from services.updater_service import snapshot_copy
-
-        if isinstance(update_fields.get("state_snapshot"), dict):
-            _snapshot = snapshot_copy(update_fields["state_snapshot"])
-        else:
-            _snapshot = snapshot_copy(chat.state_snapshot)
+        _snapshot = dict(chat.state_snapshot or {})
         _snapshot["director_mode"] = update_fields["director_mode"]
         update_fields["state_snapshot"] = _snapshot
     changed_state = {}
@@ -2040,7 +2058,8 @@ async def _send_message(
                     metadata["selected_variant"] = selected_variant
 
             metadata["autonomous_turn_count"] = 1
-            metadata["max_autonomous_turns"] = getattr(chat, "max_autonomous_turns", 4) or 4
+            _chat_max_auto = getattr(chat, "max_autonomous_turns", None)
+            metadata["max_autonomous_turns"] = int(_chat_max_auto) if _chat_max_auto is not None else 0
             metadata["director_autonomy_level"] = getattr(chat, "director_autonomy_level", "balanced") or "balanced"
 
             # `request.agentic` is accepted for client compatibility but no longer
@@ -3673,6 +3692,13 @@ def export_chat_to_story(
 
         role = msg.role.value if hasattr(msg.role, "value") else str(msg.role)
         content = (msg.content or "").strip()
+        if not content:
+            continue
+        # Strip embedded SillyTavern external markdown image tags (e.g. ![](https://...))
+        # so exported story prose stays clean literary text.
+        import re as _re
+
+        content = _re.sub(r"!\[[^\]]*\]\([^)]+\)\s*", "", content).strip()
         if not content:
             continue
 

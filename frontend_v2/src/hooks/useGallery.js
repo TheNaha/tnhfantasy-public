@@ -188,11 +188,7 @@ export async function refetchNewestGalleryPage(queryClient, { mountedOnly = fals
         // into `inFlight`, so the second caller of a coalesced refresh gets the
         // same resolved promise rather than the raw one.
         const run = fetchGalleryPage({ filters, limit, groupBy, pageParam: null })
-            .then(async (page) => {
-                // F-2: cancel before the write-back so a fetch that started
-                // during the await cannot be overwritten by this older
-                // snapshot (the updater preserves appended pages).
-                await queryClient.cancelQueries({ queryKey: query.queryKey });
+            .then((page) => {
                 queryClient.setQueryData(query.queryKey, (old) => (
                     old?.pages?.length ? { ...old, pages: [page, ...old.pages.slice(1)] } : old
                 ));

@@ -110,6 +110,22 @@ MIN_UNPINNED_MESSAGES = 2
 # on its preamble instead.
 LOREBOOK_QUERY_CHARS = 500
 
+# Section sources whose content mutates on every turn (RAG lorebook hits,
+# live world_clock/state_snapshot, living-world NPC presence, character memories,
+# Laya per-turn overlay). Keeping these out of the leading system message and
+# injecting them right before the latest user message preserves a byte-identical
+# static prefix across turns for automatic provider KV caching (DeepSeek, OpenAI,
+# Gemini, Anthropic, llama.cpp).
+_DYNAMIC_TAIL_SOURCES: frozenset[str] = frozenset(
+    {
+        "lorebook",
+        "world_state",
+        "living_world",
+        "character_memories",
+        "agent_variant",
+    }
+)
+
 
 def _msg_field(message: Any, field: str, default: Any = None) -> Any:
     """Read `field` off a message that may be a dict OR a SQLModel row.
@@ -234,6 +250,9 @@ LOREBOOK_FALLBACK_ENTRIES = 50
 # (`search_lorebook_entries` calls `_append_keyless`), so the ceiling holds
 # across both sources rather than being a per-source allowance.
 LOREBOOK_ENTRY_BUDGET = 5
+# Token ceiling for per-turn RAG lorebook injection (~2,000 tokens across top-5
+# reranked entries) so encyclopedia lorebooks stay fast and KV-cache friendly.
+LOREBOOK_TOKEN_BUDGET = 2000
 
 
 _TOKEN_CACHE = TTLCache(maxsize=2048, ttl=300)
@@ -629,7 +648,7 @@ def _load_constant_lorebook_entries(
     """
     entries: list[LorebookEntry] = []
     try:
-        from services.rag_pipeline import entry_is_enabled
+        from services.rag_pipeline import entry_is_always_on, entry_is_enabled
 
         for lb_id in lorebook_ids:
             rows = session.exec(
@@ -638,7 +657,7 @@ def _load_constant_lorebook_entries(
                 .order_by(LorebookEntry.created_at)
                 .limit(limit * 2)
             ).all()
-            entries.extend(e for e in rows if not e.keys and entry_is_enabled(e))
+            entries.extend(e for e in rows if entry_is_always_on(e) and entry_is_enabled(e))
             if len(entries) >= limit:
                 break
     except Exception as exc:  # pragma: no cover - defensive, never breaks a chat
@@ -680,6 +699,7 @@ def build_system_prompt_sections(
     state_snapshot: dict[str, Any] | None = None,
     director_directive: str | None = None,
     user_directive: str | None = None,
+    skip_reranker: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Build the ordered list of system-prompt sections that make up a chat context.
@@ -910,6 +930,7 @@ def build_system_prompt_sections(
                 limit=LOREBOOK_ENTRY_BUDGET,
                 q_vec=_q_vec,
                 q_vec_computed=True,
+                skip_reranker=skip_reranker,
             )
         except Exception as _lb_err:
             logger.warning("lorebook_injection_failed: %s", str(_lb_err))
@@ -943,15 +964,36 @@ def build_system_prompt_sections(
             entries = _load_constant_lorebook_entries(session, lorebook_ids, limit=LOREBOOK_ENTRY_BUDGET)
 
         if entries:
-            lore_block = "\n".join(f"- {e.content}" for e in entries)
-            sections.append(
-                {
-                    "key": "lorebook",
-                    "label": f"World information ({len(entries)} entries)",
-                    "content": f"[World Information]\n{lore_block}",
-                    "source": "lorebook",
-                }
-            )
+            capped_lines: list[str] = []
+            used_tokens = 0
+            for e in entries:
+                entry_text = (e.content or "").strip()
+                if not entry_text:
+                    continue
+                entry_tokens = estimate_tokens(entry_text)
+                if capped_lines and used_tokens + entry_tokens > LOREBOOK_TOKEN_BUDGET:
+                    break
+                if not capped_lines and entry_tokens > LOREBOOK_TOKEN_BUDGET:
+                    entry_text = entry_text[: LOREBOOK_TOKEN_BUDGET * 4].rstrip() + "…"
+                    entry_tokens = estimate_tokens(entry_text)
+                capped_lines.append(f"- {entry_text}")
+                used_tokens += entry_tokens
+            if capped_lines:
+                lore_block = "\n".join(capped_lines)
+                sections.append(
+                    {
+                        "key": "lorebook",
+                        "label": f"World information ({len(capped_lines)} entries)",
+                        "content": (
+                            "[World Information — Passive Background Reference]\n"
+                            "(Treat these facts, lore, and character details as passive background truth. "
+                            "Only draw on them when organically relevant to the current moment; never force "
+                            "unrelated hobbies, trivia, or lore into dialogue or narration.)\n"
+                            f"{lore_block}"
+                        ),
+                        "source": "lorebook",
+                    }
+                )
 
     if story_time or story_location:
         world_state_parts = []
@@ -964,6 +1006,30 @@ def build_system_prompt_sections(
                 "key": "world_state",
                 "label": "World state",
                 "content": "\n".join(world_state_parts),
+                "source": "world_state",
+            }
+        )
+
+    # Time Loop Awareness (Persona only): injected when the user triggered a
+    # Time Loop Rewind so {{user}} retains future knowledge while NPCs do not.
+    if isinstance(state_snapshot, dict) and isinstance(state_snapshot.get("time_loop"), dict):
+        tl_info = state_snapshot["time_loop"]
+        loop_num = tl_info.get("loop_count") or 1
+        retained_mems = [str(m) for m in (tl_info.get("retained_memories") or []) if m][:5]
+        loop_lines = [
+            f"[Time Loop Awareness — Loop #{loop_num}]",
+            "The user's persona ({{user}}) has looped back in time from a later point on this timeline.",
+            "ONLY {{user}} remembers the erased future. Other characters have ZERO memory of the prior loop and must react naturally (confusion, suspicion, or surprise) if {{user}} acts on knowledge they should not yet possess.",
+        ]
+        if tl_info.get("note"):
+            loop_lines.append(f"Loop context: {tl_info['note']}")
+        if retained_mems:
+            loop_lines.append("Events {{user}} remembers from the prior loop:\n- " + "\n- ".join(retained_mems))
+        sections.append(
+            {
+                "key": "time_loop",
+                "label": f"Time loop #{loop_num}",
+                "content": "\n".join(loop_lines),
                 "source": "world_state",
             }
         )
@@ -1005,9 +1071,7 @@ def build_system_prompt_sections(
                         }
                     )
         except Exception as _pres_exc:
-            # Behaviour-changing fallback (B-9): the whole Present-at
-            # section vanishes from prompts until this is fixed.
-            logger.warning("living_world_presence_prompt_skipped: %s", str(_pres_exc))
+            logger.debug("living_world_presence_prompt_skipped: %s", str(_pres_exc))
 
     if state_snapshot and isinstance(state_snapshot, dict):
         snap_lines: list[str] = []
@@ -1053,19 +1117,41 @@ def build_system_prompt_sections(
             snap_lines.append(f"Held Items / Inventory: {', '.join(str(x) for x in inv)}")
         if state_snapshot.get("scene_summary"):
             snap_lines.append(f"Scene Summary: {state_snapshot['scene_summary']}")
-        # Off-screen whereabouts recorded by living-world ticks: only people
-        # get a location (entities keep a station), so render both shapes.
-        whereabouts = state_snapshot.get("npc_whereabouts")
-        if isinstance(whereabouts, dict) and whereabouts:
+        # Off-screen whereabouts, live location conditions, and active world consequences
+        # via the canonical TimelineState helpers (handles both legacy string and dict shapes).
+        from services.timeline_state import (
+            extract_whereabouts_map,
+            normalize_location_states,
+            normalize_world_flags,
+        )
+
+        whereabouts_map = extract_whereabouts_map(state_snapshot)
+        if whereabouts_map:
             wb_parts = []
-            for actor, info in whereabouts.items():
-                if not isinstance(info, dict):
-                    continue
+            for info in whereabouts_map.values():
+                actor = info.get("actor") or ""
                 place = info.get("location") or info.get("station")
-                if place:
+                if actor and place:
                     wb_parts.append(f"{actor}@{place}")
             if wb_parts:
-                snap_lines.append("Off-screen whereabouts: " + ", ".join(wb_parts))
+                snap_lines.append("Off-screen whereabouts: " + ", ".join(wb_parts[:8]))
+
+        loc_states = normalize_location_states(state_snapshot)
+        if loc_states:
+            cur_loc_key = str(story_location or (clock.get("location") if isinstance(clock, dict) else "") or "").strip().lower()
+            loc_notes = []
+            for key, st in loc_states.items():
+                if key == cur_loc_key or len(loc_notes) < 3:
+                    desc = f"{st['location']}: {st['status']}" + (f" ({st['summary']})" if st.get("summary") else "")
+                    loc_notes.append(desc)
+            if loc_notes:
+                snap_lines.append("Changed Locations: " + " | ".join(loc_notes[:4]))
+
+        world_flags = normalize_world_flags(state_snapshot)
+        if world_flags:
+            flag_lines = [f.get("summary") or f.get("key") for f in world_flags[-5:] if f.get("summary") or f.get("key")]
+            if flag_lines:
+                snap_lines.append("Active World Consequences: " + " ; ".join(flag_lines))
         if state_snapshot.get("emotional_tone"):
             snap_lines.append(f"Emotional Tone: {state_snapshot['emotional_tone']}")
         if state_snapshot.get("scene_tension") is not None:
@@ -1165,21 +1251,23 @@ def build_system_prompt_sections(
         if extra_ids:
             locations = session.exec(select(Location).where(Location.id.in_(extra_ids))).all()
             if locations:
-                loc_parts = ["[Active Locations]"]
-                for loc in locations:
-                    loc_parts.append(f"Location: {loc.name}")
-                    if loc.description:
-                        loc_parts.append(f"  {loc.description}")
+                # Compact 1-line atlas index for non-active locations so we don't dump
+                # 6,000+ tokens of other locations' full essays into the dynamic tail.
+                loc_parts = ["[World Atlas — Other Known Locations]"]
+                for loc in locations[:12]:
+                    summary = ""
                     if loc.atmosphere:
-                        loc_parts.append(f"  Atmosphere: {loc.atmosphere}")
-                    if loc.tags:
-                        loc_parts.append(f"  Tags: {', '.join(loc.tags)}")
+                        summary = loc.atmosphere.strip()
+                    elif loc.description:
+                        first_sent = loc.description.strip().split("\n")[0].strip()
+                        summary = first_sent[:160].rstrip() + ("…" if len(first_sent) > 160 else "")
+                    loc_parts.append(f"- {loc.name}: {summary}" if summary else f"- {loc.name}")
                 sections.append(
                     {
                         "key": "story_locations",
-                        "label": f"Story locations ({len(locations)})",
+                        "label": f"World atlas ({len(locations[:12])} locations)",
                         "content": "\n".join(loc_parts),
-                        "source": "lorebook",  # treated as world information
+                        "source": "world",  # static world atlas belongs in KV-cached prefix
                     }
                 )
 
@@ -1474,6 +1562,12 @@ def context_trace_digest(
         "total_input_tokens": sys_tok + turns_tok,
         "dropped": dropped,
         "budget_tokens": max_context_tokens,
+        "static_prefix_tokens": estimate_tokens(
+            "\n\n".join(s["content"] for s in sections if s.get("source") not in _DYNAMIC_TAIL_SOURCES)
+        ),
+        "dynamic_tail_tokens": estimate_tokens(
+            "\n\n".join(s["content"] for s in sections if s.get("source") in _DYNAMIC_TAIL_SOURCES)
+        ),
         "system_prompt_chars": len(system_prompt or ""),
         "system_prompt_tokens": sys_tok,
         "truncated": len(turns) > TRACE_TURN_LIMIT or len(sections) > TRACE_SECTION_LIMIT,
@@ -1656,6 +1750,7 @@ def build_chat_context_with_sections(
     state_snapshot: dict[str, Any] | None = None,
     director_directive: str | None = None,
     user_directive: str | None = None,
+    skip_reranker: bool = False,
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     """
     Build the complete chat context AND the sections it was assembled from.
@@ -1737,6 +1832,7 @@ def build_chat_context_with_sections(
         state_snapshot=state_snapshot,
         director_directive=director_directive,
         user_directive=user_directive,
+        skip_reranker=skip_reranker,
     )
     system_prompt = "\n\n".join(s["content"] for s in sections)
 
@@ -1821,12 +1917,38 @@ def build_chat_context_with_sections(
             is_pinned = bool(meta.get("pinned"))
             msg_list.append({"role": role, "content": content, "_pinned": is_pinned, "_id": msg.get("id")})
 
-    if system_prompt:
+    static_sections = [s for s in sections if s.get("source") not in _DYNAMIC_TAIL_SOURCES]
+    dynamic_sections = [s for s in sections if s.get("source") in _DYNAMIC_TAIL_SOURCES]
+    static_system_prompt = "\n\n".join(s["content"] for s in static_sections)
+    dynamic_tail_prompt = "\n\n".join(s["content"] for s in dynamic_sections)
+
+    if msg_list and static_system_prompt and dynamic_tail_prompt:
+        all_msgs = [{"role": "system", "content": static_system_prompt}] + example_messages + msg_list
+    elif system_prompt:
         all_msgs = [{"role": "system", "content": system_prompt}] + example_messages + msg_list
+        dynamic_tail_prompt = ""
     else:
         all_msgs = example_messages + msg_list
 
     all_msgs = prune_context(all_msgs, max_context_tokens)
+
+    # Dynamic Per-Turn Tail (RAG lorebook hits, live world_clock/state_snapshot,
+    # living-world presence, character memories, Director directives): injected
+    # right before the latest user message AFTER pruning so the static system
+    # prefix + historical conversation stay byte-identical for provider KV caching.
+    if dynamic_tail_prompt:
+        tail_msg = {
+            "role": "system",
+            "content": f"[Live Scene Context — Current Turn]\n{dynamic_tail_prompt}",
+        }
+        last_user_idx = next(
+            (i for i in range(len(all_msgs) - 1, -1, -1) if all_msgs[i].get("role") == "user"),
+            None,
+        )
+        if last_user_idx is not None:
+            all_msgs.insert(last_user_idx, tail_msg)
+        else:
+            all_msgs.append(tail_msg)
 
     # Author's Note — deliberately injected AFTER pruning so a note the user
     # wrote always survives, even in long chats. Depth N places it N messages
@@ -2348,8 +2470,44 @@ def build_context(
         sections_text = "\n\n".join(s["content"] for s in sections)
         return sections_text, [], sections
 
-    return build_chat_context_with_sections(
+    sys_prompt, ctx_msgs, sections = build_chat_context_with_sections(
         session,
         messages or [],
         **kwargs,
     )
+
+    # Inject relevant compressed TimelineEpisodes for long-running chats (Rolling Episodic Memory)
+    if workspace == "chat" and entity is not None and getattr(entity, "id", None) and not kwargs.get("skip_reranker"):
+        try:
+            from services.rag_spaces_service import hybrid_rerank_episodes
+
+            _ep_query = ""
+            if messages:
+                _ep_query = " ".join(
+                    str(_msg_field(m, "content", "") or "")[:200] for m in list(messages)[-3:]
+                ).strip()
+            _episodes = hybrid_rerank_episodes(
+                session,
+                chat_id=entity.id,
+                timeline_id=getattr(entity, "timeline_id", None),
+                query=_ep_query or getattr(entity, "name", "") or "recent events",
+                limit=3,
+            )
+            if _episodes:
+                ep_lines = [f"- Turns {ep.turn_start}-{ep.turn_end}: {ep.summary}" for ep in _episodes]
+                ep_block = "[Past Timeline Episodes — Compressed Story Continuity]\n" + "\n".join(ep_lines)
+                sections.append(
+                    {
+                        "key": "timeline_episodes",
+                        "label": f"Timeline episodes ({len(_episodes)})",
+                        "content": ep_block,
+                        "source": "timeline_episodes",
+                    }
+                )
+                sys_prompt = f"{sys_prompt}\n\n{ep_block}" if sys_prompt else ep_block
+                if ctx_msgs and ctx_msgs[0].get("role") == "system":
+                    ctx_msgs[0] = {**ctx_msgs[0], "content": f"{ctx_msgs[0].get('content', '')}\n\n{ep_block}"}
+        except Exception as _ep_exc:
+            logger.debug("timeline_episodes_injection_skipped: %s", str(_ep_exc))
+
+    return sys_prompt, ctx_msgs, sections

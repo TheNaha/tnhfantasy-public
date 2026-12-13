@@ -184,7 +184,7 @@ export default function RoleplayWorkspace() {
                 {/* Resume hero — the most recent session, one click back in. */}
                 {!isLoading && !sessionsError && heroSession && (() => {
                     const heroWorld = worlds.find((w) => w.id === (heroSession.world_id || bucketId));
-                    const heroBanner = resolveArtUrl(heroWorld?.cover_image_path);
+                    const heroBanner = resolveArtUrl(heroWorld?.resolved_cover_image_path || heroWorld?.cover_image_path);
                     const heroAvatar = charAvatarUrl(heroSession.character_id);
                     return (
                         <section
@@ -341,7 +341,7 @@ export default function RoleplayWorkspace() {
                                 const isBucket = w.is_shared_bucket || w.id === bucketId;
                                 const accent = worldAccent(w.name);
                                 const clock = clockLabelFor(card.latest);
-                                const worldCover = resolveArtUrl(w.cover_image_path);
+                                const worldCover = resolveArtUrl(w.resolved_cover_image_path || w.cover_image_path);
                                 const latestCharId = card.latest?.character_id || card.sessions.find((s) => s.character_id)?.character_id;
                                 const fallbackPortrait = charAvatarUrl(latestCharId);
                                 const uniqueCharIds = [...new Set(card.sessions.map((s) => s.character_id).filter(Boolean))].slice(0, 4);

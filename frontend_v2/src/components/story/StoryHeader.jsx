@@ -1,8 +1,9 @@
 import React, { useCallback, useState } from 'react';
 import {
-    BookOpen, Sparkles, Loader2, Save, Edit3, Book, Layers,
+    BookOpen, Sparkles, Loader2, Check, Layers,
     Download, MessageSquare, PanelLeftOpen, PanelLeftClose,
     PanelRightOpen, MoreHorizontal, Volume2, Globe, History, Compass,
+    Type, Maximize2, Minimize2, ScrollText, RotateCcw,
 } from 'lucide-react';
 import clsx from 'clsx';
 import WorldStagePill from '../workspace/WorldStagePill';
@@ -15,14 +16,23 @@ export default React.memo(function StoryHeader({
     isGeneratingTitle,
     onAutoGenerateTitle,
     isSaving,
+    saveStatus = 'saved', // 'saved' | 'dirty' | 'saving'
     onSave,
     isStreaming,
-    isPreviewMode,
-    onTogglePreview,
     isPanelOpen,
     onTogglePanel,
     storiesCollapsed = false,
     onToggleStories,
+    focusMode = false,
+    onToggleFocusMode,
+    readingWidth = 'standard',
+    onReadingWidthChange,
+    fontSize = 'md',
+    onFontSizeChange,
+    fontFamily = 'serif',
+    onFontFamilyChange,
+    onResetLayout,
+    onSummarizeChapter,
     mobileTab,
     onOpenContextMobile,
     onTitleChange,
@@ -41,6 +51,7 @@ export default React.memo(function StoryHeader({
     const [draftTitle, setDraftTitle] = useState(serverTitle);
     const [syncedTitle, setSyncedTitle] = useState(serverTitle);
     const [menuOpen, setMenuOpen] = useState(false);
+    const [displayOpen, setDisplayOpen] = useState(false);
 
     if (serverTitle !== syncedTitle) {
         setSyncedTitle(serverTitle);
@@ -131,11 +142,23 @@ export default React.memo(function StoryHeader({
                         type="button"
                         onClick={onSave}
                         disabled={isStreaming || isSaving}
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 rounded-lg hover:bg-emerald-500/25 transition-colors disabled:opacity-30 shrink-0"
-                        title="Save chapter content"
+                        className={clsx(
+                            "flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border transition-colors disabled:opacity-40 shrink-0",
+                            (isSaving || saveStatus === 'saving')
+                                ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/25"
+                                : saveStatus === 'dirty'
+                                    ? "bg-amber-500/15 text-amber-200 border-amber-500/30 hover:bg-amber-500/25"
+                                    : "bg-emerald-500/10 text-emerald-300/90 border-emerald-500/20 hover:bg-emerald-500/20"
+                        )}
+                        title="Save chapter (Ctrl/Cmd+S) — autosaves 1.5s after you pause"
                     >
-                        {isSaving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
-                        <span className="hidden sm:inline">Save</span>
+                        {(isSaving || saveStatus === 'saving') ? (
+                            <><Loader2 size={12} className="animate-spin" /><span className="hidden sm:inline">Saving…</span></>
+                        ) : saveStatus === 'dirty' ? (
+                            <><span className="w-1.5 h-1.5 rounded-full bg-amber-400" /><span className="hidden sm:inline">Unsaved</span></>
+                        ) : (
+                            <><Check size={12} /><span className="hidden sm:inline">Saved</span></>
+                        )}
                     </button>
                 )}
 
@@ -152,20 +175,133 @@ export default React.memo(function StoryHeader({
                     </button>
                 )}
 
-                <button
-                    type="button"
-                    onClick={onTogglePreview}
-                    className={clsx(
-                        "p-1.5 rounded-lg transition-colors border shrink-0",
-                        isPreviewMode
-                            ? "bg-purple-500/20 text-purple-300 border-purple-500/30"
-                            : "bg-white/5 text-gray-400 border-white/5 hover:text-white hover:bg-white/10"
-                    )}
-                    title={isPreviewMode ? "Edit Mode" : "Preview Mode"}
-                    aria-label={isPreviewMode ? "Edit Mode" : "Preview Mode"}
-                >
-                    {isPreviewMode ? <Edit3 size={15} /> : <Book size={15} />}
-                </button>
+                {/* Display Popover: Reading width, font size, serif/sans, reset layout */}
+                {onReadingWidthChange && (
+                    <div className="relative">
+                        <button
+                            type="button"
+                            onClick={() => { setDisplayOpen((v) => !v); setMenuOpen(false); }}
+                            aria-label="Display settings"
+                            aria-expanded={displayOpen}
+                            title="Display settings (width, font size, typeface)"
+                            className={clsx(
+                                "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs transition-colors border shrink-0",
+                                displayOpen
+                                    ? "bg-indigo-500/20 text-indigo-200 border-indigo-500/35"
+                                    : "bg-white/5 text-gray-300 border-white/5 hover:text-white hover:bg-white/10"
+                            )}
+                        >
+                            <Type size={13} />
+                            <span className="hidden xl:inline text-2xs">Display</span>
+                        </button>
+                        {displayOpen && (
+                            <>
+                                <div className="fixed inset-0 z-30" onClick={() => setDisplayOpen(false)} />
+                                <div className="absolute right-0 mt-1.5 w-60 rounded-xl bg-gray-900/95 backdrop-blur-xl border border-white/10 shadow-2xl p-3 z-40 text-xs space-y-3">
+                                    <div>
+                                        <div className="text-3xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">Reading Width</div>
+                                        <div className="grid grid-cols-3 gap-1">
+                                            {[
+                                                { id: 'compact', label: 'Compact' },
+                                                { id: 'standard', label: 'Standard' },
+                                                { id: 'wide', label: 'Wide' },
+                                            ].map((opt) => (
+                                                <button
+                                                    key={opt.id}
+                                                    type="button"
+                                                    onClick={() => onReadingWidthChange(opt.id)}
+                                                    className={clsx(
+                                                        "py-1 rounded-md text-2xs font-medium transition-colors border",
+                                                        readingWidth === opt.id
+                                                            ? "bg-indigo-500/25 text-indigo-200 border-indigo-400/40"
+                                                            : "bg-white/[0.03] text-gray-400 border-white/5 hover:text-gray-200"
+                                                    )}
+                                                >
+                                                    {opt.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div className="text-3xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">Text Size</div>
+                                        <div className="grid grid-cols-3 gap-1">
+                                            {[
+                                                { id: 'sm', label: 'S' },
+                                                { id: 'md', label: 'M' },
+                                                { id: 'lg', label: 'L' },
+                                            ].map((opt) => (
+                                                <button
+                                                    key={opt.id}
+                                                    type="button"
+                                                    onClick={() => onFontSizeChange?.(opt.id)}
+                                                    className={clsx(
+                                                        "py-1 rounded-md text-2xs font-medium transition-colors border",
+                                                        fontSize === opt.id
+                                                            ? "bg-indigo-500/25 text-indigo-200 border-indigo-400/40"
+                                                            : "bg-white/[0.03] text-gray-400 border-white/5 hover:text-gray-200"
+                                                    )}
+                                                >
+                                                    {opt.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div className="text-3xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">Typeface</div>
+                                        <div className="grid grid-cols-2 gap-1">
+                                            {[
+                                                { id: 'serif', label: 'Book Serif' },
+                                                { id: 'sans', label: 'Clean Sans' },
+                                            ].map((opt) => (
+                                                <button
+                                                    key={opt.id}
+                                                    type="button"
+                                                    onClick={() => onFontFamilyChange?.(opt.id)}
+                                                    className={clsx(
+                                                        "py-1 rounded-md text-2xs font-medium transition-colors border",
+                                                        fontFamily === opt.id
+                                                            ? "bg-indigo-500/25 text-indigo-200 border-indigo-400/40"
+                                                            : "bg-white/[0.03] text-gray-400 border-white/5 hover:text-gray-200"
+                                                    )}
+                                                >
+                                                    {opt.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    {onResetLayout && (
+                                        <button
+                                            type="button"
+                                            onClick={() => { onResetLayout(); setDisplayOpen(false); }}
+                                            className="w-full pt-2 border-t border-white/10 flex items-center justify-center gap-1.5 text-2xs text-gray-400 hover:text-gray-200 transition-colors"
+                                        >
+                                            <RotateCcw size={11} />
+                                            Reset layout
+                                        </button>
+                                    )}
+                                </div>
+                            </>
+                        )}
+                    </div>
+                )}
+
+                {/* Focus Mode toggle */}
+                {onToggleFocusMode && (
+                    <button
+                        type="button"
+                        onClick={onToggleFocusMode}
+                        className={clsx(
+                            "hidden lg:inline-flex p-1.5 rounded-lg transition-colors border shrink-0",
+                            focusMode
+                                ? "bg-purple-500/20 text-purple-200 border-purple-500/35"
+                                : "bg-white/5 text-gray-400 border-white/5 hover:text-white hover:bg-white/10"
+                        )}
+                        title={focusMode ? "Exit Focus Mode (Ctrl+Shift+F)" : "Focus Mode — hide sidebars (Ctrl+Shift+F)"}
+                        aria-label={focusMode ? "Exit Focus Mode" : "Focus Mode"}
+                    >
+                        {focusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                    </button>
+                )}
 
                 {/* Overflow Menu: Auto Title, Discover Lore, Narrate, Export, Publish, Revisions */}
                 <div className="relative">
@@ -198,6 +334,18 @@ export default React.memo(function StoryHeader({
                                     >
                                         {isGeneratingTitle ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
                                         Auto Title Chapter
+                                    </button>
+                                )}
+                                {activeChapter && onSummarizeChapter && (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setMenuOpen(false); onSummarizeChapter(); }}
+                                        disabled={isStreaming}
+                                        className="w-full px-3 py-2 text-left flex items-center gap-2 text-emerald-300 hover:bg-white/5 disabled:opacity-40"
+                                        title="Summarize this chapter with AI"
+                                    >
+                                        <ScrollText size={14} />
+                                        Summarize Chapter
                                     </button>
                                 )}
                                 {onScanWorldbuilding && (

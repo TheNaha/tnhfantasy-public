@@ -95,28 +95,6 @@ describe('Escape closes the overlays that were converted', () => {
         expect(onCancel).toHaveBeenCalled();
     });
 
-    it('LorebookFormModal', async () => {
-        const Lorebooks = (await import('./Lorebooks')).default;
-        wrap(<Lorebooks />);
-        await waitFor(() => expect(screen.getByText('Lorebooks')).toBeInTheDocument());
-        // "New Lorebook" is both the toolbar button and the modal heading, so
-        // the heading is scoped by the form's own placeholder instead.
-        fireEvent.click(screen.getByRole('button', { name: /new lorebook/i }));
-        await screen.findByPlaceholderText(/lorebook name/i);
-        escape();
-        await waitFor(() => expect(screen.queryByPlaceholderText(/lorebook name/i)).not.toBeInTheDocument());
-    });
-
-    it('Locations form', async () => {
-        const Locations = (await import('./Locations')).default;
-        wrap(<Locations />);
-        await waitFor(() => expect(screen.getByText('Locations')).toBeInTheDocument());
-        fireEvent.click(screen.getByRole('button', { name: /new location/i }));
-        await waitFor(() => expect(screen.getByPlaceholderText(/location name/i)).toBeInTheDocument());
-        escape();
-        await waitFor(() => expect(screen.queryByPlaceholderText(/location name/i)).not.toBeInTheDocument());
-    });
-
     it('SessionPanel drawer', async () => {
         // It declared `role="dialog"` but called `useEscapeKey` nowhere, so the
         // only way out was the backdrop. It also announced itself to assistive

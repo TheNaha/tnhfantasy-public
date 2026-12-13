@@ -48,23 +48,17 @@ const Statistics = lazy(() => import('./pages/Statistics'));
 const Settings = lazy(() => import('./pages/Settings'));
 const BackgroundTasks = lazy(() => import('./pages/BackgroundTasks'));
 const Providers = lazy(() => import('./pages/Providers'));
-const Characters = lazy(() => import('./pages/Characters'));
 const ChatWorkspace = lazy(() => import('./pages/ChatWorkspace'));
 const StorySandbox = lazy(() => import('./pages/StorySandbox'));
 const StoryReader = lazy(() => import('./pages/StoryReader'));
-const Scenarios = lazy(() => import('./pages/Scenarios'));
 const Personas = lazy(() => import('./pages/Personas'));
 const Voices = lazy(() => import('./pages/Voices'));
-const Lorebooks = lazy(() => import('./pages/Lorebooks'));
 const WorldVaultHub = lazy(() => import('./pages/WorldVaultHub'));
-const Locations = lazy(() => import('./pages/Locations'));
-const WorldMap = lazy(() => import('./pages/WorldMap'));
 const BatchGenerate = lazy(() => import('./pages/BatchGenerate'));
 const Activity = lazy(() => import('./pages/Activity'));
 const Worlds = lazy(() => import('./pages/Worlds'));
 const WorldHub = lazy(() => import('./pages/WorldHub'));
 const WorldArchitect = lazy(() => import('./pages/WorldArchitect'));
-const RelationshipGraph = lazy(() => import('./pages/RelationshipGraph'));
 const RelationshipTimeline = lazy(() => import('./pages/RelationshipTimeline'));
 const Prompts = lazy(() => import('./pages/Prompts'));
 const LLMStudio = lazy(() => import('./pages/LLMStudio'));
@@ -132,19 +126,17 @@ function AnimatedRoutes() {
                 </Route>
                 <Route path="/stories" element={<Navigate to="/story" replace />} />
                 <Route path="/stories/:storyId" element={<Navigate to="/story/:storyId" replace />} />
-                <Route path="/characters" element={<Boundary routeKey={routeKey}><Characters /></Boundary>} />
-                <Route path="/scenarios" element={<Boundary routeKey={routeKey}><Scenarios /></Boundary>} />
+                {/* Consolidated into WorldHub (`/worlds` & `/worlds/:worldId`).
+                    Old standalone vault URLs redirect cleanly so bookmarks keep working. */}
+                <Route path="/characters" element={<Navigate to="/worlds" replace />} />
+                <Route path="/scenarios" element={<Navigate to="/worlds" replace />} />
                 <Route path="/personas" element={<Boundary routeKey={routeKey}><Personas /></Boundary>} />
                 <Route path="/voices" element={<Boundary routeKey={routeKey}><Voices /></Boundary>} />
-                <Route path="/lorebooks" element={<Boundary routeKey={routeKey}><Lorebooks /></Boundary>} />
+                <Route path="/lorebooks" element={<Navigate to="/worlds" replace />} />
                 <Route path="/world-vault" element={<Boundary routeKey={routeKey}><WorldVaultHub /></Boundary>} />
-                <Route path="/locations" element={<Boundary routeKey={routeKey}><Locations /></Boundary>} />
-<Route path="/world-map/:worldId?" element={<Boundary routeKey={routeKey}><WorldMap /></Boundary>} />
-                {/* Retired. The Avatar Gallery was this page's grid again with
-                    the edit actions stripped off, so it owned no data and no
-                    capability that could not live here. Redirected rather than
-                    404'd so any bookmark keeps working. */}
-                <Route path="/avatar-gallery" element={<Navigate to="/characters" replace />} />
+                <Route path="/locations" element={<Navigate to="/worlds" replace />} />
+                <Route path="/world-map/:worldId?" element={<Navigate to="/worlds" replace />} />
+                <Route path="/avatar-gallery" element={<Navigate to="/worlds" replace />} />
                 <Route path="/batch-generate" element={<Boundary routeKey={routeKey}><BatchGenerate /></Boundary>} />
 <Route path="/image-to-story" element={<Boundary routeKey={routeKey}><ImageToStory /></Boundary>} />
 <Route path="/batch-story" element={<Boundary routeKey={routeKey}><BatchStory /></Boundary>} />
@@ -164,7 +156,7 @@ function AnimatedRoutes() {
                 <Route path="/worlds/:worldId" element={<Boundary routeKey={routeKey}><WorldHub /></Boundary>} />
                 <Route path="/world" element={<Navigate to="/worlds" replace />} />
                 <Route path="/world-architect" element={<Boundary routeKey={routeKey}><WorldArchitect /></Boundary>} />
-                <Route path="/world-graph" element={<Boundary routeKey={routeKey}><RelationshipGraph /></Boundary>} />
+                <Route path="/world-graph" element={<Navigate to="/worlds" replace />} />
 <Route path="/relationship-timeline" element={<Boundary routeKey={routeKey}><RelationshipTimeline /></Boundary>} />
                 <Route path="/prompts" element={<Boundary routeKey={routeKey}><Prompts /></Boundary>} />
                 <Route path="/read/story/:token" element={<Boundary routeKey={routeKey}><StoryReader /></Boundary>} />

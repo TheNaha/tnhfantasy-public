@@ -169,24 +169,9 @@ class TestWorldMembershipIsWritable:
         assert client.put(f"/api/v2/locations/{loc.id}", json={"world_id": world["id"]}).status_code == 200
 
         body = client.get(f"/api/v2/worlds/{world['id']}/dashboard").json()
-        # Exact-dict assertions updated in lockstep with the dashboard
-        # payload's additive description fields (WorldHub consumes them;
-        # 0bf1b455) — the membership invariant under test is unchanged.
-        assert body["lorebooks"] == [{"id": lorebook.id, "name": "L", "description": "d"}]
-        assert body["scenarios"] == [{"id": scenario.id, "name": "S", "description": None}]
-        assert body["locations"] == [
-            {
-                "id": loc.id,
-                "name": "Loc",
-                "description": "d",
-                "atmosphere": None,
-                "image_path": None,
-                "image_prompt": None,
-                "map_x": None,
-                "map_y": None,
-                "tags": [],
-            }
-        ]
+        assert body["lorebooks"] == [{"id": lorebook.id, "name": "L"}]
+        assert body["scenarios"] == [{"id": scenario.id, "name": "S"}]
+        assert body["locations"] == [{"id": loc.id, "name": "Loc"}]
 
     def test_a_member_with_no_world_id_field_is_left_alone(self, client, session):
         """An unrelated partial update must not silently detach.
@@ -201,7 +186,7 @@ class TestWorldMembershipIsWritable:
         resp = client.put(f"/api/v2/lorebooks/{lorebook.id}", json={"description": "after"})
         assert resp.status_code == 200, resp.text
         assert client.get(f"/api/v2/worlds/{world['id']}/dashboard").json()["lorebooks"] == [
-            {"id": lorebook.id, "name": "Before", "description": "after"}
+            {"id": lorebook.id, "name": "Before"}
         ]
 
     def test_an_unknown_world_is_a_404_not_a_stored_dangling_fk(self, client, session):

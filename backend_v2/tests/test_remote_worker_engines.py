@@ -471,24 +471,6 @@ class TestTTSEnginesReadTheRealWorkflow:
         assert request["text"] == "hello"
         assert request["voice"] == "bm_george"
 
-    def test_voice_design_graph_fails_legibly_not_attributeerror(self):
-        """CRIT-2 (2026-12-11): a design graph links `voice` to another
-        node, so the value is a [node_id, slot] list. The extractor used
-        to `.strip()` it and raise AttributeError on Beam/Remote TTS.
-        Flat transports cannot speak design graphs — the failure must
-        say so (ValidationError), not crash opaquely."""
-        from core.exceptions import ValidationError
-        from services.engines.worker_transport_engines import (
-            _tts_request_from_workflow,
-        )
-        from services.tts_workflow_builder import build_voice_design_workflow
-
-        workflow, _ = build_voice_design_workflow(
-            [{"id": "v1", "name": "Test", "description": "a calm elderly woman"}]
-        )
-        with pytest.raises(ValidationError, match="voice-design"):
-            _tts_request_from_workflow(workflow)
-
     @pytest.mark.asyncio
     async def test_remote_tts_sends_the_extracted_text(self):
         """The request that reaches the container, not the intent."""

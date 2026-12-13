@@ -167,11 +167,7 @@ export const PresetManager = () => {
                                     {savedPresets.map(preset => (
                                         <div
                                             key={preset.id}
-                                            role="button"
-                                            tabIndex={0}
-                                            aria-label={`Load preset ${preset.name}`}
                                             onClick={() => handleLoadPreset(preset)}
-                                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleLoadPreset(preset); } }}
                                             className="group p-3 hover:bg-gray-800 cursor-pointer transition-colors flex items-start justify-between"
                                         >
                                             <div className="flex-1 min-w-0 mr-2">

@@ -115,12 +115,12 @@ export default function LogsTab({ providerId }) {
                     {deploy && (
                         <div className="flex items-center gap-2">
                             {deploy.dry_run && (
-                                <span className="text-2xs uppercase font-mono px-2 py-0.5 rounded bg-purple-900/40 text-purple-300 border border-purple-500/30">
+                                <span className="text-[11px] uppercase font-mono px-2 py-0.5 rounded bg-purple-900/40 text-purple-300 border border-purple-500/30">
                                     Dry Run
                                 </span>
                             )}
                             <span
-                                className={`text-2xs font-semibold px-2 py-0.5 rounded-full flex items-center gap-1 ${
+                                className={`text-[11px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1 ${
                                     deploy.ok
                                         ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
                                         : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
@@ -176,7 +176,7 @@ export default function LogsTab({ providerId }) {
                                     <button
                                         type="button"
                                         onClick={() => handleCopyDeployLogs(deploy.output)}
-                                        className="inline-flex items-center gap-1 text-2xs text-gray-400 hover:text-white transition-colors px-2 py-0.5 rounded hover:bg-white/5"
+                                        className="inline-flex items-center gap-1 text-[11px] text-gray-400 hover:text-white transition-colors px-2 py-0.5 rounded hover:bg-white/5"
                                     >
                                         {copiedDeploy ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
                                         <span>{copiedDeploy ? 'Copied' : 'Copy Output'}</span>
@@ -324,11 +324,11 @@ export default function LogsTab({ providerId }) {
                                                 <span className="font-mono text-xs font-semibold text-rose-300 truncate">
                                                     Job {f.id.slice(0, 8)}…
                                                 </span>
-                                                <span className="text-2xs uppercase font-mono px-1.5 py-0.5 rounded bg-gray-800 text-gray-400">
+                                                <span className="text-[11px] uppercase font-mono px-1.5 py-0.5 rounded bg-gray-800 text-gray-400">
                                                     {f.task_type || 'image'}
                                                 </span>
                                                 {f.completed_at && (
-                                                    <span className="text-2xs text-gray-500 flex items-center gap-1">
+                                                    <span className="text-[11px] text-gray-500 flex items-center gap-1">
                                                         <Clock size={11} />
                                                         {formatTimestamp(f.completed_at)}
                                                     </span>
@@ -349,7 +349,7 @@ export default function LogsTab({ providerId }) {
                                     </div>
                                     {isExpanded && (
                                         <div className="mt-2 pt-2 border-t border-white/[0.04]">
-                                            <div className="flex items-center justify-between text-2xs text-gray-500 mb-1">
+                                            <div className="flex items-center justify-between text-[11px] text-gray-500 mb-1">
                                                 <span>Full Error Trace:</span>
                                                 <button
                                                     type="button"
@@ -359,7 +359,7 @@ export default function LogsTab({ providerId }) {
                                                     <Copy size={11} /> Copy
                                                 </button>
                                             </div>
-                                            <pre className="font-mono text-2xs bg-black/60 p-2.5 rounded-lg text-rose-200/90 whitespace-pre-wrap max-h-48 overflow-y-auto">
+                                            <pre className="font-mono text-[11px] bg-black/60 p-2.5 rounded-lg text-rose-200/90 whitespace-pre-wrap max-h-48 overflow-y-auto">
                                                 {f.error || f.message}
                                             </pre>
                                         </div>

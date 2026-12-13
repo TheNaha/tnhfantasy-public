@@ -59,20 +59,14 @@ function wrapsControl(source, labelIndex) {
 
 /** Label/control pairs fixed by hand, as `[file, label, controlId]`. */
 const ASSOCIATED = [
-    ['pages/Characters.jsx', 'character-form-name'],
-    ['pages/Characters.jsx', 'character-form-voice-model'],
-    ['pages/Locations.jsx', 'location-tag-input'],
-    ['pages/Locations.jsx', 'location-image-input'],
-    ['pages/Lorebooks.jsx', 'lorebook-form-name'],
-    ['pages/Lorebooks.jsx', 'lorebook-form-description'],
-    ['pages/Scenarios.jsx', 'scenario-default-checkpoint'],
+    ['components/characters/CharacterModal.jsx', 'character-form-name'],
+    ['components/characters/CharacterModal.jsx', 'character-form-voice-model'],
     ['pages/Voices.jsx', 'voice-type'],
 ];
 
 /** Filter `<select>`s with no visible `<label>`, named by `aria-label` instead. */
 const ARIA_NAMED_FILTERS = [
     ['pages/Prompts.jsx', 'Filter prompts by category'],
-    ['pages/RelationshipGraph.jsx', 'Filter entities by type'],
     ['pages/WorldVaultHub.jsx', 'Filter the vault by entity type'],
 ];
 

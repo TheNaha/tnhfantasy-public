@@ -111,15 +111,30 @@ class TestSearchLorebookEntries:
         results = search_lorebook_entries(session, [lb.id], query="dragon is old", limit=5)
         assert [r.id for r in results] == [e1.id]
 
-    def test_blank_query_returns_entries(self, session):
+    def test_blank_query_returns_only_always_on_entries(self, session):
         lb = _seed_lorebook(session)
-        e1 = _add_entry(session, lb.id, ["a"], "Entry A content.")
-        e2 = _add_entry(session, lb.id, ["b"], "Entry B content.")
+        _add_entry(session, lb.id, ["chess"], "She loves playing chess.")
+        e_core = LorebookEntry(lorebook_id=lb.id, keys=["physics"], content="Magic costs blood.", always_on=True)
+        e_keyless = _add_entry(session, lb.id, [], "Always-on setting truth.")
+        session.add(e_core)
+        session.commit()
 
         from services.rag_pipeline import search_lorebook_entries
 
         results = search_lorebook_entries(session, [lb.id], query="", limit=5)
-        assert {r.id for r in results} == {e1.id, e2.id}
+        assert {r.id for r in results} == {e_core.id, e_keyless.id}
+
+    def test_unmatched_query_does_not_dump_unrelated_keyed_entries(self, session):
+        lb = _seed_lorebook(session)
+        _add_entry(session, lb.id, ["chess"], "Character loves playing chess.")
+        e_core = LorebookEntry(lorebook_id=lb.id, keys=["rule"], content="Gravity is low.", always_on=True)
+        session.add(e_core)
+        session.commit()
+
+        from services.rag_pipeline import search_lorebook_entries
+
+        results = search_lorebook_entries(session, [lb.id], query="driving down the rainy highway", limit=5)
+        assert [r.id for r in results] == [e_core.id]
 
     def test_empty_lorebook_ids(self, session):
         from services.rag_pipeline import search_lorebook_entries
@@ -340,5 +355,7 @@ class TestRagDisabledFallsBackRatherThanReturningNothing:
             s.add(LorebookEntry(lorebook_id="lb1", content="unrelated lore", keys=["other"]))
             s.commit()
 
-            out = rag_pipeline.search_lorebook_entries(s, ["lb1"], limit=5)
-            assert len(out) == 2, "a disabled RAG must not make lorebooks inert"
+            out = rag_pipeline.search_lorebook_entries(s, ["lb1"], query="zeta walks in", limit=5)
+            assert [e.content for e in out] == ["Zeta is a cat girl"], (
+                "a disabled RAG must still match keywords without dumping unrelated entries"
+            )

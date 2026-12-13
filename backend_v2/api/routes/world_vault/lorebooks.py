@@ -75,6 +75,7 @@ class EntryUpdate(BaseModel):
     keys: list[str] | None = None
     content: str | None = None
     enabled: bool | None = None
+    always_on: bool | None = None
     secondary_keys: list[str] | None = None
     case_sensitive: bool | None = None
     selective_logic: str | None = None
@@ -129,6 +130,9 @@ class LorebookEntryCreateRequest(BaseModel):
     case_sensitive: bool = False
     selective_logic: str | None = None
     probability: int | None = None
+    enabled: bool = True
+    always_on: bool = False
+    secondary_keys: list[str] = Field(default_factory=list)
 
 
 @router.get("", response_model=list[Lorebook])
@@ -344,6 +348,8 @@ def update_entry(
     # ones that could not be written at all.
     if "enabled" in update_dict and update_dict["enabled"] is not None:
         entry.enabled = bool(update_dict["enabled"])
+    if "always_on" in update_dict and update_dict["always_on"] is not None:
+        entry.always_on = bool(update_dict["always_on"])
     if "secondary_keys" in update_dict and update_dict["secondary_keys"] is not None:
         entry.secondary_keys = list(update_dict["secondary_keys"])
     if "case_sensitive" in update_dict and update_dict["case_sensitive"] is not None:
@@ -373,6 +379,20 @@ def update_entry(
     session.add(entry)
     session.commit()
     session.refresh(entry)
+    if needs_embedding_update:
+        try:
+            from services.rag_spaces_service import embed_entity_into_active_spaces
+
+            keys_list = entry.keys if entry.keys else []
+            text_to_embed = f"{' '.join(keys_list)} {entry.content or ''}".strip()
+            embed_entity_into_active_spaces(
+                session,
+                entity_type="lorebook_entry",
+                entity_id=entry.id,
+                text=text_to_embed,
+            )
+        except Exception as exc:
+            logger.warning("entry_multi_space_embedding_failed", entry_id=entry.id, error=str(exc))
     return entry
 
 
@@ -453,7 +473,7 @@ def _st_int(raw: dict, *names: str) -> int | None:
             continue
         try:
             return int(value)
-        except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError):
             continue
     return None
 
@@ -592,7 +612,7 @@ def _st_selective_logic(value) -> int:
     """
     try:
         number = int(value)
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError):
         return 0
     return number if number in (0, 1, 2, 3) else 0
 

@@ -381,17 +381,29 @@ class Usage:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     total_tokens: int | None = None
+    cached_tokens: int | None = None
+    cache_creation_tokens: int | None = None
 
     def to_dict(self) -> dict[str, int | None]:
-        return {
+        out: dict[str, int | None] = {
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.total_tokens,
         }
+        if self.cached_tokens is not None:
+            out["cached_tokens"] = self.cached_tokens
+        if self.cache_creation_tokens is not None:
+            out["cache_creation_tokens"] = self.cache_creation_tokens
+        return out
 
     @property
     def is_empty(self) -> bool:
-        return self.prompt_tokens is None and self.completion_tokens is None and self.total_tokens is None
+        return (
+            self.prompt_tokens is None
+            and self.completion_tokens is None
+            and self.total_tokens is None
+            and self.cached_tokens is None
+        )
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -402,7 +414,7 @@ def _int_or_none(value: Any) -> int | None:
 
 
 def usage_from_openai(data: Any) -> Usage | None:
-    """Normalize an OpenAI-compatible ``usage`` object."""
+    """Normalize an OpenAI-compatible ``usage`` object (including DeepSeek / OmniRoute / OpenRouter cache fields)."""
     if not isinstance(data, dict):
         return None
     prompt = _int_or_none(data.get("prompt_tokens"))
@@ -410,31 +422,66 @@ def usage_from_openai(data: Any) -> Usage | None:
     total = _int_or_none(data.get("total_tokens"))
     if total is None and (prompt is not None or completion is not None):
         total = (prompt or 0) + (completion or 0)
-    usage = Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+    details = data.get("prompt_tokens_details") if isinstance(data.get("prompt_tokens_details"), dict) else {}
+    cached = (
+        _int_or_none(details.get("cached_tokens"))
+        if details
+        else None
+    )
+    if cached is None:
+        cached = (
+            _int_or_none(data.get("cached_tokens"))
+            or _int_or_none(data.get("prompt_cache_hit_tokens"))
+            or _int_or_none(data.get("cache_read_input_tokens"))
+        )
+    cache_creation = _int_or_none(data.get("cache_creation_input_tokens")) or _int_or_none(
+        data.get("cache_creation_tokens")
+    )
+    usage = Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=total,
+        cached_tokens=cached,
+        cache_creation_tokens=cache_creation,
+    )
     return None if usage.is_empty else usage
 
 
 def usage_from_anthropic(data: Any) -> Usage | None:
-    """Normalize Anthropic's ``usage`` object (input/output tokens)."""
+    """Normalize Anthropic's ``usage`` object (input/output + prompt cache read/creation tokens)."""
     if not isinstance(data, dict):
         return None
     prompt = _int_or_none(data.get("input_tokens"))
     completion = _int_or_none(data.get("output_tokens"))
+    cached = _int_or_none(data.get("cache_read_input_tokens"))
+    cache_creation = _int_or_none(data.get("cache_creation_input_tokens"))
     total = None if prompt is None and completion is None else (prompt or 0) + (completion or 0)
-    usage = Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+    usage = Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=total,
+        cached_tokens=cached,
+        cache_creation_tokens=cache_creation,
+    )
     return None if usage.is_empty else usage
 
 
 def usage_from_google(data: Any) -> Usage | None:
-    """Normalize Gemini's ``usageMetadata`` object."""
+    """Normalize Gemini's ``usageMetadata`` object (including cachedContentTokenCount)."""
     if not isinstance(data, dict):
         return None
     prompt = _int_or_none(data.get("promptTokenCount"))
     completion = _int_or_none(data.get("candidatesTokenCount"))
     total = _int_or_none(data.get("totalTokenCount"))
+    cached = _int_or_none(data.get("cachedContentTokenCount"))
     if total is None and (prompt is not None or completion is not None):
         total = (prompt or 0) + (completion or 0)
-    usage = Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+    usage = Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=total,
+        cached_tokens=cached,
+    )
     return None if usage.is_empty else usage
 
 
@@ -452,9 +499,19 @@ def merge_usage(base: Usage | None, extra: Usage | None) -> Usage | None:
     prompt = extra.prompt_tokens if extra.prompt_tokens is not None else base.prompt_tokens
     completion = extra.completion_tokens if extra.completion_tokens is not None else base.completion_tokens
     total = extra.total_tokens if extra.total_tokens is not None else base.total_tokens
+    cached = extra.cached_tokens if extra.cached_tokens is not None else base.cached_tokens
+    cache_creation = (
+        extra.cache_creation_tokens if extra.cache_creation_tokens is not None else base.cache_creation_tokens
+    )
     if total is None and (prompt is not None or completion is not None):
         total = (prompt or 0) + (completion or 0)
-    merged = Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+    merged = Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=total,
+        cached_tokens=cached,
+        cache_creation_tokens=cache_creation,
+    )
     return None if merged.is_empty else merged
 
 

@@ -59,7 +59,7 @@ export default function FeedCardDetails({
                     <span className="font-medium truncate max-w-[200px]">
                       {lora.display_name || lora.name}
                     </span>
-                    <span className="text-purple-400/80 text-2xs font-mono">
+                    <span className="text-purple-400/80 text-[11px] font-mono">
                       ({lora.strength})
                     </span>
                   </span>
@@ -84,7 +84,7 @@ export default function FeedCardDetails({
                     <span className="font-medium truncate max-w-[200px]">
                       {cn.name ? cn.name.split('/').pop() : 'ControlNet'}
                     </span>
-                    <span className="text-cyan-400/80 text-2xs font-mono">
+                    <span className="text-cyan-400/80 text-[11px] font-mono">
                       ({cn.strength ?? 1.0})
                     </span>
                   </span>
@@ -109,7 +109,7 @@ export default function FeedCardDetails({
                     <span className="font-medium truncate max-w-[200px]">
                       {ip.model ? ip.model.split('/').pop() : 'IP-Adapter'}
                     </span>
-                    <span className="text-violet-400/80 text-2xs font-mono">
+                    <span className="text-violet-400/80 text-[11px] font-mono">
                       ({ip.weight ?? 1.0})
                     </span>
                   </span>

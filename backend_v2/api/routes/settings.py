@@ -391,6 +391,11 @@ def get_settings_schema() -> dict[str, Any]:
                     "description": "Use Vision LLM on character card portraits during enrichment",
                     "default": _default("ai.enrichmentUseVision"),
                 },
+                "enrichmentAutoGenerateArt": {
+                    "type": "boolean",
+                    "description": "Opt-in: enqueue ComfyUI cover & location art jobs when committing a World Blueprint",
+                    "default": _default("ai.enrichmentAutoGenerateArt"),
+                },
             },
         },
     }

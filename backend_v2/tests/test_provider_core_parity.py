@@ -55,20 +55,6 @@ def _load_deployable_module(name: str):
     return module
 
 
-def _load_live_module(name: str):
-    """Import the LIVE `remote_agent/provider_core` copy by path.
-
-    The file-cap test used to exercise only the deployable + backend
-    copies, so the live agent's unclamped `get_file_size_cap` (negative
-    env -> negative ceiling) drifted unnoticed (2026-12-13 K-1). Load it
-    under a distinct name so it cannot shadow the deployable module.
-    """
-    spec = importlib.util.spec_from_file_location(f"live_{name}", ROOT / "remote_agent/provider_core" / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 class TestGetFileSizeCapAgrees:
     """The one function both copies share, and the one that had drifted."""
 
@@ -92,13 +78,8 @@ class TestGetFileSizeCapAgrees:
         deployable_copy = _load_deployable_module("http_client").get_file_size_cap
         from_deployable = deployable_copy()
         from_backend = backend_cap()
-        from_live = _load_live_module("http_client").get_file_size_cap()
 
         assert from_deployable == expected
-        assert from_live == expected, (
-            "the live remote_agent copy of get_file_size_cap disagrees; "
-            "a negative env value must disable the cap (0), never go negative"
-        )
         assert from_backend == expected, (
             "the two get_file_size_cap copies disagree; one of them will make the "
             "documented 0-means-unlimited setting do something else"

@@ -4,15 +4,15 @@ import toast from 'react-hot-toast';
 import { AnimatePresence, motion } from 'framer-motion';
 import clsx from 'clsx';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { MessageSquare, Activity, Settings, ImageIcon, X, GitBranch, Volume2 } from 'lucide-react';
+import { MessageSquare, Activity, Settings, ImageIcon, X, GitBranch, Volume2, CloudRain, PanelLeft, Type, Eye, EyeOff, RotateCcw } from 'lucide-react';
 import { settingsApi, TTS_ENABLE_PAYLOAD } from '../api/settingsApi';
 import useSettingsStore, { useUpdateSettings } from '../store/settingsStore';
 import SceneGallery from '../components/SceneGallery';
 import BottomTabBar from '../components/BottomTabBar';
-import NewChatModal from '../components/chat/NewChatModal';
+import EnterWorldModal from '../components/chat/EnterWorldModal';
 import GreetingPickerModal from '../components/chat/GreetingPickerModal';
 import CharacterDetailsModal from '../components/chat/CharacterDetailsModal';
-import { CharacterModal } from './Characters';
+import { CharacterModal } from '../components/characters/CharacterModal';
 import { LorebookModal } from '../components/story/LorebookModal';
 import { LocationModal } from '../components/story/LocationModal';
 import ChatSidebar from '../components/chat/ChatSidebar';
@@ -22,6 +22,7 @@ import ChatContextPanel from '../components/chat/ChatContextPanel';
 import TimelineSpine from '../components/chat/TimelineSpine';
 import MessageTimeline from '../components/chat/MessageTimeline';
 import CharacterAffinityHUD from '../components/chat/CharacterAffinityHUD';
+import DiscoveredNpcsCard from '../components/chat/DiscoveredNpcsCard';
 import EmptyState from '../components/EmptyState';
 import StageModeView from '../components/chat/StageModeView';
 import { ChatWorkspaceProvider, useChatWorkspace } from '../contexts/ChatWorkspaceContext';
@@ -30,6 +31,7 @@ import { useWorldTimelines } from '../hooks/useWorlds';
 import ModalOverlay from '../components/common/ModalOverlay';
 import InspectorShell from '../components/common/InspectorShell';
 import { assetUrl } from '../utils/assetUrl';
+import { getAvatarUrl } from '../hooks/useWorldVault';
 
 export default function ChatWorkspace() {
     return (
@@ -79,7 +81,7 @@ function ChatWorkspaceLayout() {
         mobileTab = 'chat', setMobileTab = () => {},
         activeChatId = null, messages = [], setMessageSearch = () => {},
         setTimelineVisible = () => {}, listContainerRef = { current: null },
-        showNewChatModal = false, characters = [], lorebooks = [], worlds = [], personas: personasCtx = [], confirmCreateChat = () => {}, setShowNewChatModal = () => {},
+        showNewChatModal = false, characters = [], worlds = [], setShowNewChatModal = () => {},
         newChatPreseed = null, setNewChatPreseed = () => {}, closeNewChatWizard = () => setShowNewChatModal(false),
         showCharacterDetails = false, linkedCharacter = null, setShowCharacterDetails = () => {},
         editingCharacter = null, setEditingCharacter = () => {}, handleSaveCharacter = () => {},
@@ -98,25 +100,7 @@ function ChatWorkspaceLayout() {
     // world, mapped to the modal's prop shape and filtered there by the
     // selected character. Bucket lanes when no world was preseeded.
     const bucketWorldId = (worlds || []).find((w) => w?.is_shared_bucket)?.id || null;
-    const { data: worldTimelinesData } = useWorldTimelines(newChatPreseed?.worldId || bucketWorldId);
-    const existingTimelines = (worldTimelinesData?.timelines || [])
-        .filter((t) => t.chat_id)
-        .map((t) => ({
-            chat_id: t.chat_id,
-            character_id: t.character_id || null,
-            world_id: t.world_id || newChatPreseed?.worldId || bucketWorldId || null,
-            name: t.name,
-            start_day: t.start_day,
-            start_phase: t.start_phase,
-            start_tick: t.start_tick,
-            commit_count: t.commit_count,
-            head_summary: t.head?.summary || t.tip?.summary || null,
-        }));
-    const handleResumeChat = useCallback((chatId) => {
-        setShowNewChatModal(false);
-        selectChat(chatId);
-        setMobileTab('chat');
-    }, [selectChat, setMobileTab, setShowNewChatModal]);
+    useWorldTimelines(newChatPreseed?.worldId || bucketWorldId);
 
     const handleMentionCharacter = useCallback((char) => {
         if (!char?.name) return;
@@ -169,15 +153,114 @@ function ChatWorkspaceLayout() {
     }, [setShowNewChatModal]);
 
     const activeLocationObj = locations.find((l) => l.id === context?.activeChat?.location_id) || null;
-    const activeBackdropUrl = activeLocationObj?.image_path
-        ? (activeLocationObj.image_path.startsWith('/static') ? activeLocationObj.image_path : assetUrl(activeLocationObj.image_path))
+    const activeWorldObj = (worlds || []).find((w) => w.id === context?.activeChat?.world_id) || null;
+    const rawBackdropPath = activeLocationObj?.image_path || activeWorldObj?.cover_image_path || null;
+    const activeBackdropUrl = rawBackdropPath
+        ? (rawBackdropPath.startsWith('/static') ? rawBackdropPath : assetUrl(rawBackdropPath))
         : null;
-    const phaseLower = String(context?.activeChat?.state_snapshot?.world_clock?.time_of_day || context?.activeChat?.story_time || '').toLowerCase();
+    const snap = context?.activeChat?.state_snapshot || {};
+    const liveClock = snap.world_clock || {};
+    const livePhaseLabel = liveClock.time_of_day || context?.activeChat?.story_time || null;
+    const liveWeather = snap.weather || null;
+    const liveMood = snap.character_mood || null;
+    const discoveredNpcs = Array.isArray(snap.discovered_npcs) ? snap.discovered_npcs : [];
+    const phaseLower = String(livePhaseLabel || '').toLowerCase();
     const phaseTintClass = phaseLower.includes('night')
-        ? 'from-indigo-950/90 via-[#0B0E14]/88 to-[#0B0E14]/95'
+        ? 'from-indigo-950/80 via-[#0B0E14]/70 to-[#0B0E14]/92'
         : phaseLower.includes('dawn') || phaseLower.includes('evening') || phaseLower.includes('dusk')
-            ? 'from-amber-950/70 via-[#0B0E14]/85 to-[#0B0E14]/95'
-            : 'from-slate-900/75 via-[#0B0E14]/85 to-[#0B0E14]/95';
+            ? 'from-amber-950/65 via-[#0B0E14]/68 to-[#0B0E14]/92'
+            : 'from-slate-900/65 via-[#0B0E14]/65 to-[#0B0E14]/90';
+
+    // Resizable & customizable workspace layout (persisted in localStorage)
+    const readLsNum = (key, fallback, min, max) => {
+        try {
+            const v = Number(localStorage.getItem(key));
+            return Number.isFinite(v) && v >= min && v <= max ? v : fallback;
+        } catch {
+            return fallback;
+        }
+    };
+    const readLsStr = (key, fallback, allowed) => {
+        try {
+            const v = localStorage.getItem(key);
+            return v && allowed.includes(v) ? v : fallback;
+        } catch {
+            return fallback;
+        }
+    };
+    const [portraitWidth, setPortraitWidth] = useState(() => readLsNum('tnh_chat_portrait_w', 260, 170, 440));
+    const [portraitCollapsed, setPortraitCollapsed] = useState(() => {
+        try { return localStorage.getItem('tnh_chat_portrait_hidden') === '1'; } catch { return false; }
+    });
+    const [sidebarWidth, setSidebarWidth] = useState(() => readLsNum('tnh_chat_sidebar_w', 288, 220, 440));
+    const [inspectorWidth, setInspectorWidth] = useState(() => readLsNum('tnh_chat_inspector_w', 360, 280, 580));
+    const [chatWidth, setChatWidth] = useState(() => readLsStr('tnh_chat_col_width', 'standard', ['compact', 'standard', 'wide']));
+    const [chatFontSize, setChatFontSize] = useState(() => readLsStr('tnh_chat_font_size', 'md', ['sm', 'md', 'lg']));
+    const [showDisplayPopover, setShowDisplayPopover] = useState(false);
+
+    const updateSidebarWidth = useCallback((w) => {
+        setSidebarWidth(w);
+        try { localStorage.setItem('tnh_chat_sidebar_w', String(Math.round(w))); } catch { /* ignore */ }
+    }, []);
+    const updateInspectorWidth = useCallback((w) => {
+        setInspectorWidth(w);
+        try { localStorage.setItem('tnh_chat_inspector_w', String(Math.round(w))); } catch { /* ignore */ }
+    }, []);
+    const togglePortraitCollapsed = useCallback(() => {
+        setPortraitCollapsed((prev) => {
+            const next = !prev;
+            try { localStorage.setItem('tnh_chat_portrait_hidden', next ? '1' : '0'); } catch { /* ignore */ }
+            return next;
+        });
+    }, []);
+    const updateChatWidth = useCallback((val) => {
+        setChatWidth(val);
+        try { localStorage.setItem('tnh_chat_col_width', val); } catch { /* ignore */ }
+    }, []);
+    const updateChatFontSize = useCallback((val) => {
+        setChatFontSize(val);
+        try { localStorage.setItem('tnh_chat_font_size', val); } catch { /* ignore */ }
+    }, []);
+    const resetWorkspaceLayout = useCallback(() => {
+        setPortraitWidth(260);
+        setPortraitCollapsed(false);
+        setSidebarWidth(288);
+        setInspectorWidth(360);
+        setChatWidth('standard');
+        setChatFontSize('md');
+        try {
+            ['tnh_chat_portrait_w', 'tnh_chat_portrait_hidden', 'tnh_chat_sidebar_w', 'tnh_chat_inspector_w', 'tnh_chat_col_width', 'tnh_chat_font_size', 'tnh_chat_composer_h'].forEach((k) => localStorage.removeItem(k));
+        } catch { /* ignore */ }
+    }, []);
+
+    const handlePortraitResizeMouseDown = useCallback((e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = portraitWidth;
+        const onMove = (ev) => {
+            const raw = startW + (ev.clientX - startX);
+            if (raw < 110) {
+                setPortraitCollapsed(true);
+                try { localStorage.setItem('tnh_chat_portrait_hidden', '1'); } catch { /* ignore */ }
+                return;
+            }
+            const next = Math.max(170, Math.min(440, raw));
+            setPortraitWidth(next);
+            try { localStorage.setItem('tnh_chat_portrait_w', String(Math.round(next))); } catch { /* ignore */ }
+        };
+        const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+    }, [portraitWidth]);
+
+    const chatColumnMaxWidthCls = chatWidth === 'compact'
+        ? 'max-w-2xl'
+        : chatWidth === 'wide'
+            ? 'max-w-5xl'
+            : 'max-w-3xl';
 
     return (
         <motion.div 
@@ -187,28 +270,153 @@ function ChatWorkspaceLayout() {
             exit={{ opacity: 0 }}
         >
             <div className="flex flex-1 flex-row min-h-0 overflow-hidden">
-                <ChatSidebar {...context} />
+                <ChatSidebar
+                    {...context}
+                    sidebarWidth={sidebarWidth}
+                    onSidebarWidthChange={updateSidebarWidth}
+                />
                 
                 <div className={clsx("flex-col min-w-0 bg-[#0B0E14] relative flex-1 lg:flex-auto overflow-hidden", mobileTab === 'chat' ? "flex" : "hidden lg:flex")}>
-                    {activeBackdropUrl && (
-                        <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
+                    {/* Full-bleed Visual Novel Stage Backdrop (Location -> World Cover -> Ambient) */}
+                    <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
+                        {activeBackdropUrl ? (
                             <img
                                 src={activeBackdropUrl}
                                 alt=""
-                                className="w-full h-full object-cover opacity-20 scale-105 blur-[2px] transition-opacity duration-700"
+                                className="w-full h-full object-cover opacity-35 scale-105 blur-[3px] transition-all duration-700"
                             />
-                            <div className={clsx("absolute inset-0 bg-gradient-to-b", phaseTintClass)} />
+                        ) : (
+                            <div className="w-full h-full bg-[radial-gradient(circle_at_20%_20%,rgba(34,211,238,0.16),transparent_50%),radial-gradient(circle_at_80%_75%,rgba(168,85,247,0.16),transparent_50%)]" />
+                        )}
+                        <div className={clsx("absolute inset-0 bg-gradient-to-b", phaseTintClass)} />
+                    </div>
+
+                    <div className="relative z-10">
+                        <ChatWorkspaceHeader
+                            {...context}
+                            onSearchChange={(q) => setMessageSearch(q)}
+                            isStageMode={isStageMode}
+                            onToggleStageMode={() => setIsStageMode(v => !v)}
+                            onMentionCharacter={handleMentionCharacter}
+                        />
+                    </div>
+
+                    {/* Compact Stage Utility Strip (non-duplicated controls: Chats, Portrait, Weather, New NPCs, Reading Layout) */}
+                    {activeChatId && (
+                        <div className="relative z-20 px-4 py-1 bg-gray-950/50 backdrop-blur-md border-b border-white/10 flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                {context?.chatsCollapsed && (
+                                    <button
+                                        type="button"
+                                        onClick={() => context?.setChatsCollapsed?.(false)}
+                                        className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 hover:text-white transition-colors"
+                                        title="Open Chats drawer"
+                                    >
+                                        <PanelLeft size={12} /> Chats
+                                    </button>
+                                )}
+                                {linkedCharacter?.avatar_path && (
+                                    <button
+                                        type="button"
+                                        onClick={togglePortraitCollapsed}
+                                        className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 hover:text-white transition-colors"
+                                        title={portraitCollapsed ? 'Show character portrait stage' : 'Hide character portrait stage'}
+                                    >
+                                        {portraitCollapsed ? <Eye size={12} /> : <EyeOff size={12} />}
+                                        {portraitCollapsed ? 'Show Portrait' : 'Portrait'}
+                                    </button>
+                                )}
+                                {liveWeather && (
+                                    <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-gray-300 truncate max-w-[260px]">
+                                        <CloudRain size={11} className="text-sky-400 shrink-0" />
+                                        <span className="truncate">{liveWeather}</span>
+                                    </span>
+                                )}
+                                {discoveredNpcs.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => openContextTab('scene')}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/35 text-amber-200 text-[11px] font-semibold hover:bg-amber-500/30 transition-colors"
+                                    >
+                                        ✦ {discoveredNpcs.length} New NPC{discoveredNpcs.length === 1 ? '' : 's'}
+                                    </button>
+                                )}
+                            </div>
+                            <div className="relative shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowDisplayPopover((v) => !v)}
+                                    className={clsx(
+                                        "inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-xs transition-colors",
+                                        showDisplayPopover
+                                            ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-200"
+                                            : "bg-white/5 hover:bg-white/10 border-white/10 text-gray-300 hover:text-white"
+                                    )}
+                                    title="Reading width, text size & layout"
+                                >
+                                    <Type size={12} />
+                                    <span className="hidden sm:inline">Display</span>
+                                </button>
+                                {showDisplayPopover && (
+                                    <div className="absolute right-0 mt-1.5 w-60 rounded-xl bg-gray-900/95 backdrop-blur-xl border border-white/15 p-3 shadow-2xl space-y-3 z-50">
+                                        <div>
+                                            <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-400 mb-1.5">Reading Width</div>
+                                            <div className="grid grid-cols-3 gap-1">
+                                                {[['compact', 'Compact'], ['standard', 'Standard'], ['wide', 'Wide']].map(([val, lbl]) => (
+                                                    <button
+                                                        key={val}
+                                                        type="button"
+                                                        onClick={() => updateChatWidth(val)}
+                                                        className={clsx(
+                                                            "px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors",
+                                                            chatWidth === val
+                                                                ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-100"
+                                                                : "bg-white/5 border-white/10 text-gray-400 hover:text-white"
+                                                        )}
+                                                    >
+                                                        {lbl}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-400 mb-1.5">Text Size</div>
+                                            <div className="grid grid-cols-3 gap-1">
+                                                {[['sm', 'S'], ['md', 'M'], ['lg', 'L']].map(([val, lbl]) => (
+                                                    <button
+                                                        key={val}
+                                                        type="button"
+                                                        onClick={() => updateChatFontSize(val)}
+                                                        className={clsx(
+                                                            "px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors",
+                                                            chatFontSize === val
+                                                                ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-100"
+                                                                : "bg-white/5 border-white/10 text-gray-400 hover:text-white"
+                                                        )}
+                                                    >
+                                                        {lbl}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <div className="pt-1.5 border-t border-white/10 flex justify-end">
+                                            <button
+                                                type="button"
+                                                onClick={() => { resetWorkspaceLayout(); setShowDisplayPopover(false); }}
+                                                className="inline-flex items-center gap-1 text-[11px] text-gray-400 hover:text-white"
+                                            >
+                                                <RotateCcw size={11} /> Reset layout
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
                         </div>
                     )}
-                    <ChatWorkspaceHeader
-                        {...context}
-                        onSearchChange={(q) => setMessageSearch(q)}
-                        isStageMode={isStageMode}
-                        onToggleStageMode={() => setIsStageMode(v => !v)}
-                        onMentionCharacter={handleMentionCharacter}
-                    />
 
-                    {activeChatId && <CharacterAffinityHUD />}
+                    <div className="relative z-10">
+                        {activeChatId && <CharacterAffinityHUD />}
+                    </div>
 
                     <AnimatePresence>
                         {!ttsEnabled && !ttsBannerDismissed && (
@@ -241,49 +449,99 @@ function ChatWorkspaceLayout() {
                         )}
                     </AnimatePresence>
 
-                    <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 custom-scrollbar" ref={listContainerRef}>
-                        {!activeChatId && messages.length === 0 ? (
-                            <div className="h-full flex flex-col items-center justify-center px-4">
-                                <EmptyState
-                                    type="roleplay"
-                                    icon={MessageSquare}
-                                    title="Welcome to Roleplay"
-                                    description="Select a chat or create a new one to begin your roleplay."
-                                    primaryLabel="New chat"
-                                    primaryAction={() => setShowNewChatModal(true)}
-                                    secondaryLabel="Browse scenarios"
-                                    secondaryAction={() => navigate('/scenarios')}
-                                />
-                                {characters.length > 0 && (
-                                    <div className="mt-2 flex flex-wrap justify-center gap-2">
-                                        {characters.slice(0, 3).map((c) => (
-                                            <button
-                                                key={c.id}
-                                                type="button"
-                                                onClick={() => setShowNewChatModal(true)}
-                                                className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-gray-300 hover:bg-white/10 hover:text-white transition-colors"
-                                            >
-                                                {c.name}
-                                            </button>
-                                        ))}
+                    {/* Visual Novel Stage Body: Resizable Character Portrait + Frosted-Glass Dialogue Stream */}
+                    <div className="relative z-10 flex-1 flex min-h-0 overflow-hidden">
+                        {activeChatId && linkedCharacter?.avatar_path && !portraitCollapsed && (
+                            <>
+                                <aside
+                                    style={{ width: `${portraitWidth}px` }}
+                                    className="hidden lg:flex flex-col justify-end shrink-0 p-4 pr-2 select-none"
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowCharacterDetails(true)}
+                                        className="group relative w-full h-[68vh] max-h-[580px] rounded-3xl overflow-hidden border border-white/15 bg-gray-950/40 backdrop-blur-md shadow-2xl text-left transition-transform hover:scale-[1.01]"
+                                        title={`Inspect ${linkedCharacter.name}`}
+                                    >
+                                        <img
+                                            src={getAvatarUrl(linkedCharacter.id)}
+                                            alt={linkedCharacter.name}
+                                            className="w-full h-full object-cover object-top"
+                                        />
+                                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-gray-950 via-gray-950/75 to-transparent p-4 pt-12">
+                                            <div className="text-base font-bold text-white drop-shadow truncate">
+                                                {linkedCharacter.name}
+                                            </div>
+                                            {liveMood && (
+                                                <p className="text-[11px] text-cyan-200/90 line-clamp-2 mt-0.5 leading-snug">
+                                                    {liveMood}
+                                                </p>
+                                            )}
+                                        </div>
+                                    </button>
+                                </aside>
+                                <div
+                                    role="separator"
+                                    aria-orientation="vertical"
+                                    aria-label="Resize portrait stage"
+                                    title="Drag to resize portrait stage (drag left to collapse)"
+                                    onMouseDown={handlePortraitResizeMouseDown}
+                                    className="hidden lg:flex items-center justify-center w-2 shrink-0 cursor-col-resize group/split select-none"
+                                >
+                                    <div className="w-0.5 h-16 rounded-full bg-white/10 group-hover/split:bg-cyan-400/70 transition-colors" />
+                                </div>
+                            </>
+                        )}
+                        <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 pb-16 custom-scrollbar" ref={listContainerRef}>
+                            <div className={clsx(chatColumnMaxWidthCls, "mx-auto h-full transition-[max-width] duration-200")}>
+                                {!activeChatId && messages.length === 0 ? (
+                                    <div className="h-full flex flex-col items-center justify-center px-4">
+                                        <EmptyState
+                                            type="roleplay"
+                                            icon={MessageSquare}
+                                            title="Welcome to Roleplay"
+                                            description="Select a chat or create a new one to begin your roleplay."
+                                            primaryLabel="New chat"
+                                            primaryAction={() => setShowNewChatModal(true)}
+                                            secondaryLabel="Browse worlds"
+                                            secondaryAction={() => navigate('/worlds')}
+                                        />
+                                        {characters.length > 0 && (
+                                            <div className="mt-2 flex flex-wrap justify-center gap-2">
+                                                {characters.slice(0, 3).map((c) => (
+                                                    <button
+                                                        key={c.id}
+                                                        type="button"
+                                                        onClick={() => setShowNewChatModal(true)}
+                                                        className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-gray-300 hover:bg-white/10 hover:text-white transition-colors"
+                                                    >
+                                                        {c.name}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        )}
                                     </div>
+                                ) : (
+                                    <MessageTimeline fontSize={chatFontSize} />
                                 )}
                             </div>
-                        ) : (
-                            <MessageTimeline />
-                        )}
+                        </div>
                     </div>
-                    
-                    <ChatInputContainer
-                        {...context}
-                        onOpenFullSettings={() => openContextTab('generation')}
-                    />
+
+                    <div className="relative z-10">
+                        <ChatInputContainer
+                            {...context}
+                            onOpenFullSettings={() => openContextTab('generation')}
+                        />
+                    </div>
                 </div>
                 
                 <InspectorShell
                     open={!contextCollapsed || timelineVisible || mobileTab === 'context'}
                     onClose={() => { setMobileTab('chat'); setTimelineVisible(false); setContextCollapsed(true); }}
                     title="Context & Settings"
+                    width={inspectorWidth}
+                    onWidthChange={updateInspectorWidth}
                     tabs={[
                         { id: 'state', label: 'State', icon: Settings },
                         { id: 'timeline', label: 'Timeline', icon: GitBranch },
@@ -293,11 +551,27 @@ function ChatWorkspaceLayout() {
                 >
                     {{
                         state: activeChatId ? (
-                            <ChatContextPanel
-                                activeChatId={activeChatId}
-                                activeTab={contextPanelTab}
-                                onTabChange={setContextPanelTab}
-                            />
+                            <div className="space-y-3">
+                                {discoveredNpcs.length > 0 && (
+                                    <div className="px-4 pt-3">
+                                        <DiscoveredNpcsCard
+                                            worldId={context?.activeChat?.world_id}
+                                            chatId={activeChatId}
+                                            discoveredNpcs={discoveredNpcs}
+                                            onPromoted={() => {
+                                                queryClient.invalidateQueries({ queryKey: ['chat', activeChatId] });
+                                                queryClient.invalidateQueries({ queryKey: ['characters'] });
+                                                queryClient.invalidateQueries({ queryKey: ['world-dashboard'] });
+                                            }}
+                                        />
+                                    </div>
+                                )}
+                                <ChatContextPanel
+                                    activeChatId={activeChatId}
+                                    activeTab={contextPanelTab}
+                                    onTabChange={setContextPanelTab}
+                                />
+                            </div>
                         ) : (
                             <div className="p-6 text-center text-sm text-gray-500">
                                 Select a chat to view context
@@ -328,20 +602,20 @@ function ChatWorkspaceLayout() {
 
             <AnimatePresence>
                 {showNewChatModal && (
-                    <NewChatModal
-                        characters={characters}
-                        lorebooks={lorebooks}
-                        locations={locations}
-                        worlds={worlds}
-                        personas={personasCtx}
-                        lorebooksError={queryErrors.lorebooks?.error}
-                        onRetryLorebooks={queryErrors.lorebooks?.refetch}
-                        onCreate={confirmCreateChat}
+                    <EnterWorldModal
+                        isOpen={showNewChatModal}
                         onClose={closeNewChatWizard}
                         initialWorldId={newChatPreseed?.worldId || null}
-                        initialCharacterId={newChatPreseed?.characterId || null}
-                        existingTimelines={existingTimelines}
-                        onResumeChat={handleResumeChat}
+                        initialMode="chat"
+                        onLaunched={(res) => {
+                            if (res?.mode === 'story' && res.story_id) {
+                                setShowNewChatModal(false);
+                                navigate(`/story/${res.story_id}`);
+                            } else if (res?.chat_id) {
+                                selectChat(res.chat_id);
+                                setMobileTab('chat');
+                            }
+                        }}
                     />
                 )}
                 {showCharacterDetails && (
@@ -497,6 +771,7 @@ function ChatWorkspaceLayout() {
                 linkedCharacter={linkedCharacter}
                 characters={characters}
                 chatImages={chatImages}
+                fallbackBackdropUrl={activeBackdropUrl}
                 activeStreams={context.activeStreams}
                 onSendMessage={context.handleSendMessage}
                 onGenerateTTS={context.handleGenerateTTS}

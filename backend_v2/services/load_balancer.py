@@ -118,8 +118,7 @@ def set_poller_health(
     every remote/direct provider on a 30s cadence, so duplicating a real
     round trip at dispatch is wasted work: the poller records each
     online/offline transition here and dispatch reads it through the existing
-    TTL path (`_check_provider_health`'s first cache hit; default 45s,
-    `COMFY_LB_HEALTH_CACHE_TTL_SECONDS`). An offline
+    15s TTL path (`_check_provider_health`'s first cache hit). An offline
     provider is skipped without any probe, let alone a wake ping.
 
     Same cache, same keys as the dispatch path:
@@ -132,9 +131,9 @@ def set_poller_health(
       miss lands back on the normal engine probe, which answers honestly.
 
     The TTL is what keeps a stale verdict from setting into a permanent
-    position: the poller only writes on transitions, so once the TTL
-    lapses dispatch returns to its own evidence. There is no reset
-    mechanism and none is needed — writes into a TTL map age out by themselves.
+    position: the poller only writes on transitions, so after 15s dispatch
+    returns to its own evidence. There is no reset mechanism and none is
+    needed — writes into a TTL máp age out by themselves.
     """
     base = f"in_process:{provider_id}"
     if healthy:
@@ -474,7 +473,7 @@ class LoadBalancer:
         LoadBalancer.load_state_from_db(session, self.runtime_state, state_id=self.state_id)
 
     async def _check_provider_health(self, provider: Provider, task_type: str = "image") -> bool:
-        """Probe the provider's in-process engine health, caching the result for the health-cache TTL (default 45s)."""
+        """Probe the provider's in-process engine health, caching the result for 15 seconds."""
         cache_key = f"in_process:{provider.id}:{task_type}" if task_type else f"in_process:{provider.id}"
 
         # Circuit-breaker: skip providers with a long failure streak. The
@@ -486,10 +485,10 @@ class LoadBalancer:
         # In-process compute engine health probe
         from services.engines.engine_factory import can_create_engine, get_engine
 
-        if cache_key in _provider_health_cache:
-            return _provider_health_cache[cache_key]
         if not can_create_engine(provider):
             return False
+        if cache_key in _provider_health_cache:
+            return _provider_health_cache[cache_key]
         try:
             engine = get_engine(provider.id, provider)
             if engine is None:

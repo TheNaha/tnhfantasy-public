@@ -410,6 +410,7 @@ class _LLMReducer:
                 "prompt_tokens": usage_dict.get("prompt_tokens"),
                 "completion_tokens": usage_dict.get("completion_tokens"),
                 "total_tokens": usage_dict.get("total_tokens"),
+                "cached_tokens": usage_dict.get("cached_tokens"),
                 "elapsed_ms": round(elapsed_total * 1000, 1),
             }
             return {
@@ -427,6 +428,7 @@ class _LLMReducer:
                     "prompt_tokens": usage_dict.get("prompt_tokens"),
                     "completion_tokens": usage_dict.get("completion_tokens"),
                     "total_tokens": usage_dict.get("total_tokens"),
+                    "cached_tokens": usage_dict.get("cached_tokens"),
                     "speed_tps": avg_speed_tps,
                     "elapsed_seconds": round(elapsed_total, 1),
                 },

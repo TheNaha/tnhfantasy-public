@@ -212,16 +212,19 @@ async def audit_stage(ctx: dict[str, Any]) -> Any:
     )
     ctx["audit_decision"] = audit_decision
 
-    # Continuation check: check finish_reason == "length" first, fallback to
-    # Laya is_complete
+    # Continuation check: ONLY continue when the provider actually truncated on
+    # token limit (`finish_reason == "length"`), capped at max 1 continuation.
+    # Relying on the LLM judge `audit_decision.is_complete` caused normal
+    # multi-paragraph replies to chain 2+ unwanted continuations and halt the
+    # pipeline before `state_updater` ever ran.
     finish_reason = (
         final_result.get("finish_reason")
         or (outputs[0].get("finish_reason") if outputs and isinstance(outputs[0], dict) else None)
         or ""
     )
-    is_incomplete = (finish_reason == "length") or (not audit_decision.is_complete)
-    # The budget counts ATTEMPTS: the original plus its continuations.
-    if is_incomplete and (continuation_count + 1) < _max_continuation_attempts():
+    is_incomplete = finish_reason == "length"
+    max_attempts = min(_max_continuation_attempts(), 2)  # original + at most 1 continuation
+    if is_incomplete and (continuation_count + 1) < max_attempts:
         cont_job_id = await _enqueue_continuation(ctx, finish_reason=finish_reason)
         if cont_job_id:
             ctx["halt"] = True
@@ -331,13 +334,13 @@ async def _enqueue_continuation(ctx: dict[str, Any], *, finish_reason: str) -> s
         model=_chat_model("chat_reply", chat_obj, session),
         samplers={**sampler_overrides(chat_obj), **cont_samplers},
         session=session,
-        pin_provider_id=chat_obj.llm_provider_id,
+        pin_provider_id=chat_obj.llm_provider_id or getattr(job, "provider_id", None),
         pin_fallbacks=chat_obj.llm_fallback_targets,
         type_="chat_reply",
         source="continuation",
         extra_metadata={
             "continuation_count": continuation_count + 1,
-            "continuation_of_job_id": job.id,
+            "continuation_of_job_id": job_meta.get("continuation_of_job_id") or job.id,
             "branch_id": job_meta.get("branch_id"),
             "autonomous_turn_count": job_meta.get("autonomous_turn_count", 1),
             "max_autonomous_turns": job_meta.get("max_autonomous_turns", MAX_AUTONOMOUS_TURNS),
@@ -465,7 +468,8 @@ async def update_stage(ctx: dict[str, Any]) -> str | None:
         return None
 
     autonomy_level = getattr(chat_obj, "director_autonomy_level", "balanced") or "balanced"
-    max_turns = getattr(chat_obj, "max_autonomous_turns", MAX_AUTONOMOUS_TURNS) or MAX_AUTONOMOUS_TURNS
+    _raw_max_turns = getattr(chat_obj, "max_autonomous_turns", None)
+    max_turns = int(_raw_max_turns) if _raw_max_turns is not None else 0
     current_turns = int(ctx.get("current_turns", 1))
     job_meta = ctx.get("job_meta") or {}
     # The images this exchange has already spent. The deferred chain runs in
@@ -475,7 +479,7 @@ async def update_stage(ctx: dict[str, Any]) -> str | None:
     image_counter_key = tool_counter_key(IMAGE_TOOL_NAME)
     images_spent = int(ctx.get(image_counter_key) or 0)
 
-    should_chain = autonomy_level != "strict" and current_turns < max_turns
+    should_chain = autonomy_level != "strict" and max_turns > 0 and current_turns < max_turns
     # `turn` is the turn that JUST RAN, not the turn to create.
     #
     # It used to be `current_turns + 1`, which made the deferred and the
@@ -574,13 +578,13 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
     # (the payload carries them), and the two agree because the payload was
     # built from the same chat.
     autonomy_level = ctx.get("autonomy_level") or getattr(chat_obj, "director_autonomy_level", "balanced") or "balanced"
-    max_turns = int(
-        ctx.get("max_turns") or getattr(chat_obj, "max_autonomous_turns", MAX_AUTONOMOUS_TURNS) or MAX_AUTONOMOUS_TURNS
-    )
+    _raw_max_turns = ctx.get("max_turns")
+    if _raw_max_turns is None:
+        _raw_max_turns = getattr(chat_obj, "max_autonomous_turns", None)
+    max_turns = int(_raw_max_turns) if _raw_max_turns is not None else 0
 
-    # The budget. "Up to 4 autonomous turns" means the chain stops when the
-    # turn that just ran was the fourth.
-    if autonomy_level == "strict" or current_turns >= max_turns:
+    # The budget. When max_turns == 0, autonomous continuations are OFF (1 user turn = 1 char reply).
+    if autonomy_level == "strict" or max_turns <= 0 or current_turns >= max_turns:
         logger.info(
             "laya_chain_budget_exhausted",
             chat_id=chat_id,
@@ -958,3 +962,145 @@ async def chain_stage(ctx: dict[str, Any]) -> str | None:
         )
 
     return followup_job.id if followup_job is not None else None
+
+
+# Scene-boundary signals that merit an automatic post-turn atmospheric Narrator beat.
+_NARRATOR_TRANSITION_GATES: frozenset[str] = frozenset(
+    {"gate_location_or_scene", "gate_world_clock", "gate_weather_environment"}
+)
+_NARRATOR_TRANSITION_FIELDS: frozenset[str] = frozenset(
+    {"story_location", "story_time", "weather"}
+)
+NARRATOR_COOLDOWN_MESSAGES: int = 3
+
+
+def should_trigger_scene_transition_narrator(
+    *,
+    allow_narration: bool,
+    triggered_gates: list[str] | None,
+    applied_fields: list[str] | None,
+    recent_messages: list[Any],
+) -> bool:
+    """Decide whether a decoupled post-turn atmospheric Narrator beat should fire.
+
+    Independent of `max_autonomous_turns`: fires at most once after a real
+    scene boundary (location change, time/phase shift, or weather shift) with
+    a 3-message cooldown so it never spams dialogue turns.
+    """
+    if not allow_narration:
+        return False
+    gates_hit = set(triggered_gates or []) & _NARRATOR_TRANSITION_GATES
+    fields_hit = set(applied_fields or []) & _NARRATOR_TRANSITION_FIELDS
+    if not gates_hit and not fields_hit:
+        return False
+
+    # Enforce 3-message cooldown across recent non-world_state messages
+    meaningful = []
+    for m in recent_messages:
+        meta = (m.get("message_metadata") if isinstance(m, dict) else getattr(m, "message_metadata", None)) or {}
+        if meta.get("source") == "world_state":
+            continue
+        meaningful.append(m)
+    for m in meaningful[-NARRATOR_COOLDOWN_MESSAGES:]:
+        kind = m.get("kind") if isinstance(m, dict) else getattr(m, "kind", None)
+        kind_val = getattr(kind, "value", kind)
+        meta = (m.get("message_metadata") if isinstance(m, dict) else getattr(m, "message_metadata", None)) or {}
+        if kind_val == "narrator" or meta.get("source") == "narrator":
+            return False
+    return True
+
+
+async def maybe_enqueue_scene_transition_narrator(
+    session,
+    *,
+    job_service,
+    chat_id: str,
+    character_id: str | None = None,
+    triggered_gates: list[str] | None = None,
+    applied_summary: dict[str, Any] | None = None,
+    branch_id: str | None = None,
+) -> str | None:
+    """Enqueue a non-blocking 2-3 sentence atmospheric Narrator beat on scene transitions."""
+    from config import get_system_prompt_blocks
+    from core.entities import Character, Chat
+    from infrastructure.repositories.message_repo import MessageRepository
+    from services.context_builder import build_context
+    from services.job_queue import queue_manager
+    from services.llm_workflow import build_chat_llm_workflow, sampler_overrides
+    from services.orchestrator_service import NARRATOR_SYSTEM_PROMPT
+
+    chat_obj = session.get(Chat, chat_id)
+    if not chat_obj or not getattr(chat_obj, "allow_narration", True):
+        return None
+
+    msg_repo = MessageRepository(session)
+    recent_objs = msg_repo.list_by_chat(chat_id, limit=12, newest_first=True, branch_id=branch_id)
+    applied_fields = (applied_summary or {}).get("applied_fields") if isinstance(applied_summary, dict) else []
+
+    if not should_trigger_scene_transition_narrator(
+        allow_narration=bool(getattr(chat_obj, "allow_narration", True)),
+        triggered_gates=triggered_gates,
+        applied_fields=applied_fields,
+        recent_messages=recent_objs,
+    ):
+        return None
+
+    char_obj = (
+        session.get(Character, character_id or chat_obj.character_id)
+        if (character_id or chat_obj.character_id)
+        else None
+    )
+    narrator_prompt = (get_system_prompt_blocks() or {}).get("narrator") or NARRATOR_SYSTEM_PROMPT
+    _sys, context, _sections = await asyncio.to_thread(
+        build_context,
+        session,
+        "chat",
+        chat_obj,
+        recent_objs[-6:],
+    )
+
+    snap = chat_obj.state_snapshot if isinstance(chat_obj.state_snapshot, dict) else {}
+    wc = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
+    loc_label = wc.get("location") or chat_obj.story_location or "the current scene"
+    phase_label = wc.get("time_of_day") or chat_obj.story_time or ""
+    weather_label = snap.get("weather") or ""
+    transition_hint = (
+        f"[Scene Transition Beat] Location: {loc_label}"
+        + (f" | Time: {phase_label}" if phase_label else "")
+        + (f" | Weather: {weather_label}" if weather_label else "")
+        + ". Write strictly 2–3 vivid, concrete atmospheric sentences capturing the shift in place, light, weather, or time. "
+        "Do NOT speak as any character or repeat their dialogue."
+    )
+
+    workflow, metadata = build_chat_llm_workflow(
+        messages=[
+            {"role": "system", "content": narrator_prompt},
+            *context,
+            {"role": "user", "content": transition_hint},
+        ],
+        chat_id=chat_id,
+        character_id=char_obj.id if char_obj else None,
+        model=_chat_model("narrator", chat_obj, session),
+        samplers=sampler_overrides(chat_obj),
+        session=session,
+        pin_provider_id=chat_obj.llm_provider_id,
+        pin_fallbacks=chat_obj.llm_fallback_targets,
+        type_="narrator",
+        source="narrator",
+        extra_metadata={
+            "background": True,
+            "scene_transition_narrator": True,
+            "max_autonomous_turns": 0,
+            "branch_id": branch_id,
+        },
+    )
+    job = await job_service.create_job(task_type="llm", workflow=workflow, metadata=metadata)
+    await queue_manager.enqueue(job.id, task_type="llm")
+    logger.info(
+        "scene_transition_narrator_enqueued",
+        chat_id=chat_id,
+        job_id=job.id,
+        location=loc_label,
+        triggered_gates=list(triggered_gates or []),
+    )
+    return job.id

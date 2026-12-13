@@ -72,6 +72,11 @@ export default function ContextTracePanel({ trace, meta = {} }) {
     const breakdown = trace.tokens_breakdown || {};
     const pctUsed = Math.min(100, Math.round((totalInputTokens / budgetTokens) * 100));
     const tokensOut = meta.token_usage?.completion_tokens ?? meta.completion_tokens ?? meta.tokens_out ?? null;
+    const promptTok = meta.token_usage?.prompt_tokens ?? totalInputTokens;
+    const cachedTok = meta.token_usage?.cached_tokens ?? null;
+    const cacheHitPct =
+        cachedTok != null && promptTok > 0 ? Math.min(100, Math.round((cachedTok / promptTok) * 100)) : null;
+    const staticPrefixTok = trace.static_prefix_tokens ?? null;
 
     return (
         <div className="mt-1 rounded-xl border border-white/10 bg-gray-900/40 overflow-hidden">
@@ -104,6 +109,21 @@ export default function ContextTracePanel({ trace, meta = {} }) {
                         <span>{tokensOut} tok</span>
                     </span>
                 )}
+                {cacheHitPct != null ? (
+                    <span
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 text-3xs font-mono shrink-0"
+                        title={`KV Prompt Cache Hit: ${cachedTok.toLocaleString()} / ${promptTok.toLocaleString()} prompt tokens cached`}
+                    >
+                        <span>KV {cacheHitPct}%</span>
+                    </span>
+                ) : staticPrefixTok != null && totalInputTokens > 0 ? (
+                    <span
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-300/80 text-3xs font-mono shrink-0"
+                        title={`Static KV-cacheable prefix: ${staticPrefixTok.toLocaleString()} tokens`}
+                    >
+                        <span>Prefix {Math.min(100, Math.round((staticPrefixTok / totalInputTokens) * 100))}%</span>
+                    </span>
+                ) : null}
 
                 <span className="ml-auto text-gray-600 font-mono text-3xs shrink-0 truncate">
                     {totalInputTokens > 0 ? `${totalInputTokens.toLocaleString()} / ${budgetTokens.toLocaleString()} tok · ` : ''}

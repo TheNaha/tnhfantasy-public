@@ -86,12 +86,10 @@ export function ModelTagEditor({ modelId, tags = [] }) {
 
     const addMutation = useMutation({
         mutationFn: (tag) => modelsApi.addTag(modelId, tag),
-        onSuccess: async (result, tag) => {
+        onSuccess: (result, tag) => {
             // Patch the provenance cache directly so the new tag renders (and is
             // deletable) immediately; the invalidation above is what makes it
             // *filterable*, which is the half that needs a round trip.
-            // F-2: cancel first so an in-flight refetch cannot land after.
-            await queryClient.cancelQueries({ queryKey: tagQueryKey(modelId) });
             queryClient.setQueryData(tagQueryKey(modelId), (prev) => {
                 const existing = prev?.tags || [];
                 if (existing.some((t) => t.tag === tag)) return prev;
@@ -110,8 +108,7 @@ export function ModelTagEditor({ modelId, tags = [] }) {
 
     const removeMutation = useMutation({
         mutationFn: (tag) => modelsApi.removeTag(modelId, tag),
-        onSuccess: async (_result, tag) => {
-            await queryClient.cancelQueries({ queryKey: tagQueryKey(modelId) });
+        onSuccess: (_result, tag) => {
             queryClient.setQueryData(tagQueryKey(modelId), (prev) => ({
                 tags: (prev?.tags || []).filter((t) => t.tag !== tag),
             }));
@@ -565,11 +562,7 @@ export default function ModelDetailsModal({ file, providers = [], onClose }) {
                                     <h3 className="text-sm font-medium text-gray-400 mb-2">Trigger Words</h3>
                                     <div className="flex flex-wrap gap-2">
                                         {trainedWords.map(word => (
-                                            <button
-                                                key={word}
-                                                type="button"
-                                                aria-label={`Copy trigger word ${word}`}
-                                                className="px-2 py-1 bg-blue-500/20 text-blue-300 rounded text-xs border border-blue-500/30 select-all cursor-pointer hover:bg-blue-500/30"
+                                            <span key={word} className="px-2 py-1 bg-blue-500/20 text-blue-300 rounded text-xs border border-blue-500/30 select-all cursor-pointer hover:bg-blue-500/30"
                                                 onClick={async () => {
                                                     // The helper resolves true/false and never
                                                     // rejects; claiming success regardless made a
@@ -582,7 +575,7 @@ export default function ModelDetailsModal({ file, providers = [], onClose }) {
                                                 }}
                                             >
                                                 {word}
-                                            </button>
+                                            </span>
                                         ))}
                                     </div>
                                 </div>

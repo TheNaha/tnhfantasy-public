@@ -24,8 +24,25 @@ import { X } from 'lucide-react';
  *   children    — { [tabId]: ReactNode } bodies, or a single node for
  *                 single-tab use (renders without a tab bar)
  */
-export default function InspectorShell({ open, onClose, tabs = [], activeTab, onTabChange, title = 'Inspector', children }) {
+export default function InspectorShell({ open, onClose, tabs = [], activeTab, onTabChange, title = 'Inspector', width = 360, onWidthChange, children }) {
     if (!open) return null;
+
+    const handleResizeMouseDown = (e) => {
+        if (!onWidthChange) return;
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = width;
+        const onMove = (ev) => {
+            const next = Math.max(280, Math.min(580, startW + (startX - ev.clientX)));
+            onWidthChange(next);
+        };
+        const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+    };
 
     const isMulti = tabs.length > 1 && children && typeof children === 'object' && !React.isValidElement(children);
     const body = isMulti ? children[activeTab] : children;
@@ -65,25 +82,38 @@ export default function InspectorShell({ open, onClose, tabs = [], activeTab, on
             <aside
                 aria-label={title}
                 data-testid="inspector-shell"
+                style={onWidthChange ? { '--inspector-w': `${width}px` } : undefined}
                 className={clsx(
-                    'flex flex-col overflow-hidden bg-gray-900',
+                    'relative flex flex-col overflow-hidden bg-gray-900',
                     // Mobile: bottom sheet.
                     'fixed inset-x-0 bottom-0 z-40 max-h-[78vh] rounded-t-3xl border-t border-white/10 shadow-2xl',
-                    // Desktop: in-flow rail.
-                    'lg:static lg:z-auto lg:max-h-none lg:w-[360px] lg:shrink-0 lg:rounded-none lg:border-l lg:border-t-0 lg:border-white/5 lg:bg-gray-900/70',
+                    // Desktop: in-flow rail (resizable when onWidthChange is provided).
+                    onWidthChange
+                        ? 'lg:static lg:z-auto lg:max-h-none lg:w-[var(--inspector-w)] lg:shrink-0 lg:rounded-none lg:border-l lg:border-t-0 lg:border-white/5 lg:bg-gray-900/70'
+                        : 'lg:static lg:z-auto lg:max-h-none lg:w-[360px] lg:shrink-0 lg:rounded-none lg:border-l lg:border-t-0 lg:border-white/5 lg:bg-gray-900/70',
                 )}
             >
+                {onWidthChange && (
+                    <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label={`Resize ${title}`}
+                        title="Drag to resize panel"
+                        onMouseDown={handleResizeMouseDown}
+                        className="hidden lg:block absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize z-20 hover:bg-cyan-400/40 active:bg-cyan-400/70 transition-colors"
+                    />
+                )}
                 <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/5 bg-gray-900/60 px-4 backdrop-blur-md lg:h-14">
                     <h3 className="flex items-center gap-2 text-sm font-semibold text-gray-200">{title}</h3>
                     <div className="flex items-center gap-1">
-                        {/* Mobile close (sheet); desktop uses the workspace collapse control. */}
                         <button
                             type="button"
                             onClick={onClose}
                             aria-label={`Close ${title}`}
-                            className="rounded-xl p-2 text-gray-400 hover:bg-white/10 hover:text-white lg:hidden"
+                            title={`Close ${title}`}
+                            className="rounded-xl p-1.5 text-gray-400 hover:bg-white/10 hover:text-white transition-colors"
                         >
-                            <X size={18} />
+                            <X size={16} />
                         </button>
                     </div>
                 </div>

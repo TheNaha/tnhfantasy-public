@@ -1,7 +1,7 @@
-import { memo, useMemo, useState, useRef, useEffect } from 'react';
+import { memo, useState, useRef, useEffect } from 'react';
 import clsx from 'clsx';
 import {
-    Activity, Check, ChevronLeft, ChevronRight, ChevronDown, Clock, Loader2, MapPin,
+    Activity, Check, ChevronLeft, ChevronRight, ChevronDown, Clock, Info, Loader2, MapPin,
     MessageSquare, Pencil, Pin, PinOff, RotateCcw, Undo2, Sparkles, Volume2, Trash2, ImageIcon
 } from 'lucide-react';
 import { thumbUrl, assetUrl } from '../../utils/assetUrl';
@@ -11,45 +11,10 @@ import MacroText from '../common/MacroText';
 import ContextTracePanel from './ContextTracePanel';
 import { useConfirmation } from '../../store/confirmationStore';
 
-/** One-line chips for a message's tool calls. Was copy-pasted into the
- *  assistant and tool branches and had already diverged (padding, the
- *  Array.isArray guard). The orchestrator-depth badge stays with the
- *  assistant branch, which is the only one that carries it. */
-function ToolCallChips({ toolCalls, compact = false }) {
-    if (!Array.isArray(toolCalls) || toolCalls.length === 0) return null;
-    return (
-        <>
-            {toolCalls.map((tc, idx) => {
-                const fn = tc.function || {};
-                let argsPreview = '';
-                try {
-                    const args = typeof fn.arguments === 'string'
-                        ? JSON.parse(fn.arguments)
-                        : (fn.arguments || {});
-                    argsPreview = Object.values(args)
-                        .filter(Boolean).map(String).join(' · ').slice(0, 80);
-                } catch {
-                    argsPreview = '';
-                }
-                return (
-                    <span
-                        key={`${tc.id ?? `tc-${idx}`}-${idx}`}
-                        title="Agentic tool call"
-                        className={`inline-flex items-center gap-1 px-2 ${compact ? 'py-1' : 'py-0.5'} rounded-lg bg-gray-800/40 border border-gray-700 text-xs text-purple-300 font-mono`}
-                    >
-                        <Activity size={compact ? 10 : 9} />
-                        {fn.name || 'tool'}
-                        {argsPreview ? `: ${argsPreview}` : ''}
-                    </span>
-                );
-            })}
-        </>
-    );
-}
-
-const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat, canRegenerate, onEdit, onDelete, onRegenerate, onRollback, onPin, onSwipe, onGenerateSwipe, onAvatarClick, onGenerateTTS, onIllustrate, illustratePending = false, ttsEnabled = false, voices = [], chatTtsVoiceId, characterVoiceId }) {
+const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat, canRegenerate, onEdit, onDelete, onRegenerate, onRollback, onPin, onSwipe, onGenerateSwipe, onAvatarClick, onGenerateTTS, onIllustrate, illustratePending = false, ttsEnabled = false, voices = [], chatTtsVoiceId, characterVoiceId, fontSize = 'md' }) {
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(msg.content);
+    const [showTrace, setShowTrace] = useState(false);
     const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
     const voiceBtnRef = useRef(null);
     const { confirm } = useConfirmation();
@@ -61,13 +26,11 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
     }, [voiceMenuOpen]);
 
     const hasVoices = Array.isArray(voices) && voices.length > 0;
-    // F-3: memoised so `memo(TavernMessage)` is not defeated by a fresh
-    // object identity on every MessageItem render.
-    const macroCtx = useMemo(() => ({
+    const macroCtx = {
         char: linkedCharacter?.name || activeChat?.character_name || '',
         user: activeChat?.persona_name || 'User',
         persona: activeChat?.persona_description || '',
-    }), [linkedCharacter?.name, activeChat?.character_name, activeChat?.persona_name, activeChat?.persona_description]);
+    };
 
     const meta = msg.message_metadata || {};
     const isNarrator = msg.kind === 'narrator' || meta.source === 'narrator';
@@ -113,16 +76,54 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
         setEditing(false);
     };
 
+    if (isNarrator && !editing) {
+        const rawNarration = (msg.content || '').trim();
+        const isShortBeat = rawNarration.length <= 320 && !rawNarration.includes('\n\n');
+        return (
+            <div className="w-full max-w-2xl mx-auto my-2.5 group/message">
+                <div className="flex items-center gap-3 mb-1.5 select-none">
+                    <div className="flex-1 h-px bg-gradient-to-r from-transparent via-amber-400/35 to-transparent" />
+                    <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-300/80">
+                        ✦ Scene
+                    </span>
+                    <div className="flex-1 h-px bg-gradient-to-r from-transparent via-amber-400/35 to-transparent" />
+                </div>
+                <div className={clsx(
+                    "rounded-2xl bg-amber-950/25 backdrop-blur-md border border-amber-400/20 px-5 sm:px-6 py-4 text-amber-100/90 shadow-lg",
+                    isShortBeat ? "text-center italic" : "text-left"
+                )}>
+                    <TavernMessage content={rawNarration} macroCtx={macroCtx} variant="narrator" fontSize={fontSize} />
+                </div>
+                <div className="flex items-center justify-center gap-1 mt-1 opacity-0 group-hover/message:opacity-100 transition-opacity">
+                    <button
+                        type="button"
+                        onClick={() => { setDraft(msg.content); setEditing(true); }}
+                        className="p-1 rounded-md text-gray-500 hover:text-amber-300 hover:bg-white/5"
+                        title="Edit narration"
+                    >
+                        <Pencil size={11} />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => onDelete?.(msg.id)}
+                        className="p-1 rounded-md text-gray-500 hover:text-red-400 hover:bg-white/5"
+                        title="Delete narration"
+                    >
+                        <Trash2 size={11} />
+                    </button>
+                </div>
+            </div>
+        );
+    }
+
     return (
         <div className={clsx(
-            "flex gap-2 sm:gap-3 max-w-[90%] sm:max-w-[85%] group/message",
+            "flex gap-2.5 sm:gap-3 max-w-[92%] sm:max-w-[86%] group/message",
             msg.role === 'user' ? "self-end flex-row-reverse" : "self-start flex-row"
         )}>
             {msg.role !== 'user' && msg.role !== 'system' && (
                 <button
                     type="button"
-                    disabled={!linkedCharacter?.avatar_path}
-                    aria-label={linkedCharacter?.name ? `View ${linkedCharacter.name}'s avatar` : 'Character avatar'}
                     onClick={() => linkedCharacter?.avatar_path && onAvatarClick?.(getAvatarUrl(linkedCharacter.id))}
                     className={clsx(
                         "w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-blue-500/20 to-purple-500/20 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden self-end",
@@ -197,12 +198,12 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                 ) : (
                     <>
                         {(msg.role === 'char' || msg.role === 'assistant') ? (
-                            <div className="flex flex-col gap-1.5 w-full">
-                                {msg.content && <TavernMessage content={msg.content} macroCtx={macroCtx} />}
+                            <div className="flex flex-col gap-2 w-full rounded-2xl bg-gray-950/65 backdrop-blur-md border border-white/10 px-5 sm:px-6 py-4 sm:py-5 shadow-xl">
+                                {msg.content && <TavernMessage content={msg.content} macroCtx={macroCtx} fontSize={fontSize} />}
                                 {ttsEnabled && meta.audio_path && (
                                     <audio src={assetUrl(meta.audio_path)} controls className="h-8 rounded w-full max-w-xs mt-1" />
                                 )}
-                                {Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0 && (
+                                {msg.tool_calls?.length > 0 && (
                                     <div className="flex flex-wrap items-center gap-1.5">
                                         {typeof meta.orchestrator_depth === 'number' && (
                                             <span
@@ -213,10 +214,33 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                                                 Step {meta.orchestrator_depth}/{5}
                                             </span>
                                         )}
-                                        <ToolCallChips toolCalls={msg.tool_calls} />
+                                        {msg.tool_calls.map((tc, idx) => {
+                                            const fn = tc.function || {};
+                                            let argsPreview = '';
+                                            try {
+                                                const args = typeof fn.arguments === 'string'
+                                                    ? JSON.parse(fn.arguments)
+                                                    : (fn.arguments || {});
+                                                argsPreview = Object.values(args)
+                                                    .filter(Boolean).map(String).join(' · ').slice(0, 80);
+                                            } catch {
+                                                argsPreview = '';
+                                            }
+                                            return (
+                                                <span
+                                                    key={`${tc.id ?? `tc-${idx}`}-${idx}`}
+                                                    title="Agentic tool call"
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-500/10 border border-purple-500/25 text-xs text-purple-300 font-mono"
+                                                >
+                                                    <Activity size={9} />
+                                                    {fn.name || 'tool'}
+                                                    {argsPreview ? `: ${argsPreview}` : ''}
+                                                </span>
+                                            );
+                                        })}
                                     </div>
                                 )}
-                                <ContextTracePanel trace={meta.context_trace} meta={meta} msg={msg} />
+                                {showTrace && <ContextTracePanel trace={meta.context_trace} meta={meta} msg={msg} />}
                                 {msg.image_path && (
                                     <div className="mt-1">
                                         <img src={thumbUrl(msg.image_path)} alt="Attachment" loading="lazy" decoding="async" className="rounded-2xl max-w-full h-auto border border-white/10 shadow-lg" />
@@ -245,8 +269,8 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                                 )}
                             </div>
                         ) : msg.role === 'user' ? (
-                            <div className="text-sm leading-relaxed break-words text-gray-100">
-                                <TavernMessage content={msg.content} alignRight macroCtx={macroCtx} />
+                            <div className="leading-relaxed break-words text-gray-100 rounded-2xl bg-cyan-950/55 backdrop-blur-md border border-cyan-400/20 px-4 py-3 shadow-lg">
+                                <TavernMessage content={msg.content} alignRight macroCtx={macroCtx} variant="user" fontSize={fontSize} />
                                 {ttsEnabled && meta.audio_path && (
                                     <audio src={assetUrl(meta.audio_path)} controls className="h-8 rounded w-full max-w-xs mt-1" />
                                 )}
@@ -258,7 +282,30 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                             </div>
                         ) : msg.kind === 'tool' ? (
                             <div className="flex flex-wrap items-center gap-1.5">
-                                <ToolCallChips toolCalls={msg.tool_calls} compact />
+                                {Array.isArray(msg.tool_calls) && msg.tool_calls.map((tc, idx) => {
+                                    const fn = tc.function || {};
+                                    let argsPreview = '';
+                                    try {
+                                        const args = typeof fn.arguments === 'string'
+                                            ? JSON.parse(fn.arguments)
+                                            : (fn.arguments || {});
+                                        argsPreview = Object.values(args)
+                                            .filter(Boolean).map(String).join(' · ').slice(0, 80);
+                                    } catch {
+                                        argsPreview = '';
+                                    }
+                                    return (
+                                        <span
+                                            key={`${tc.id ?? `tc-${idx}`}-${idx}`}
+                                            title="Agentic tool call"
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-500/10 border border-purple-500/25 text-xs text-purple-300 font-mono"
+                                        >
+                                            <Activity size={10} />
+                                            {fn.name || 'tool'}
+                                            {argsPreview ? `: ${argsPreview}` : ''}
+                                        </span>
+                                    );
+                                })}
                             </div>
                         ) : (
                             <div className={clsx("px-3 sm:px-4 py-3 rounded-2xl text-sm leading-relaxed break-words", isNarrator ? "bg-purple-500/10 text-purple-100/90 border border-purple-500/20 rounded-tl-sm italic" : "bg-yellow-500/10 text-yellow-200/80 border border-yellow-500/15 rounded-tl-sm text-xs italic")}>
@@ -400,6 +447,20 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                             >
                                 <Undo2 size={11} />
                             </button>
+                            {(msg.role === 'char' || msg.role === 'assistant') && meta.context_trace && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowTrace((v) => !v)}
+                                    className={clsx(
+                                        "p-1 min-w-6 min-h-6 rounded-md hover:bg-white/5 transition-colors",
+                                        showTrace ? "text-cyan-300 bg-cyan-500/15" : "text-gray-500 hover:text-cyan-300"
+                                    )}
+                                    title="Inspect context, tokens & KV cache hit"
+                                    aria-label="Inspect context trace"
+                                >
+                                    <Info size={11} />
+                                </button>
+                            )}
                             <button
                                 onClick={() => onPin?.(msg.id, !!msg.pinned)}
                                 className={clsx(

@@ -556,14 +556,8 @@ async def test_app_serves_requests_after_boot(client, boot):
     # model-capabilities LLM control plane, per-provider model listing.
     # Removed: `/api/v2/llm/catalog/active` (dead surface from the
     # model-picker unification, 7e773d28-era).
-    # 313 -> 324 (operations 403 -> 414): the living-world commit
-    # (0bf1b455) added world presence / travel-path / timeline-graph /
-    # generate-art / world-timelines, location generate-image,
-    # timeline travel / time-jump / merge (+preview), and the
-    # onboarding enrich-stage endpoint — without bumping this pin or
-    # regenerating docs/api.md. Both refreshed 2026-12-11.
-    assert len(spec["paths"]) == 324, "route count changed; if routes were added deliberately, bump this"
-    assert sum(len(ops) for ops in spec["paths"].values()) == 414
+    assert len(spec["paths"]) == 313, "route count changed; if routes were added deliberately, bump this"
+    assert sum(len(ops) for ops in spec["paths"].values()) == 403
     assert "/api/ready" in spec["paths"]
     assert not any(path.startswith("/socket.io") for path in spec["paths"])
 

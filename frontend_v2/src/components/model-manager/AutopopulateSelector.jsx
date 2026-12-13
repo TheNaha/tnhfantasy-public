@@ -174,12 +174,7 @@ export default function AutopopulateSelector({ modelId, modelName, modelType, on
                                     return (
                                         <div
                                             key={cm.id}
-                                            role="button"
-                                            tabIndex={0}
-                                            aria-label={`${isSelected ? 'Selected' : 'Select'} ${cm.name}`}
-                                            aria-pressed={isSelected}
                                             onClick={() => setSelectedCivitaiId(cm.id)}
-                                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedCivitaiId(cm.id); } }}
                                             className={`group relative bg-gray-800 rounded-xl overflow-hidden border-2 transition-all cursor-pointer ${isSelected
                                                 ? 'border-blue-500 ring-2 ring-blue-500/30'
                                                 : isBest
@@ -293,12 +288,7 @@ export default function AutopopulateSelector({ modelId, modelName, modelType, on
                                             return (
                                                 <div
                                                     key={cm.id}
-                                                    role="button"
-                                                    tabIndex={0}
-                                                    aria-label={`${isSelected ? 'Selected' : 'Select'} ${cm.name}`}
-                                                    aria-pressed={isSelected}
                                                     onClick={() => setSelectedCivitaiId(cm.id)}
-                                                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedCivitaiId(cm.id); } }}
                                                     className={`group relative bg-gray-800 rounded-xl overflow-hidden border-2 transition-all cursor-pointer ${isSelected
                                                         ? 'border-blue-500 ring-2 ring-blue-500/30'
                                                         : 'border-gray-700 hover:border-gray-500'

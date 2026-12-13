@@ -78,21 +78,11 @@ const InstalledModelRow = memo(function InstalledModelRow({
 
     return (
         <div
-            role="button"
-            tabIndex={0}
-            aria-label={isSelectMode ? `${isSelected ? 'Deselect' : 'Select'} ${file.display_name || file.filename}` : `View ${file.display_name || file.filename}`}
             onClick={() => {
                 if (isSelectMode) {
                     onToggleSelect(file);
                 } else {
                     onSelect(file);
-                }
-            }}
-            onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    if (isSelectMode) onToggleSelect(file);
-                    else onSelect(file);
                 }
             }}
             className={`group relative bg-[#0B0E14]/80 rounded-2xl overflow-hidden border transition-all duration-300 aspect-[2/3] cursor-pointer ${
@@ -612,10 +602,8 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
                                 const style = CATEGORY_STYLES[cat.directory] || CATEGORY_STYLES[meta.id] || { bar: 'bg-gray-500', text: 'text-gray-400' };
                                 const widthPct = Math.max(cat.percentage, 0.5);
                                 return (
-                                    <button
+                                    <div
                                         key={cat.directory}
-                                        type="button"
-                                        aria-label={`View ${meta.label} category: ${formatBytes(cat.total_bytes)}, ${cat.total_models} models`}
                                         style={{ width: `${widthPct}%` }}
                                         className={`${style.bar} h-full transition-all duration-300 hover:brightness-125 cursor-pointer`}
                                         title={`${meta.label}: ${formatBytes(cat.total_bytes)} (${cat.percentage}%) • ${cat.total_models} models - Click to view`}
@@ -641,17 +629,15 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
                                 const style = CATEGORY_STYLES[cat.directory] || CATEGORY_STYLES[meta.id] || { bar: 'bg-gray-500', text: 'text-gray-400', badge: 'bg-gray-500/10 border-gray-500/20' };
                                 const isCurrent = category === meta.id || category === cat.directory;
                                 return (
-                                    <button
+                                    <div
                                         key={cat.directory}
-                                        type="button"
-                                        aria-label={`View ${meta.label} category`}
                                         onClick={() => {
                                             if (meta.id) {
                                                 setCategory(meta.id);
                                                 setSelectedFiles([]);
                                             }
                                         }}
-                                        className={`text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
+                                        className={`p-2.5 rounded-xl border transition-all cursor-pointer ${
                                             isCurrent
                                                 ? 'bg-blue-600/15 border-blue-500/60 shadow-[0_0_12px_rgba(59,130,246,0.2)]'
                                                 : 'bg-black/30 border-white/5 hover:border-white/20 hover:bg-white/[0.02]'
@@ -681,7 +667,7 @@ export default function InstalledTab({ openConfirm, itemsPerPage = 20 }) {
                                                 className={`h-full ${style.bar} rounded-full`}
                                             />
                                         </div>
-                                    </button>
+                                    </div>
                                 );
                             })}
                         </div>

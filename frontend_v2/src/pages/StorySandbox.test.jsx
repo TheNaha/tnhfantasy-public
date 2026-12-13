@@ -179,9 +179,10 @@ function renderWithProviders(ui) {
 // falls back to the whole chapter) and the Generate button stays disabled.
 const waitForEditorHydrated = () =>
     waitFor(() => {
-        expect(
-            screen.getAllByRole('textbox').some(el => el.value?.includes('Once upon a time'))
-        ).toBe(true);
+        const hasProse = screen.queryAllByLabelText('Chapter content').some((el) =>
+            (el.value || el.textContent || '').includes('Once upon a time')
+        );
+        expect(hasProse).toBe(true);
     }, { timeout: 3000 });
 
 describe('StorySandbox page', () => {
@@ -240,8 +241,8 @@ describe('StorySandbox page', () => {
     it('shows editor with chapter content', async () => {
         renderWithProviders(<StorySandbox />);
         await waitFor(() => {
-            const textareas = screen.getAllByRole('textbox');
-            expect(textareas.some(el => el.value?.includes('Once upon a time'))).toBe(true);
+            const editors = screen.queryAllByLabelText('Chapter content');
+            expect(editors.some(el => (el.value || el.textContent || '').includes('Once upon a time'))).toBe(true);
         }, { timeout: 10000 });
         // 15000 rather than the previous 5000, and the inner waitFor raised from
         // 3000. Measured in isolation this test takes ~2.7 s to satisfy — so the
@@ -357,9 +358,7 @@ describe('StorySandbox page', () => {
             isLoading: false,
         });
         renderWithProviders(<StorySandbox />);
-        await waitFor(() => {
-            expect(screen.getByDisplayValue(/Once upon a time/)).toBeInTheDocument();
-        });
+        await waitForEditorHydrated();
         fireEvent.click(screen.getByTitle(/Show story beats/i));
         await waitFor(() => {
             expect(screen.getAllByText(/Opening move/).length).toBeGreaterThan(0);
@@ -394,9 +393,7 @@ describe('StorySandbox page', () => {
             isLoading: false,
         });
         renderWithProviders(<StorySandbox />);
-        await waitFor(() => {
-            expect(screen.getByDisplayValue(/Once upon a time/)).toBeInTheDocument();
-        });
+        await waitForEditorHydrated();
         fireEvent.click(screen.getByTitle(/Show story beats/i));
         await waitFor(() => {
             expect(screen.getAllByText(/Opening move/).length).toBeGreaterThan(0);
@@ -444,13 +441,11 @@ describe('StorySandbox page', () => {
         });
     });
 
-    it('opens AI action modal when Summarize button clicked', async () => {
+    it('opens AI action modal when Summarize Chapter menu item clicked', async () => {
         renderWithProviders(<StorySandbox />);
-        await waitFor(() => {
-            expect(screen.getByTitle(/summarize the selected text/i)).toBeInTheDocument();
-        });
         await waitForEditorHydrated();
-        fireEvent.click(screen.getByTitle(/summarize the selected text/i));
+        fireEvent.click(screen.getByLabelText('More story actions'));
+        fireEvent.click(screen.getByTitle(/summarize this chapter with ai/i));
         await waitFor(() => {
             expect(screen.getByText('Summarize')).toBeInTheDocument();
         });
@@ -460,11 +455,9 @@ describe('StorySandbox page', () => {
         const mockMutate = vi.fn().mockResolvedValue({ job_id: 'job-1' });
         mockStoryAiAction.mockReturnValue({ mutateAsync: mockMutate, isPending: false });
         renderWithProviders(<StorySandbox />);
-        await waitFor(() => {
-            expect(screen.getByTitle(/summarize the selected text/i)).toBeInTheDocument();
-        });
         await waitForEditorHydrated();
-        fireEvent.click(screen.getByTitle(/summarize the selected text/i));
+        fireEvent.click(screen.getByLabelText('More story actions'));
+        fireEvent.click(screen.getByTitle(/summarize this chapter with ai/i));
         await waitFor(() => {
             expect(screen.getByRole('dialog')).toBeInTheDocument();
         });
@@ -485,14 +478,14 @@ describe('StorySandbox page', () => {
         expect(awaitJobText).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'job-1' }));
     }, 15000);
 
-    it('shows toast error when Rewrite clicked without a selection', async () => {
+    it('switches between Rich editor and Markdown Source mode', async () => {
         renderWithProviders(<StorySandbox />);
+        await waitForEditorHydrated();
+        fireEvent.click(screen.getByRole('button', { name: 'Markdown Source' }));
         await waitFor(() => {
-            expect(screen.getByTitle(/rewrite the selected text/i)).toBeInTheDocument();
-        });
-        fireEvent.click(screen.getByTitle(/rewrite the selected text/i));
-        await waitFor(() => {
-            expect(toast.error).toHaveBeenCalledWith('Select some text in the editor first');
+            const ta = screen.getByLabelText('Chapter content');
+            expect(ta.tagName).toBe('TEXTAREA');
+            expect(ta.value).toContain('Once upon a time');
         });
     });
 
@@ -578,14 +571,23 @@ describe('StorySandbox auto-save durability', () => {
         vi.useRealTimers();
     });
 
+    const switchToSourceAndWait = async () => {
+        await waitFor(() => {
+            const editors = screen.queryAllByLabelText('Chapter content');
+            expect(editors.some((el) => (el.value || el.textContent || '').includes('Chapter one text'))).toBe(true);
+        }, { timeout: 3000 });
+        fireEvent.click(screen.getByRole('button', { name: 'Markdown Source' }));
+        await waitFor(() => expect(editor()?.value).toContain('Chapter one text'), { timeout: 3000 });
+    };
+
     const editor = () =>
         screen.getAllByRole('textbox').find((el) => el.tagName === 'TEXTAREA');
 
     it('writes the pending edit when the user switches chapter inside the window', async () => {
         renderWithProviders(<StorySandbox />);
-        await waitFor(() => expect(editor()?.value).toContain('Chapter one text'), { timeout: 3000 });
+        await switchToSourceAndWait();
 
-        // Type, then immediately switch chapters — well inside the 2s debounce,
+        // Type, then immediately switch chapters — well inside the 1.5s debounce,
         // so the timer would have been cancelled with the text still in it.
         fireEvent.change(editor(), { target: { value: 'Chapter one text EDITED' } });
         fireEvent.click(screen.getAllByText(/Chapter 2/)[0]);
@@ -600,7 +602,7 @@ describe('StorySandbox auto-save durability', () => {
 
     it('writes the pending edit on unmount, without waiting for the debounce', async () => {
         const { unmount } = renderWithProviders(<StorySandbox />);
-        await waitFor(() => expect(editor()?.value).toContain('Chapter one text'), { timeout: 3000 });
+        await switchToSourceAndWait();
 
         fireEvent.change(editor(), { target: { value: 'Chapter one text UNMOUNTED' } });
         unmount();
@@ -614,10 +616,10 @@ describe('StorySandbox auto-save durability', () => {
 
     it('still writes on the debounce when nothing interrupts it', async () => {
         renderWithProviders(<StorySandbox />);
-        await waitFor(() => expect(editor()?.value).toContain('Chapter one text'), { timeout: 3000 });
+        await switchToSourceAndWait();
 
         fireEvent.change(editor(), { target: { value: 'Chapter one text DEBOUNCED' } });
-        await vi.advanceTimersByTimeAsync(2000);
+        await vi.advanceTimersByTimeAsync(1600);
 
         await waitFor(() => {
             expect(updateMutateAsync).toHaveBeenCalledWith(
@@ -628,7 +630,7 @@ describe('StorySandbox auto-save durability', () => {
 
     it('warns before a tab close while a save is pending', async () => {
         renderWithProviders(<StorySandbox />);
-        await waitFor(() => expect(editor()?.value).toContain('Chapter one text'), { timeout: 3000 });
+        await switchToSourceAndWait();
 
         const event = new Event('beforeunload', { cancelable: true });
         // Nothing pending yet: a dialog here would train people to click through it.
@@ -644,7 +646,7 @@ describe('StorySandbox auto-save durability', () => {
     it('a failed flush is reported and not silently dropped', async () => {
         updateMutateAsync.mockRejectedValueOnce(new Error('network down'));
         renderWithProviders(<StorySandbox />);
-        await waitFor(() => expect(editor()?.value).toContain('Chapter one text'), { timeout: 3000 });
+        await switchToSourceAndWait();
 
         fireEvent.change(editor(), { target: { value: 'Chapter one text WILL FAIL' } });
         fireEvent.click(screen.getAllByText(/Chapter 2/)[0]);
@@ -695,8 +697,17 @@ describe('StorySandbox clipboard on an insecure origin', () => {
 
         afterEach(() => { vi.unstubAllGlobals(); });
 
+        const stubClipboard = (clipboard) => {
+            vi.stubGlobal('navigator', {
+                userAgent: navigator.userAgent,
+                platform: navigator.platform,
+                maxTouchPoints: navigator.maxTouchPoints ?? 0,
+                clipboard,
+            });
+        };
+
         it('still reports the publish when the clipboard is unavailable', async () => {
-            vi.stubGlobal('navigator', { ...navigator, clipboard: undefined });
+            stubClipboard(undefined);
             publishAndSucceed();
 
             renderWithProviders(<StorySandbox />);
@@ -710,7 +721,7 @@ describe('StorySandbox clipboard on an insecure origin', () => {
 
         it('confirms the copy when the clipboard works', async () => {
             const writeText = vi.fn().mockResolvedValue(undefined);
-            vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+            stubClipboard({ writeText });
             publishAndSucceed();
 
             renderWithProviders(<StorySandbox />);
@@ -727,7 +738,7 @@ describe('StorySandbox clipboard on an insecure origin', () => {
         });
 
         it('does not report a copy failure when there was no read_url to copy', async () => {
-            vi.stubGlobal('navigator', { ...navigator, clipboard: undefined });
+            stubClipboard(undefined);
             const mutate = vi.fn();
             mutate.mockImplementation((_vars, { onSuccess }) => onSuccess({}));
             mockPublishStory.mockReturnValue({ mutate, mutateAsync: vi.fn(), isPending: false });
@@ -753,8 +764,17 @@ describe('StorySandbox clipboard on an insecure origin', () => {
     describe('Ctrl+Shift+C chapter copy on an insecure origin', () => {
         afterEach(() => { vi.unstubAllGlobals(); });
 
+        const stubClipboard = (clipboard) => {
+            vi.stubGlobal('navigator', {
+                userAgent: navigator.userAgent,
+                platform: navigator.platform,
+                maxTouchPoints: navigator.maxTouchPoints ?? 0,
+                clipboard,
+            });
+        };
+
         it('reports the outcome instead of throwing out of the keydown listener', async () => {
-            vi.stubGlobal('navigator', { ...navigator, clipboard: undefined });
+            stubClipboard(undefined);
 
             renderWithProviders(<StorySandbox />);
             await waitForEditorHydrated();
@@ -781,7 +801,7 @@ describe('StorySandbox clipboard on an insecure origin', () => {
 
         it('confirms the copy when the clipboard works', async () => {
             const writeText = vi.fn().mockResolvedValue(undefined);
-            vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+            stubClipboard({ writeText });
 
             renderWithProviders(<StorySandbox />);
             await waitForEditorHydrated();

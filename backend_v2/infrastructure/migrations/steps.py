@@ -2049,6 +2049,31 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Add Story.state_snapshot and Story.statekeeper_enabled so Story beats run the unified Statekeeper pipeline alongside Chat turns.",
             apply_fn=_migration_131_story_state_snapshot,
         ),
+        MigrationStep(
+            version="132_lorebook_entry_always_on",
+            description="Add lorebook_entries.always_on to separate Core World Rules (always-on) from triggered reference lore.",
+            apply_fn=_migration_132_lorebook_entry_always_on,
+        ),
+        MigrationStep(
+            version="133_scenario_bundles_and_transfer",
+            description="Upgrade scenarios into playable opening/transfer bundles (cast, location, start clock, lorebooks, persona, opening message, state snapshot, timeline lineage).",
+            apply_fn=_migration_133_scenario_bundles_and_transfer,
+        ),
+        MigrationStep(
+            version="134_seed_chronicler_and_lorekeeper_agents",
+            description="Seed off-path Chronicler (transfer handoffs & world ticks) and Lorekeeper (memory consolidation & canon sync) built-in agents.",
+            apply_fn=_migration_134_seed_chronicler_and_lorekeeper_agents,
+        ),
+        MigrationStep(
+            version="135_embedding_spaces_episodes_and_overseer",
+            description="Create embedding_spaces, embedding_vectors, timeline_episodes tables and seed default spaces + Lore Overseer Judge agent.",
+            apply_fn=_migration_135_embedding_spaces_episodes_and_overseer,
+        ),
+        MigrationStep(
+            version="136_persona_avatar_path",
+            description="Add avatar_path column to personas table for World Art Studio persona portraits.",
+            apply_fn=_migration_136_persona_avatar_path,
+        ),
     ]
 
 
@@ -7250,3 +7275,294 @@ def _migration_131_story_state_snapshot(conn) -> bool:
         logger.info("migration_column_added", table="stories", column="statekeeper_enabled")
         applied = True
     return applied
+
+
+def _migration_132_lorebook_entry_always_on(conn) -> bool:
+    """Add lorebook_entries.always_on (default FALSE; backfill keyless entries to TRUE)."""
+    tables = set(inspect(conn).get_table_names())
+    if "lorebook_entries" not in tables:
+        return False
+    cols = _get_table_columns(conn, "lorebook_entries")
+    if "always_on" in cols:
+        return False
+    is_pg = conn.dialect.name == "postgresql"
+    default_false = "FALSE" if is_pg else "0"
+    conn.execute(text(f"ALTER TABLE lorebook_entries ADD COLUMN always_on BOOLEAN DEFAULT {default_false}"))
+    if is_pg:
+        conn.execute(text("UPDATE lorebook_entries SET always_on = TRUE WHERE keys = '[]'::jsonb"))
+    else:
+        conn.execute(text("UPDATE lorebook_entries SET always_on = 1 WHERE keys = '[]'"))
+    logger.info("migration_column_added", table="lorebook_entries", column="always_on")
+    return True
+
+
+def _migration_133_scenario_bundles_and_transfer(conn) -> bool:
+    """Add playable bundle and transfer-timeline columns to scenarios."""
+    tables = set(inspect(conn).get_table_names())
+    if "scenarios" not in tables:
+        return False
+    is_pg = conn.dialect.name == "postgresql"
+    json_type = "JSONB" if is_pg else "JSON"
+    cols = _get_table_columns(conn, "scenarios")
+    applied = False
+
+    def _add(col: str, ddl: str) -> None:
+        nonlocal applied
+        if col in cols:
+            return
+        conn.execute(text(f"ALTER TABLE scenarios ADD COLUMN {col} {ddl}"))
+        logger.info("migration_column_added", table="scenarios", column=col)
+        applied = True
+
+    _add("scenario_kind", "VARCHAR DEFAULT 'opening'")
+    _add("character_ids", f"{json_type} DEFAULT '[]'")
+    _add("location_id", "VARCHAR DEFAULT NULL")
+    _add("start_day", "INTEGER DEFAULT NULL")
+    _add("start_tick", "INTEGER DEFAULT NULL")
+    _add("start_phase", "VARCHAR DEFAULT NULL")
+    _add("lorebook_ids", f"{json_type} DEFAULT '[]'")
+    _add("suggested_persona_id", "VARCHAR DEFAULT NULL")
+    _add("opening_message", "TEXT DEFAULT NULL")
+    _add("initial_state_snapshot", f"{json_type} DEFAULT '{{}}'")
+    _add("cover_image_path", "VARCHAR DEFAULT NULL")
+    _add("source_timeline_id", "VARCHAR DEFAULT NULL")
+    _add("source_commit_id", "VARCHAR DEFAULT NULL")
+    _add("handoff_summary", "TEXT DEFAULT NULL")
+
+    conn.execute(text("CREATE INDEX IF NOT EXISTS idx_scenarios_scenario_kind ON scenarios (scenario_kind)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS idx_scenarios_location_id ON scenarios (location_id)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS idx_scenarios_source_timeline_id ON scenarios (source_timeline_id)"))
+    return applied
+
+
+def _migration_134_seed_chronicler_and_lorekeeper_agents(conn) -> bool:
+    """Seed Chronicler and Lorekeeper specialized off-path built-in agents."""
+    tables = set(inspect(conn).get_table_names())
+    if "agent_profiles" not in tables:
+        return False
+    now_utc = datetime.now(timezone.utc)
+    new_agents = [
+        {
+            "id": "builtin-chronicler",
+            "slug": "chronicler",
+            "name": "Chronicler Agent",
+            "agent_type": "utility",
+            "description": "Off-path living-world historian that writes 'Previously on...' Transfer Scenario handoff briefs between Chat and Story modes and chronicles off-screen world events.",
+            "system_prompt_template": "You are the Chronicler of a living roleplay world. Write crisp, faithful 2-4 sentence continuity briefs and off-screen world event summaries grounded strictly in the lived timeline's state, clock, location, and recent exchanges. Never invent contradictions or speak for the user's persona.",
+            "model_target": "util",
+            "is_builtin": True,
+            "enabled": True,
+            "created_at": now_utc,
+            "updated_at": now_utc,
+        },
+        {
+            "id": "builtin-lorekeeper",
+            "slug": "lorekeeper",
+            "name": "Lorekeeper Agent",
+            "agent_type": "utility",
+            "description": "Off-path continuity auditor that consolidates and deduplicates long-term character memories so semantic RAG stays sharp across long runs.",
+            "system_prompt_template": "You are the Lorekeeper maintaining long-term autobiographical memory for a living roleplay world. Merge redundant micro-memories into crisp, durable, non-overlapping episodic facts while preserving concrete names, promises, events, and emotional turning points.",
+            "model_target": "util",
+            "is_builtin": True,
+            "enabled": True,
+            "created_at": now_utc,
+            "updated_at": now_utc,
+        },
+    ]
+    inserted = False
+    for b in new_agents:
+        exists = conn.execute(
+            text("SELECT 1 FROM agent_profiles WHERE id = :id OR slug = :slug"),
+            {"id": b["id"], "slug": b["slug"]},
+        ).first()
+        if exists:
+            continue
+        conn.execute(
+            text(
+                """
+                INSERT INTO agent_profiles
+                    (id, slug, name, agent_type, description, system_prompt_template,
+                     model_target, is_builtin, enabled, created_at, updated_at)
+                VALUES
+                    (:id, :slug, :name, :agent_type, :description, :system_prompt_template,
+                     :model_target, :is_builtin, :enabled, :created_at, :updated_at)
+                """
+            ),
+            b,
+        )
+        inserted = True
+    return inserted
+
+
+def _migration_135_embedding_spaces_episodes_and_overseer(conn) -> bool:
+    """Create multi-embedding tables, timeline_episodes, seed default spaces & Lore Overseer agent."""
+    is_pg = conn.dialect.name == "postgresql"
+    vec_col = "vector" if is_pg else "TEXT"
+    ts_col = "TIMESTAMP WITH TIME ZONE" if is_pg else "TIMESTAMP"
+    now_utc = datetime.now(timezone.utc)
+    applied = False
+
+    conn.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS embedding_spaces (
+                id VARCHAR PRIMARY KEY,
+                name VARCHAR NOT NULL,
+                backend VARCHAR NOT NULL DEFAULT 'local_sentence_transformers',
+                provider_id VARCHAR DEFAULT NULL,
+                model_name VARCHAR NOT NULL,
+                dimensions INTEGER DEFAULT NULL,
+                is_active BOOLEAN NOT NULL DEFAULT FALSE,
+                is_fallback BOOLEAN NOT NULL DEFAULT FALSE,
+                status VARCHAR NOT NULL DEFAULT 'empty',
+                vector_count INTEGER NOT NULL DEFAULT 0,
+                last_built_at {ts_col} DEFAULT NULL,
+                last_error TEXT DEFAULT NULL,
+                created_at {ts_col} NOT NULL,
+                updated_at {ts_col} NOT NULL
+            )
+            """
+        )
+    )
+    conn.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS embedding_vectors (
+                id VARCHAR PRIMARY KEY,
+                space_id VARCHAR NOT NULL REFERENCES embedding_spaces(id) ON DELETE CASCADE,
+                entity_type VARCHAR NOT NULL,
+                entity_id VARCHAR NOT NULL,
+                dimensions INTEGER NOT NULL DEFAULT 0,
+                embedding {vec_col} DEFAULT NULL,
+                content_hash VARCHAR DEFAULT NULL,
+                updated_at {ts_col} NOT NULL
+            )
+            """
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_embedding_vector_unique "
+            "ON embedding_vectors (space_id, entity_type, entity_id)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS idx_embedding_vector_space_type "
+            "ON embedding_vectors (space_id, entity_type)"
+        )
+    )
+    conn.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS timeline_episodes (
+                id VARCHAR PRIMARY KEY,
+                timeline_id VARCHAR DEFAULT NULL,
+                chat_id VARCHAR NOT NULL,
+                world_id VARCHAR DEFAULT NULL,
+                turn_start INTEGER NOT NULL DEFAULT 1,
+                turn_end INTEGER NOT NULL DEFAULT 1,
+                summary TEXT NOT NULL,
+                created_at {ts_col} NOT NULL
+            )
+            """
+        )
+    )
+    conn.execute(text("CREATE INDEX IF NOT EXISTS idx_timeline_episodes_chat ON timeline_episodes (chat_id)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS idx_timeline_episodes_timeline ON timeline_episodes (timeline_id)"))
+
+    default_spaces = [
+        {
+            "id": "omniroute-gemini-embedding-2",
+            "name": "Gemini Embedding 2 (OmniRoute)",
+            "backend": "openai_compatible",
+            "provider_id": "omniroute",
+            "model_name": "gemini/gemini-embedding-2",
+            "dimensions": None,
+            "is_active": True,
+            "is_fallback": False,
+            "status": "empty",
+            "vector_count": 0,
+            "created_at": now_utc,
+            "updated_at": now_utc,
+        },
+        {
+            "id": "local-bge-small-en-v1-5",
+            "name": "BGE Small EN v1.5 (Local CPU)",
+            "backend": "local_sentence_transformers",
+            "provider_id": None,
+            "model_name": "BAAI/bge-small-en-v1.5",
+            "dimensions": 384,
+            "is_active": False,
+            "is_fallback": True,
+            "status": "empty",
+            "vector_count": 0,
+            "created_at": now_utc,
+            "updated_at": now_utc,
+        },
+    ]
+    for sp in default_spaces:
+        exists = conn.execute(text("SELECT 1 FROM embedding_spaces WHERE id = :id"), {"id": sp["id"]}).first()
+        if not exists:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO embedding_spaces
+                        (id, name, backend, provider_id, model_name, dimensions,
+                         is_active, is_fallback, status, vector_count, created_at, updated_at)
+                    VALUES
+                        (:id, :name, :backend, :provider_id, :model_name, :dimensions,
+                         :is_active, :is_fallback, :status, :vector_count, :created_at, :updated_at)
+                    """
+                ),
+                sp,
+            )
+            applied = True
+
+    tables = set(inspect(conn).get_table_names())
+    if "agent_profiles" in tables:
+        overseer_exists = conn.execute(
+            text("SELECT 1 FROM agent_profiles WHERE id = :id OR slug = :slug"),
+            {"id": "builtin-lore-overseer", "slug": "lore_overseer"},
+        ).first()
+        if not overseer_exists:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO agent_profiles
+                        (id, slug, name, agent_type, description, system_prompt_template,
+                         model_target, is_builtin, enabled, created_at, updated_at)
+                    VALUES
+                        (:id, :slug, :name, :agent_type, :description, :system_prompt_template,
+                         :model_target, :is_builtin, :enabled, :created_at, :updated_at)
+                    """
+                ),
+                {
+                    "id": "builtin-lore-overseer",
+                    "slug": "lore_overseer",
+                    "name": "Lore Overseer (World Judge)",
+                    "agent_type": "utility",
+                    "description": "Off-path World Architect judge that audits imported or existing worlds against the Livability Rubric (geography completeness, individual NPCs, routines, scenario teasers, lore depth, neutrality) and dispatches targeted gap repairs.",
+                    "system_prompt_template": "You are the Lore Overseer judging the completeness and livability of a miniature RPG world. Audit its geography, cast individuality, daily routines, scenario quality, calendar accuracy, and lore depth. Return strict JSON listing only concrete, actionable gaps to fix.",
+                    "model_target": "util",
+                    "is_builtin": True,
+                    "enabled": True,
+                    "created_at": now_utc,
+                    "updated_at": now_utc,
+                },
+            )
+            applied = True
+
+    return applied
+
+
+def _migration_136_persona_avatar_path(conn) -> bool:
+    """Add avatar_path column to personas table if missing."""
+    inspector = inspect(conn)
+    if "personas" not in inspector.get_table_names():
+        return False
+    cols = {c["name"] for c in inspector.get_columns("personas")}
+    if "avatar_path" in cols:
+        return False
+    conn.execute(text("ALTER TABLE personas ADD COLUMN avatar_path VARCHAR"))
+    return True

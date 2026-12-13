@@ -156,12 +156,6 @@ describe('ChatWorkspace avatar viewer', () => {
 
 describe('ChatWorkspace Scenes gallery', () => {
     async function openScenesGallery() {
-        // The Scenes button lives in the context panel, which now starts
-        // collapsed below 1600px viewport width (ChatWorkspaceContext) —
-        // and jsdom's default width is 1024, so the panel (and the
-        // button) never mount. Pin it open the way a desktop user with
-        // the panel expanded would have it (2026-12-11 FE-4).
-        localStorage.setItem('cw.contextCollapsed', '0');
         const user = renderWorkspace();
         const button = await screen.findByRole('button', { name: /scenes/i });
         fireEvent.click(button);

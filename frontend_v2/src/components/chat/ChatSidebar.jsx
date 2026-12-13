@@ -31,9 +31,28 @@ export default function ChatSidebar({
     isImportingChat,
     hasMoreChats,
     CHAT_PAGE_SIZE,
-    setRenamingChatId
+    setRenamingChatId,
+    sidebarWidth = 288,
+    onSidebarWidthChange,
 }) {
     const importInputRef = useRef(null);
+
+    const handleResizeMouseDown = (e) => {
+        if (!onSidebarWidthChange) return;
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = sidebarWidth;
+        const onMove = (ev) => {
+            const next = Math.max(220, Math.min(440, startW + (ev.clientX - startX)));
+            onSidebarWidthChange(next);
+        };
+        const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+    };
 
     const onImportFilePicked = (e) => {
         const file = e.target.files?.[0];
@@ -41,12 +60,29 @@ export default function ChatSidebar({
         if (file && handleImportChatFile) handleImportChatFile(file);
     };
     return (
-        <div className={clsx(
-            "flex-col shrink-0 border-b lg:border-r border-white/5 bg-gray-900 flex-1 lg:flex-none overflow-hidden min-w-0",
-            "w-full",
-            chatsCollapsed ? "lg:w-0 lg:border-r-0" : "lg:w-72",
-            mobileTab === 'chats' ? "flex" : "hidden lg:flex"
-        )}>
+        <div
+            style={!chatsCollapsed && onSidebarWidthChange ? { '--chats-w': `${sidebarWidth}px` } : undefined}
+            className={clsx(
+                "relative flex-col shrink-0 border-b lg:border-r border-white/5 bg-gray-900 flex-1 lg:flex-none overflow-hidden min-w-0",
+                "w-full",
+                chatsCollapsed
+                    ? "lg:w-0 lg:border-r-0"
+                    : onSidebarWidthChange
+                        ? "lg:w-[var(--chats-w)]"
+                        : "lg:w-72",
+                mobileTab === 'chats' ? "flex" : "hidden lg:flex"
+            )}
+        >
+            {!chatsCollapsed && onSidebarWidthChange && (
+                <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize Chats sidebar"
+                    title="Drag to resize Chats sidebar"
+                    onMouseDown={handleResizeMouseDown}
+                    className="hidden lg:block absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize z-20 hover:bg-cyan-400/40 active:bg-cyan-400/70 transition-colors"
+                />
+            )}
             <div className="h-12 lg:h-16 flex items-center justify-between px-4 border-b border-white/5 shrink-0">
                 <h3 className="font-semibold text-gray-200 tracking-wide">Chats</h3>
                 <div className="flex items-center gap-1">

@@ -1,15 +1,66 @@
+"""Multi-backend Embedding Service supporting both remote OpenAI-compatible models
+(e.g. OmniRoute -> gemini/gemini-embedding-2 at full native dimensions) and local CPU
+sentence-transformers models (default: BAAI/bge-small-en-v1.5, 384-dim).
+"""
+
+from __future__ import annotations
+
 import os
 import threading
+from typing import Any, Sequence
 
+import httpx
 import structlog
 
 logger = structlog.get_logger(__name__)
 
+DEFAULT_LOCAL_EMBEDDING_MODEL = os.environ.get("COMFY_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
+
+
+def _resolve_provider_connection(session: Any, provider_id: str | None) -> tuple[str, str]:
+    """Resolve `(base_url, api_key)` for a configured OpenAI-compatible provider (e.g. omniroute)."""
+    if not provider_id or session is None:
+        return "", ""
+    from sqlmodel import select
+
+    from core.entities import Provider
+
+    prov = session.exec(select(Provider).where(Provider.id == provider_id)).first()
+    if prov is None:
+        return "", ""
+
+    # 1. Preferred: reuse the live InProcessEngine constructed by engine_factory
+    #    (it already resolves provider env files, auth_config, and aliases).
+    try:
+        from services.engines.engine_factory import get_engine, get_provider_env
+
+        eng = get_engine(provider_id, prov)
+        if eng is not None:
+            eng_url = str(getattr(eng, "base_url", None) or getattr(eng, "url", None) or "").strip().rstrip("/")
+            eng_key = str(getattr(eng, "api_key", None) or "").strip()
+            if eng_url and eng_key:
+                return eng_url, eng_key
+        env = get_provider_env(provider_id) or {}
+        env_key = str(env.get("api_key") or env.get("openai_api_key") or env.get("API_KEY") or "").strip()
+        if env_key:
+            d = prov.model_dump()
+            cfg = d.get("config") or {}
+            base = str(d.get("url") or cfg.get("base_url") or cfg.get("endpoint") or "").strip().rstrip("/")
+            if base:
+                return base, env_key
+    except Exception:
+        pass
+
+    d = prov.model_dump()
+    cfg = d.get("config") or {}
+    base = str(d.get("url") or cfg.get("base_url") or cfg.get("endpoint") or "").strip().rstrip("/")
+    api_key = str(cfg.get("api_key") or d.get("api_key") or "").strip()
+    return base, api_key
+
+
 class EmbeddingService:
-    """
-    Service for generating embeddings using local models.
-    Lazy-loads sentence-transformers to save memory on startup.
-    """
+    """Thread-safe multi-model embedding service (local CPU + remote OpenAI-compatible)."""
+
     _instance = None
     _lock = threading.Lock()
 
@@ -18,89 +69,113 @@ class EmbeddingService:
             if cls._instance is None:
                 cls._instance = super().__new__(cls)
                 cls._instance._model = None
-                cls._instance._model_name = os.environ.get("COMFY_EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+                cls._instance._models = {}
+                cls._instance._model_name = DEFAULT_LOCAL_EMBEDDING_MODEL
                 cls._instance._dimension = None
                 cls._instance._model_lock = threading.Lock()
         return cls._instance
 
+    def _get_local_model(self, model_name: str | None = None):
+        target = model_name or self._model_name
+        if target in self._models:
+            return self._models[target]
+        with self._model_lock:
+            if target in self._models:
+                return self._models[target]
+            logger.info("loading_embedding_model", model=target)
+            try:
+                from sentence_transformers import SentenceTransformer
+
+                model = SentenceTransformer(target, device="cpu")
+                self._models[target] = model
+                if target == self._model_name:
+                    self._model = model
+                    self._dimension = model.get_sentence_embedding_dimension()
+                logger.info("embedding_model_loaded", model=target, dim=model.get_sentence_embedding_dimension())
+                return model
+            except Exception as e:
+                logger.error("embedding_model_load_failed", model=target, error=str(e))
+                raise RuntimeError(f"Failed to load embedding model '{target}': {e}") from e
+
     def _get_model(self):
-        """Lazy load the sentence transformer model."""
-        if self._model is None:
-            with self._model_lock:
-                if self._model is None:
-                    logger.info("loading_embedding_model", model=self._model_name)
-                    try:
-                        from sentence_transformers import SentenceTransformer
-                        # Device usually defaults to CPU if no GPU is available, which is perfect for Ryzen 5300U
-                        self._model = SentenceTransformer(self._model_name, device="cpu")
-                        logger.info("embedding_model_loaded", model=self._model_name)
-                        # Derive the dimension from the loaded model instead of a
-                        # hardcoded constant — swapping the model (via
-                        # COMFY_EMBEDDING_MODEL) used to leave the dimension stale,
-                        # so similarity scores silently mismatched the DB column.
-                        self._dimension = self._model.get_sentence_embedding_dimension()
-                    except Exception as e:
-                        logger.error("embedding_model_load_failed", error=str(e))
-                        raise RuntimeError(f"Failed to load embedding model: {e}")
-        return self._model
+        return self._get_local_model(self._model_name)
 
-    def generate_embedding(self, text: str) -> list[float]:
-        """
-        Generate an embedding for the given text.
-        """
+    def generate_embedding(self, text: str, *, model_name: str | None = None) -> list[float]:
+        """Generate a single local CPU embedding vector (backwards-compatible default)."""
         if not text or not text.strip():
-            # `_dimension` is None until the model has been loaded once, so an
-            # empty text asked-for first would fall back to a hardcoded 384 —
-            # and 384 is wrong the moment `COMFY_EMBEDDING_MODEL` selects a
-            # 768-dimensional model. Force the real dimension instead; the
-            # zero vector it returns is meant to be a same-shaped no-op, not a
-            # 384-long no-op.
-            dim = self._dimension or self._get_model().get_sentence_embedding_dimension()
-            return [0.0] * dim  # Return zero vector for empty text
-            
-        model = self._get_model()
-        try:
-            # Generate embedding
-            embedding = model.encode(text, convert_to_numpy=True)
-            return embedding.tolist()
-        except Exception as e:
-            logger.error("embedding_generation_failed", error=str(e))
-            raise RuntimeError(f"Failed to generate embedding: {e}")
+            return []
+        model = self._get_local_model(model_name)
+        embedding = model.encode(text, normalize_embeddings=True)
+        return embedding.tolist()
 
-    @staticmethod
-    def _is_blank(text: str) -> bool:
-        return not text or not str(text).strip()
-
-    def generate_embeddings(self, texts: list[str]) -> list[list[float]]:
-        """Generate embeddings for a list of texts in batch.
-
-        Blank entries must produce the same zero vector `generate_embedding`
-        returns for one blank string. Encoding them as real text produced a
-        non-zero "no-op" vector, so a caller that mixed the single and batch
-        paths stored a bogus vector for the blank entry.
-        """
+    def generate_embeddings(self, texts: list[str], *, model_name: str | None = None) -> list[list[float]]:
+        """Generate a batch of local CPU embedding vectors."""
         if not texts:
             return []
+        model = self._get_local_model(model_name)
+        embeddings = model.encode(texts, normalize_embeddings=True)
+        return embeddings.tolist()
 
-        keep = [i for i, text in enumerate(texts) if not self._is_blank(text)]
-        if not keep:
-            dim = self._dimension or self._get_model().get_sentence_embedding_dimension()
-            self._dimension = dim
-            return [[0.0] * dim for _ in texts]
+    def generate_remote_embeddings(
+        self,
+        session: Any,
+        *,
+        provider_id: str,
+        model_name: str,
+        texts: Sequence[str],
+        timeout: float = 60.0,
+    ) -> list[list[float]]:
+        """Call an OpenAI-compatible `/v1/embeddings` endpoint (e.g. OmniRoute -> gemini/gemini-embedding-2)."""
+        if not texts:
+            return []
+        base, api_key = _resolve_provider_connection(session, provider_id)
+        if not base:
+            raise RuntimeError(f"Provider '{provider_id}' has no base URL configured")
+        url = f"{base}/embeddings" if base.endswith("/v1") else f"{base}/v1/embeddings"
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
 
-        model = self._get_model()
-        try:
-            encoded = model.encode([texts[i] for i in keep], convert_to_numpy=True)
-        except Exception as e:
-            logger.error("batch_embedding_generation_failed", error=str(e))
-            raise RuntimeError(f"Failed to generate batch embeddings: {e}")
-
-        vectors = [[float(v) for v in row] for row in encoded]
-        out = [[0.0] * len(vectors[0]) for _ in texts]
-        for slot, vector in zip(keep, vectors, strict=True):
-            out[slot] = vector
+        out: list[list[float]] = []
+        batch_size = 12
+        with httpx.Client(timeout=timeout) as client:
+            for i in range(0, len(texts), batch_size):
+                chunk = [t[:6000] if t else " " for t in texts[i : i + batch_size]]
+                resp = client.post(url, json={"model": model_name, "input": chunk}, headers=headers)
+                if resp.status_code != 200:
+                    raise RuntimeError(
+                        f"Remote embeddings failed ({resp.status_code}) on {provider_id}/{model_name}: {resp.text[:200]}"
+                    )
+                data = resp.json().get("data") or []
+                data_sorted = sorted(data, key=lambda item: int(item.get("index", 0)))
+                for item in data_sorted:
+                    vec = item.get("embedding")
+                    if not isinstance(vec, list) or not vec:
+                        raise RuntimeError(f"Invalid embedding vector returned by {provider_id}/{model_name}")
+                    out.append([float(x) for x in vec])
         return out
 
+    def embed_for_space(self, session: Any, space: Any, texts: Sequence[str]) -> list[list[float]]:
+        """Generate vectors for an `EmbeddingSpace` (remote OpenAI-compatible or local CPU)."""
+        if not texts:
+            return []
+        backend = getattr(space, "backend", "local_sentence_transformers")
+        model_name = getattr(space, "model_name", DEFAULT_LOCAL_EMBEDDING_MODEL)
+        if backend == "openai_compatible":
+            return self.generate_remote_embeddings(
+                session,
+                provider_id=str(getattr(space, "provider_id", "") or ""),
+                model_name=str(model_name),
+                texts=texts,
+            )
+        return self.generate_embeddings(list(texts), model_name=str(model_name))
+
+    @property
+    def dimension(self) -> int:
+        if self._dimension is None:
+            self._get_model()
+        return int(self._dimension or 384)
+
+
 def get_embedding_service() -> EmbeddingService:
-    """Dependency injection helper."""
     return EmbeddingService()

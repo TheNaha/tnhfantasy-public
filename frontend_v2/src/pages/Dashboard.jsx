@@ -74,12 +74,9 @@ export default function Dashboard() {
     const { data: activeCollectionImages = [] } = useCollectionImages(activeCollection);
     
     const addImagesToCollectionMutation = useAddImagesToCollection();
-    const { mutateAsync: addImagesToCollectionAsync } = addImagesToCollectionMutation;
     const moveImagesMutation = useMoveImagesBetweenCollections();
-    const { mutateAsync: moveImagesAsync } = moveImagesMutation;
     const [moveSelectionMode, setMoveSelectionMode] = useState(false);
     const removeImagesFromCollectionMutation = useRemoveImagesFromCollection();
-    const { mutateAsync: removeImagesFromCollectionAsync } = removeImagesFromCollectionMutation;
 
     const collectionsWithImages = useMemo(() => {
         if (!activeCollection || !collections[activeCollection]) return collections;
@@ -94,20 +91,17 @@ export default function Dashboard() {
 
     const addToCollection = useCallback(async (collectionId, images) => {
         const imagesArray = Array.isArray(images) ? images : [images];
-        await addImagesToCollectionAsync({ collectionId, images: imagesArray });
-    }, [addImagesToCollectionAsync]);
+        await addImagesToCollectionMutation.mutateAsync({ collectionId, images: imagesArray });
+    }, [addImagesToCollectionMutation]);
 
     const removeFromCollection = useCallback(async (collectionId, images) => {
         const imagesArray = Array.isArray(images) ? images : [images];
-        await removeImagesFromCollectionAsync({ collectionId, images: imagesArray });
-    }, [removeImagesFromCollectionAsync]);
+        await removeImagesFromCollectionMutation.mutateAsync({ collectionId, images: imagesArray });
+    }, [removeImagesFromCollectionMutation]);
 
     const cancelJob = useCallback(async (jobId) => {
         try {
             await cancelJobWs(jobId);
-            // F-2 (F-35 class): cancel first so an in-flight poll refetch
-            // cannot resurrect the cancelled job after the patch.
-            await queryClient.cancelQueries({ queryKey: ['jobs', 'active'] });
             queryClient.setQueryData(['jobs', 'active'], (old = []) => old.filter(j => j.id !== jobId));
         } catch {
             toast.error('Failed to cancel job');
@@ -553,16 +547,14 @@ export default function Dashboard() {
             toast.error(err?.message || 'Failed to clear job history');
             return;
         }
-        // Invalidate the job-state views, not just `['jobs','active']`: the
-        // failed-jobs banner reads `['jobs','failed']` and the queue panel
+        // Invalidate the whole `jobs` subtree, not just `['jobs','active']`.
+        // The failed-jobs banner reads `['jobs','failed']` and the queue panel
         // reads `['jobs','queue']`; neither was touched here, so both kept
         // rendering rows for jobs the server had just deleted, and
         // `refetchOnWindowFocus` is globally off, so it was not a
-        // self-healing staleness. Named keys (F-38): the bare `['jobs']`
-        // prefix also refetched the cost dashboard and all per-job details.
-        await queryClient.invalidateQueries({ queryKey: ['jobs', 'active'] });
-        await queryClient.invalidateQueries({ queryKey: ['jobs', 'failed'] });
-        await queryClient.invalidateQueries({ queryKey: ['jobs', 'queue'] });
+        // self-healing staleness. The sibling single-delete path
+        // (`useDashboardModals`) already invalidated `['jobs']`.
+        await queryClient.invalidateQueries({ queryKey: ['jobs'] });
         refetch();
     }, [confirm, queryClient, refetch]);
 
@@ -572,7 +564,7 @@ export default function Dashboard() {
             setMoveSelectionMode(false);
             try {
                 await toast.promise(
-                    moveImagesAsync({
+                    moveImagesMutation.mutateAsync({
                         fromCollectionId: activeCollection,
                         toCollectionId: collectionId,
                         images,
@@ -606,7 +598,7 @@ export default function Dashboard() {
         } catch {
             toast.error('Failed to add images to collection');
         }
-    }, [moveSelectionMode, moveImagesAsync, activeCollection, addToCollection, selectedFiles, setSelectedFiles, setSelectionMode]);
+    }, [moveSelectionMode, moveImagesMutation, activeCollection, addToCollection, selectedFiles, setSelectedFiles, setSelectionMode]);
 
     const handleMoveSelectionToCollection = useCallback(() => {
         if (!activeCollection) return;

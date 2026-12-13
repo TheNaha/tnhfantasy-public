@@ -96,12 +96,12 @@ describe('RoleplayWorkspace', () => {
     it('reveals expert world-building tools on demand', () => {
         renderWorkspace();
 
-        // "World Graph" only ever appears inside the disclosure, so the toggle
-        // is asserted on it. "Lorebooks" is also a world count card.
-        expect(screen.queryAllByText('World Graph')).toHaveLength(0);
+        // "World Vault" only ever appears inside the disclosure, so the toggle
+        // is asserted on it.
+        expect(screen.queryAllByText('World Vault')).toHaveLength(0);
         fireEvent.click(screen.getByRole('button', { name: /expert tools/i }));
-        expect(screen.getAllByText('World Graph')).toHaveLength(1);
-        expect(screen.getAllByText('Lorebooks').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('World Vault')).toHaveLength(1);
+        expect(screen.getAllByText('Personas').length).toBeGreaterThan(0);
     });
 
     it('lists exactly the expert tools the sidebar does, including Personas', () => {

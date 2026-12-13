@@ -561,18 +561,19 @@ Click to insert “${token}” into ${isActive ? "the prompt (already added)" : 
 
                         return (
                             <div key={idx} className="bg-gray-900/30 rounded-lg border border-gray-700/50 overflow-hidden flex">
-                                {/* The title button beside this row is the
-                                    keyboard path; the preview carries no
-                                    separate handler (F-1). */}
                                 {lora.preview ? (
                                     <img
                                         src={lora.preview}
                                         alt={lora.name}
-                                        className="w-16 h-auto min-h-full object-cover flex-shrink-0"
+                                        className="w-16 h-auto min-h-full object-cover flex-shrink-0 cursor-pointer"
+                                        onClick={() => setAutoOpenLoraIndex(idx)}
                                         onError={(e) => { e.target.style.display = 'none'; }}
                                     />
                                 ) : (
-                                    <div className="w-14 sm:w-16 min-h-full bg-gray-800 flex items-center justify-center text-gray-600 flex-shrink-0 overflow-hidden">
+                                    <div
+                                        className="w-14 sm:w-16 min-h-full bg-gray-800 flex items-center justify-center text-gray-600 flex-shrink-0 cursor-pointer overflow-hidden"
+                                        onClick={() => setAutoOpenLoraIndex(idx)}
+                                    >
                                         <ImageIcon size={20} />
                                     </div>
                                 )}

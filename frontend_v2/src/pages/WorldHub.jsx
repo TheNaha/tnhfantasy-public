@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
     ArrowLeft,
     BookOpen,
@@ -10,11 +10,15 @@ import {
     Image as ImageIcon,
     MapPin,
     MessageSquare,
+    Palette,
+    Pencil,
     Plus,
+    RefreshCw,
     Save,
     Sparkles,
     Trash2,
     Users,
+    X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
@@ -22,35 +26,62 @@ import {
     useWorldPresence,
     useWorldTimelines,
     useWorldCrossovers,
-    useGenerateWorldArt,
 } from '../hooks/useWorlds';
 import { useUpdateCharacter } from '../hooks/useCharacters';
 import { api } from '../api';
 import { assetUrl } from '../utils/assetUrl';
-import { formatWorldClock, resolveCalendar } from '../utils/worldClock';
+import { resolveCalendar } from '../utils/worldClock';
 import { QueryErrorState } from '../components/common/QueryState';
 import MacroText from '../components/common/MacroText';
 import { buildMacroCtx } from '../utils/macroTokens';
 import WorldTimelineGraph from '../components/world/WorldTimelineGraph';
+import WorldArtStudioModal from '../components/world/WorldArtStudioModal';
+import WorldEntityDrawer from '../components/world/WorldEntityDrawer';
+import WorldAtlasPanel from '../components/world/WorldAtlasPanel';
+import WorldGalleryPanel, { WorldArtLightbox } from '../components/world/WorldGalleryPanel';
+import EnterWorldModal from '../components/chat/EnterWorldModal';
+import {
+    WorldScenariosPersonasPanel,
+    WorldLoreCalendarPanel,
+    WorldRelationshipsPanel,
+} from '../components/world/WorldHubPanels';
 
 const TABS = [
-    { id: 'atlas', label: 'Atlas & Locations', icon: Compass },
-    { id: 'cast', label: 'Cast & Schedules', icon: Users },
+    { id: 'overview', label: 'Overview & Scenarios', icon: Sparkles },
     { id: 'timelines', label: 'Timelines', icon: GitBranch },
-    { id: 'lore', label: 'Lore & Rules', icon: BookOpen },
+    { id: 'cast', label: 'Cast & Relationships', icon: Users },
+    { id: 'atlas', label: 'Atlas & Locations', icon: Compass },
+    { id: 'gallery', label: 'Art & Gallery', icon: ImageIcon },
+    { id: 'lore', label: 'Lore & Calendar', icon: BookOpen },
 ];
 
 export default function WorldHub() {
     const { worldId } = useParams();
     const navigate = useNavigate();
-    const [activeTab, setActiveTab] = useState('atlas');
+    const location = useLocation();
+    const initialTab = TABS.some((t) => t.id === location.state?.tab) ? location.state.tab : 'overview';
+    const [activeTab, setActiveTab] = useState(initialTab);
+    const [viewTimelineId, setViewTimelineId] = useState('latest');
+    const [enterMode, setEnterMode] = useState(null); // null | 'chat' | 'story'
+    const [showArtStudio, setShowArtStudio] = useState(false);
+    const [artStudioFocusKey, setArtStudioFocusKey] = useState(null);
+    const [lightbox, setLightbox] = useState({ items: [], index: null });
+    const [rerolling, setRerolling] = useState(false);
+    const [showRerollConfirm, setShowRerollConfirm] = useState(false);
+    const [runningOverseer, setRunningOverseer] = useState(false);
+    const [overseerReport, setOverseerReport] = useState(null);
+    const [activeEditor, setActiveEditor] = useState(null);
+    const [loreRefreshKey, setLoreRefreshKey] = useState(0);
     const [scrubTick, setScrubTick] = useState(null);
     const [selectedLocId, setSelectedLocId] = useState(null);
     const [editingScheduleChar, setEditingScheduleChar] = useState(null);
     const [scheduleDraft, setScheduleDraft] = useState([]);
     const [generatingLocId, setGeneratingLocId] = useState(null);
 
-    const { data: dashboard, isLoading, isError, error, refetch } = useWorldDashboard(worldId);
+    const { data: dashboard, isLoading, isError, error, refetch } = useWorldDashboard(worldId, viewTimelineId);
+    const activeView = dashboard?.active_view || { mode: 'canon' };
+    const availableTimelines = dashboard?.available_timelines || [];
+    const worldFlags = dashboard?.world_flags || [];
     const world = dashboard?.world || null;
     const cal = useMemo(() => resolveCalendar(world), [world]);
     const effectiveTick = scrubTick != null ? scrubTick : (cal.phases?.[0]?.start_tick ?? 480);
@@ -58,30 +89,56 @@ export default function WorldHub() {
     const { data: presence } = useWorldPresence(worldId, effectiveTick);
     const { data: timelinesData } = useWorldTimelines(worldId);
     const { data: crossovers = [] } = useWorldCrossovers(worldId);
-    const generateWorldArt = useGenerateWorldArt();
     const updateCharacter = useUpdateCharacter();
 
     const locations = useMemo(() => dashboard?.locations || [], [dashboard?.locations]);
     const locationEdges = dashboard?.location_edges || [];
+    const characterEdges = dashboard?.character_edges || [];
     const characters = dashboard?.characters || [];
     const lorebooks = dashboard?.lorebooks || [];
-    const scenarios = dashboard?.scenarios || [];
-    const chats = dashboard?.chats || [];
-    const stories = dashboard?.stories || [];
+
+    const handleFullRerollWorld = async () => {
+        if (!worldId || rerolling) return;
+        setShowRerollConfirm(false);
+        setRerolling(true);
+        const toastId = toast.loading('Full Reroll in progress — regenerating cast, locations, scenarios & 30–45 encyclopedia lore entries...');
+        try {
+            const res = await api.post(`/api/v2/worlds/${worldId}/reroll`, {});
+            toast.success(
+                `World rerolled: ${res.cast_fixed || 0} cast fixed, ${res.locations_expanded || 0} locations expanded, ${res.scenarios_upgraded || 0} scenarios, ${res.lorebook_entries_created || 0} lore entries embedded`,
+                { id: toastId, duration: 6000 }
+            );
+            setLoreRefreshKey((k) => k + 1);
+            refetch();
+        } catch (err) {
+            toast.error(err?.message || 'Failed to reroll world', { id: toastId });
+        } finally {
+            setRerolling(false);
+        }
+    };
+
+    const handleRunLoreOverseer = async () => {
+        if (!worldId || runningOverseer) return;
+        setRunningOverseer(true);
+        try {
+            const res = await api.post(`/api/v2/worlds/${worldId}/overseer/audit`, {});
+            setOverseerReport(res);
+            toast.success(
+                `Lore Overseer (${res.score ?? '?'}/10): +${res.locations_added || 0} locations, ${res.locations_expanded || 0} expanded, +${res.lore_added || 0} lore, ${res.cast_fixed || 0} cast fixed`
+            );
+            setLoreRefreshKey((k) => k + 1);
+            refetch();
+        } catch (err) {
+            toast.error(err?.message || 'Lore Overseer audit failed');
+        } finally {
+            setRunningOverseer(false);
+        }
+    };
 
     const selectedLocation = useMemo(
         () => locations.find((l) => l.id === selectedLocId) || locations[0] || null,
         [locations, selectedLocId]
     );
-
-    const handleGenerateWorldArt = async (artKind) => {
-        try {
-            await generateWorldArt.mutateAsync({ worldId, art_kind: artKind });
-            toast.success(`Queued ${artKind === 'map' ? 'world atlas map' : 'world cover banner'} generation`);
-        } catch {
-            // hook reports toast
-        }
-    };
 
     const handleGenerateLocationArt = async (loc) => {
         setGeneratingLocId(loc.id);
@@ -143,7 +200,9 @@ export default function WorldHub() {
         );
     }
 
-    const coverSrc = world.cover_image_path ? assetUrl(world.cover_image_path) : null;
+    const coverSrc = (dashboard?.resolved_cover_image_path || world.cover_image_path)
+        ? assetUrl(dashboard?.resolved_cover_image_path || world.cover_image_path)
+        : null;
     const mapSrc = world.map_image_path ? assetUrl(world.map_image_path) : null;
 
     return (
@@ -151,7 +210,7 @@ export default function WorldHub() {
             {/* Illustrated World Hero Banner */}
             <div className="relative h-64 md:h-72 w-full overflow-hidden border-b border-white/10 bg-gradient-to-br from-slate-900 via-indigo-950/80 to-cyan-950/70">
                 {coverSrc ? (
-                    <img src={coverSrc} alt={world.name} className="w-full h-full object-cover" />
+                    <img src={coverSrc} alt={world.name} className="absolute inset-0 w-full h-full object-cover" />
                 ) : (
                     <div className="absolute inset-0 bg-[radial-gradient(circle_at_20%_25%,rgba(34,211,238,0.28),transparent_50%),radial-gradient(circle_at_85%_65%,rgba(168,85,247,0.25),transparent_50%)]" />
                 )}
@@ -169,30 +228,21 @@ export default function WorldHub() {
                         <div className="flex items-center gap-2 flex-wrap">
                             <button
                                 type="button"
-                                onClick={() => handleGenerateWorldArt('cover')}
-                                disabled={generateWorldArt.isPending}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/70 backdrop-blur border border-white/10 text-xs font-medium text-cyan-200 hover:bg-cyan-500/20 hover:border-cyan-400/40 transition-colors disabled:opacity-50"
+                                onClick={() => setActiveEditor({ kind: 'world', entity: world })}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/75 backdrop-blur border border-white/15 text-xs font-semibold text-gray-200 hover:text-white hover:border-cyan-400/50 transition-colors"
                             >
-                                <Sparkles size={13} /> Generate Cover
+                                <Pencil size={13} /> Edit World
                             </button>
                             <button
                                 type="button"
-                                onClick={() => handleGenerateWorldArt('map')}
-                                disabled={generateWorldArt.isPending}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/70 backdrop-blur border border-white/10 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20 hover:border-emerald-400/40 transition-colors disabled:opacity-50"
-                            >
-                                <ImageIcon size={13} /> Generate Map
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => navigate('/chat', { state: { newChat: { worldId: world.id } } })}
+                                onClick={() => setEnterMode('chat')}
                                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold transition-colors"
                             >
-                                <MessageSquare size={13} /> New Chat
+                                <MessageSquare size={13} /> Enter World
                             </button>
                             <button
                                 type="button"
-                                onClick={() => navigate('/story')}
+                                onClick={() => setEnterMode('story')}
                                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-500/90 hover:bg-indigo-400 text-white text-xs font-semibold transition-colors"
                             >
                                 <BookOpen size={13} /> Story Mode
@@ -220,8 +270,158 @@ export default function WorldHub() {
                 </div>
             </div>
 
-            {/* Tab Navigation */}
-            <div className="max-w-7xl mx-auto px-6 pt-5">
+            {/* World Studio Bar + Active Timeline Overlay Bar + Tab Navigation */}
+            <div className="max-w-7xl mx-auto px-6 pt-5 space-y-3">
+                {/* Dedicated World Studio Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-500/20 bg-gradient-to-r from-gray-900/90 via-indigo-950/40 to-gray-900/90 px-4 py-2.5">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-gray-200">
+                        <Sparkles size={14} className="text-cyan-400" />
+                        <span>World Studio</span>
+                        <span className="text-gray-500 font-normal hidden sm:inline">
+                            · Edit any entity directly or run AI studio passes
+                        </span>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                            type="button"
+                            onClick={() => setShowArtStudio(true)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/80 border border-cyan-400/35 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/20 hover:border-cyan-400/60 transition-colors"
+                            title="Batch generate Cover, Map, Locations, Scenarios & NPC Avatars with Illustrious / Pony XL / SDXL / Flux presets"
+                        >
+                            <Palette size={13} /> Art Studio
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleRunLoreOverseer}
+                            disabled={runningOverseer || rerolling}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/35 text-xs font-semibold text-purple-200 transition-colors disabled:opacity-50"
+                            title="Run the Lore Overseer Judge to audit livability, expand thin locations, split collective NPCs, and fill lore gaps"
+                        >
+                            <Sparkles size={13} /> {runningOverseer ? 'Auditing...' : 'Lore Overseer'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setShowRerollConfirm(true)}
+                            disabled={rerolling || runningOverseer}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-semibold text-amber-200 transition-colors disabled:opacity-50"
+                            title="Full one-click reroll: regenerate World bio, Cast names & dossiers, Persona, Locations, Scenarios, and 30-45 Encyclopedia Lorebook entries + embeddings"
+                        >
+                            <RefreshCw size={13} className={rerolling ? 'animate-spin' : ''} />{' '}
+                            {rerolling ? 'Rerolling World...' : 'Full Reroll World'}
+                        </button>
+                    </div>
+                </div>
+
+                {overseerReport && (
+                    <div className="rounded-2xl border border-purple-400/35 bg-purple-950/35 px-4 py-3 flex items-start justify-between gap-3 text-xs">
+                        <div className="space-y-1">
+                            <div className="font-semibold text-purple-200">
+                                Lore Overseer Audit — Score {overseerReport.score ?? '?'}/10
+                            </div>
+                            {overseerReport.verdict && (
+                                <p className="text-gray-300">{overseerReport.verdict}</p>
+                            )}
+                            <div className="flex flex-wrap gap-2 text-[11px] text-purple-200/90 pt-0.5">
+                                <span>+{overseerReport.locations_added || 0} locations</span>
+                                <span>· {overseerReport.locations_expanded || 0} expanded</span>
+                                <span>· +{overseerReport.lore_added || 0} lore entries</span>
+                                <span>· {overseerReport.cast_fixed || 0} cast fixed</span>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setOverseerReport(null)}
+                            className="p-1 text-gray-400 hover:text-white"
+                            aria-label="Dismiss audit report"
+                        >
+                            <X size={14} />
+                        </button>
+                    </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-gray-900/60 px-4 py-2.5">
+                    <div className="flex items-center gap-2.5 flex-wrap text-xs">
+                        <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold ${
+                                activeView.mode === 'timeline'
+                                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
+                                    : 'bg-white/10 text-gray-200 border border-white/15'
+                            }`}
+                        >
+                            <GitBranch size={12} />
+                            {activeView.mode === 'timeline'
+                                ? `Live Timeline: ${activeView.timeline_name || 'Active'}`
+                                : 'Canon (Day 0 Genesis)'}
+                        </span>
+                        {activeView.mode === 'timeline' && activeView.world_clock && (
+                            <span className="inline-flex items-center gap-1 text-cyan-200 font-medium">
+                                <Clock size={12} className="text-cyan-400" />
+                                Day {activeView.world_clock.day || 1}
+                                {activeView.world_clock.phase ? ` · ${activeView.world_clock.phase}` : ''}
+                                {activeView.world_clock.location ? ` · ${activeView.world_clock.location}` : ''}
+                            </span>
+                        )}
+                        {worldFlags.length > 0 && (
+                            <span className="text-amber-200/90">
+                                · {worldFlags.length} active consequence{worldFlags.length === 1 ? '' : 's'}
+                            </span>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                        {availableTimelines.length > 0 && (
+                            <select
+                                aria-label="World Hub timeline view"
+                                value={viewTimelineId}
+                                onChange={(e) => setViewTimelineId(e.target.value)}
+                                className="rounded-lg bg-gray-950/90 border border-white/15 px-2.5 py-1 text-xs text-gray-200 focus:outline-none focus:border-cyan-400"
+                            >
+                                <option value="latest">Latest Active Timeline</option>
+                                <option value="canon">Canon (Day 0 Genesis)</option>
+                                {availableTimelines.map((tl) => (
+                                    <option key={tl.id} value={tl.id}>
+                                        {tl.name || tl.id.slice(0, 8)}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
+                        {activeView.mode === 'timeline' && activeView.chat_id && (
+                            <button
+                                type="button"
+                                onClick={() => navigate(`/chat?chatId=${encodeURIComponent(activeView.chat_id)}`)}
+                                className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/35 text-xs font-semibold text-cyan-200 transition-colors"
+                            >
+                                Resume Chat
+                            </button>
+                        )}
+                        {activeView.mode === 'timeline' && activeView.story_id && (
+                            <button
+                                type="button"
+                                onClick={() => navigate(`/stories?storyId=${encodeURIComponent(activeView.story_id)}`)}
+                                className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/35 text-xs font-semibold text-indigo-200 transition-colors"
+                            >
+                                Resume Story
+                            </button>
+                        )}
+                    </div>
+                </div>
+
+                {activeView.mode === 'timeline' && worldFlags.length > 0 && (
+                    <div className="flex items-center gap-2 flex-wrap px-1">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-300/90">
+                            World Consequences:
+                        </span>
+                        {worldFlags.slice(-4).map((f) => (
+                            <span
+                                key={f.key}
+                                className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-[11px] text-amber-100"
+                                title={f.summary}
+                            >
+                                {f.summary}
+                            </span>
+                        ))}
+                    </div>
+                )}
+
                 <div className="flex items-center gap-2 border-b border-white/10 pb-3 overflow-x-auto">
                     {TABS.map(({ id, label, icon: Icon }) => {
                         const active = activeTab === id;
@@ -243,242 +443,60 @@ export default function WorldHub() {
                     })}
                 </div>
 
-                {/* TAB 1: ATLAS & LOCATIONS */}
+                {/* TAB 1: ATLAS & LOCATIONS (Clean 3-Mode Panel: Grid / Travel Graph / World Map) */}
                 {activeTab === 'atlas' && (
-                    <div className="mt-6 space-y-5">
-                        {/* Live Phase Scrubber */}
-                        <div className="glass-panel rounded-2xl border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                            <div className="flex items-center gap-2.5">
-                                <Clock size={16} className="text-cyan-400 shrink-0" />
-                                <div>
-                                    <div className="text-xs font-semibold uppercase tracking-wider text-gray-400">Living World Clock Preview</div>
-                                    <div className="text-sm font-medium text-cyan-200">
-                                        {formatWorldClock(cal, 1, effectiveTick)}
-                                    </div>
-                                </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                                {cal.phases.map((p) => {
-                                    const isCur = presence?.phase === p.name;
-                                    return (
-                                        <button
-                                            key={p.name}
-                                            type="button"
-                                            onClick={() => setScrubTick(p.start_tick)}
-                                            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                                                isCur
-                                                    ? 'bg-cyan-500 text-slate-950 font-semibold'
-                                                    : 'bg-gray-800/70 text-gray-300 hover:bg-gray-700/80 border border-white/10'
-                                            }`}
-                                        >
-                                            {p.name}
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                        </div>
+                    <WorldAtlasPanel
+                        world={world}
+                        cal={cal}
+                        effectiveTick={effectiveTick}
+                        presence={presence}
+                        onScrubTick={setScrubTick}
+                        locations={locations}
+                        locationEdges={locationEdges}
+                        selectedLocation={selectedLocation}
+                        onSelectLocation={setSelectedLocId}
+                        mapSrc={mapSrc}
+                        generatingLocId={generatingLocId}
+                        onAddLocation={() => setActiveEditor({ kind: 'location', entity: null })}
+                        onEditLocation={(loc) => setActiveEditor({ kind: 'location', entity: loc })}
+                        onGenerateLocationArt={handleGenerateLocationArt}
+                        onOpenArtStudioFor={(focusKey) => {
+                            setArtStudioFocusKey(focusKey);
+                            setShowArtStudio(true);
+                        }}
+                        onOpenLightbox={(item) => setLightbox({ items: [item], index: 0 })}
+                    />
+                )}
 
-                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                            {/* Interactive Visual Map Canvas */}
-                            <div className="lg:col-span-2 rounded-2xl border border-white/10 bg-gray-950/80 overflow-hidden relative min-h-[420px]">
-                                {mapSrc ? (
-                                    <img src={mapSrc} alt={`${world.name} map`} className="absolute inset-0 w-full h-full object-cover opacity-55" />
-                                ) : (
-                                    <div
-                                        className="absolute inset-0 opacity-25"
-                                        style={{
-                                            backgroundImage:
-                                                'radial-gradient(circle at 1px 1px, rgba(148,163,184,0.35) 1px, transparent 0)',
-                                            backgroundSize: '28px 28px',
-                                        }}
-                                    />
-                                )}
-                                <svg viewBox="0 0 1000 600" className="relative w-full h-[420px]">
-                                    {/* Travel edges with tick costs */}
-                                    {locationEdges.map((edge) => {
-                                        const s = locations.find((l) => l.id === edge.source_location_id);
-                                        const t = locations.find((l) => l.id === edge.target_location_id);
-                                        if (!s || !t) return null;
-                                        const x1 = (s.map_x ?? 0.5) * 900 + 50;
-                                        const y1 = (s.map_y ?? 0.5) * 500 + 50;
-                                        const x2 = (t.map_x ?? 0.5) * 900 + 50;
-                                        const y2 = (t.map_y ?? 0.5) * 500 + 50;
-                                        return (
-                                            <g key={edge.id}>
-                                                <line
-                                                    x1={x1}
-                                                    y1={y1}
-                                                    x2={x2}
-                                                    y2={y2}
-                                                    stroke="#22d3ee"
-                                                    strokeOpacity="0.45"
-                                                    strokeWidth="2.5"
-                                                    strokeDasharray="6 4"
-                                                />
-                                                <rect
-                                                    x={(x1 + x2) / 2 - 22}
-                                                    y={(y1 + y2) / 2 - 10}
-                                                    width="44"
-                                                    height="20"
-                                                    rx="6"
-                                                    fill="#0f172a"
-                                                    fillOpacity="0.88"
-                                                    stroke="#22d3ee"
-                                                    strokeOpacity="0.35"
-                                                />
-                                                <text
-                                                    x={(x1 + x2) / 2}
-                                                    y={(y1 + y2) / 2 + 4}
-                                                    textAnchor="middle"
-                                                    fill="#a5f3fc"
-                                                    fontSize="11"
-                                                    fontWeight="600"
-                                                >
-                                                    {edge.travel_ticks}m
-                                                </text>
-                                            </g>
-                                        );
-                                    })}
-
-                                    {/* Location nodes with live NPC presence count */}
-                                    {locations.map((loc, idx) => {
-                                        const angle = (2 * Math.PI * idx) / Math.max(1, locations.length);
-                                        const nx = typeof loc.map_x === 'number' ? loc.map_x : 0.5 + 0.3 * Math.cos(angle);
-                                        const ny = typeof loc.map_y === 'number' ? loc.map_y : 0.5 + 0.3 * Math.sin(angle);
-                                        const cx = nx * 900 + 50;
-                                        const cy = ny * 500 + 50;
-                                        const active = selectedLocation?.id === loc.id;
-                                        const here = presence?.by_location?.[loc.id] || [];
-                                        return (
-                                            <g
-                                                key={loc.id}
-                                                onClick={() => setSelectedLocId(loc.id)}
-                                                className="cursor-pointer"
-                                            >
-                                                <circle
-                                                    cx={cx}
-                                                    cy={cy}
-                                                    r={active ? 26 : 20}
-                                                    fill={active ? '#0e7490' : '#1e293b'}
-                                                    stroke={active ? '#67e8f9' : '#94a3b8'}
-                                                    strokeWidth={active ? 3 : 2}
-                                                />
-                                                <text
-                                                    x={cx}
-                                                    y={cy + 4}
-                                                    textAnchor="middle"
-                                                    fill="#f8fafc"
-                                                    fontSize="12"
-                                                    fontWeight="700"
-                                                >
-                                                    {loc.name.slice(0, 2).toUpperCase()}
-                                                </text>
-                                                {here.length > 0 && (
-                                                    <g transform={`translate(${cx + 16}, ${cy - 18})`}>
-                                                        <circle r="10" fill="#a855f7" stroke="#0f172a" strokeWidth="2" />
-                                                        <text textAnchor="middle" y="4" fill="#fff" fontSize="10" fontWeight="700">
-                                                            {here.length}
-                                                        </text>
-                                                    </g>
-                                                )}
-                                                <text
-                                                    x={cx}
-                                                    y={cy + 40}
-                                                    textAnchor="middle"
-                                                    fill="#e2e8f0"
-                                                    fontSize="12"
-                                                    fontWeight="600"
-                                                >
-                                                    {loc.name}
-                                                </text>
-                                            </g>
-                                        );
-                                    })}
-                                </svg>
-                            </div>
-
-                            {/* Selected Location Visual Inspector */}
-                            <div className="rounded-2xl border border-white/10 bg-gray-900/70 overflow-hidden flex flex-col">
-                                {selectedLocation ? (
-                                    <>
-                                        <div className="relative h-40 bg-gradient-to-br from-slate-800 to-cyan-950/70">
-                                            {selectedLocation.image_path ? (
-                                                <img
-                                                    src={assetUrl(selectedLocation.image_path)}
-                                                    alt={selectedLocation.name}
-                                                    className="w-full h-full object-cover"
-                                                />
-                                            ) : (
-                                                <div className="w-full h-full flex items-center justify-center text-cyan-400/40">
-                                                    <MapPin size={40} />
-                                                </div>
-                                            )}
-                                            <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-transparent to-transparent" />
-                                            <div className="absolute bottom-3 left-4 right-4 flex items-end justify-between gap-2">
-                                                <h3 className="font-bold text-white text-lg truncate">{selectedLocation.name}</h3>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleGenerateLocationArt(selectedLocation)}
-                                                    disabled={generatingLocId === selectedLocation.id}
-                                                    className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/30 text-2xs font-semibold text-cyan-200 shrink-0"
-                                                >
-                                                    {generatingLocId === selectedLocation.id ? 'Queuing…' : 'Generate Art'}
-                                                </button>
-                                            </div>
-                                        </div>
-                                        <div className="p-4 space-y-4 flex-1">
-                                            {selectedLocation.atmosphere && (
-                                                <div className="text-xs text-cyan-300/90 italic">{selectedLocation.atmosphere}</div>
-                                            )}
-                                            {selectedLocation.description && (
-                                                <p className="text-xs text-gray-300 leading-relaxed">{selectedLocation.description}</p>
-                                            )}
-                                            <div>
-                                                <div className="text-2xs font-semibold uppercase tracking-wider text-gray-400 mb-2">
-                                                    Present during {presence?.phase || cal.phases[0]?.name}
-                                                </div>
-                                                {(presence?.by_location?.[selectedLocation.id] || []).length > 0 ? (
-                                                    <div className="space-y-2">
-                                                        {presence.by_location[selectedLocation.id].map((npc) => (
-                                                            <div
-                                                                key={npc.character_id}
-                                                                className="flex items-center gap-2.5 p-2 rounded-xl bg-white/5 border border-white/10"
-                                                            >
-                                                                {npc.avatar_path ? (
-                                                                    <img
-                                                                        src={`/api/v2/characters/${npc.character_id}/avatar`}
-                                                                        alt={npc.name}
-                                                                        className="w-8 h-8 rounded-full object-cover shrink-0"
-                                                                    />
-                                                                ) : (
-                                                                    <div className="w-8 h-8 rounded-full bg-purple-500/20 flex items-center justify-center text-xs font-bold text-purple-200 shrink-0">
-                                                                        {npc.name.slice(0, 1)}
-                                                                    </div>
-                                                                )}
-                                                                <div className="min-w-0">
-                                                                    <div className="text-xs font-semibold text-white truncate">{npc.name}</div>
-                                                                    <div className="text-2xs text-gray-400 truncate">{npc.activity}</div>
-                                                                </div>
-                                                            </div>
-                                                        ))}
-                                                    </div>
-                                                ) : (
-                                                    <p className="text-xs text-gray-500">Quiet right now — no scheduled NPCs here at this phase.</p>
-                                                )}
-                                            </div>
-                                        </div>
-                                    </>
-                                ) : (
-                                    <div className="p-6 text-sm text-gray-400">No locations in this world yet.</div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
+                {/* TAB: ART & GALLERY */}
+                {activeTab === 'gallery' && (
+                    <WorldGalleryPanel
+                        world={world}
+                        dashboard={dashboard}
+                        onOpenArtStudio={(focusKey) => {
+                            setArtStudioFocusKey(focusKey || null);
+                            setShowArtStudio(true);
+                        }}
+                        onOpenLightboxList={(items, index) => setLightbox({ items, index })}
+                    />
                 )}
 
                 {/* TAB 2: CAST & SCHEDULES */}
                 {activeTab === 'cast' && (
                     <div className="mt-6 space-y-6">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                                <Users size={15} className="text-cyan-400" />
+                                World Cast ({characters.length})
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setActiveEditor({ kind: 'character', entity: null })}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-xs font-semibold text-cyan-200 transition-colors"
+                            >
+                                <Plus size={13} /> Add Character
+                            </button>
+                        </div>
                         {characters.length === 0 ? (
                             <div className="rounded-2xl border border-white/10 bg-gray-900/40 p-10 text-center text-sm text-gray-400">
                                 No characters belong to this world yet.
@@ -500,15 +518,24 @@ export default function WorldHub() {
                                             )}
                                             <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/30 to-transparent" />
                                             {char.presence_kind && (
-                                                <span className="absolute top-3 left-3 px-2 py-0.5 rounded-full bg-gray-950/75 border border-white/15 text-2xs uppercase tracking-wider text-cyan-300">
+                                                <span className="absolute top-3 left-3 px-2 py-0.5 rounded-full bg-gray-950/75 border border-white/15 text-[10px] uppercase tracking-wider text-cyan-300">
                                                     {char.presence_kind}
                                                 </span>
                                             )}
                                             <div className="absolute bottom-3 left-4 right-4">
-                                                <h3 className="text-base font-bold text-white truncate">{char.name}</h3>
-                                                {char.default_location && (
-                                                    <div className="text-2xs text-gray-300 flex items-center gap-1">
-                                                        <MapPin size={11} className="text-cyan-400" /> {char.default_location}
+                                                <div className="flex items-center gap-2">
+                                                    <h3 className="text-base font-bold text-white truncate">{char.name}</h3>
+                                                    {char.routine_modified && (
+                                                        <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 border border-amber-400/40 text-[10px] font-semibold text-amber-200 shrink-0">
+                                                            Routine shifted
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                {(char.current_location_name || char.default_location) && (
+                                                    <div className="text-[11px] text-gray-300 flex items-center gap-1">
+                                                        <MapPin size={11} className="text-cyan-400" />{' '}
+                                                        {char.current_location_name || char.default_location}
+                                                        {char.current_activity ? ` · ${char.current_activity}` : ''}
                                                     </div>
                                                 )}
                                             </div>
@@ -518,11 +545,11 @@ export default function WorldHub() {
                                                 {char.summary || char.description || 'No description yet.'}
                                             </p>
                                             <div className="space-y-1.5">
-                                                <div className="text-2xs uppercase tracking-wider text-gray-500 font-semibold">
+                                                <div className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold">
                                                     Daily Routine ({(char.schedule || []).length} slots)
                                                 </div>
                                                 {(char.schedule || []).slice(0, 3).map((slot, i) => (
-                                                    <div key={i} className="text-2xs text-gray-300 flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1 rounded-lg">
+                                                    <div key={i} className="text-[11px] text-gray-300 flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1 rounded-lg">
                                                         <span className="text-cyan-300 font-medium shrink-0">{slot.phase}</span>
                                                         <span className="truncate text-gray-400">{slot.location_name || slot.activity}</span>
                                                     </div>
@@ -531,10 +558,17 @@ export default function WorldHub() {
                                             <div className="flex items-center gap-2 pt-1">
                                                 <button
                                                     type="button"
+                                                    onClick={() => setActiveEditor({ kind: 'character', entity: char })}
+                                                    className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-medium text-gray-200 transition-colors"
+                                                >
+                                                    <Pencil size={12} /> Edit
+                                                </button>
+                                                <button
+                                                    type="button"
                                                     onClick={() => openScheduleEditor(char)}
                                                     className="flex-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-gray-200 transition-colors"
                                                 >
-                                                    Edit Schedule
+                                                    Schedule
                                                 </button>
                                                 <button
                                                     type="button"
@@ -635,6 +669,27 @@ export default function WorldHub() {
                     </div>
                 )}
 
+                {/* TAB 1: OVERVIEW, SCENARIOS & WORLD PERSONAS */}
+                {activeTab === 'overview' && (
+                    <WorldScenariosPersonasPanel
+                        world={world}
+                        dashboard={dashboard}
+                        onRefresh={refetch}
+                        onEditEntity={setActiveEditor}
+                    />
+                )}
+
+                {/* TAB 2: CAST & RELATIONSHIPS + SCHEDULE EDITOR */}
+                {activeTab === 'cast' && (
+                    <div className="mt-6 space-y-6">
+                        <WorldRelationshipsPanel
+                            characters={characters}
+                            characterEdges={characterEdges}
+                            onRefresh={refetch}
+                        />
+                    </div>
+                )}
+
                 {/* TAB 3: WORLD TIMELINES (GIT GRAPH) */}
                 {activeTab === 'timelines' && (
                     <div className="mt-6">
@@ -642,58 +697,114 @@ export default function WorldHub() {
                     </div>
                 )}
 
-                {/* TAB 4: LORE & RULES */}
+                {/* TAB 5: LORE, CALENDAR & CROSSOVERS */}
                 {activeTab === 'lore' && (
-                    <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-5">
-                        <div className="rounded-2xl border border-white/10 bg-gray-900/60 p-5 space-y-3">
-                            <h3 className="text-sm font-bold text-white">Lorebooks ({lorebooks.length})</h3>
-                            {lorebooks.length === 0 ? (
-                                <p className="text-xs text-gray-500">No lorebooks attached yet.</p>
-                            ) : (
-                                <div className="space-y-2">
-                                    {lorebooks.map((lb) => (
-                                        <button
-                                            key={lb.id}
-                                            type="button"
-                                            onClick={() => navigate('/lorebooks')}
-                                            className="w-full text-left p-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 transition-colors"
-                                        >
-                                            <div className="text-sm font-medium text-white">{lb.name}</div>
-                                            {lb.description && <div className="text-xs text-gray-400 line-clamp-2 mt-0.5">{lb.description}</div>}
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
-                        </div>
-                        <div className="rounded-2xl border border-white/10 bg-gray-900/60 p-5 space-y-3">
-                            <h3 className="text-sm font-bold text-white">Scenarios ({scenarios.length}) & Crossovers ({crossovers.length})</h3>
-                            {scenarios.map((s) => (
-                                <div key={s.id} className="p-3 rounded-xl bg-white/5 border border-white/10">
-                                    <div className="text-sm font-medium text-white">{s.name}</div>
-                                    {s.description && <div className="text-xs text-gray-400 line-clamp-2 mt-0.5">{s.description}</div>}
-                                </div>
-                            ))}
-                            {crossovers.length > 0 && (
-                                <div className="pt-2 space-y-1.5">
-                                    <div className="text-xs font-semibold text-purple-300">Active Crossovers</div>
-                                    {crossovers.map((co) => (
-                                        <div key={co.id} className="text-xs text-gray-300 bg-purple-500/10 border border-purple-500/20 rounded-lg px-3 py-2">
-                                            {co.direction === 'outgoing' ? '→' : '←'} {co.other_world_name || co.other_world_id} ({co.label})
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
-                            {(chats.length > 0 || stories.length > 0) && (
-                                <div className="pt-2 flex gap-2 text-xs text-gray-400">
-                                    <span>{chats.length} Chats</span>
-                                    <span>·</span>
-                                    <span>{stories.length} Stories</span>
-                                </div>
-                            )}
-                        </div>
-                    </div>
+                    <WorldLoreCalendarPanel
+                        world={world}
+                        lorebooks={lorebooks}
+                        crossovers={crossovers}
+                        onRefresh={refetch}
+                        onEditEntity={setActiveEditor}
+                        refreshKey={loreRefreshKey}
+                    />
                 )}
             </div>
+
+            <WorldEntityDrawer
+                editor={activeEditor}
+                world={world}
+                dashboard={dashboard}
+                onClose={() => setActiveEditor(null)}
+                onSaved={(savedKind) => {
+                    if (savedKind === 'lore_entry') {
+                        setLoreRefreshKey((k) => k + 1);
+                    }
+                    refetch();
+                }}
+            />
+
+            {showRerollConfirm && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Confirm Full World Reroll"
+                >
+                    <div className="w-full max-w-md rounded-2xl border border-amber-400/35 bg-gray-900 p-6 space-y-4 shadow-2xl">
+                        <div className="flex items-start justify-between gap-3">
+                            <div>
+                                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                                    <RefreshCw size={16} className="text-amber-400" />
+                                    Full Reroll — {world.name}
+                                </h3>
+                                <p className="text-xs text-gray-400 mt-1">
+                                    Regenerates this world from scratch using uncapped provider output tokens:
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setShowRerollConfirm(false)}
+                                className="p-1 text-gray-400 hover:text-white"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+                        <ul className="text-xs text-gray-300 space-y-1.5 list-disc list-inside bg-gray-950/70 rounded-xl p-3.5 border border-white/10">
+                            <li>Resolves real character names &amp; deep personality dossiers</li>
+                            <li>Synthesizes a grounded World Persona (replaces generic defaults)</li>
+                            <li>Rewrites World overview &amp; expands all Locations in neutral prose</li>
+                            <li>Re-authors Scenarios with original titles, premises &amp; links</li>
+                            <li>Generates 30–45 encyclopedia-scale Lorebook entries &amp; embeds them</li>
+                        </ul>
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                            <button
+                                type="button"
+                                onClick={() => setShowRerollConfirm(false)}
+                                className="px-4 py-2 rounded-xl text-xs font-medium text-gray-400 hover:text-white"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleFullRerollWorld}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors"
+                            >
+                                <RefreshCw size={13} /> Confirm Full Reroll
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            <EnterWorldModal
+                isOpen={Boolean(enterMode)}
+                initialWorldId={world.id}
+                initialMode={enterMode || 'chat'}
+                onClose={() => setEnterMode(null)}
+            />
+
+            <WorldArtStudioModal
+                isOpen={showArtStudio}
+                onClose={() => {
+                    setShowArtStudio(false);
+                    setArtStudioFocusKey(null);
+                }}
+                world={world}
+                dashboard={dashboard}
+                initialFocusKey={artStudioFocusKey}
+                onQueued={() => refetch()}
+            />
+
+            <WorldArtLightbox
+                items={lightbox.items}
+                activeIndex={lightbox.index}
+                onChangeIndex={(idx) => setLightbox((prev) => ({ ...prev, index: idx }))}
+                onClose={() => setLightbox({ items: [], index: null })}
+                onRegenerate={(focusKey) => {
+                    setArtStudioFocusKey(focusKey);
+                    setShowArtStudio(true);
+                }}
+            />
         </div>
     );
 }

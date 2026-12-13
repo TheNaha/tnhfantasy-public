@@ -4,8 +4,9 @@ import {
     AlertCircle, Layers, Shield, Zap, RefreshCw, Cpu, CheckCircle2,
     Eye, ArrowRight, Activity, Clock, Compass, HelpCircle, Lock,
     ChevronDown, ChevronUp, Search, Filter, Server, CheckCircle, XCircle,
-    Loader2, Save, RotateCcw, Volume2, Copy, GitBranch, Library
+    Loader2, Save, RotateCcw, Volume2, Copy, GitBranch, Library, Database
 } from 'lucide-react';
+import EmbeddingsRerankerTab from '../components/llm/EmbeddingsRerankerTab';
 import clsx from 'clsx';
 import toast from 'react-hot-toast';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -324,6 +325,62 @@ const SYSTEM_PROMPT_METADATA = [
         label: 'Onboarding — Lore Codex Synthesis',
         desc: 'Generates standalone Lorebook codex entries for cards without an embedded character_book.',
         variables: ['Card Evidence'],
+        rows: 3,
+    },
+    {
+        key: 'onboarding_scenario_enrich',
+        category: 'world',
+        label: 'Onboarding — Scenario Card Enricher',
+        desc: 'Turns raw SillyTavern greetings into crisp RPG Scenario cards with evocative titles, 1-2 sentence premises, locations, and calendar phases.',
+        variables: ['World', 'Locations', 'Calendar Phases', 'Greetings'],
+        rows: 3,
+    },
+    {
+        key: 'world_art_studio',
+        category: 'world',
+        label: 'World Art Studio Prompt Writer',
+        desc: 'Authors model-family-native ComfyUI prompts (Illustrious/Pony Danbooru tags or SDXL/Flux prose) for World Covers, Maps, Locations, Scenarios, and NPC Avatars.',
+        variables: ['Model Family', 'Style Hint', 'World Targets'],
+        rows: 3,
+    },
+    {
+        key: 'chronicler_handoff',
+        category: 'world',
+        label: 'Chronicler — Transfer Handoff Brief',
+        desc: 'Synthesizes a crisp 2-4 sentence "Previously on..." continuity summary when transferring a timeline between Chat and Story modes.',
+        variables: ['World', 'Location', 'Clock', 'Recent Events'],
+        rows: 3,
+    },
+    {
+        key: 'lorekeeper_consolidate',
+        category: 'world',
+        label: 'Lorekeeper — Memory Consolidation',
+        desc: 'Merges redundant long-term character memories into crisp, non-overlapping episodic facts so semantic RAG stays sharp.',
+        variables: ['World', 'Character', 'Memories'],
+        rows: 3,
+    },
+    {
+        key: 'lore_overseer_audit',
+        category: 'world',
+        label: 'Lore Overseer — World Livability Judge',
+        desc: 'Audits imported or existing worlds against the Livability Rubric (geography, individual NPCs, routines, scenario teasers, lore depth, calendar) and outputs targeted gap repairs.',
+        variables: ['World', 'Locations', 'Cast', 'Scenarios'],
+        rows: 4,
+    },
+    {
+        key: 'deep_lorebook_domain',
+        category: 'world',
+        label: 'World Architect — Deep Encyclopedia Lorebook',
+        desc: 'Drives the 6 parallel domain passes that generate 30-45 rich multi-paragraph triggered lorebook entries per world (geography, daily culture, institutions, hangouts, history, social rules).',
+        variables: ['World Name', 'World Overview', 'Cast Context', 'TARGET DOMAIN'],
+        rows: 4,
+    },
+    {
+        key: 'episodic_compress',
+        category: 'world',
+        label: 'Chronicler — Rolling Episodic Compression',
+        desc: 'Compresses older slices of a long chat into compact 2-3 sentence Timeline Episodes embedded into the active embedding space.',
+        variables: ['World', 'Turns'],
         rows: 3,
     },
     {
@@ -1166,6 +1223,17 @@ export default function LLMStudio() {
                         </button>
                         <button
                             type="button"
+                            onClick={() => handleTabChange('embeddings')}
+                            className={clsx(
+                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
+                                activeTab === 'embeddings' ? "bg-sky-600 text-white shadow-md shadow-sky-500/20" : "text-gray-400 hover:text-gray-200 hover:bg-white/5"
+                            )}
+                        >
+                            <Database size={14} />
+                            <span>Embeddings &amp; Reranker</span>
+                        </button>
+                        <button
+                            type="button"
                             onClick={() => handleTabChange('cluster')}
                             className={clsx(
                                 "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
@@ -1686,6 +1754,8 @@ export default function LLMStudio() {
                 )}
 
                 {/* Tab 4: Inference & Runtime */}
+                {activeTab === 'embeddings' && <EmbeddingsRerankerTab />}
+
                 {activeTab === 'runtime' && (
                     <div className="space-y-6">
                         {/* Action Header */}
@@ -1990,8 +2060,12 @@ export default function LLMStudio() {
                                 </div>
                             </div>
                         </div>
+                    </div>
+                )}
 
-                        {/* System Prompt Blocks Editor */}
+                {/* System Prompt Blocks Editor — shown in Prompt Library (primary home) and Inference & Runtime */}
+                {(activeTab === 'library' || activeTab === 'runtime') && (
+                    <div className="space-y-6 mt-6">
                         <div className="glass-panel p-5 rounded-2xl border border-white/10 space-y-5">
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-white/5">
                                 <div>

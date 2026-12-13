@@ -1056,5 +1056,5 @@ def _as_int(value: Any, *, default: int | None) -> int | None:
         return default
     try:
         return int(value)
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError):
         return default

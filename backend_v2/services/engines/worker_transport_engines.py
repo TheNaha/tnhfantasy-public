@@ -162,12 +162,6 @@ class _BeamLLMEngineBase(BeamEngine):
             "voice",
             "speed",
             "stream",
-            # I-3: tool_choice must travel with tools — the app forwards
-            # it (defaulting "auto"), but the whitelist was dropping it,
-            # so forced/"none" tool_choice was unreachable on Beam. This
-            # is a pass-through key, NOT in request_fields: BeamTTS must
-            # not send it (its request_fields guard the LLM fields).
-            "tool_choice",
         ):
             if workflow.get(field) is not None:
                 payload[field] = workflow[field]
@@ -752,22 +746,10 @@ def _tts_request_from_workflow(workflow: dict) -> dict:
             voice = voice or inputs.get("voice") or inputs.get("speaker")
             language = language or inputs.get("language")
 
-    # CRIT-2: voice-design graphs link `voice` to another node, so the
-    # value is a [node_id, slot] list, and `.strip()` on it raised
-    # AttributeError. Flat transports cannot speak design graphs; fail
-    # legibly instead. Non-string text/language degrade to empty/None.
-    voice_value = voice if isinstance(voice, str) else None
-    if isinstance(voice, (list, tuple)):
-        from core.exceptions import ValidationError
-
-        raise ValidationError(
-            "This TTS transport cannot render a voice-design graph; "
-            "route voice-design jobs to a graph-capable engine (Modal TTS)."
-        )
     return {
-        "text": (text.strip() if isinstance(text, str) else ""),
-        "voice": (voice_value.strip() or None) if voice_value else None,
-        "language": (language.strip() or None) if isinstance(language, str) else None,
+        "text": (text or "").strip(),
+        "voice": (voice or "").strip() or None,
+        "language": (language or "").strip() or None,
     }
 
 

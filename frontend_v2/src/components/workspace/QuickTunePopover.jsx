@@ -141,7 +141,7 @@ export default function QuickTunePopover({
                             <label htmlFor="qt-temp" className="text-gray-300 font-medium flex items-center gap-1.5">
                                 <Thermometer size={12} className="text-amber-400" /> Temperature
                             </label>
-                            <span className="font-mono text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded text-2xs">
+                            <span className="font-mono text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded text-[11px]">
                                 {Number(tempDraft).toFixed(2)}
                             </span>
                         </div>
@@ -158,7 +158,7 @@ export default function QuickTunePopover({
                             onKeyUp={(e) => onUpdate?.({ temperature: parseFloat(e.currentTarget.value) })}
                             className="w-full accent-amber-400 cursor-pointer h-1.5 bg-gray-800 rounded-lg"
                         />
-                        <div className="flex justify-between text-2xs text-gray-500">
+                        <div className="flex justify-between text-[10px] text-gray-500">
                             <span>Precise</span>
                             <span>Balanced</span>
                             <span>Wild</span>
@@ -171,7 +171,7 @@ export default function QuickTunePopover({
                             <label htmlFor="qt-tokens" className="text-gray-300 font-medium flex items-center gap-1.5">
                                 <Maximize2 size={12} className="text-cyan-400" /> Response Length
                             </label>
-                            <span className="font-mono text-cyan-300 bg-cyan-500/10 border border-cyan-500/20 px-1.5 py-0.5 rounded text-2xs">
+                            <span className="font-mono text-cyan-300 bg-cyan-500/10 border border-cyan-500/20 px-1.5 py-0.5 rounded text-[11px]">
                                 {tokensDraft} tok
                             </span>
                         </div>
@@ -207,7 +207,7 @@ export default function QuickTunePopover({
                                                 else onUpdate?.({ director_enabled: true, director_mode: m.id });
                                             }}
                                             className={clsx(
-                                                'py-1.5 px-1 rounded-lg border text-2xs font-semibold flex flex-col items-center gap-0.5 transition-colors',
+                                                'py-1.5 px-1 rounded-lg border text-[11px] font-semibold flex flex-col items-center gap-0.5 transition-colors',
                                                 activeNarrativeMode === m.id
                                                     ? m.active
                                                     : 'bg-gray-800/60 border-white/10 text-gray-400 hover:text-gray-200',
@@ -225,7 +225,7 @@ export default function QuickTunePopover({
                                     <label htmlFor="qt-turns" className="text-gray-300 font-medium flex items-center gap-1.5">
                                         <Bot size={12} className="text-purple-400" /> Auto-Chain Turns
                                     </label>
-                                    <span className="font-mono text-purple-300 text-2xs">{turnsDraft}</span>
+                                    <span className="font-mono text-purple-300 text-[11px]">{turnsDraft}</span>
                                 </div>
                                 <input
                                     id="qt-turns"
@@ -281,7 +281,7 @@ export default function QuickTunePopover({
                                             type="button"
                                             onClick={() => onUpdate?.({ word_count_goal: wordCountGoal === g ? null : g })}
                                             className={clsx(
-                                                'py-1 rounded-lg border text-2xs font-mono transition-colors',
+                                                'py-1 rounded-lg border text-[11px] font-mono transition-colors',
                                                 wordCountGoal === g
                                                     ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
                                                     : 'bg-gray-800/60 border-white/10 text-gray-400 hover:text-gray-200',

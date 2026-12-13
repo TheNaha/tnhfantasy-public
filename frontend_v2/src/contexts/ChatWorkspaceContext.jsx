@@ -68,17 +68,23 @@ export function ChatWorkspaceProvider({ children }) {
     const [inspectorTab, setInspectorTab] = useState('state'); // 'state' | 'timeline'
     const [contextPanelTab, setContextPanelTab] = useState('scene'); // 'scene' | 'world' | 'generation'
     const [chatsCollapsed, setChatsCollapsedRaw] = useState(() => {
-        try { return localStorage.getItem('cw.chatsCollapsed') === '1'; } catch { return false; }
+        try {
+            const saved = localStorage.getItem('cw.chatsCollapsed');
+            if (saved === '0') return false;
+            if (saved === '1') return true;
+            return true; // Default closed so the Visual Novel Stage owns 100% of the viewport
+        } catch {
+            return true;
+        }
     });
     const [contextCollapsed, setContextCollapsedRaw] = useState(() => {
         try {
             const saved = localStorage.getItem('cw.contextCollapsed');
             if (saved === '1') return true;
             if (saved === '0') return false;
-            // Default collapsed on <=1536px laptops so the story/chat gets ~70% of the screen.
-            return typeof window !== 'undefined' ? window.innerWidth < 1600 : false;
+            return true; // Default closed as a slide-over drawer
         } catch {
-            return false;
+            return true;
         }
     });
 
@@ -360,7 +366,23 @@ export function ChatWorkspaceProvider({ children }) {
         [runningStreamEntries, parentJobIdsInMessages]
     );
     const isGeneratingReply = useMemo(
-        () => runningStreamEntries.some(item => item.jobData?.taskType !== 'image' && item.jobData?.type !== 'image'),
+        () =>
+            runningStreamEntries.some((item) => {
+                const jd = item.jobData || {};
+                if (jd.background) return false;
+                const t = jd.type || jd.taskType;
+                if (
+                    t === 'image' ||
+                    t === 'state_updater' ||
+                    t === 'memory_extraction' ||
+                    t === 'illustrator' ||
+                    t === 'episodic_compress' ||
+                    t === 'director'
+                ) {
+                    return false;
+                }
+                return true;
+            }),
         [runningStreamEntries]
     );
     const {

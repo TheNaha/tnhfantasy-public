@@ -22,10 +22,7 @@ export function useFavorites() {
       const res = await settingsApi.updateFavorites(newFavorites);
       return res.favorites;
     },
-    onMutate: async (newFavorites) => {
-      // F-2 (F-25 pattern): cancel first so an in-flight refetch cannot
-      // overwrite the optimistic write.
-      await queryClient.cancelQueries({ queryKey: ['favorites'] });
+    onMutate: (newFavorites) => {
       const previousFavorites = queryClient.getQueryData(['favorites']);
       queryClient.setQueryData(['favorites'], newFavorites);
       return { previousFavorites };

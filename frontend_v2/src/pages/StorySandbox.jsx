@@ -20,12 +20,13 @@ import StorySidebar from '../components/story/StorySidebar';
 import ChapterSidebar from '../components/story/ChapterSidebar';
 import StoryHeader from '../components/story/StoryHeader';
 import StoryEditor from '../components/story/StoryEditor';
+import StoryChapterArtBanner from '../components/story/StoryChapterArtBanner';
 import StoryDirectorDeck from '../components/story/StoryDirectorDeck';
 import StoryBeatsPanel from '../components/story/StoryBeatsPanel';
 import StoryActionBar from '../components/story/StoryActionBar';
 import ExportModal from '../components/story/ExportModal';
 import StoryContextPanel from '../components/story/StoryContextPanel';
-import CreateStoryModal from '../components/story/CreateStoryModal';
+import EnterWorldModal from '../components/chat/EnterWorldModal';
 import { useWorlds } from '../hooks/useWorlds';
 import { usePersonas } from '../hooks/usePersonas';
 import { warnIfWorldIgnored, WORLD_IGNORED_MESSAGE } from '../utils/worldLinkWarning';
@@ -35,7 +36,7 @@ import StoryActionModal from '../components/story/StoryActionModal';
 import ChapterRevisionsModal from '../components/story/ChapterRevisionsModal';
 import StoryGalleryModal from '../components/story/StoryGalleryModal';
 import ParseStoryModal from '../components/story/ParseStoryModal';
-import { CharacterModal } from './Characters';
+import { CharacterModal } from '../components/characters/CharacterModal';
 import { LorebookModal } from '../components/story/LorebookModal';
 import { LocationModal } from '../components/story/LocationModal';
 import WorldDiscoveryDrawer from '../components/story/WorldDiscoveryDrawer';
@@ -57,8 +58,80 @@ export default function StorySandbox() {
     // of the screen width and never squeezes into a 4-column crush at 1440px.
     const [isPanelOpen, setIsPanelOpenRaw] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1600);
     const [storiesCollapsed, setStoriesCollapsedRaw] = useState(false);
+    const [focusMode, setFocusMode] = useState(false);
+    const [sidebarWidth, setSidebarWidth] = useState(() => {
+        try {
+            const v = Number(localStorage.getItem('tnh_story_sidebar_w'));
+            return Number.isFinite(v) && v >= 220 && v <= 420 ? v : 260;
+        } catch { return 260; }
+    });
+    const [inspectorWidth, setInspectorWidth] = useState(() => {
+        try {
+            const v = Number(localStorage.getItem('tnh_story_inspector_w'));
+            return Number.isFinite(v) && v >= 280 && v <= 580 ? v : 360;
+        } catch { return 360; }
+    });
+    const [readingWidth, setReadingWidth] = useState(() => {
+        try { return localStorage.getItem('tnh_story_width') || 'standard'; } catch { return 'standard'; }
+    });
+    const [fontSize, setFontSize] = useState(() => {
+        try { return localStorage.getItem('tnh_story_font_size') || 'md'; } catch { return 'md'; }
+    });
+    const [fontFamily, setFontFamily] = useState(() => {
+        try { return localStorage.getItem('tnh_story_font_family') || 'serif'; } catch { return 'serif'; }
+    });
+    const [artCollapsed, setArtCollapsed] = useState(() => {
+        try { return localStorage.getItem('tnh_story_art_collapsed') === 'true'; } catch { return false; }
+    });
+    const [saveStatus, setSaveStatus] = useState('saved'); // 'saved' | 'dirty' | 'saving'
     const [showDirectorDeck, setShowDirectorDeck] = useState(false);
     const [storyInspectorTab, setStoryInspectorTab] = useState('state'); // 'state' | 'cast' | 'ai' | 'timeline'
+
+    useEffect(() => { try { localStorage.setItem('tnh_story_sidebar_w', String(sidebarWidth)); } catch { /* ignore */ } }, [sidebarWidth]);
+    useEffect(() => { try { localStorage.setItem('tnh_story_inspector_w', String(inspectorWidth)); } catch { /* ignore */ } }, [inspectorWidth]);
+    useEffect(() => { try { localStorage.setItem('tnh_story_width', readingWidth); } catch { /* ignore */ } }, [readingWidth]);
+    useEffect(() => { try { localStorage.setItem('tnh_story_font_size', fontSize); } catch { /* ignore */ } }, [fontSize]);
+    useEffect(() => { try { localStorage.setItem('tnh_story_font_family', fontFamily); } catch { /* ignore */ } }, [fontFamily]);
+    useEffect(() => { try { localStorage.setItem('tnh_story_art_collapsed', String(artCollapsed)); } catch { /* ignore */ } }, [artCollapsed]);
+
+    const handleResetLayout = useCallback(() => {
+        setSidebarWidth(260);
+        setInspectorWidth(360);
+        setReadingWidth('standard');
+        setFontSize('md');
+        setFontFamily('serif');
+        setArtCollapsed(false);
+        setFocusMode(false);
+    }, []);
+
+    const handleStartSidebarResize = useCallback((e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startWidth = sidebarWidth;
+        const onMove = (moveEvent) => {
+            const delta = moveEvent.clientX - startX;
+            setSidebarWidth(Math.max(220, Math.min(420, startWidth + delta)));
+        };
+        const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+    }, [sidebarWidth]);
+
+    const handleToggleFocusMode = useCallback(() => {
+        setFocusMode((prev) => {
+            const next = !prev;
+            if (next) {
+                setStoriesCollapsedRaw(true);
+                setIsPanelOpenRaw(false);
+            } else {
+                setStoriesCollapsedRaw(false);
+            }
+            return next;
+        });
+    }, []);
 
     // Auto-balance left Stories rail vs right Story Inspector below 1700px.
     const setIsPanelOpen = useCallback((updater) => {
@@ -94,6 +167,7 @@ export default function StorySandbox() {
     const [newStoryTitle, setNewStoryTitle] = useState('');
     const [newStoryWorldId, setNewStoryWorldId] = useState('');
     const textareaRef = useRef(null);
+    const editorHandleRef = useRef(null);
     const isDirtyRef = useRef(false);
     const loadedChapterIdRef = useRef(null);
 
@@ -271,7 +345,7 @@ export default function StorySandbox() {
         }
     };
 
-    const [isPreviewMode, setIsPreviewMode] = useState(false);
+    const [isSourceMode, setIsSourceMode] = useState(false);
     const [showBeatsPanel, setShowBeatsPanel] = useState(false);
     const [branchingBeatId, setBranchingBeatId] = useState(null);
     const [mobileTab, setMobileTab] = useState('write'); // 'stories' | 'chapters' | 'write' | 'context'
@@ -283,6 +357,7 @@ export default function StorySandbox() {
 
     useEffect(() => {
         titlePollCancelledRef.current = true;
+        setSaveStatus('saved');
         return () => {
             titlePollCancelledRef.current = true;
         };
@@ -451,13 +526,16 @@ export default function StorySandbox() {
             clearTimeout(autoSaveTimerRef.current);
             autoSaveTimerRef.current = null;
         }
+        setSaveStatus('saving');
         try {
             await updateChapterMutateAsync(pending);
             isDirtyRef.current = false;
+            setSaveStatus('saved');
         } catch {
             // Put it back so a later flush — or the beforeunload guard — can
             // still try, and tell the user it did not stick.
             pendingSaveRef.current = pending;
+            setSaveStatus('dirty');
             toast.error('Chapter auto-save failed');
         }
     }, [updateChapterMutateAsync]);
@@ -512,7 +590,7 @@ export default function StorySandbox() {
                 return;
             }
             flushPendingSave();
-        }, 2000);
+        }, 1500);
 
         // Cancel the timer only. The payload stays in `pendingSaveRef` and is
         // written by `flushPendingSave` on the way out — from the chapter-change
@@ -586,9 +664,11 @@ export default function StorySandbox() {
     }, [activeStoryId, activeChapterId, discoverWorldbuilding]);
 
     const captureEditorSelection = useCallback(() => {
+        const handleSel = editorHandleRef.current?.getSelection?.();
+        if (handleSel) return handleSel;
         if (textareaRef.current) {
             const { selectionStart: s, selectionEnd: e, value } = textareaRef.current;
-            if (s !== e) return { start: s, end: e, text: value.substring(s, e) };
+            if (s !== e) return { mode: 'source', start: s, end: e, text: value.substring(s, e) };
         }
         return null;
     }, []);
@@ -602,6 +682,7 @@ export default function StorySandbox() {
         }
         setStoryAction({
             action,
+            mode: sel?.mode || 'source',
             start: sel?.start ?? editorContent.length,
             end: sel?.end ?? editorContent.length,
             selectionText: sel ? sel.text : editorContent,
@@ -644,9 +725,17 @@ export default function StorySandbox() {
 
     const handleApplyStoryAction = useCallback((insertAtCursor = false) => {
         if (!storyAction || !actionResult) return;
-        const { action, start, end } = storyAction;
+        const { action, mode, start, end } = storyAction;
         let next;
-        if ((action === 'rewrite' || action === 'expand') && !insertAtCursor) {
+        if (editorHandleRef.current?.replaceSelection) {
+            const useInsert = insertAtCursor || (action !== 'rewrite' && action !== 'expand');
+            next = editorHandleRef.current.replaceSelection(actionResult, {
+                mode,
+                start,
+                end,
+                insertAtCursor: useInsert,
+            });
+        } else if ((action === 'rewrite' || action === 'expand') && !insertAtCursor) {
             next = editorContent.slice(0, start) + actionResult + editorContent.slice(end);
         } else {
             const pos = Math.min(start, editorContent.length);
@@ -655,6 +744,7 @@ export default function StorySandbox() {
         }
         next = next.replace(/\n{4,}/g, '\n\n\n');
         isDirtyRef.current = true;
+        setSaveStatus('dirty');
         setEditorContent(next);
         streamingBaseRef.current = next;
         setStoryAction(null);
@@ -937,7 +1027,7 @@ export default function StorySandbox() {
         return createStory.mutateAsync(data);
     };
 
-    const handleCreateStoryFromModal = async (config) => {
+    const _handleCreateStoryFromModal = async (config) => {
         // The modal (CreateStoryModal) owns the ingredient gate: world first,
         // then cast/location/scenario. This handler just persists its config;
         // the backend re-enforces the same rules.
@@ -1080,6 +1170,12 @@ export default function StorySandbox() {
 
     const handleSaveChapter = useCallback(async () => {
         if (!activeStoryId || !activeChapterId || isStreaming) return;
+        pendingSaveRef.current = null;
+        if (autoSaveTimerRef.current) {
+            clearTimeout(autoSaveTimerRef.current);
+            autoSaveTimerRef.current = null;
+        }
+        setSaveStatus('saving');
         try {
             await updateChapter.mutateAsync({
                 storyId: activeStoryId,
@@ -1087,8 +1183,10 @@ export default function StorySandbox() {
                 content: editorContent
             });
             isDirtyRef.current = false;
+            setSaveStatus('saved');
             toast.success('Chapter saved');
         } catch {
+            setSaveStatus('dirty');
             toast.error('Failed to save chapter');
         }
      
@@ -1137,6 +1235,12 @@ export default function StorySandbox() {
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
                 e.preventDefault();
                 handleSaveChapter();
+            } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleContinue();
+            } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+                e.preventDefault();
+                handleToggleFocusMode();
             } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
                 e.preventDefault();
                 if (editorContent) {
@@ -1160,20 +1264,21 @@ export default function StorySandbox() {
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [handleSaveChapter, editorContent]);
+    }, [handleSaveChapter, handleContinue, handleToggleFocusMode, editorContent]);
 
     const handleIllustrate = useCallback(async () => {
         if (!activeStoryId || !activeChapterId || isIllustrating) return;
         
-        let selectedText = '';
-        if (textareaRef.current) {
+        let selectedText = editorHandleRef.current?.getSelection?.()?.text || '';
+        if (!selectedText && textareaRef.current) {
             const start = textareaRef.current.selectionStart;
             const end = textareaRef.current.selectionEnd;
             if (start !== end) {
                 selectedText = textareaRef.current.value.substring(start, end);
             }
-        } else {
-            selectedText = window.getSelection().toString();
+        }
+        if (!selectedText) {
+            selectedText = window.getSelection()?.toString() || '';
         }
         
         if (selectedText) {
@@ -1256,12 +1361,15 @@ export default function StorySandbox() {
             className="flex flex-col h-full bg-[#0B0E14]"
         >
             <div className="flex flex-1 min-h-0 relative">
-            <div className={clsx(
-                "lg:static inset-y-0 left-0 transform lg:transform-none transition-transform duration-300 ease-in-out h-full flex-col shrink-0 lg:w-64",
-                mobileTab === 'stories'
-                    ? "absolute inset-0 w-full z-40 bg-[#0B0E14] flex"
-                    : storiesCollapsed ? "hidden" : "hidden lg:flex"
-            )}>
+            <div
+                className={clsx(
+                    "lg:static inset-y-0 left-0 transform lg:transform-none transition-transform duration-300 ease-in-out h-full flex-col shrink-0 relative border-r border-white/5",
+                    mobileTab === 'stories'
+                        ? "absolute inset-0 w-full z-40 bg-[#0B0E14] flex"
+                        : storiesCollapsed ? "hidden" : "hidden lg:flex"
+                )}
+                style={mobileTab === 'stories' ? undefined : { width: sidebarWidth }}
+            >
                 <StorySidebar
                     stories={stories}
                     onImportParse={() => setShowParseModal(true)}
@@ -1288,6 +1396,14 @@ export default function StorySandbox() {
                         onRetry={queryErrors.chapters?.refetch}
                     />
                 )}
+                {/* Draggable right-edge resize handle for desktop Stories rail */}
+                <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize stories sidebar"
+                    onMouseDown={handleStartSidebarResize}
+                    className="hidden lg:block absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-indigo-500/40 active:bg-indigo-400/60 transition-colors z-30"
+                />
             </div>
 
             <div className="flex-1 flex flex-col min-w-0 relative">
@@ -1296,9 +1412,11 @@ export default function StorySandbox() {
                         <div className="flex-1 flex items-center justify-center">
                             <EmptyState
                                 title="No Story Selected"
-                                description="Select a story from the sidebar or create a new one to start writing."
-                                primaryLabel="Create Story"
+                                description="Select a story from the sidebar or enter a living world in Story mode."
+                                primaryLabel="Enter World (Story)"
                                 primaryAction={() => setShowCreateModal(true)}
+                                secondaryLabel="Browse Worlds"
+                                secondaryAction={() => navigate('/worlds')}
                             />
                         </div>
                     </>
@@ -1317,14 +1435,23 @@ export default function StorySandbox() {
                                     isGeneratingTitle={isGeneratingTitle}
                                     onAutoGenerateTitle={handleAutoGenerateTitle}
                                     isSaving={updateChapter.isPending}
+                                    saveStatus={saveStatus}
                                     onSave={handleSaveChapter}
                                     isStreaming={isStreaming}
-                                    isPreviewMode={isPreviewMode}
-                                    onTogglePreview={() => setIsPreviewMode(!isPreviewMode)}
                                     isPanelOpen={isPanelOpen}
                                     onTogglePanel={() => setIsPanelOpen((v) => !v)}
                                     storiesCollapsed={storiesCollapsed}
                                     onToggleStories={() => setStoriesCollapsed((v) => !v)}
+                                    focusMode={focusMode}
+                                    onToggleFocusMode={handleToggleFocusMode}
+                                    readingWidth={readingWidth}
+                                    onReadingWidthChange={setReadingWidth}
+                                    fontSize={fontSize}
+                                    onFontSizeChange={setFontSize}
+                                    fontFamily={fontFamily}
+                                    onFontFamilyChange={setFontFamily}
+                                    onResetLayout={handleResetLayout}
+                                    onSummarizeChapter={() => handleOpenStoryAction('summarize')}
                                     mobileTab={mobileTab}
                                     onOpenContextMobile={() => { setIsPanelOpen((v) => !v); setMobileTab('context'); }}
                                     onTitleChange={handleStoryTitleUpdate}
@@ -1340,15 +1467,39 @@ export default function StorySandbox() {
                                     onOpenRevisions={activeChapterId ? () => setRevisionsOpen(true) : undefined}
                                 />
                                 <StoryEditor
-                                    isPreviewMode={isPreviewMode}
+                                    isSourceMode={isSourceMode}
+                                    onToggleSourceMode={() => setIsSourceMode((v) => !v)}
                                     editorContent={editorContent}
-                                    onEditorChange={(v) => { isDirtyRef.current = true; setEditorContent(v); }}
+                                    onEditorChange={(v) => { isDirtyRef.current = true; setSaveStatus('dirty'); setEditorContent(v); }}
                                     textareaRef={textareaRef}
+                                    editorHandleRef={editorHandleRef}
                                     isStreaming={isStreaming}
                                     activeChapterId={activeChapterId}
                                     wordCount={wordCount}
                                     readingTimeMinutes={readingTimeMinutes}
                                     wordCountGoal={activeStory?.word_count_goal || null}
+                                    onAiAction={handleOpenStoryAction}
+                                    characters={characters}
+                                    lorebooks={lorebooks}
+                                    readingWidth={readingWidth}
+                                    fontSize={fontSize}
+                                    fontFamily={fontFamily}
+                                    headerSlot={(() => {
+                                        const linkedWorld = worlds.find((w) => w.id === activeStory?.world_id);
+                                        return (
+                                            <StoryChapterArtBanner
+                                                storyImages={storyImages}
+                                                worldCoverPath={linkedWorld?.resolved_cover_image_path || linkedWorld?.cover_image_path || null}
+                                                worldName={linkedWorld?.name || activeStory?.title || ''}
+                                                chapterTitle={activeChapter?.title || (activeChapter ? `Chapter ${activeChapter.chapter_number}` : '')}
+                                                isIllustrating={isIllustrating}
+                                                onIllustrate={handleIllustrate}
+                                                onOpenGallery={() => setShowGallery(true)}
+                                                collapsed={artCollapsed}
+                                                onToggleCollapsed={() => setArtCollapsed((v) => !v)}
+                                            />
+                                        );
+                                    })()}
                                 />
                                 {activeChapterId && (
                                     <StoryDirectorDeck
@@ -1396,7 +1547,6 @@ export default function StorySandbox() {
                                             canRetryLast={activeChapter?.beats?.length > 0 && activeChapter.beats[activeChapter.beats.length - 1]?.role === 'narrator'}
                                             onRetryLast={handleRetryLast}
                                             onOpenRevisions={() => setRevisionsOpen(true)}
-                                            onAiAction={handleOpenStoryAction}
                                             isIllustrating={isIllustrating}
                                             onIllustrate={handleIllustrate}
                                             beatInput={beatInput}
@@ -1419,6 +1569,8 @@ export default function StorySandbox() {
                 open={Boolean(activeStoryId) && (isPanelOpen || mobileTab === 'context')}
                 onClose={() => { setMobileTab('write'); setIsPanelOpen(false); }}
                 title="Story Inspector"
+                width={inspectorWidth}
+                onWidthChange={setInspectorWidth}
                 tabs={[
                     { id: 'state', label: 'World', icon: Compass },
                     { id: 'cast', label: 'Cast', icon: Users },
@@ -1582,24 +1734,18 @@ export default function StorySandbox() {
             onComplete={handleParseStoryComplete}
         />
         {showCreateModal && (
-            <CreateStoryModal
-                title={newStoryTitle}
-                onTitleChange={setNewStoryTitle}
-                worlds={worlds}
-                worldId={newStoryWorldId}
-                onWorldChange={setNewStoryWorldId}
-                characters={characters}
-                locations={locations}
-                scenarios={scenarios}
-                personas={personas}
-                charactersError={charactersError}
-                locationsError={locationsError}
-                scenariosError={scenariosError}
-                onRetryCharacters={refetchCharacters}
-                onRetryLocations={refetchLocations}
-                onRetryScenarios={refetchScenarios}
-                onConfirm={handleCreateStoryFromModal}
+            <EnterWorldModal
+                isOpen={showCreateModal}
+                initialWorldId={newStoryWorldId || null}
+                initialMode="story"
                 onClose={() => { setShowCreateModal(false); setNewStoryTitle(''); setNewStoryWorldId(''); pendingImportTextRef.current = ''; }}
+                onLaunched={(res) => {
+                    if (res?.mode === 'chat' && res.chat_id) {
+                        navigate(`/chat/${res.chat_id}`);
+                    } else if (res?.story_id) {
+                        navigate(`/story/${res.story_id}`);
+                    }
+                }}
             />
         )}
         </motion.div>

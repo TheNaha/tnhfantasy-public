@@ -9,6 +9,7 @@ function StreamingInput({
     disabled,
     activeCommand,
     onClearCommand,
+    composerHeight = null,
 }) {
     return (
         <div className="flex items-center w-full bg-gray-900/80 border border-gray-700/50 rounded-2xl pl-10 sm:pl-12 pr-32 sm:pr-56 md:pr-64 py-3.5 sm:py-4 transition-all shadow-inner focus-within:border-blue-500/50 focus-within:ring-1 focus-within:ring-blue-500/30">
@@ -27,7 +28,8 @@ function StreamingInput({
                 onKeyDown={onKeyDown}
                 placeholder={placeholder}
                 aria-label={placeholder}
-                className="flex-1 bg-transparent text-gray-200 placeholder-gray-500 focus:outline-none resize-none text-sm self-center min-h-[24px] max-h-[200px]"
+                className="flex-1 bg-transparent text-gray-200 placeholder-gray-500 focus:outline-none resize-none text-sm self-center min-h-[24px] max-h-[360px] custom-scrollbar"
+                style={composerHeight ? { height: `${composerHeight}px` } : undefined}
                 rows={1}
                 disabled={disabled}
             />

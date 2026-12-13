@@ -257,15 +257,11 @@ const TimelineImageCard = memo(function TimelineImageCard({
 
     return (
         <div
-            role="button"
-            tabIndex={0}
-            aria-label={`Open ${item.name}`}
             className={`group relative bg-gray-800 rounded-lg border transition-all cursor-pointer hover:shadow-lg hover:shadow-blue-500/10 ${isSelected
                 ? 'border-blue-500 ring-2 ring-blue-500/50'
                 : 'border-gray-700 hover:border-gray-600'
                 }`}
             onClick={handleClick}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick(); } }}
         >
             <div className="flex gap-4 p-4">
                 {/* Image Preview */}

@@ -746,22 +746,6 @@ def validate_imported_chat_id(chat_id: object) -> str:
     return cleaned
 
 
-def _bundle_depth(raw) -> int:
-    """Coerce a bundle entry's `depth` without aborting the whole import.
-
-    `int()` on unvalidated bundle JSON raises TypeError/ValueError on a
-    string and OverflowError on `inf` — one bad entry used to fail the
-    entire restore (500, session unrolled-back). Fall back to the schema
-    default (4) instead; bool is not a depth.
-    """
-    if isinstance(raw, bool) or raw is None:
-        return 4
-    try:
-        return int(raw)
-    except (TypeError, ValueError, OverflowError):
-        return 4
-
-
 def _restore_bundle(session: Session, character: Character, bundle: dict) -> None:
     """Restore what a bundle carries that a card cannot.
 
@@ -867,7 +851,7 @@ def _restore_bundle(session: Session, character: Character, bundle: dict) -> Non
                     content=entry_data.get("content") or "",
                     category=entry_data.get("category"),
                     tags=list(entry_data.get("tags") or []),
-                    depth=_bundle_depth(entry_data.get("depth")),
+                    depth=int(entry_data.get("depth") or 4),
                     case_sensitive=bool(entry_data.get("case_sensitive", False)),
                     selective_logic=entry_data.get("selective_logic"),
                     probability=entry_data.get("probability"),

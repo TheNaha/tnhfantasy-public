@@ -10,6 +10,7 @@ import {
     MapPin,
     MessageSquare,
     RotateCcw,
+    Sparkles,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useWorldTimelineGraph } from '../../hooks/useWorlds';
@@ -73,14 +74,64 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
         return { coords, commitById, laneById, width: maxX, height };
     }, [timelines]);
 
-    const handleRewind = async (lane, commit) => {
-        setBusyAction('rewind');
+    const handleRewind = async (lane, commit, mode = 'standard') => {
+        setBusyAction(mode === 'time_loop' ? 'time-loop' : 'rewind');
         try {
-            await api.post(`/api/v2/timelines/${lane.id}/rewind`, { commit_id: commit.id });
-            toast.success(`Rewound "${lane.name}" to #${commit.seq}`);
+            await api.post(`/api/v2/timelines/${lane.id}/rewind`, {
+                commit_id: commit.id,
+                mode,
+                retain_inventory: mode === 'time_loop',
+            });
+            toast.success(
+                mode === 'time_loop'
+                    ? `Time Loop triggered on "${lane.name}" back to #${commit.seq} (persona retains memories)`
+                    : `Rewound "${lane.name}" to #${commit.seq}`
+            );
             refetch();
         } catch (err) {
             toast.error(err?.message || 'Failed to rewind timeline');
+        } finally {
+            setBusyAction(null);
+        }
+    };
+
+    const handleSaveTransferCheckpoint = async (lane, commit, launchMode = null) => {
+        setBusyAction(launchMode ? `transfer-${launchMode}` : 'transfer');
+        try {
+            const res = await api.post(`/api/v2/timelines/${lane.id}/transfer-scenario`, {
+                commit_id: commit.id,
+                launch_mode: launchMode,
+            });
+            toast.success(
+                launchMode
+                    ? `Transferred timeline into ${launchMode === 'story' ? 'Story' : 'Chat'} mode`
+                    : 'Saved Transfer Scenario checkpoint to World Hub'
+            );
+            refetch();
+            if (launchMode === 'story' && res?.launched?.story_id) {
+                navigate(`/story/${res.launched.story_id}`);
+            } else if (launchMode === 'chat' && res?.launched?.chat_id) {
+                navigate(`/chat/${res.launched.chat_id}`);
+            }
+        } catch (err) {
+            toast.error(err?.message || 'Failed to create transfer checkpoint');
+        } finally {
+            setBusyAction(null);
+        }
+    };
+
+    const handlePromoteToCanon = async (lane, commit) => {
+        setBusyAction('promote-canon');
+        try {
+            const res = await api.post(`/api/v2/timelines/${lane.id}/promote-to-canon`, {
+                commit_id: commit.id,
+            });
+            toast.success(
+                `Promoted "${lane.name}" (#${commit.seq}) to World Canon${res?.clock?.label ? ` · ${res.clock.label}` : ''}`
+            );
+            refetch();
+        } catch (err) {
+            toast.error(err?.message || 'Failed to promote timeline to canon');
         } finally {
             setBusyAction(null);
         }
@@ -146,7 +197,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                         </span>
                     ))}
                 </div>
-                <span className="text-2xs text-gray-500">Click any commit node to inspect, rewind, fork, or merge</span>
+                <span className="text-[11px] text-gray-500">Click any commit node to inspect, rewind, fork, or merge</span>
             </div>
 
             {/* Horizontal scrollable Git lane SVG */}
@@ -182,7 +233,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                                         )}
                                         <span className="min-w-0 flex-1">
                                             <span className="block text-xs font-semibold text-gray-100 truncate">{lane.name}</span>
-                                            <span className="block text-2xs text-gray-400 truncate">
+                                            <span className="block text-[10px] text-gray-400 truncate">
                                                 {lane.commit_count} commits · {lane.kind}
                                             </span>
                                         </span>
@@ -324,11 +375,11 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                                 <span>{selectedLane.name}</span>
                                 <span className="text-white/25">·</span>
                                 <span>Commit #{selectedCommit.seq}</span>
-                                <span className="px-2 py-0.5 rounded-full bg-white/10 text-2xs uppercase text-gray-200">
+                                <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] uppercase text-gray-200">
                                     {selectedCommit.kind}
                                 </span>
                                 {selectedCommit.is_head && (
-                                    <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-2xs uppercase text-cyan-200 border border-cyan-400/30">
+                                    <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-[10px] uppercase text-cyan-200 border border-cyan-400/30">
                                         HEAD
                                     </span>
                                 )}
@@ -366,22 +417,66 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                                 <ExternalLink size={12} /> Open {selectedLane.kind === 'story' ? 'Story' : 'Chat'}
                             </button>
                             {!selectedCommit.is_head && (
-                                <button
-                                    type="button"
-                                    disabled={busyAction === 'rewind'}
-                                    onClick={() => handleRewind(selectedLane, selectedCommit)}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-xs font-semibold text-amber-200"
-                                >
-                                    <RotateCcw size={12} /> Rewind HEAD here
-                                </button>
+                                <>
+                                    <button
+                                        type="button"
+                                        disabled={busyAction === 'rewind'}
+                                        onClick={() => handleRewind(selectedLane, selectedCommit, 'standard')}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-xs font-semibold text-amber-200"
+                                    >
+                                        <RotateCcw size={12} /> Rewind HEAD
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={busyAction === 'time-loop'}
+                                        onClick={() => handleRewind(selectedLane, selectedCommit, 'time_loop')}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-pink-500/20 hover:bg-pink-500/30 border border-pink-400/30 text-xs font-semibold text-pink-200"
+                                        title="Reset world state back here while your Persona retains future memories, skills, and inventory"
+                                    >
+                                        <RotateCcw size={12} /> Time Loop Here
+                                    </button>
+                                </>
                             )}
+                            <button
+                                type="button"
+                                disabled={busyAction === 'transfer'}
+                                onClick={() => handleSaveTransferCheckpoint(selectedLane, selectedCommit, null)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-xs font-semibold text-emerald-200"
+                                title="Save a reusable Transfer Scenario checkpoint at this commit"
+                            >
+                                <GitBranch size={12} /> Save Checkpoint
+                            </button>
+                            <button
+                                type="button"
+                                disabled={busyAction === 'transfer-story' || busyAction === 'transfer-chat'}
+                                onClick={() =>
+                                    handleSaveTransferCheckpoint(
+                                        selectedLane,
+                                        selectedCommit,
+                                        selectedLane.kind === 'story' ? 'chat' : 'story'
+                                    )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/30 text-xs font-semibold text-indigo-200"
+                            >
+                                {selectedLane.kind === 'story' ? <MessageSquare size={12} /> : <BookOpen size={12} />}
+                                {selectedLane.kind === 'story' ? 'Transfer to Chat' : 'Transfer to Story'}
+                            </button>
+                            <button
+                                type="button"
+                                disabled={busyAction === 'promote-canon'}
+                                onClick={() => handlePromoteToCanon(selectedLane, selectedCommit)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-yellow-500/20 hover:bg-yellow-500/30 border border-yellow-400/30 text-xs font-semibold text-yellow-200"
+                                title="Promote this commit's lived state (clock, location, cast defaults) into the base World as new canon"
+                            >
+                                <Sparkles size={12} /> Promote to Canon
+                            </button>
                             <button
                                 type="button"
                                 disabled={busyAction === 'fork-chat'}
                                 onClick={() => handleForkChat(selectedLane, selectedCommit)}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/30 text-xs font-semibold text-cyan-200"
                             >
-                                <GitBranch size={12} /> Fork Chat from here
+                                <GitBranch size={12} /> Fork Chat
                             </button>
                             {otherLanes.length > 0 && (
                                 <button

@@ -10,7 +10,7 @@ import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { CharacterModal } from './Characters';
+import { CharacterModal } from '../components/characters/CharacterModal';
 
 vi.mock('../hooks/useVoices', () => ({ useVoices: () => ({ data: [] }) }));
 vi.mock('../hooks/useLLMJobResult', () => ({ useLLMJobResult: () => ({ reset: vi.fn() }) }));
