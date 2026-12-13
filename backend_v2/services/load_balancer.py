@@ -474,7 +474,7 @@ class LoadBalancer:
         LoadBalancer.load_state_from_db(session, self.runtime_state, state_id=self.state_id)
 
     async def _check_provider_health(self, provider: Provider, task_type: str = "image") -> bool:
-        """Probe the provider's in-process engine health, caching the result for 15 seconds."""
+        """Probe the provider's in-process engine health, caching the result for the health-cache TTL (default 45s)."""
         cache_key = f"in_process:{provider.id}:{task_type}" if task_type else f"in_process:{provider.id}"
 
         # Circuit-breaker: skip providers with a long failure streak. The

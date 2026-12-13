@@ -530,7 +530,7 @@ async def request_replay(sid, data):
 
     try:
         last_seq = int(last_seq)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         await sio.emit("error", {"message": "last_sequence_number must be an integer"}, room=sid)
         return
 

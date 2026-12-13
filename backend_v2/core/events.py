@@ -576,13 +576,11 @@ ORIGIN_ID = uuid.uuid4().hex
 #: Cross-process NOTIFY pacing for progress frames (P-4, 2026-12-13).
 #: Streaming replies emit JOB_PROGRESS per frame (~60 Hz); each one paid a
 #: `to_thread` NOTIFY. Coalesce per job id: at most one NOTIFY per 500 ms
-#: per job for progress-type events. Terminal/transition events always
-#: notify immediately, and every notify resets that job's clock, so a
-#: terminal event right after a progress frame is never delayed. The
-#: in-process EventBus publish above is untouched — only cross-process
-#: fan-out pacing changes. Keyed by job id; entries are tiny and the dict
-#: is bounded by concurrent jobs, but stale keys are pruned opportunistically
-#: (a job id older than the interval is dropped on the next notify).
+#: per job for progress-type events. Terminal/transition events bypass the
+#: gate immediately (they do not touch the pacing clock). The in-process
+#: EventBus publish above is untouched — only cross-process fan-out pacing
+#: changes. Id-less emits share the "" key. When more than 1024 keys exist,
+#: up to 512 stale keys (>interval old) are pruned per notify call.
 PROGRESS_NOTIFY_INTERVAL_SECONDS = 0.5
 _last_progress_notify_at: dict[str, float] = {}
 

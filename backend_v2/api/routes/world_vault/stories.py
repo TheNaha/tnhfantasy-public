@@ -173,7 +173,9 @@ class CreateStoryRequest(BaseModel):
     max_agentic_depth: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     pov: str | None = None
-    word_count_goal: int | None = None
+    # Bounded like the update twin: an unbounded int overflows the PG
+    # INTEGER column at commit (B-2, verifier follow-up).
+    word_count_goal: int | None = Field(default=None, ge=0, le=2_147_483_647)
     persona_id: str | None = None
     persona_name: str | None = None
     persona_description: str | None = None

@@ -244,7 +244,7 @@ def create_agent(
     except IntegrityError:
         # Concurrent duplicate slug won the unique index between the
         # check above and the insert (crossover pattern, worlds.py):
-        # roll back and answer the same 422 the check would have.
+        # roll back and answer the same ValidationError the check would.
         session.rollback()
         raise ValidationError(f"An agent with slug '{clean_slug}' already exists.")
     session.refresh(profile)

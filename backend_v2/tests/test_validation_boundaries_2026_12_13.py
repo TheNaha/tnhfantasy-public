@@ -34,12 +34,15 @@ def test_story_sampler_ints_reject_out_of_range(field):
 
 @pytest.mark.parametrize("bad", [float("inf"), float("nan")])
 def test_agent_samplers_reject_non_finite_and_out_of_range(bad):
+    # Valid lengths throughout, so the ONLY failure available is the
+    # sampler under test (reviewer nit: the old fixture also violated
+    # slug/template minimums and passed for the wrong reason).
     with pytest.raises(PydanticValidationError):
         AgentProfileCreate(
-            slug="t",
-            name="T",
+            slug="tester",
+            name="Tester",
             description="desc here",
-            system_prompt_template="tmpl",
+            system_prompt_template="template here",
             temperature=bad,
         )
     with pytest.raises(PydanticValidationError):
@@ -48,6 +51,8 @@ def test_agent_samplers_reject_non_finite_and_out_of_range(bad):
         AgentProfileUpdate(temperature=3.0)
     with pytest.raises(PydanticValidationError):
         AgentProfileUpdate(max_tokens=10**20)
+    with pytest.raises(PydanticValidationError):
+        AgentProfileUpdate(max_tokens=0)
     assert AgentProfileUpdate(temperature=0.7, max_tokens=1024).max_tokens == 1024
 
 

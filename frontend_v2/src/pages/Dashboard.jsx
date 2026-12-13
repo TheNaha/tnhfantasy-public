@@ -76,6 +76,7 @@ export default function Dashboard() {
     const addImagesToCollectionMutation = useAddImagesToCollection();
     const { mutateAsync: addImagesToCollectionAsync } = addImagesToCollectionMutation;
     const moveImagesMutation = useMoveImagesBetweenCollections();
+    const { mutateAsync: moveImagesAsync } = moveImagesMutation;
     const [moveSelectionMode, setMoveSelectionMode] = useState(false);
     const removeImagesFromCollectionMutation = useRemoveImagesFromCollection();
     const { mutateAsync: removeImagesFromCollectionAsync } = removeImagesFromCollectionMutation;
@@ -571,7 +572,7 @@ export default function Dashboard() {
             setMoveSelectionMode(false);
             try {
                 await toast.promise(
-                    moveImagesMutation.mutateAsync({
+                    moveImagesAsync({
                         fromCollectionId: activeCollection,
                         toCollectionId: collectionId,
                         images,
@@ -605,7 +606,7 @@ export default function Dashboard() {
         } catch {
             toast.error('Failed to add images to collection');
         }
-    }, [moveSelectionMode, moveImagesMutation, activeCollection, addToCollection, selectedFiles, setSelectedFiles, setSelectionMode]);
+    }, [moveSelectionMode, moveImagesAsync, activeCollection, addToCollection, selectedFiles, setSelectedFiles, setSelectionMode]);
 
     const handleMoveSelectionToCollection = useCallback(() => {
         if (!activeCollection) return;
