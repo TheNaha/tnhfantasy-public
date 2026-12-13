@@ -105,14 +105,16 @@ def _get_enrichment_settings() -> Dict[str, Any]:
         temp = 0.35
     try:
         max_out = int(ai_cfg.get("enrichmentMaxOutputTokens", 4096))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: a hand-edited config with 1e999 loads as inf and
+        # int(inf) raises (B-4). `enrichmentAutoGenerateArt` was removed
+        # here (D-2): defined/validated/read but never acted on.
         max_out = 4096
     return {
         "depth": depth,
         "temperature": max(0.0, min(2.0, temp)),
         "max_output_tokens": max(512, min(32768, max_out)),
         "use_vision": bool(ai_cfg.get("enrichmentUseVision", True)),
-        "auto_generate_art": bool(ai_cfg.get("enrichmentAutoGenerateArt", False)),
     }
 
 
@@ -258,14 +260,22 @@ def _normalize_blueprint_calendar(
     if isinstance(raw_cal, dict) and raw_cal:
         patched_cal = dict(raw_cal)
         raw_phases = patched_cal.get("phases")
-        hours_per_day = int(patched_cal.get("hours_per_day") or 24)
-        minutes_per_hour = int(patched_cal.get("minutes_per_hour") or 60)
+        try:
+            hours_per_day = int(patched_cal.get("hours_per_day") or 24)
+        except (TypeError, ValueError, OverflowError):
+            hours_per_day = 24
+        try:
+            minutes_per_hour = int(patched_cal.get("minutes_per_hour") or 60)
+        except (TypeError, ValueError, OverflowError):
+            minutes_per_hour = 60
         if isinstance(raw_phases, list) and len(raw_phases) >= 2 and minutes_per_hour >= 30:
-            numeric_ticks = [
-                int(p["start_tick"])
-                for p in raw_phases
-                if isinstance(p, dict) and isinstance(p.get("start_tick"), (int, float))
-            ]
+            numeric_ticks = []
+            for _p in raw_phases:
+                if isinstance(_p, dict) and isinstance(_p.get("start_tick"), (int, float)):
+                    try:
+                        numeric_ticks.append(int(_p["start_tick"]))
+                    except (TypeError, ValueError, OverflowError):
+                        continue
             if numeric_ticks and 0 < max(numeric_ticks) < hours_per_day:
                 scaled_phases = []
                 for p in raw_phases:
@@ -1736,6 +1746,13 @@ _LOCATION_DESCRIPTION_CAP = 900
 _ENRICHED_FIELD_CAP = 3000
 
 
+#: Shared caps for the synthesized-lorebook entries both enrichment paths
+#: build (main blueprint pass + enrich_blueprint_stage `lore` stage). They
+#: had already diverged (`[:6]` vs `[:8]`) before this extraction (D-1).
+_LORE_SYNTH_MAX_ENTRIES = 6
+_LORE_SYNTH_CONTENT_CAP = 1200
+
+
 async def _enrich_if_sparse(
     session: Session,
     current: str,
@@ -1744,20 +1761,93 @@ async def _enrich_if_sparse(
     prompt: str,
     evidence: str,
     skip: bool = False,
-) -> str:
+) -> tuple[str, bool]:
     """Run one field-enrichment pass when `current` is thinner than `threshold`.
 
     The single fill-block shape the blueprint/card enrichment tails used to
-    repeat inline (2026-12-10 D-21): run `_run_field_text`, keep the result
-    only when it is longer than what we already have, cap it. `skip` covers
-    the world-card personality case (no body to dress).
+    repeat inline (2026-12-10 D-21; rewired 2026-12-11 D-1 after the delta
+    restored the inline copies and orphaned this helper): run
+    `_run_field_text`, keep the result only when it is longer than what we
+    already have, cap it. `skip` covers the world-card personality case
+    (no body to dress). Returns `(value, enriched)` so callers can stamp
+    provenance without re-deriving it from lengths.
     """
     if skip or len(current or "") >= threshold:
-        return current
+        return current, False
     filled = await _run_field_text(session, system_prompt=prompt, user_content=evidence)
     if len(filled) > len(current or ""):
-        return filled[:_ENRICHED_FIELD_CAP]
-    return current
+        return filled[:_ENRICHED_FIELD_CAP], True
+    return current, False
+
+
+# Cap for LLM-authored per-location image prompts. The deterministic
+# filler in _build_visual_prompts uses a tighter bound; both were `[:500]`
+# vs `[:450]` literals before this constant (2026-12-11 review nit).
+_LOCATION_IMAGE_PROMPT_CAP = 500
+
+
+def _apply_location_detail(loc: Dict[str, Any], filled: str, *, require_longer_desc: bool = True) -> bool:
+    """Apply a DESCRIPTION:/ATMOSPHERE:/IMAGE_PROMPT: field-pass reply to a location row.
+
+    Shared by the main blueprint pass (every part replaces when it reads as
+    an improvement) and the `visual_prompts` stage (atmosphere only fills
+    an empty slot; image_prompt always refreshes). Returns True when any
+    field changed, so the caller can count the pass against its cap.
+
+    Description semantics (2026-12-11 review): in the main pass a reply
+    WITHOUT a `DESCRIPTION:` label counts as a bare description (the
+    whole text replaces when longer). In the visual stage
+    (`require_longer_desc=False`) only an explicit, non-empty labelled
+    description replaces — otherwise the raw reply (ATMOSPHERE:/
+    IMAGE_PROMPT: lines included) would overwrite a curated description
+    with labelled debris.
+    """
+    desc_part, atmos_part, img_part = filled, "", ""
+    label_seen = False
+    for line in filled.splitlines():
+        s = line.strip()
+        upper = s.upper()
+        if upper.startswith("DESCRIPTION:"):
+            desc_part = s.split(":", 1)[1].strip()
+            label_seen = True
+        elif upper.startswith("ATMOSPHERE:"):
+            atmos_part = s.split(":", 1)[1].strip()
+        elif upper.startswith("IMAGE_PROMPT:"):
+            img_part = s.split(":", 1)[1].strip()
+    improved = False
+    if require_longer_desc:
+        if desc_part and len(desc_part) > len(str(loc.get("description") or "")):
+            loc["description"] = desc_part[:_LOCATION_DESCRIPTION_CAP]
+            improved = True
+    elif label_seen and desc_part:
+        loc["description"] = desc_part[:_LOCATION_DESCRIPTION_CAP]
+        improved = True
+    if atmos_part and (require_longer_desc or not loc.get("atmosphere")):
+        loc["atmosphere"] = atmos_part[:_ATMOSPHERE_CAP]
+        improved = True
+    if img_part:
+        loc["image_prompt"] = img_part[:_LOCATION_IMAGE_PROMPT_CAP]
+        improved = True
+    return improved
+
+
+def _synth_lore_entries(parsed: Any) -> list[Dict[str, Any]]:
+    """Normalize LLM lore-synthesis JSON into lorebook entries (shared caps)."""
+    entries = []
+    for e in ((parsed or {}).get("entries") or []):
+        if isinstance(e, dict) and str(e.get("content") or "").strip():
+            entries.append(
+                {
+                    "keys": coerce_string_list(e.get("keys")),
+                    "content": str(e.get("content")).strip()[:_LORE_SYNTH_CONTENT_CAP],
+                    "enabled": True,
+                    "constant": False,
+                    "category": str(e.get("category") or "").strip() or None,
+                    "tags": coerce_string_list(e.get("tags")),
+                    "secondary_keys": coerce_string_list(e.get("secondary_keys")),
+                }
+            )
+    return entries[:_LORE_SYNTH_MAX_ENTRIES]
 
 
 async def _run_field_text(session: Session, *, system_prompt: str, user_content: str, floor: int = 800) -> str:
@@ -2225,35 +2315,40 @@ async def _synthesize_card_blueprint(
     provenance["lorebook"] = "card" if mapped_book else "fallback"
 
     if depth != "fast":
-        if not is_world_card and len(personality) < 120:
-            _filled = await _run_field_text(
-                session,
-                system_prompt=_enrichment_prompt("onboarding_personality", _PERSONALITY_FIELD_PROMPT),
-                user_content=_evidence,
-            )
-            if len(_filled) > len(personality):
-                personality = _filled[:3000]
-                provenance["personality"] = "enriched"
-        if len(scenario_text) < 120:
-            _filled = await _run_field_text(
-                session,
-                system_prompt=_enrichment_prompt("onboarding_scenario", _SCENARIO_FIELD_PROMPT),
-                user_content=_evidence,
-            )
-            if len(_filled) > len(scenario_text):
-                scenario_text = _filled[:3000]
-                provenance["scenario"] = "enriched"
-        if len(world_description) < 300:
-            _filled = await _run_field_text(
-                session,
-                system_prompt=_enrichment_prompt("onboarding_world_description", _WORLD_DESCRIPTION_FIELD_PROMPT),
-                user_content=_evidence,
-            )
-            if len(_filled) > len(world_description):
-                world_description = _filled[:3000]
-                provenance["world_description"] = "enriched"
-        # Location detail: rows with a stub description, missing atmosphere, or
-        # missing image_prompt get a dedicated pass each (cap 6 rows).
+        personality, _enriched = await _enrich_if_sparse(
+            session,
+            personality,
+            threshold=120,
+            prompt=_enrichment_prompt("onboarding_personality", _PERSONALITY_FIELD_PROMPT),
+            evidence=_evidence,
+            skip=is_world_card,
+        )
+        if _enriched:
+            provenance["personality"] = "enriched"
+        scenario_text, _enriched = await _enrich_if_sparse(
+            session,
+            scenario_text,
+            threshold=120,
+            prompt=_enrichment_prompt("onboarding_scenario", _SCENARIO_FIELD_PROMPT),
+            evidence=_evidence,
+        )
+        if _enriched:
+            provenance["scenario"] = "enriched"
+        world_description, _enriched = await _enrich_if_sparse(
+            session,
+            world_description,
+            threshold=300,
+            prompt=_enrichment_prompt("onboarding_world_description", _WORLD_DESCRIPTION_FIELD_PROMPT),
+            evidence=_evidence,
+        )
+        if _enriched:
+            provenance["world_description"] = "enriched"
+        # Location detail: rows with a stub description or missing
+        # atmosphere get a dedicated pass each (cap 6 rows). A missing
+        # image_prompt alone does NOT trigger a paid call (2026-12-11):
+        # _build_visual_prompts fills it deterministically from
+        # name+description+atmosphere, and gating the paid pass on it
+        # made every rich location enrich anyway (BE-3).
         _loc_enriched = 0
         _loc_prompt = _enrichment_prompt("onboarding_location_detail", _LOCATION_DETAIL_FIELD_PROMPT)
         for _loc in locations:
@@ -2262,7 +2357,6 @@ async def _synthesize_card_blueprint(
             if (
                 len(str(_loc.get("description") or "")) >= 180
                 and len(str(_loc.get("atmosphere") or "")) >= 40
-                and len(str(_loc.get("image_prompt") or "")) >= 25
             ):
                 continue
             _filled = await _run_field_text(
@@ -2271,26 +2365,7 @@ async def _synthesize_card_blueprint(
                 user_content=(f"Place: {_loc.get('name')}\nExisting note: {_loc.get('description') or ''}\n\n{_evidence}"),
                 floor=600,
             )
-            _desc_part, _atmos_part, _img_part = _filled, "", ""
-            for _line in _filled.splitlines():
-                _s = _line.strip()
-                if _s.upper().startswith("DESCRIPTION:"):
-                    _desc_part = _s.split(":", 1)[1].strip()
-                elif _s.upper().startswith("ATMOSPHERE:"):
-                    _atmos_part = _s.split(":", 1)[1].strip()
-                elif _s.upper().startswith("IMAGE_PROMPT:"):
-                    _img_part = _s.split(":", 1)[1].strip()
-            _improved = False
-            if len(_desc_part) > len(str(_loc.get("description") or "")):
-                _loc["description"] = _desc_part[:900]
-                _improved = True
-            if _atmos_part:
-                _loc["atmosphere"] = _atmos_part[:300]
-                _improved = True
-            if _img_part:
-                _loc["image_prompt"] = _img_part[:500]
-                _improved = True
-            if _improved:
+            if _apply_location_detail(_loc, _filled):
                 _loc_enriched += 1
         # Lore synthesis: cards without an embedded book still deserve a codex.
         if not lorebook_bp.get("entries"):
@@ -2305,26 +2380,13 @@ async def _synthesize_card_blueprint(
                 )
             except Exception:
                 _lore_parsed = None
-            _synth_entries = []
-            for _e in (_lore_parsed or {}).get("entries") or []:
-                if isinstance(_e, dict) and str(_e.get("content") or "").strip():
-                    _synth_entries.append(
-                        {
-                            "keys": coerce_string_list(_e.get("keys")),
-                            "content": str(_e.get("content")).strip()[:1200],
-                            "enabled": True,
-                            "constant": False,
-                            "category": str(_e.get("category") or "").strip() or None,
-                            "tags": coerce_string_list(_e.get("tags")),
-                            "secondary_keys": coerce_string_list(_e.get("secondary_keys")),
-                        }
-                    )
+            _synth_entries = _synth_lore_entries(_lore_parsed)
             if _synth_entries:
                 lorebook_bp = {
                     "create": True,
                     "name": f"{world_name} Lorebook",
                     "description": f"Synthesized codex entries for {world_name} from {char_name}'s card.",
-                    "entries": _synth_entries[:6],
+                    "entries": _synth_entries,
                 }
                 provenance["lorebook"] = "enriched"
         mes_example = str(char_data.get("mes_example") or "").strip()
@@ -2335,7 +2397,7 @@ async def _synthesize_card_blueprint(
                 user_content=_evidence,
             )
             if _filled:
-                mes_example = _filled[:3000]
+                mes_example = _filled[:_ENRICHED_FIELD_CAP]
     else:
         mes_example = str(char_data.get("mes_example") or "").strip()
 
@@ -4053,7 +4115,7 @@ def commit_world_blueprint(
             continue
         try:
             travel_ticks = max(5, min(240, int(conn_bp.get("travel_ticks", 25))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             travel_ticks = 25
         terrain = str(conn_bp.get("terrain") or "route").strip()[:80]
         _safe_create_world_edge(
@@ -4657,12 +4719,7 @@ async def enrich_blueprint_stage(
                 user_content=f"Place: {loc.get('name')}\nWorld: {world_name}\nDescription: {loc.get('description') or ''}",
                 floor=500,
             )
-            for line in filled.splitlines():
-                s = line.strip()
-                if s.upper().startswith("IMAGE_PROMPT:"):
-                    loc["image_prompt"] = s.split(":", 1)[1].strip()[:500]
-                elif s.upper().startswith("ATMOSPHERE:") and not loc.get("atmosphere"):
-                    loc["atmosphere"] = s.split(":", 1)[1].strip()[:300]
+            _apply_location_detail(loc, filled, require_longer_desc=False)
         world["art_prompts"] = _build_visual_prompts(world_name, world_desc, locations, {})
         engine_used = "llm_field_enrichment"
     elif stage == "lore":
@@ -4681,32 +4738,19 @@ async def enrich_blueprint_stage(
             max_output_tokens=_field_token_budget(session, floor=1200),
             timeout=120.0,
         )
-        synth = [
-            {
-                "keys": coerce_string_list(e.get("keys")),
-                "content": str(e.get("content")).strip()[:1200],
-                "enabled": True,
-                "constant": False,
-                "category": str(e.get("category") or "").strip() or None,
-                "tags": coerce_string_list(e.get("tags")),
-                "secondary_keys": coerce_string_list(e.get("secondary_keys")),
-            }
-            for e in ((lore_parsed or {}).get("entries") or [])
-            if isinstance(e, dict) and str(e.get("content") or "").strip()
-        ]
+        synth = _synth_lore_entries(lore_parsed)
         if synth:
             bp["lorebook"] = {
                 "create": True,
                 "name": f"{world_name} Lorebook",
                 "description": f"Synthesized codex entries for {world_name}.",
-                "entries": synth[:8],
+                "entries": synth,
             }
     else:
         raise ValidationError(f"Unknown enrichment stage: {stage!r}", field="stage")
 
     bp["completeness"] = _compute_blueprint_completeness(bp, {})
     return {"blueprint": bp, "stage": stage, "engine_used": engine_used}
-    session.commit()
 
 
 def ensure_canon_book(session: Session, world) -> Lorebook:

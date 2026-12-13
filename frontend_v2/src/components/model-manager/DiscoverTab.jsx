@@ -26,12 +26,15 @@ function MultiSelectDropdown({ label, options, selected, onChange }) {
     return (
         <div className="relative flex flex-col gap-1.5">
             <label className="text-xs font-bold uppercase tracking-widest text-gray-500">{label}</label>
-            <div 
+            <button
+                type="button"
+                aria-expanded={open}
+                aria-haspopup="true"
                 className="bg-[#0B0E14]/80 border border-white/10 rounded-xl px-4 py-2 text-xs font-medium text-white cursor-pointer select-none h-10 flex items-center min-w-[120px] shadow-inner transition-colors hover:border-white/20"
                 onClick={() => setOpen(!open)}
             >
                 {selected.length === 0 ? 'All' : `${selected.length} Selected`}
-            </div>
+            </button>
             {open && (
                 <>
                     <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />

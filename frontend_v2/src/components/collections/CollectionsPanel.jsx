@@ -159,9 +159,19 @@ const CollectionsPanel = ({ isOpen, onClose }) => {
                                     {collectionList.map((collection) => (
                                         <div
                                             key={collection.id}
+                                            role="button"
+                                            tabIndex={0}
+                                            aria-label={`Open collection ${collection.name}`}
                                             onClick={() => {
                                                 setActiveCollection(collection.id);
                                                 onClose();
+                                            }}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter' || e.key === ' ') {
+                                                    e.preventDefault();
+                                                    setActiveCollection(collection.id);
+                                                    onClose();
+                                                }
                                             }}
                                             className={`group relative p-4 rounded-lg border transition-all cursor-pointer ${activeCollection === collection.id
                                                 ? 'bg-gray-800 border-blue-500'

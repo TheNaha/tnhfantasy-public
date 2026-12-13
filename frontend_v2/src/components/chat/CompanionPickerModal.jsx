@@ -88,7 +88,12 @@ export default function CompanionPickerModal({
                             return (
                                 <div
                                     key={char.id}
+                                    role={isPrimary ? undefined : 'button'}
+                                    tabIndex={isPrimary ? undefined : 0}
+                                    aria-label={isPrimary ? `${char.name} (primary)` : `${isSelected ? 'Remove' : 'Add'} ${char.name}`}
+                                    aria-pressed={isPrimary ? undefined : isSelected}
                                     onClick={() => !isPrimary && handleToggle(char.id)}
+                                    onKeyDown={isPrimary ? undefined : (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleToggle(char.id); } }}
                                     className={`flex items-center justify-between p-2.5 rounded-xl border transition-all ${
                                         isPrimary
                                             ? 'bg-blue-500/10 border-blue-500/30 cursor-default'

@@ -55,14 +55,16 @@ export function pickFile({ accept } = {}) {
         const input = document.createElement('input');
         input.type = 'file';
         if (accept) input.accept = accept;
-        input.onchange = () => resolve(input.files?.[0] ?? null);
         // A cancelled picker fires no event in most browsers; resolve on focus
         // returning to the window so the caller is never left awaiting forever.
-        window.addEventListener(
-            'focus',
-            () => setTimeout(() => resolve(input.files?.[0] ?? null), 300),
-            { once: true },
-        );
+        // F-4: remove the listener when `onchange` wins the race — otherwise
+        // a {once:true} listener lingered until the next window focus.
+        const onFocus = () => setTimeout(() => resolve(input.files?.[0] ?? null), 300);
+        input.onchange = () => {
+            window.removeEventListener('focus', onFocus);
+            resolve(input.files?.[0] ?? null);
+        };
+        window.addEventListener('focus', onFocus, { once: true });
         input.click();
     });
 }

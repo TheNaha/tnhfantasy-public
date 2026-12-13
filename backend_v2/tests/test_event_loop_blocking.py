@@ -588,8 +588,14 @@ SYNCED_SERVICE_METHODS = [
 
 # Handlers that legitimately have to stay `async def` — they await a WebSocket
 # publish or a provider HTTP call — and so must reach the synchronous service
-# work through `asyncio.to_thread`.
+# work through `asyncio.to_thread` (or the equivalent `run_db` helper).
 OFFLOADING_HANDLERS = [
+    # 2026-12-11 B-8: the story Statekeeper enqueue and the location
+    # generate-image route used to run `session.get`/repo reads inline in
+    # `async def` bodies (the chat Statekeeper twin had been offloaded in
+    # B-40b; its story copy was not). Both now read-phase through run_db.
+    ("services.updater_service", "enqueue_story_state_updater_if_needed"),
+    ("api.routes.world_vault.locations", "generate_location_image"),
     # The three `api.routes.models.provider_sync` entries that used to sit here
     # were `update_file_provider_status`, `batch_update_status` and
     # `receive_batch_sync_progress`. They went with the worker-facing half of
@@ -681,13 +687,15 @@ class TestOffloadingHandlersUseAWorkerThread:
         """
         handler = getattr(__import__(module, fromlist=[name]), name)
         calls = self._calls(handler)
-        assert any(call.endswith("asyncio.to_thread") for call in calls), (
+        offloaded = lambda c: c.endswith("asyncio.to_thread") or c == "run_db" or c.endswith(".run_db")
+        assert any(offloaded(c) for c in calls), (
             f"{module}.{name} is `async def` and no longer awaits a decorative "
-            "service method, but it does not call asyncio.to_thread — its "
+            "service method, but it does not call asyncio.to_thread/run_db — its "
             f"synchronous DB work is running on the event loop. Calls: {calls}"
         )
         assert any(
-            "asyncio.to_thread" in awaited for awaited in self._awaits_inside(handler)
+            "asyncio.to_thread" in awaited or "run_db" in awaited
+            for awaited in self._awaits_inside(handler)
         ), (
             f"{module}.{name} builds the worker-thread call but never awaits it; "
             f"awaits: {self._awaits_inside(handler)}"

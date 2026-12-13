@@ -102,6 +102,9 @@ export default function Dashboard() {
     const cancelJob = useCallback(async (jobId) => {
         try {
             await cancelJobWs(jobId);
+            // F-2 (F-35 class): cancel first so an in-flight poll refetch
+            // cannot resurrect the cancelled job after the patch.
+            await queryClient.cancelQueries({ queryKey: ['jobs', 'active'] });
             queryClient.setQueryData(['jobs', 'active'], (old = []) => old.filter(j => j.id !== jobId));
         } catch {
             toast.error('Failed to cancel job');

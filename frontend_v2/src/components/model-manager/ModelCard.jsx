@@ -17,11 +17,15 @@ function ModelCard({ model, onSelect, source, installedInfo = null }) {
 
     return (
         <div
+            role="button"
+            tabIndex={0}
+            aria-label={`View ${model.name}`}
             className={`group relative bg-[#0B0E14]/80 rounded-2xl overflow-hidden border transition-all duration-300 cursor-pointer ${isInstalled
                     ? 'border-green-500/30 hover:border-green-500/80 hover:shadow-[0_0_20px_rgba(34,197,94,0.3)]'
                     : 'border-white/5 hover:border-blue-500/50 hover:shadow-[0_0_20px_rgba(59,130,246,0.2)]'
                 }`}
             onClick={() => onSelect(model)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(model); } }}
         >
             <div className="aspect-[2/3] bg-[#0B0E14] relative">
                 {previewImage ? (

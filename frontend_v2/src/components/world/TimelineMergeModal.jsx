@@ -164,7 +164,7 @@ export default function TimelineMergeModal({
                                         Reconciled Differences ({conflicts.length})
                                     </div>
                                     {conflicts.map((c) => (
-                                        <div key={c.field} className="grid grid-cols-3 gap-2 text-[11px] border-t border-white/5 pt-1.5">
+                                        <div key={c.field} className="grid grid-cols-3 gap-2 text-2xs border-t border-white/5 pt-1.5">
                                             <span className="text-gray-400 font-mono">{c.field}</span>
                                             <span className="text-gray-400 truncate" title={String(c.target_value)}>
                                                 Target: {String(c.target_value)}

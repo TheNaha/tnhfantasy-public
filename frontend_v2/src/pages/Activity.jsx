@@ -320,7 +320,7 @@ export default function Activity() {
                                                 role="button"
                                                 tabIndex={0}
                                                 onClick={() => handleEventClick(event)}
-                                                onKeyDown={(e) => { if (e.key === 'Enter') handleEventClick(event); }}
+                                                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleEventClick(event); } }}
                                                 title={destinationLabel(event)}
                                                 className="p-4 bg-gray-800/40 border border-white/10 rounded-xl hover:border-white/20 hover:cursor-pointer transition-colors"
                                             >

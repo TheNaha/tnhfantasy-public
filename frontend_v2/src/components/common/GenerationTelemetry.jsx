@@ -44,18 +44,23 @@ export const GenerationTelemetry = memo(function GenerationTelemetry({
     return (
         <div data-testid="generation-telemetry" className={`bg-gray-800/60 rounded-xl border border-gray-700/80 p-3.5 ${className}`}>
             <div className="flex items-center justify-between gap-2 mb-2">
-                <div
-                    className={`flex items-center gap-1.5 text-xs font-semibold text-cyan-400 uppercase tracking-wider ${
-                        collapsible ? 'cursor-pointer select-none' : ''
-                    }`}
-                    onClick={collapsible ? () => setIsExpanded(prev => !prev) : undefined}
-                >
-                    <Clock size={13} aria-hidden="true" />
-                    <span>{title}</span>
-                    {collapsible && (
-                        isExpanded ? <ChevronDown size={14} className="text-gray-400" /> : <ChevronRight size={14} className="text-gray-400" />
-                    )}
-                </div>
+                {collapsible ? (
+                    <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        className="flex items-center gap-1.5 text-xs font-semibold text-cyan-400 uppercase tracking-wider cursor-pointer select-none"
+                        onClick={() => setIsExpanded(prev => !prev)}
+                    >
+                        <Clock size={13} aria-hidden="true" />
+                        <span>{title}</span>
+                        {isExpanded ? <ChevronDown size={14} className="text-gray-400" /> : <ChevronRight size={14} className="text-gray-400" />}
+                    </button>
+                ) : (
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan-400 uppercase tracking-wider">
+                        <Clock size={13} aria-hidden="true" />
+                        <span>{title}</span>
+                    </div>
+                )}
                 <span className="font-mono text-cyan-300 font-bold text-xs">
                     {total > 0 ? `${total.toFixed(2)}s` : '—'}
                 </span>
