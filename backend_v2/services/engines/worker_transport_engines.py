@@ -151,7 +151,10 @@ class _BeamLLMEngineBase(BeamEngine):
                 payload[field] = workflow[field]
         # Sampling and voice settings pass through verbatim: the container owns
         # its own contract for them and a filtered-envelope approach here would
-        # need updating every time a model added a sampler.
+        # need updating every time a model added a sampler. TTS payloads skip
+        # tool_choice (verifier, 2026-12-14): the shared pass-through would
+        # otherwise leak an LLM-only key into BeamTTS requests.
+        _tts = bool(getattr(self, "wants_tts_request", False))
         for field in (
             "temperature",
             "top_p",
@@ -170,6 +173,8 @@ class _BeamLLMEngineBase(BeamEngine):
             # Restored 2026-12-14 (audit B-7).
             "tool_choice",
         ):
+            if _tts and field == "tool_choice":
+                continue
             if workflow.get(field) is not None:
                 payload[field] = workflow[field]
         # Row defaults fill gaps the workflow left (never override a
