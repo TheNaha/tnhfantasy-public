@@ -1330,12 +1330,16 @@ async def reroll_world_from_scratch(session: Session, world_id: str) -> dict[str
     )
 
     if not deep_entries:
-        # Nothing generated: keep the existing lorebook intact. The
-        # caller gets a legible error instead of a silent wipe.
-        session.rollback()
+        # Nothing generated: keep the existing lorebook intact. Commit the
+        # waves 1-6 regeneration first (reviewer 2026-12-14): a bare
+        # rollback here would discard the whole reroll's flushed work and
+        # force re-burning paid calls on retry, when only the lorebook
+        # replacement failed. The pre-existing lorebook was not touched
+        # yet (deletes happen below, after generation).
+        session.commit()
         raise ValidationError(
-            "Deep lorebook generation returned no entries; the existing lorebook was left unchanged. "
-            "Check the provider connection and retry."
+            "Deep lorebook generation returned no entries; the existing lorebook was left unchanged "
+            "and the regenerated cast/locations/scenarios were kept. Check the provider connection and retry to regenerate lore only."
         )
 
     # Clear previous auto-generated entries on full reroll so we get a clean 30-45 encyclopedia set

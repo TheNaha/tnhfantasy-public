@@ -19,6 +19,14 @@ TNHFantasy exposes REST and WebSocket APIs for job lifecycle, model management, 
 > between the markers), which is how a stale path count and two phantom socket
 > events survived several regenerations.
 
+## Paginated list endpoints
+
+Some list endpoints paginate with `limit`/`offset` query params and return
+a `total` count (e.g. `GET /api/v2/chats/{chat_id}/episodes` — default
+`limit=100`, max `500`). When a `total` field is present, page through with
+increasing `offset` until `offset + returned == total`; the first page is
+not the whole list.
+
 ## Base URL
 
 The backend is **published on two host addresses, and neither is a wildcard**:

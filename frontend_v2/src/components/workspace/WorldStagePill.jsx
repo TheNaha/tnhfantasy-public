@@ -30,10 +30,12 @@ import { QUERY_KEYS, buildQueryKey } from '../../constants/queryKeys';
 
 // I-5: the pill used to preview travel with hand-copied constants (25 for
 // edged routes, 30 for direct) while the server charges its own (edge
-// metadata or DEFAULT_TRAVEL_TICKS=30 / unconnected 45). Displayed cost
-// must come from the dashboard payload or the backend default — never a
-// client-side magic number that disagrees with what travel charges.
+// metadata travel_ticks for edged routes; flat 45 for unconnected in
+// living_world_service pathfinding). Edged previews come from the
+// dashboard payload; the direct fallback below must mirror the server's
+// flat 45, never a client-side number that disagrees with the charge.
 const DEFAULT_TRAVEL_TICKS_PREVIEW = 30;
+const DIRECT_TRAVEL_TICKS_PREVIEW = 45;
 
 function PhaseIcon({ phase, size = 12, className = '' }) {
     const low = String(phase || '').toLowerCase();
@@ -102,7 +104,10 @@ export default function WorldStagePill({
         resolvedTick,
     );
     // Settle on error too, or a failed dashboard leaves the spinner forever.
-    const loadingData = open && !dashboardError && (!dashboard || presenceFetching);
+    // Gate on worldId (reviewer 2026-12-14): with no world the dashboard
+    // query is disabled (data undefined, isError false) and the spinner
+    // would never settle for world-less chats/stories.
+    const loadingData = open && Boolean(worldId) && !dashboardError && (!dashboard || presenceFetching);
     // Downstream clock math reads the resolved phase/tick.
     const displayPhase = resolvedPhase;
     const displayTick = resolvedTick;
@@ -250,7 +255,7 @@ export default function WorldStagePill({
         if (routes.length === 0) {
             for (const l of locations) {
                 if (l.id !== activeLocRow.id) {
-                    routes.push({ loc: l, travel_ticks: DEFAULT_TRAVEL_TICKS_PREVIEW, terrain: 'direct' });
+                    routes.push({ loc: l, travel_ticks: DIRECT_TRAVEL_TICKS_PREVIEW, terrain: 'direct' });
                 }
             }
         }
