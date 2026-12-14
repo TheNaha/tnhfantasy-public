@@ -315,6 +315,9 @@ async def generate_deep_lorebook_entries(
         or app_config.DEFAULT_CONFIG["system_prompts"]["deep_lorebook_domain"]
     )
 
+    # Keys already present in existing entries: generated entries whose keys
+    # are all duplicates of these are dropped at merge time (audit D-3 —
+    # this set was built but never read).
     existing_keys_seen: set[str] = set()
     for ex in existing_entries or []:
         for k in ex.get("keys") or []:
@@ -385,6 +388,9 @@ async def generate_deep_lorebook_entries(
         for entry in res:
             tkey = (entry.get("title") or (entry.get("keys") or [""])[0]).strip().lower()
             if tkey and tkey in seen_titles:
+                continue
+            _ekeys = {str(k).strip().lower() for k in (entry.get("keys") or [])}
+            if _ekeys and _ekeys <= existing_keys_seen:
                 continue
             if tkey:
                 seen_titles.add(tkey)

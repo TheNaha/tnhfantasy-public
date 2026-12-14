@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../api';
-import { assetUrl } from '../../utils/assetUrl';
+import { resolveScenarioArt as resolveScenarioArtShared } from '../../utils/assetUrl';
 import { formatWorldClock, resolveCalendar, tickOfPhase } from '../../utils/worldClock';
 import CalendarStripEditor from '../chat/CalendarStripEditor';
 import { useConfirmation } from '../../store/confirmationStore';
@@ -215,20 +215,9 @@ export function WorldScenariosPersonasPanel({
         }
     };
 
-    const resolveArt = (s) => {
-        if (s.cover_image_path) return { src: assetUrl(s.cover_image_path), isPortrait: false };
-        const loc = s.location_id ? locById[s.location_id] : null;
-        if (loc?.image_path) return { src: assetUrl(loc.image_path), isPortrait: false };
-        const cid = (s.character_ids || [])[0] || s.character_id;
-        if (cid && charById[cid]?.avatar_path) return { src: `/api/v2/characters/${cid}/avatar`, isPortrait: true };
-        if (dashboard?.resolved_cover_image_path) {
-            return { src: assetUrl(dashboard.resolved_cover_image_path), isPortrait: false };
-        }
-        return { src: null, isPortrait: false };
-    };
 
     const renderCard = (s) => {
-        const art = resolveArt(s);
+        const art = resolveScenarioArtShared(s, { locById, charById, worldCover: dashboard?.resolved_cover_image_path });
         const loc = s.location_id ? locById[s.location_id] : null;
         const persona = s.suggested_persona_id ? personaById[s.suggested_persona_id] : null;
         const isTransfer = s.scenario_kind === 'transfer';

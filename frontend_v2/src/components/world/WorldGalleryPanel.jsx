@@ -14,13 +14,10 @@ import {
     Users,
     X,
 } from 'lucide-react';
-import { assetUrl } from '../../utils/assetUrl';
+import { resolveArtUrl } from '../../utils/assetUrl';
 
-const resolveUrl = (path) => {
-    if (!path) return null;
-    if (path.startsWith('/static') || path.startsWith('http') || path.startsWith('/api/')) return path;
-    return assetUrl(path);
-};
+// resolveUrl unified into utils/assetUrl.resolveArtUrl (audit D-5).
+const resolveUrl = resolveArtUrl;
 
 const resolveCharAvatar = (ch) => {
     const path = ch?.avatar_path;

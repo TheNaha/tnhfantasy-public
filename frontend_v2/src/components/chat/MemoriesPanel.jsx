@@ -74,7 +74,7 @@ function MemorySkeleton() {
  * shows X's memory under Y's heading, and Save PUTs X's row while invalidating
  * Y's cache. The keyed wrapper below is what guarantees that: React discards
  * the whole stateful subtree on a character change, at every call site
- * (ChatContextPanel and the unkeyed one in pages/Characters.jsx).
+ * (ChatContextPanel and the unkeyed one in the deleted Characters page (its lorebook picker moved into CharacterModal)).
  */
 const MemoriesPanel = memo(function MemoriesPanel({ characterId }) {
     return <MemoriesPanelBody key={characterId} characterId={characterId} />;

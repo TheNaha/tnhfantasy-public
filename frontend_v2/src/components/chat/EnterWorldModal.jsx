@@ -27,7 +27,7 @@ import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
 import { invalidateVaultAggregates } from '../../hooks/useWorldVaultResource';
 import { usePersonas } from '../../hooks/usePersonas';
 import { api } from '../../api';
-import { assetUrl } from '../../utils/assetUrl';
+import { assetUrl, resolveScenarioArt as resolveScenarioArtShared } from '../../utils/assetUrl';
 import { formatWorldClock, resolveCalendar, tickOfPhase } from '../../utils/worldClock';
 
 /**
@@ -182,18 +182,6 @@ export default function EnterWorldModal({
         }
     }, [activeScenario, isCustomStart, worldPersonas, locations, characters, cal]);
 
-    const resolveScenarioArt = (scen) => {
-        if (scen.cover_image_path) return { src: assetUrl(scen.cover_image_path), isPortrait: false };
-        const loc = scen.location_id ? locById[scen.location_id] : null;
-        if (loc?.image_path) return { src: assetUrl(loc.image_path), isPortrait: false };
-        const cid = (scen.character_ids || [])[0] || scen.character_id;
-        const ch = cid ? charById[cid] : null;
-        if (ch?.avatar_path) return { src: `/api/v2/characters/${ch.id}/avatar`, isPortrait: true };
-        if (dashboard?.resolved_cover_image_path) {
-            return { src: assetUrl(dashboard.resolved_cover_image_path), isPortrait: false };
-        }
-        return { src: null, isPortrait: false };
-    };
 
     const handleLaunch = async (scenarioOverride = null) => {
         if (!selectedWorldId || launching) return;
@@ -317,7 +305,7 @@ export default function EnterWorldModal({
 
     const renderScenarioCard = (scen) => {
         const isSelected = !isCustomStart && selectedScenarioId === scen.id;
-        const art = resolveScenarioArt(scen);
+        const art = resolveScenarioArtShared(scen, { locById, charById, worldCover: dashboard?.resolved_cover_image_path });
         const castList = ((scen.character_ids || []).length ? scen.character_ids : scen.character_id ? [scen.character_id] : [])
             .map((id) => charById[id])
             .filter(Boolean);

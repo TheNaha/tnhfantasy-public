@@ -12,7 +12,10 @@ test.describe('Navigation & Page Smoke Tests', () => {
     { path: '/advanced', name: 'Advanced Generator' },
     { path: '/chat', name: 'Chat Workspace' },
     { path: '/story', name: 'Story Sandbox' },
-    { path: '/characters', name: 'Character Vault' },
+    // /characters now redirects to /worlds (pages consolidated into WorldHub
+    // by the 2026-12-14 overhaul). Smoke = the redirect lands on a rendered
+    // heading; the name documents the legacy bookmark, not the destination.
+    { path: '/characters', name: 'Character Vault (redirect)' },
     { path: '/models/discover', name: 'Discover Models' },
     { path: '/models/installed', name: 'Installed Models' },
     { path: '/providers', name: 'Providers' },

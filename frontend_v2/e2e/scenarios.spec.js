@@ -1,3 +1,9 @@
+// DEFERRED PORT (audit D-2, 2026-12-14): this spec targets the deleted
+// standalone pages (Characters/Locations/Scenarios/Memories) whose routes
+// now redirect to /worlds. WorldHub panels replaced them; porting these
+// flows to the hub panels is tracked test-writing work — until then this
+// spec is expected to fail on the redirect, and is kept (not deleted) so
+// the coverage intent is not lost. Do not run in CI until ported.
 import { test, expect } from '@playwright/test';
 import {
   apiGet,
