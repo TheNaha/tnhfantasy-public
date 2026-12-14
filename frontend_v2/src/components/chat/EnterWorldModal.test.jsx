@@ -12,23 +12,31 @@ import EnterWorldModal from './EnterWorldModal';
 
 const mockPost = vi.hoisted(() => vi.fn());
 
+// Stable identities (hoisted consts): fresh literals per render would make
+// `scenarios`/`openingScenarios` change identity every render, and the
+// modal's auto-select effect (deps on both) would loop forever — the real
+// hooks return cached identities. This hung the full FE suite at 100% CPU
+// (caught by the 2026-12-14 final gate).
+const WORLDS_DATA = [{ id: 'world-1', name: 'Aedros' }];
+const DASHBOARD_DATA = {
+    world: { id: 'world-1', name: 'Aedros' },
+    characters: [{ id: 'char-1', name: 'Lyra' }],
+    locations: [{ id: 'loc-1', name: 'The Docks', image_path: null }],
+    lorebooks: [],
+    personas: [],
+    scenarios: [],
+};
+const WORLDS_RESULT = { data: WORLDS_DATA, isLoading: false };
+const DASHBOARD_RESULT = { data: DASHBOARD_DATA, isLoading: false };
+const PERSONAS_RESULT = { data: [] };
+
 vi.mock('../../hooks/useWorlds', () => ({
-    useWorlds: () => ({ data: [{ id: 'world-1', name: 'Aedros' }], isLoading: false }),
-    useWorldDashboard: () => ({
-        data: {
-            world: { id: 'world-1', name: 'Aedros' },
-            characters: [{ id: 'char-1', name: 'Lyra' }],
-            locations: [{ id: 'loc-1', name: 'The Docks', image_path: null }],
-            lorebooks: [],
-            personas: [],
-            scenarios: [],
-        },
-        isLoading: false,
-    }),
+    useWorlds: () => WORLDS_RESULT,
+    useWorldDashboard: () => DASHBOARD_RESULT,
 }));
 
 vi.mock('../../hooks/usePersonas', () => ({
-    usePersonas: () => ({ data: [] }),
+    usePersonas: () => PERSONAS_RESULT,
 }));
 
 vi.mock('../../api', () => ({
