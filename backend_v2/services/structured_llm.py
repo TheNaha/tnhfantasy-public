@@ -15,6 +15,7 @@ from typing import Type, TypeVar
 from pydantic import BaseModel, ValidationError as PydanticValidationError
 from sqlmodel import Session
 
+from core.pipeline_limits import STRUCTURED_LLM_MAX_REPAIRS, STRUCTURED_LLM_TIMEOUT_SECONDS
 from infrastructure.logging import get_logger
 
 logger = get_logger("structured_llm")
@@ -44,7 +45,7 @@ async def _call_structured_llm(
     user_content: str,
     max_tokens: int | None = None,
     temperature: float = 0.25,
-    timeout: float = 180.0,
+    timeout: float = STRUCTURED_LLM_TIMEOUT_SECONDS,
 ) -> str:
     """Invoke the configured `world_onboarding` LLM using the provider's true output token limit."""
     from services.world_onboarding_service import _field_token_budget, _run_llm_completion
@@ -70,8 +71,8 @@ async def run_structured_json(
     user_content: str,
     max_tokens: int | None = None,
     temperature: float = 0.25,
-    timeout: float = 180.0,
-    max_repairs: int = 1,
+    timeout: float = STRUCTURED_LLM_TIMEOUT_SECONDS,
+    max_repairs: int = STRUCTURED_LLM_MAX_REPAIRS,
 ) -> M | None:
     """Call the LLM and validate its JSON output against `schema_model`, with 1 error-guided repair pass.
 
@@ -117,7 +118,7 @@ async def run_structured_json(
             )
             repair_user = (
                 f"Validation error:\n{last_err}\n\n"
-                f"Previous invalid output:\n{(raw or '')}"
+                f"Previous invalid output:\n{(raw or '')[:12000]}"
             )
             raw = await _call_structured_llm(
                 session,

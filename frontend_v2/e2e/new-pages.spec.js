@@ -73,12 +73,13 @@ test.describe('New Pages (Relationship Graph & Avatar Gallery)', () => {
 
   // The three Avatar Gallery specs are gone with the page. It was a second
   // rendering of the Characters grid using the same `useCharacters()` and the
-  // same `CharacterCard`, with the edit actions stripped off, so the coverage
-  // they provided is covered by the Characters specs. The route now redirects to
-  // `/characters`, which is asserted here so a bookmark does not dead-end.
-  test('the retired avatar gallery route redirects to characters', async ({ page }) => {
+  // same `CharacterCard`, with the edit actions stripped off. The Characters
+  // page itself was later deleted too (2026-12-14 overhaul consolidated the
+  // vault pages into WorldHub) — the route now redirects to `/worlds`,
+  // asserted here so a bookmark does not dead-end (audit D-2).
+  test('the retired avatar gallery route redirects to worlds', async ({ page }) => {
     await page.goto('/avatar-gallery');
-    await expect(page).toHaveURL(/\/characters/, { timeout: 15000 });
-    await expect(page.getByRole('heading', { name: /Character Vault/i })).toBeVisible({ timeout: 15000 });
+    await expect(page).toHaveURL(/\/worlds/, { timeout: 15000 });
+    await expect(page.locator('main h1, main h2, main h3, main h4').first()).toBeVisible({ timeout: 15000 });
   });
 });

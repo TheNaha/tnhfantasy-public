@@ -230,7 +230,7 @@ def compute_travel_path(
         meta = edge.edge_metadata if isinstance(edge.edge_metadata, dict) else {}
         try:
             cost = max(1, int(meta.get("travel_ticks") or DEFAULT_TRAVEL_TICKS))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             cost = DEFAULT_TRAVEL_TICKS
         label = edge.label or meta.get("terrain") or "path"
         adj[src].append((dst, cost, label))
@@ -323,7 +323,11 @@ def execute_world_travel(
     clock = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
 
     cal = timeline_service.resolve_calendar(world)
-    cur_day = int(clock.get("day") or (head.clock_day if head else None) or timeline.start_day or 1)
+    # coerce_int, not int(): clock["day"] comes from a client-writable
+    # snapshot, so int(inf)/int("x") must not abort travel (audit B-5).
+    from services.updater_service import coerce_int
+
+    cur_day = coerce_int(clock.get("day") or (head.clock_day if head else None) or timeline.start_day or 1, 1)
     if isinstance(clock.get("tick"), int):
         cur_tick = clock["tick"]
     elif head and isinstance(head.clock_tick, int):
@@ -416,7 +420,11 @@ def execute_world_travel(
         owner_story.updated_at = now
         session.add(owner_story)
 
-    commit_snap = copy.deepcopy(snap) if owner_chat is not None else {"memory": getattr(owner_story, "memory", None), "state_snapshot": copy.deepcopy(snap)}
+    commit_snap = (
+        copy.deepcopy(snap)
+        if owner_chat is not None
+        else {"memory": getattr(owner_story, "memory", None), "state_snapshot": copy.deepcopy(snap)}
+    )
     travel_commit = timeline_service.append_commit(
         session,
         timeline,

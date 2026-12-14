@@ -321,7 +321,7 @@ export default function WorldHub() {
                             {overseerReport.verdict && (
                                 <p className="text-gray-300">{overseerReport.verdict}</p>
                             )}
-                            <div className="flex flex-wrap gap-2 text-[11px] text-purple-200/90 pt-0.5">
+                            <div className="flex flex-wrap gap-2 text-2xs text-purple-200/90 pt-0.5">
                                 <span>+{overseerReport.locations_added || 0} locations</span>
                                 <span>· {overseerReport.locations_expanded || 0} expanded</span>
                                 <span>· +{overseerReport.lore_added || 0} lore entries</span>
@@ -407,13 +407,13 @@ export default function WorldHub() {
 
                 {activeView.mode === 'timeline' && worldFlags.length > 0 && (
                     <div className="flex items-center gap-2 flex-wrap px-1">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-300/90">
+                        <span className="text-2xs font-semibold uppercase tracking-wider text-amber-300/90">
                             World Consequences:
                         </span>
                         {worldFlags.slice(-4).map((f) => (
                             <span
                                 key={f.key}
-                                className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-[11px] text-amber-100"
+                                className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-2xs text-amber-100"
                                 title={f.summary}
                             >
                                 {f.summary}
@@ -518,7 +518,7 @@ export default function WorldHub() {
                                             )}
                                             <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/30 to-transparent" />
                                             {char.presence_kind && (
-                                                <span className="absolute top-3 left-3 px-2 py-0.5 rounded-full bg-gray-950/75 border border-white/15 text-[10px] uppercase tracking-wider text-cyan-300">
+                                                <span className="absolute top-3 left-3 px-2 py-0.5 rounded-full bg-gray-950/75 border border-white/15 text-2xs uppercase tracking-wider text-cyan-300">
                                                     {char.presence_kind}
                                                 </span>
                                             )}
@@ -526,13 +526,13 @@ export default function WorldHub() {
                                                 <div className="flex items-center gap-2">
                                                     <h3 className="text-base font-bold text-white truncate">{char.name}</h3>
                                                     {char.routine_modified && (
-                                                        <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 border border-amber-400/40 text-[10px] font-semibold text-amber-200 shrink-0">
+                                                        <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 border border-amber-400/40 text-2xs font-semibold text-amber-200 shrink-0">
                                                             Routine shifted
                                                         </span>
                                                     )}
                                                 </div>
                                                 {(char.current_location_name || char.default_location) && (
-                                                    <div className="text-[11px] text-gray-300 flex items-center gap-1">
+                                                    <div className="text-2xs text-gray-300 flex items-center gap-1">
                                                         <MapPin size={11} className="text-cyan-400" />{' '}
                                                         {char.current_location_name || char.default_location}
                                                         {char.current_activity ? ` · ${char.current_activity}` : ''}
@@ -545,11 +545,11 @@ export default function WorldHub() {
                                                 {char.summary || char.description || 'No description yet.'}
                                             </p>
                                             <div className="space-y-1.5">
-                                                <div className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold">
+                                                <div className="text-2xs uppercase tracking-wider text-gray-500 font-semibold">
                                                     Daily Routine ({(char.schedule || []).length} slots)
                                                 </div>
                                                 {(char.schedule || []).slice(0, 3).map((slot, i) => (
-                                                    <div key={i} className="text-[11px] text-gray-300 flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1 rounded-lg">
+                                                    <div key={i} className="text-2xs text-gray-300 flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1 rounded-lg">
                                                         <span className="text-cyan-300 font-medium shrink-0">{slot.phase}</span>
                                                         <span className="truncate text-gray-400">{slot.location_name || slot.activity}</span>
                                                     </div>
@@ -743,10 +743,11 @@ export default function WorldHub() {
                             </div>
                             <button
                                 type="button"
+                                aria-label="Close reroll confirmation"
                                 onClick={() => setShowRerollConfirm(false)}
                                 className="p-1 text-gray-400 hover:text-white"
                             >
-                                <X size={16} />
+                                <X size={16} aria-hidden="true" />
                             </button>
                         </div>
                         <ul className="text-xs text-gray-300 space-y-1.5 list-disc list-inside bg-gray-950/70 rounded-xl p-3.5 border border-white/10">

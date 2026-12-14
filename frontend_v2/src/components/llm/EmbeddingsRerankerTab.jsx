@@ -26,6 +26,7 @@ export default function EmbeddingsRerankerTab() {
         model_name: '',
     });
     const [savingReranker, setSavingReranker] = useState(false);
+    const [pendingMinScore, setPendingMinScore] = useState(null);
 
     // Live Retrieval Tester
     const [testQuery, setTestQuery] = useState('');
@@ -70,7 +71,7 @@ export default function EmbeddingsRerankerTab() {
         try {
             await api.post(`/api/v2/rag-studio/spaces/${encodeURIComponent(spaceId)}/activate`, { role });
             toast.success(role === 'active' ? 'Active embedding space switched' : 'Fallback embedding space updated');
-            loadData();
+            await loadData();
         } catch (err) {
             toast.error(err?.message || 'Failed to switch embedding space');
         }
@@ -81,7 +82,7 @@ export default function EmbeddingsRerankerTab() {
         try {
             await api.post(`/api/v2/rag-studio/spaces/${encodeURIComponent(spaceId)}/rebuild`, { sync: false });
             toast.success('Index rebuild started in background');
-            loadData();
+            await loadData();
         } catch (err) {
             setRebuildingIds((prev) => ({ ...prev, [spaceId]: false }));
             toast.error(err?.message || 'Failed to start index rebuild');
@@ -92,7 +93,7 @@ export default function EmbeddingsRerankerTab() {
         try {
             await api.delete(`/api/v2/rag-studio/spaces/${encodeURIComponent(spaceId)}`);
             toast.success('Embedding space deleted');
-            loadData();
+            await loadData();
         } catch (err) {
             toast.error(err?.message || 'Failed to delete space');
         }
@@ -113,7 +114,7 @@ export default function EmbeddingsRerankerTab() {
             toast.success(`Registered embedding space "${newSpace.name}"`);
             setNewSpace({ name: '', backend: 'openai_compatible', provider_id: 'omniroute', model_name: '' });
             setShowAddForm(false);
-            loadData();
+            await loadData();
         } catch (err) {
             toast.error(err?.message || 'Failed to register space');
         }
@@ -124,7 +125,7 @@ export default function EmbeddingsRerankerTab() {
         try {
             await api.patch('/api/v2/rag-studio/reranker', patch);
             toast.success('CPU Reranker settings saved');
-            loadData();
+            await loadData();
         } catch (err) {
             toast.error(err?.message || 'Failed to save reranker settings');
         } finally {
@@ -197,7 +198,7 @@ export default function EmbeddingsRerankerTab() {
                     className="rounded-2xl border border-cyan-500/30 bg-gray-900/80 p-5 grid grid-cols-1 md:grid-cols-4 gap-3"
                 >
                     <div>
-                        <label className="block text-[11px] text-gray-400 mb-1">Display Name</label>
+                        <label className="block text-2xs text-gray-400 mb-1">Display Name</label>
                         <input
                             type="text"
                             value={newSpace.name}
@@ -207,7 +208,7 @@ export default function EmbeddingsRerankerTab() {
                         />
                     </div>
                     <div>
-                        <label className="block text-[11px] text-gray-400 mb-1">Backend</label>
+                        <label className="block text-2xs text-gray-400 mb-1">Backend</label>
                         <select
                             value={newSpace.backend}
                             onChange={(e) => setNewSpace((s) => ({ ...s, backend: e.target.value }))}
@@ -219,7 +220,7 @@ export default function EmbeddingsRerankerTab() {
                     </div>
                     {newSpace.backend === 'openai_compatible' ? (
                         <div>
-                            <label className="block text-[11px] text-gray-400 mb-1">Provider</label>
+                            <label className="block text-2xs text-gray-400 mb-1">Provider</label>
                             <select
                                 value={newSpace.provider_id}
                                 onChange={(e) => setNewSpace((s) => ({ ...s, provider_id: e.target.value }))}
@@ -236,7 +237,7 @@ export default function EmbeddingsRerankerTab() {
                         <div className="flex items-end text-xs text-gray-500 pb-2">Runs locally on CPU</div>
                     )}
                     <div>
-                        <label className="block text-[11px] text-gray-400 mb-1">Model Name</label>
+                        <label className="block text-2xs text-gray-400 mb-1">Model Name</label>
                         <div className="flex gap-2">
                             <input
                                 type="text"
@@ -278,17 +279,17 @@ export default function EmbeddingsRerankerTab() {
                                     <div className="flex items-center gap-2 flex-wrap">
                                         <h3 className="text-sm font-bold text-white truncate">{sp.name}</h3>
                                         {sp.is_active && (
-                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-[10px] font-semibold text-cyan-200">
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-2xs font-semibold text-cyan-200">
                                                 <CheckCircle2 size={10} /> ACTIVE PRIMARY
                                             </span>
                                         )}
                                         {sp.is_fallback && (
-                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-[10px] font-semibold text-amber-200">
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-2xs font-semibold text-amber-200">
                                                 <ShieldCheck size={10} /> STANDBY FALLBACK
                                             </span>
                                         )}
                                     </div>
-                                    <div className="text-[11px] text-gray-400 mt-1 font-mono truncate">
+                                    <div className="text-2xs text-gray-400 mt-1 font-mono truncate">
                                         {sp.backend === 'openai_compatible' ? `${sp.provider_id} → ` : 'local CPU → '}
                                         {sp.model_name}
                                     </div>
@@ -297,7 +298,7 @@ export default function EmbeddingsRerankerTab() {
                                     <div className="text-xs font-bold text-cyan-200">
                                         {sp.dimensions ? `${sp.dimensions}d` : 'auto-dim'}
                                     </div>
-                                    <div className="text-[11px] text-gray-400">
+                                    <div className="text-2xs text-gray-400">
                                         {sp.vector_count || 0} / {corpus.total} ({pct}%)
                                     </div>
                                 </div>
@@ -312,7 +313,7 @@ export default function EmbeddingsRerankerTab() {
                             </div>
 
                             {sp.last_error && (
-                                <div className="text-[11px] text-red-300 bg-red-950/40 border border-red-500/30 rounded-lg px-2.5 py-1.5">
+                                <div className="text-2xs text-red-300 bg-red-950/40 border border-red-500/30 rounded-lg px-2.5 py-1.5">
                                     {sp.last_error}
                                 </div>
                             )}
@@ -393,7 +394,7 @@ export default function EmbeddingsRerankerTab() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                        <label className="block text-[11px] text-gray-400 mb-1">CPU Reranker Model</label>
+                        <label className="block text-2xs text-gray-400 mb-1">CPU Reranker Model</label>
                         <select
                             value={reranker.model}
                             disabled={savingReranker}
@@ -408,20 +409,23 @@ export default function EmbeddingsRerankerTab() {
                         </select>
                     </div>
                     <div>
-                        <label className="block text-[11px] text-gray-400 mb-1">
-                            Minimum Relevance Score Cutoff ({reranker.min_score})
+                        <label className="block text-2xs text-gray-400 mb-1">
+                            Minimum Relevance Score Cutoff ({pendingMinScore ?? reranker.min_score})
                         </label>
                         <input
                             type="range"
                             min="-8"
                             max="4"
                             step="0.5"
-                            value={reranker.min_score}
+                            value={pendingMinScore ?? reranker.min_score}
                             disabled={savingReranker}
-                            onChange={(e) => handleUpdateReranker({ min_score: parseFloat(e.target.value) })}
+                            onChange={(e) => setPendingMinScore(parseFloat(e.target.value))}
+                            onMouseUp={(e) => { handleUpdateReranker({ min_score: parseFloat(e.target.value) }); setPendingMinScore(null); }}
+                            onTouchEnd={(e) => { handleUpdateReranker({ min_score: parseFloat(e.target.value) }); setPendingMinScore(null); }}
+                            onBlur={() => setPendingMinScore(null)}
                             className="w-full accent-purple-400"
                         />
-                        <div className="flex justify-between text-[10px] text-gray-500">
+                        <div className="flex justify-between text-2xs text-gray-500">
                             <span>-8 (Permissive)</span>
                             <span>-2 (Balanced)</span>
                             <span>+4 (Strict)</span>
@@ -484,7 +488,7 @@ export default function EmbeddingsRerankerTab() {
 
                 {testResult && (
                     <div className="space-y-2.5 pt-2">
-                        <div className="text-[11px] text-gray-400 flex items-center gap-3 flex-wrap">
+                        <div className="text-2xs text-gray-400 flex items-center gap-3 flex-wrap">
                             <span>
                                 Space: <strong className="text-cyan-200">{testResult.meta?.used_space || 'keyword-only'}</strong>
                                 {testResult.meta?.used_fallback ? ' (fallback used)' : ''}
@@ -499,7 +503,7 @@ export default function EmbeddingsRerankerTab() {
                             <div className="space-y-2">
                                 {testResult.results.map((r) => (
                                     <div key={r.id} className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-1">
-                                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                                        <div className="flex items-center justify-between gap-2 text-2xs">
                                             <span className="font-semibold text-cyan-200">
                                                 {(r.keys || []).join(', ') || (r.always_on ? 'Core World Rule (Always On)' : 'Lore Entry')}
                                             </span>

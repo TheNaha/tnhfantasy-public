@@ -556,8 +556,15 @@ async def test_app_serves_requests_after_boot(client, boot):
     # model-capabilities LLM control plane, per-provider model listing.
     # Removed: `/api/v2/llm/catalog/active` (dead surface from the
     # model-picker unification, 7e773d28-era).
-    assert len(spec["paths"]) == 313, "route count changed; if routes were added deliberately, bump this"
-    assert sum(len(ops) for ops in spec["paths"].values()) == 403
+    # 313 -> 343 (operations 403 -> 434): the 2026-12-14 roleplay overhaul
+    # (4b983f5c) added rag-studio spaces/rebuild/reranker/test-retrieval,
+    # chat episodes + compress-episodes, scenario launch, timeline
+    # promote-to-canon + transfer-scenario, art-studio suggest/batch,
+    # lorekeeper consolidate, npc promote, overseer audit + reroll.
+    # Verified additions-only against the parent api.md index (no path
+    # removed) during the 2026-12-14 maintenance audit (D-6).
+    assert len(spec["paths"]) == 343, "route count changed; if routes were added deliberately, bump this"
+    assert sum(len(ops) for ops in spec["paths"].values()) == 434
     assert "/api/ready" in spec["paths"]
     assert not any(path.startswith("/socket.io") for path in spec["paths"])
 

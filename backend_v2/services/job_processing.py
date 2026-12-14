@@ -1195,8 +1195,17 @@ async def _finalize_llm_job(
                             from services.episodic_memory_service import compress_chat_episodes_if_needed
 
                             await compress_chat_episodes_if_needed(_session, _chat.id, force=False)
-                        except Exception:
-                            pass
+                        except Exception as _ep_exc:
+                            # Log (was bare pass): compression failure is
+                            # non-fatal to the turn but must be visible, and
+                            # the session may be poisoned by a failed commit
+                            # inside — roll back so the outer handler's
+                            # rollback stays meaningful (audit S-B2).
+                            logger.warning("episodic_compress_failed", chat_id=_chat.id, error=str(_ep_exc))
+                            try:
+                                _session.rollback()
+                            except Exception:
+                                pass
         except Exception as _exc:
             try:
                 _session.rollback()

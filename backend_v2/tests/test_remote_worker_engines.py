@@ -55,14 +55,24 @@ class TestRemoteTTSEngineProtocol:
         version, caught only by running against the real container.
         """
         engine = _tts_engine()
-        transport = _MockTransport([
-            (200, {"status": "success", "message": "Synthesised", "result": {
-                "path": "audio/tts-abc.wav",
-                "filename": "tts-abc.wav",
-                "duration": 1.5,
-                "voice": "af_bella",
-            }}, {"content-type": "application/json"}),
-        ])
+        transport = _MockTransport(
+            [
+                (
+                    200,
+                    {
+                        "status": "success",
+                        "message": "Synthesised",
+                        "result": {
+                            "path": "audio/tts-abc.wav",
+                            "filename": "tts-abc.wav",
+                            "duration": 1.5,
+                            "voice": "af_bella",
+                        },
+                    },
+                    {"content-type": "application/json"},
+                ),
+            ]
+        )
         engine._agent_http = httpx.AsyncClient(
             base_url="http://gpu-box:8002",
             headers={"Authorization": "Bearer tok"},
@@ -102,9 +112,11 @@ class TestRemoteTTSEngineProtocol:
         engine._agent_http = httpx.AsyncClient(
             base_url="http://gpu-box:8002",
             headers={"Authorization": "Bearer wrong"},
-            transport=_MockTransport([
-                (401, {"status": "error", "message": "unauthorized"}, {}),
-            ]),
+            transport=_MockTransport(
+                [
+                    (401, {"status": "error", "message": "unauthorized"}, {}),
+                ]
+            ),
         )
         events = [e async for e in engine.inference({"text": "hi"}, job_id="j3")]
         await engine.close()
@@ -141,9 +153,7 @@ class TestRemoteTTSEngineProtocol:
         """`POST /delete-file {"path": ...}`, not a path-shaped URL."""
         engine = _tts_engine()
         transport = _MockTransport([(200, {"status": "success", "message": "Deleted"}, {})])
-        engine._agent_http = httpx.AsyncClient(
-            base_url="http://gpu-box:8002", transport=transport
-        )
+        engine._agent_http = httpx.AsyncClient(base_url="http://gpu-box:8002", transport=transport)
         assert await engine.delete_file("audio/x.wav") is True
         await engine.close()
 
@@ -158,9 +168,11 @@ class TestRemoteTTSEngineProtocol:
         engine = _tts_engine()
         engine._agent_http = httpx.AsyncClient(
             base_url="http://gpu-box:8002",
-            transport=_MockTransport([
-                (404, {"status": "error", "message": "File not found"}, {}),
-            ]),
+            transport=_MockTransport(
+                [
+                    (404, {"status": "error", "message": "File not found"}, {}),
+                ]
+            ),
         )
         assert await engine.delete_file("audio/x.wav") is True
         await engine.close()
@@ -199,9 +211,7 @@ class TestRemoteTTSEngineProtocol:
             async def aiter_bytes(self, n):
                 yield b"x" * (n + 1)
 
-        engine._agent_http = httpx.AsyncClient(
-            base_url="http://gpu-box:8002", transport=_MockTransport([])
-        )
+        engine._agent_http = httpx.AsyncClient(base_url="http://gpu-box:8002", transport=_MockTransport([]))
         engine._agent_http.stream = lambda *a, **kw: _Resp()
 
         with patch("services.engines.worker_transport_engines.get_file_size_cap", return_value=10):
@@ -217,8 +227,9 @@ class TestBeamDialectEngines:
     @pytest.mark.asyncio
     async def test_the_payload_carries_only_the_dialects_fields(self):
         engine = BeamLLMEngine("beam-llm-1", api_key="k", gpu_url="http://beam.run")
-        payload = engine._payload({"messages": [{"role": "user", "content": "hi"}],
-                                   "text": "ignored by llm", "temperature": 0.7})
+        payload = engine._payload(
+            {"messages": [{"role": "user", "content": "hi"}], "text": "ignored by llm", "temperature": 0.7}
+        )
         assert payload["messages"] == [{"role": "user", "content": "hi"}]
         assert "text" not in payload, "llm payload must not carry the tts text key"
         assert payload["temperature"] == 0.7
@@ -293,14 +304,10 @@ class TestBeamDialectEngines:
         made this engine the one transport that trusted it.
         """
         engine = BeamLLMEngine("beam-llm-7", api_key="k", gpu_url="http://beam.run")
-        engine._http = httpx.AsyncClient(
-            transport=_MockTransport([(200, {"status": "error", "message": "nope"}, {})])
-        )
+        engine._http = httpx.AsyncClient(transport=_MockTransport([(200, {"status": "error", "message": "nope"}, {})]))
         assert await engine.delete_file("models/x.gguf") is False
 
-        engine._http = httpx.AsyncClient(
-            transport=_MockTransport([(200, {"status": "success", "deleted": True}, {})])
-        )
+        engine._http = httpx.AsyncClient(transport=_MockTransport([(200, {"status": "success", "deleted": True}, {})]))
         assert await engine.delete_file("models/x.gguf") is True
 
     @pytest.mark.asyncio
@@ -329,16 +336,12 @@ class TestRemoteLLMEngine:
         assert engine._headers()["Authorization"] == "Bearer service-token"
 
     def test_an_explicit_v1_is_not_doubled(self):
-        engine = RemoteLLMEngine(
-            "remote-llm-2", agent_url="http://gpu-box:8001/v1", agent_token="t"
-        )
+        engine = RemoteLLMEngine("remote-llm-2", agent_url="http://gpu-box:8001/v1", agent_token="t")
         assert engine.api_base == "http://gpu-box:8001/v1"
 
     def test_defaults_resolve_to_rp_and_util(self):
         """The two-model router's per-kind defaults, on the engine."""
-        engine = RemoteLLMEngine(
-            "remote-llm-3", agent_url="http://gpu-box:8001", agent_token="t"
-        )
+        engine = RemoteLLMEngine("remote-llm-3", agent_url="http://gpu-box:8001", agent_token="t")
         assert engine.default_rp_model == "rp"
         assert engine.default_util_model == "util"
 
@@ -353,9 +356,7 @@ class TestRemoteLLMEngine:
         which is why it survived: whichever path happened to run first in
         practice decided whether the provider appeared to work.
         """
-        engine = RemoteLLMEngine(
-            "remote-llm-4", agent_url="http://gpu-box:8001", agent_token="t"
-        )
+        engine = RemoteLLMEngine("remote-llm-4", agent_url="http://gpu-box:8001", agent_token="t")
         assert engine.agent_url == "http://gpu-box:8001"
         assert engine.api_base == "http://gpu-box:8001/v1"
 
@@ -369,9 +370,7 @@ class TestRemoteLLMEngine:
     @pytest.mark.asyncio
     async def test_the_file_client_survives_the_first_completion(self):
         """The inverse order must not corrupt the file routes either."""
-        engine = RemoteLLMEngine(
-            "remote-llm-5", agent_url="http://gpu-box:8001", agent_token="t"
-        )
+        engine = RemoteLLMEngine("remote-llm-5", agent_url="http://gpu-box:8001", agent_token="t")
         engine.get_http_client()
         agent_client = engine.get_agent_client()
         assert str(agent_client.base_url).rstrip("/") == "http://gpu-box:8001"
@@ -379,9 +378,7 @@ class TestRemoteLLMEngine:
     @pytest.mark.asyncio
     async def test_close_releases_both_clients(self):
         """Two clients means two pools; closing one is not enough."""
-        engine = RemoteLLMEngine(
-            "remote-llm-6", agent_url="http://gpu-box:8001", agent_token="t"
-        )
+        engine = RemoteLLMEngine("remote-llm-6", agent_url="http://gpu-box:8001", agent_token="t")
         agent_client = engine.get_agent_client()
         llm_client = engine.get_http_client()
         await engine.close()
@@ -393,9 +390,7 @@ class TestRemoteLLMEngine:
         """When remote agent returns 503 upstream unreachable, engine yields failure."""
         import httpx
 
-        engine = RemoteLLMEngine(
-            "remote-llm-7", agent_url="http://gpu-box:8001", agent_token="t"
-        )
+        engine = RemoteLLMEngine("remote-llm-7", agent_url="http://gpu-box:8001", agent_token="t")
 
         async def mock_handler(request: httpx.Request):
             return httpx.Response(
@@ -445,7 +440,9 @@ class TestTTSEnginesReadTheRealWorkflow:
         from services.tts_workflow_builder import build_voice_speak_workflow
 
         workflow, _ = build_voice_speak_workflow(
-            "The gate creaks open.", voice_profile="af_bella", language="en",
+            "The gate creaks open.",
+            voice_profile="af_bella",
+            language="en",
         )
         return workflow
 
@@ -465,24 +462,48 @@ class TestTTSEnginesReadTheRealWorkflow:
             _tts_request_from_workflow,
         )
 
-        request = _tts_request_from_workflow(
-            {"text": "hello", "voice": "bm_george", "language": "en"}
-        )
+        request = _tts_request_from_workflow({"text": "hello", "voice": "bm_george", "language": "en"})
         assert request["text"] == "hello"
         assert request["voice"] == "bm_george"
+
+    def test_voice_design_graph_fails_legibly_not_attributeerror(self):
+        """CRIT-2 (2026-12-11): a design graph links `voice` to another
+        node, so the value is a [node_id, slot] list. The extractor used
+        to `.strip()` it and raise AttributeError on Beam/Remote TTS.
+        Flat transports cannot speak design graphs — the failure must
+        say so (ValidationError), not crash opaquely.
+        Restored 2026-12-14 (audit B-7)."""
+        from core.exceptions import ValidationError
+        from services.engines.worker_transport_engines import (
+            _tts_request_from_workflow,
+        )
+        from services.tts_workflow_builder import build_voice_design_workflow
+
+        workflow, _ = build_voice_design_workflow([{"id": "v1", "name": "Test", "description": "a calm elderly woman"}])
+        with pytest.raises(ValidationError, match="voice-design"):
+            _tts_request_from_workflow(workflow)
 
     @pytest.mark.asyncio
     async def test_remote_tts_sends_the_extracted_text(self):
         """The request that reaches the container, not the intent."""
-        transport = _MockTransport([
-            (200, {"status": "success", "result": {
-                "path": "audio/clip.wav", "filename": "clip.wav", "duration": 1.0,
-            }}, {}),
-        ])
-        engine = RemoteTTSEngine("remote-tts", "http://gpu-box:8002", "tok")
-        engine._agent_http = httpx.AsyncClient(
-            base_url="http://gpu-box:8002", transport=transport
+        transport = _MockTransport(
+            [
+                (
+                    200,
+                    {
+                        "status": "success",
+                        "result": {
+                            "path": "audio/clip.wav",
+                            "filename": "clip.wav",
+                            "duration": 1.0,
+                        },
+                    },
+                    {},
+                ),
+            ]
         )
+        engine = RemoteTTSEngine("remote-tts", "http://gpu-box:8002", "tok")
+        engine._agent_http = httpx.AsyncClient(base_url="http://gpu-box:8002", transport=transport)
 
         events = [e async for e in engine.inference(self._workflow(), job_id="tts-1")]
         await engine.close()
@@ -508,9 +529,7 @@ class TestTTSEnginesReadTheRealWorkflow:
     async def test_a_graph_with_no_text_fails_with_a_useful_message(self):
         transport = _MockTransport([])
         engine = RemoteTTSEngine("remote-tts", "http://gpu-box:8002", "tok")
-        engine._agent_http = httpx.AsyncClient(
-            base_url="http://gpu-box:8002", transport=transport
-        )
+        engine._agent_http = httpx.AsyncClient(base_url="http://gpu-box:8002", transport=transport)
         events = [e async for e in engine.inference({"prompt": {}}, job_id="tts-2")]
         await engine.close()
         assert events[-1]["event"] == "failed"

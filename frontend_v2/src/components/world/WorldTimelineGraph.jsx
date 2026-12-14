@@ -197,7 +197,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                         </span>
                     ))}
                 </div>
-                <span className="text-[11px] text-gray-500">Click any commit node to inspect, rewind, fork, or merge</span>
+                <span className="text-2xs text-gray-500">Click any commit node to inspect, rewind, fork, or merge</span>
             </div>
 
             {/* Horizontal scrollable Git lane SVG */}
@@ -233,7 +233,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                                         )}
                                         <span className="min-w-0 flex-1">
                                             <span className="block text-xs font-semibold text-gray-100 truncate">{lane.name}</span>
-                                            <span className="block text-[10px] text-gray-400 truncate">
+                                            <span className="block text-2xs text-gray-400 truncate">
                                                 {lane.commit_count} commits · {lane.kind}
                                             </span>
                                         </span>
@@ -375,11 +375,11 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                                 <span>{selectedLane.name}</span>
                                 <span className="text-white/25">·</span>
                                 <span>Commit #{selectedCommit.seq}</span>
-                                <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] uppercase text-gray-200">
+                                <span className="px-2 py-0.5 rounded-full bg-white/10 text-2xs uppercase text-gray-200">
                                     {selectedCommit.kind}
                                 </span>
                                 {selectedCommit.is_head && (
-                                    <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-[10px] uppercase text-cyan-200 border border-cyan-400/30">
+                                    <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-2xs uppercase text-cyan-200 border border-cyan-400/30">
                                         HEAD
                                     </span>
                                 )}

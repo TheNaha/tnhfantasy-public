@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections import OrderedDict
 from typing import Any, Sequence
 
 import httpx
@@ -69,7 +70,7 @@ class EmbeddingService:
             if cls._instance is None:
                 cls._instance = super().__new__(cls)
                 cls._instance._model = None
-                cls._instance._models = {}
+                cls._instance._models = OrderedDict()
                 cls._instance._model_name = DEFAULT_LOCAL_EMBEDDING_MODEL
                 cls._instance._dimension = None
                 cls._instance._model_lock = threading.Lock()
@@ -78,9 +79,11 @@ class EmbeddingService:
     def _get_local_model(self, model_name: str | None = None):
         target = model_name or self._model_name
         if target in self._models:
+            self._models.move_to_end(target)
             return self._models[target]
         with self._model_lock:
             if target in self._models:
+                self._models.move_to_end(target)
                 return self._models[target]
             logger.info("loading_embedding_model", model=target)
             try:
@@ -88,6 +91,15 @@ class EmbeddingService:
 
                 model = SentenceTransformer(target, device="cpu")
                 self._models[target] = model
+                # Bound retained CPU models (audit A-6): model_name is
+                # caller-supplied via space creation; without a cap each
+                # distinct name pins a SentenceTransformer for process life.
+                while len(self._models) > 2:
+                    oldest = next(iter(self._models))
+                    if oldest == target:
+                        break
+                    del self._models[oldest]
+                    logger.info("embedding_model_evicted", model=oldest)
                 if target == self._model_name:
                     self._model = model
                     self._dimension = model.get_sentence_embedding_dimension()

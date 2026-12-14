@@ -349,7 +349,7 @@ function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub, onEnterWorld })
                             <div
                                 key={a.id}
                                 title={a.name}
-                                className="w-7 h-7 rounded-full border-2 border-gray-950 overflow-hidden bg-gray-800 flex items-center justify-center text-[10px] font-bold text-cyan-200 shadow"
+                                className="w-7 h-7 rounded-full border-2 border-gray-950 overflow-hidden bg-gray-800 flex items-center justify-center text-2xs font-bold text-cyan-200 shadow"
                             >
                                 {a.avatar_path ? (
                                     <img src={`/api/v2/characters/${a.id}/avatar`} alt={a.name} className="w-full h-full object-cover object-top" />
@@ -380,7 +380,7 @@ function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub, onEnterWorld })
                             <button
                                 type="button"
                                 onClick={(e) => { e.stopPropagation(); onEnterWorld(); }}
-                                className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-[11px] font-bold text-gray-950 shadow transition-colors"
+                                className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-2xs font-bold text-gray-950 shadow transition-colors"
                             >
                                 Play
                             </button>
@@ -389,7 +389,7 @@ function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub, onEnterWorld })
                             <button
                                 type="button"
                                 onClick={(e) => { e.stopPropagation(); onOpenHub(); }}
-                                className="px-2.5 py-1 rounded-lg bg-gray-950/70 hover:bg-gray-900 border border-white/20 text-[11px] font-semibold text-gray-100 backdrop-blur transition-colors"
+                                className="px-2.5 py-1 rounded-lg bg-gray-950/70 hover:bg-gray-900 border border-white/20 text-2xs font-semibold text-gray-100 backdrop-blur transition-colors"
                             >
                                 Hub
                             </button>
@@ -565,7 +565,7 @@ function WorldDashboardModal({ worldId, worldPreview, onClose, onEnterWorld, onN
 
                     {/* Title & Calendar over banner */}
                     <div className="absolute bottom-4 left-6 right-6">
-                        <div className="flex items-center gap-2 text-[11px] text-cyan-200/80 mb-1">
+                        <div className="flex items-center gap-2 text-2xs text-cyan-200/80 mb-1">
                             <span className="inline-block h-1.5 w-1.5 rounded-full bg-cyan-400" />
                             <span>
                                 {cal.era_name ? `${cal.era_name} · ` : ''}
@@ -712,7 +712,7 @@ function CharactersGridSection({ characters, onSelect, onAdd }) {
                 <button
                     type="button"
                     onClick={onAdd}
-                    className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-purple-300 transition-colors"
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-2xs font-medium text-purple-300 transition-colors"
                 >
                     + Add character
                 </button>
@@ -727,7 +727,7 @@ function CharactersGridSection({ characters, onSelect, onAdd }) {
                     <Users size={14} className="text-purple-400" /> Characters ({characters.length})
                 </h3>
                 {characters.length > 6 && (
-                    <span className="text-[11px] text-gray-500">Showing 6 of {characters.length}</span>
+                    <span className="text-2xs text-gray-500">Showing 6 of {characters.length}</span>
                 )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -780,7 +780,7 @@ function LocationsGridSection({ locations, onSelect, onAdd }) {
                 <button
                     type="button"
                     onClick={onAdd}
-                    className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-amber-300 transition-colors"
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-2xs font-medium text-amber-300 transition-colors"
                 >
                     + Add location
                 </button>
@@ -798,7 +798,7 @@ function LocationsGridSection({ locations, onSelect, onAdd }) {
                     <button
                         type="button"
                         onClick={onSelect}
-                        className="text-[11px] text-cyan-400 hover:text-cyan-300 transition-colors"
+                        className="text-2xs text-cyan-400 hover:text-cyan-300 transition-colors"
                     >
                         View all {locations.length} →
                     </button>
@@ -849,7 +849,7 @@ function CompactSessionSection({ title, icon: Icon, accentClass, items, emptyAct
                 <button
                     type="button"
                     onClick={onEmptyAction}
-                    className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-cyan-300 transition-colors"
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-2xs font-medium text-cyan-300 transition-colors"
                 >
                     {emptyActionLabel}
                 </button>
@@ -866,7 +866,7 @@ function CompactSessionSection({ title, icon: Icon, accentClass, items, emptyAct
                 <button
                     type="button"
                     onClick={onEmptyAction}
-                    className="text-[11px] text-cyan-400 hover:text-cyan-300 transition-colors"
+                    className="text-2xs text-cyan-400 hover:text-cyan-300 transition-colors"
                 >
                     + New
                 </button>
@@ -884,7 +884,7 @@ function CompactSessionSection({ title, icon: Icon, accentClass, items, emptyAct
                     </button>
                 ))}
                 {items.length > 5 && (
-                    <p className="text-[11px] text-gray-500 pt-1">+{items.length - 5} more</p>
+                    <p className="text-2xs text-gray-500 pt-1">+{items.length - 5} more</p>
                 )}
             </div>
         </div>
@@ -995,7 +995,7 @@ function WorldTimelinesSection({ worldId, onNavigate, onStartOne }) {
                     <button
                         type="button"
                         onClick={onStartOne}
-                        className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-cyan-300 transition-colors"
+                        className="shrink-0 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-2xs font-medium text-cyan-300 transition-colors"
                     >
                         Start one
                     </button>

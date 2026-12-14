@@ -1,6 +1,7 @@
 import copy
 import asyncio
 import difflib
+import math
 import os
 from datetime import datetime, timezone
 from io import BytesIO
@@ -8,7 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, Query, Response, UploadFile, File, Form
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from api.routes.world_vault.crud_tails import delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
@@ -172,11 +173,13 @@ class CreateStoryRequest(BaseModel):
     max_agentic_depth: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     max_agentic_images: int | None = Field(default=None, ge=0, le=MAX_AGENTIC_OVERRIDE)
     pov: str | None = None
-    word_count_goal: int | None = None
+    # Bounded like the update twin: an unbounded int overflows the PG
+    # INTEGER column at commit (B-2, verifier follow-up).
+    word_count_goal: int | None = Field(default=None, ge=0, le=2_147_483_647)
     persona_id: str | None = None
     persona_name: str | None = None
     persona_description: str | None = None
-    start_day: int | None = Field(default=None, ge=1)
+    start_day: int | None = Field(default=None, ge=1, le=2_147_483_647)
     start_phase: str | None = None
     start_tick: int | None = Field(default=None, ge=0)
     start_location_id: str | None = None
@@ -226,6 +229,27 @@ class UpdateStoryRequest(BaseModel):
     statekeeper_enabled: bool | None = None
     memory: str | None = None
 
+    @field_validator("temperature", "top_p", "frequency_penalty", "presence_penalty")
+    @classmethod
+    def _check_finite_samplers(cls, value: float | None) -> float | None:
+        # float fields accept inf/nan by default; sampler values flow
+        # verbatim into the provider workflow, where inf serialises to
+        # invalid strict JSON (B-36 twin — chats got this guard, stories
+        # missed it). Reject at the edge. Restored 2026-12-14 (audit B-2:
+        # the roleplay-overhaul commit dropped this block).
+        if value is not None and not math.isfinite(value):
+            raise ValueError("sampler values must be finite")
+        return value
+
+    @field_validator("max_output_tokens", "word_count_goal")
+    @classmethod
+    def _check_int_ranges(cls, value: int | None, info) -> int | None:
+        # A huge int here overflows the PG INTEGER sampler columns at
+        # commit (500). Same ceiling as the chat path's sampler ints.
+        if value is not None and not (0 <= value <= 2_147_483_647):
+            raise ValueError(f"{info.field_name} out of range")
+        return value
+
     @model_validator(mode="after")
     def _reject_null_required(self):
         # `title`, `is_archived` and the three id lists are NOT NULL columns;
@@ -233,7 +257,14 @@ class UpdateStoryRequest(BaseModel):
         # IntegrityError (500) on an unauthenticated route.
         reject_explicit_null(
             self,
-            ("title", "character_ids", "lorebook_ids", "location_ids", "is_archived"),
+            (
+                "title",
+                "character_ids",
+                "lorebook_ids",
+                "location_ids",
+                "is_archived",
+                "statekeeper_enabled",
+            ),
         )
         return self
 
@@ -554,7 +585,9 @@ def create_story(
     cast_chars = [c for cid in (req.character_ids or []) if (c := session.get(Character, cid)) is not None]
     primary_char = cast_chars[0] if cast_chars else None
     extra_chars = cast_chars[1:] if len(cast_chars) > 1 else []
-    scenario_obj = session.get(Scenario, req.scenario_id) if req.scenario_id else world_scenario(session, effective_world_id)
+    scenario_obj = (
+        session.get(Scenario, req.scenario_id) if req.scenario_id else world_scenario(session, effective_world_id)
+    )
     initial_snapshot = snapshot_copy(inherited_snapshot) if inherited_snapshot else {}
     if isinstance(req.state_snapshot, dict) and req.state_snapshot:
         initial_snapshot.update(snapshot_copy(req.state_snapshot))
@@ -594,7 +627,8 @@ def create_story(
         word_count_goal=req.word_count_goal,
         persona_id=req.persona_id,
         persona_name=req.persona_name or (persona.name if persona else None),
-        persona_description=req.persona_description or (persona.description if persona and persona.description else None),
+        persona_description=req.persona_description
+        or (persona.description if persona and persona.description else None),
         state_snapshot=initial_snapshot,
         statekeeper_enabled=req.statekeeper_enabled,
     )
@@ -642,7 +676,8 @@ def create_story(
             kind="story",
             story_id=story.id,
             name=story.title,
-            start_day=resolved_start_day or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
+            start_day=resolved_start_day
+            or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
             start_phase=_explicit_phase or _effective_phase,
             start_tick=resolved_start_tick,
             start_location_id=start_loc_id,

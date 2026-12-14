@@ -473,7 +473,7 @@ def _st_int(raw: dict, *names: str) -> int | None:
             continue
         try:
             return int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     return None
 
@@ -612,7 +612,7 @@ def _st_selective_logic(value) -> int:
     """
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return number if number in (0, 1, 2, 3) else 0
 

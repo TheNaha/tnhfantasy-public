@@ -25,7 +25,17 @@ import ClockDial from '../chat/WorldClock';
 import { api } from '../../api';
 import { formatWorldClock, resolveCalendar, tickOfPhase } from '../../utils/worldClock';
 import { hasOpenEscapeDialog } from '../../hooks/useEscapeKey';
+import { useWorldDashboard, useWorldPresence } from '../../hooks/useWorlds';
 import { QUERY_KEYS, buildQueryKey } from '../../constants/queryKeys';
+
+// I-5: the pill used to preview travel with hand-copied constants (25 for
+// edged routes, 30 for direct) while the server charges its own (edge
+// metadata travel_ticks for edged routes; flat 45 for unconnected in
+// living_world_service pathfinding). Edged previews come from the
+// dashboard payload; the direct fallback below must mirror the server's
+// flat 45, never a client-side number that disagrees with the charge.
+const DEFAULT_TRAVEL_TICKS_PREVIEW = 30;
+const DIRECT_TRAVEL_TICKS_PREVIEW = 45;
 
 function PhaseIcon({ phase, size = 12, className = '' }) {
     const low = String(phase || '').toLowerCase();
@@ -59,37 +69,58 @@ export default function WorldStagePill({
     className = '',
 }) {
     const [open, setOpen] = useState(false);
-    const [dashboard, setDashboard] = useState(null);
-    const [presence, setPresence] = useState(null);
-    const [loadingData, setLoadingData] = useState(false);
     const [busyAction, setBusyAction] = useState(null);
     const rootRef = useRef(null);
     const navigate = useNavigate();
     const queryClient = useContext(QueryClientContext);
 
+    const snap = stateSnapshot && typeof stateSnapshot === 'object' ? stateSnapshot : {};
+    const wc = snap.world_clock && typeof snap.world_clock === 'object' ? snap.world_clock : {};
+
+    const curDay = Math.max(1, Number(wc.day) || 1);
+    const curPhase = wc.time_of_day || storyTime || '';
+    const curLocation = locationLabel || wc.location || '';
+    const weather = snap.weather && String(snap.weather).toLowerCase() !== 'clear' ? snap.weather : null;
+
+    // I-6: keyed React Query hooks (same keys WorldHub uses) instead of a
+    // raw effect fetch. Passing null worldId while closed disables both.
+    // `world`/`cal` need the dashboard, and curPhase/curTick derive from
+    // the calendar — so resolve the calendar from the dashboard world
+    // first, then derive the phase/tick the presence query keys on.
+    const { data: dashboard, isError: dashboardError } = useWorldDashboard(open ? worldId : null);
     const world = useMemo(
         () => (worlds || []).find((w) => w?.id === worldId) || dashboard?.world || null,
         [worlds, worldId, dashboard?.world],
     );
     const cal = useMemo(() => resolveCalendar(world), [world]);
-    const snap = stateSnapshot && typeof stateSnapshot === 'object' ? stateSnapshot : {};
-    const wc = snap.world_clock && typeof snap.world_clock === 'object' ? snap.world_clock : {};
-
-    const curDay = Math.max(1, Number(wc.day) || 1);
-    const curPhase = wc.time_of_day || storyTime || cal.phases?.[0]?.name || 'Evening';
-    const curTick = typeof wc.tick === 'number' ? wc.tick : tickOfPhase(cal, curPhase);
-    const curLocation = locationLabel || wc.location || '';
-    const weather = snap.weather && String(snap.weather).toLowerCase() !== 'clear' ? snap.weather : null;
+    const resolvedPhase = curPhase || cal.phases?.[0]?.name || 'Evening';
+    const resolvedTick = typeof wc.tick === 'number' ? wc.tick : tickOfPhase(cal, resolvedPhase);
+    // Presence is keyed by the resolved tick, which needs the calendar;
+    // until the world is known (props or dashboard) the tick would come
+    // from the default calendar and key a wrong-tick fetch (review nit).
+    const calendarKnown = Boolean(world || dashboard);
+    const { data: presence, isFetching: presenceFetching } = useWorldPresence(
+        open && worldId && calendarKnown ? worldId : null,
+        resolvedTick,
+    );
+    // Settle on error too, or a failed dashboard leaves the spinner forever.
+    // Gate on worldId (reviewer 2026-12-14): with no world the dashboard
+    // query is disabled (data undefined, isError false) and the spinner
+    // would never settle for world-less chats/stories.
+    const loadingData = open && Boolean(worldId) && !dashboardError && (!dashboard || presenceFetching);
+    // Downstream clock math reads the resolved phase/tick.
+    const displayPhase = resolvedPhase;
+    const displayTick = resolvedTick;
 
     const formattedClock = useMemo(
-        () => formatWorldClock(cal, curDay, curTick, curPhase),
-        [cal, curDay, curTick, curPhase],
+        () => formatWorldClock(cal, curDay, displayTick, displayPhase),
+        [cal, curDay, displayTick, displayPhase],
     );
 
-    const [dialTick, setDialTick] = useState(curTick);
+    const [dialTick, setDialTick] = useState(displayTick);
     useEffect(() => {
-        setDialTick(curTick);
-    }, [curTick]);
+        setDialTick(displayTick);
+    }, [displayTick]);
 
     useEffect(() => {
         if (!open) return;
@@ -106,27 +137,6 @@ export default function WorldStagePill({
             document.removeEventListener('mousedown', onClickOutside);
         };
     }, [open]);
-
-    useEffect(() => {
-        if (!open || !worldId) return;
-        let cancelled = false;
-        setLoadingData(true);
-        Promise.all([
-            api.get(`/api/v2/worlds/${worldId}/dashboard`).catch(() => null),
-            api.get(`/api/v2/worlds/${worldId}/presence?tick=${encodeURIComponent(curTick)}`).catch(() => null),
-        ])
-            .then(([dash, pres]) => {
-                if (cancelled) return;
-                if (dash) setDashboard(dash);
-                if (pres) setPresence(pres);
-            })
-            .finally(() => {
-                if (!cancelled) setLoadingData(false);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [open, worldId, curTick]);
 
     const invalidateWorldStage = () => {
         if (!queryClient) return;
@@ -161,10 +171,8 @@ export default function WorldStagePill({
             });
             toast.success(label || `Clock moved to ${formatWorldClock(cal, targetDay, targetTick)}`);
             invalidateWorldStage();
-            if (worldId) {
-                const pres = await api.get(`/api/v2/worlds/${worldId}/presence?tick=${encodeURIComponent(targetTick)}`).catch(() => null);
-                if (pres) setPresence(pres);
-            }
+            // Presence refetches via the keyed hook once the snapshot
+            // invalidation lands (curTick changes) — no manual fetch (I-6).
         } catch (err) {
             toast.error(err?.message || 'Failed to update world clock');
         } finally {
@@ -173,7 +181,7 @@ export default function WorldStagePill({
     };
 
     const handleStepMinutes = (minutes) => {
-        const total = curTick + minutes;
+        const total = displayTick + minutes;
         const wraps = Math.floor(total / cal.ticks_per_day);
         const nextTick = ((total % cal.ticks_per_day) + cal.ticks_per_day) % cal.ticks_per_day;
         const nextDay = Math.max(1, curDay + wraps);
@@ -183,7 +191,7 @@ export default function WorldStagePill({
     const handleNextPhase = () => {
         const phases = cal.phases || [];
         if (!phases.length) return handleStepMinutes(180);
-        const nextBand = phases.find((p) => p.start_tick > curTick);
+        const nextBand = phases.find((p) => p.start_tick > displayTick);
         if (nextBand) {
             handleTimeJump(curDay, nextBand.start_tick, `Advanced to ${nextBand.name}`);
         } else {
@@ -237,7 +245,9 @@ export default function WorldStagePill({
             seen.add(destId);
             routes.push({
                 loc: dest,
-                travel_ticks: e.travel_ticks || 25,
+                // Dashboard payload carries the edge's real cost; only
+                // fall back to the backend default constant (I-5).
+                travel_ticks: e.travel_ticks || DEFAULT_TRAVEL_TICKS_PREVIEW,
                 terrain: e.terrain || 'route',
             });
         }
@@ -245,7 +255,7 @@ export default function WorldStagePill({
         if (routes.length === 0) {
             for (const l of locations) {
                 if (l.id !== activeLocRow.id) {
-                    routes.push({ loc: l, travel_ticks: 30, terrain: 'direct' });
+                    routes.push({ loc: l, travel_ticks: DIRECT_TRAVEL_TICKS_PREVIEW, terrain: 'direct' });
                 }
             }
         }
@@ -276,7 +286,7 @@ export default function WorldStagePill({
                 title={`${formattedClock}${curLocation ? ` · ${curLocation}` : ''}${weather ? ` · ${weather}` : ''} — Click for Clock & Travel`}
             >
                 <span className="inline-flex items-center gap-1 shrink-0">
-                    <PhaseIcon phase={curPhase} size={12} />
+                    <PhaseIcon phase={displayPhase} size={12} />
                     <span className="truncate max-w-[115px]">{formattedClock}</span>
                 </span>
                 {curLocation && (
@@ -308,7 +318,7 @@ export default function WorldStagePill({
                             <Globe2 size={14} className="text-cyan-400 shrink-0" />
                             <span className="font-bold text-white truncate">{world?.name || 'Living World'}</span>
                             {weather && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/25 text-[10px] text-sky-200 shrink-0">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/25 text-2xs text-sky-200 shrink-0">
                                     <WeatherIcon weather={weather} size={10} />
                                     {weather}
                                 </span>
@@ -319,7 +329,7 @@ export default function WorldStagePill({
                                 <button
                                     type="button"
                                     onClick={() => { setOpen(false); navigate(`/worlds/${worldId}`); }}
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[11px] font-semibold"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-2xs font-semibold"
                                 >
                                     Hub <ExternalLink size={10} />
                                 </button>
@@ -347,12 +357,12 @@ export default function WorldStagePill({
                             <div className="text-cyan-200 font-semibold leading-snug">
                                 {formatWorldClock(cal, curDay, dialTick)}
                             </div>
-                            {timelineId && dialTick !== curTick && (
+                            {timelineId && dialTick !== displayTick && (
                                 <button
                                     type="button"
                                     disabled={Boolean(busyAction)}
                                     onClick={() => handleTimeJump(curDay, dialTick)}
-                                    className="w-full py-1 px-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-[11px] transition-colors"
+                                    className="w-full py-1 px-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-2xs transition-colors"
                                 >
                                     Apply Clock Time
                                 </button>
@@ -363,7 +373,7 @@ export default function WorldStagePill({
                                         type="button"
                                         disabled={Boolean(busyAction)}
                                         onClick={() => handleStepMinutes(15)}
-                                        className="py-1 px-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 text-[11px] font-medium"
+                                        className="py-1 px-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 text-2xs font-medium"
                                     >
                                         +15m
                                     </button>
@@ -371,7 +381,7 @@ export default function WorldStagePill({
                                         type="button"
                                         disabled={Boolean(busyAction)}
                                         onClick={() => handleStepMinutes(60)}
-                                        className="py-1 px-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 text-[11px] font-medium"
+                                        className="py-1 px-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 text-2xs font-medium"
                                     >
                                         +1 Hour
                                     </button>
@@ -379,15 +389,15 @@ export default function WorldStagePill({
                                         type="button"
                                         disabled={Boolean(busyAction)}
                                         onClick={handleNextPhase}
-                                        className="py-1 px-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/25 text-amber-200 text-[11px] font-medium"
+                                        className="py-1 px-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/25 text-amber-200 text-2xs font-medium"
                                     >
                                         Next Phase
                                     </button>
                                     <button
                                         type="button"
                                         disabled={Boolean(busyAction)}
-                                        onClick={() => handleTimeJump(curDay + 1, curTick, `Skipped to ${cal.day_noun} ${curDay + 1}`)}
-                                        className="py-1 px-2 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/25 text-indigo-200 text-[11px] font-medium"
+                                        onClick={() => handleTimeJump(curDay + 1, displayTick, `Skipped to ${cal.day_noun} ${curDay + 1}`)}
+                                        className="py-1 px-2 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/25 text-indigo-200 text-2xs font-medium"
                                     >
                                         +1 {cal.day_noun}
                                     </button>
@@ -405,7 +415,7 @@ export default function WorldStagePill({
                         <>
                             {connectedRoutes.length > 0 && (
                                 <div className="space-y-1.5">
-                                    <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
+                                    <div className="text-2xs font-bold uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
                                         <Compass size={11} className="text-emerald-400" /> Travel From {activeLocRow?.name || curLocation || 'Here'}
                                     </div>
                                     <div className="grid grid-cols-1 gap-1 max-h-36 overflow-y-auto custom-scrollbar">
@@ -421,7 +431,7 @@ export default function WorldStagePill({
                                                     <MapPin size={11} className="text-emerald-400 shrink-0" />
                                                     <span className="truncate font-medium text-gray-100">{loc.name}</span>
                                                 </span>
-                                                <span className="inline-flex items-center gap-1 text-[10px] font-mono text-cyan-300 bg-cyan-500/10 border border-cyan-400/20 px-1.5 py-0.5 rounded shrink-0">
+                                                <span className="inline-flex items-center gap-1 text-2xs font-mono text-cyan-300 bg-cyan-500/10 border border-cyan-400/20 px-1.5 py-0.5 rounded shrink-0">
                                                     <Clock size={9} /> {travel_ticks}m · {terrain}
                                                 </span>
                                             </button>
@@ -432,7 +442,7 @@ export default function WorldStagePill({
 
                             {/* Present NPCs Here */}
                             <div className="space-y-1.5 border-t border-white/10 pt-2.5">
-                                <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
+                                <div className="text-2xs font-bold uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
                                     <Users size={11} className="text-purple-400" /> Present Here Now ({presentHere.length})
                                 </div>
                                 {presentHere.length > 0 ? (
@@ -446,7 +456,7 @@ export default function WorldStagePill({
                                                     setOpen(false);
                                                 }}
                                                 title={npc.activity || npc.name}
-                                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/30 text-[11px] text-purple-100 transition-colors"
+                                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/30 text-2xs text-purple-100 transition-colors"
                                             >
                                                 {npc.avatar_path && (
                                                     <img
@@ -460,7 +470,7 @@ export default function WorldStagePill({
                                         ))}
                                     </div>
                                 ) : (
-                                    <p className="text-[11px] text-gray-500">Quiet right now — no scheduled NPCs detected here.</p>
+                                    <p className="text-2xs text-gray-500">Quiet right now — no scheduled NPCs detected here.</p>
                                 )}
                             </div>
                         </>

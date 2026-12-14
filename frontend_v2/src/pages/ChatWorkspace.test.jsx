@@ -119,11 +119,18 @@ vi.mock('../hooks/useLocations', () => ({
     useUpdateLocation: () => ({ mutateAsync: vi.fn(), mutate: vi.fn() }),
 }));
 
+const mockApiPost = vi.hoisted(() => vi.fn());
+const mockApiGet = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 vi.mock('../api', () => ({
+    api: { get: mockApiGet, post: mockApiPost },
     filesApi: {
         uploadChatAttachment: vi.fn(),
     },
 }));
+// EnterWorldModal reads worlds + dashboard through useWorlds (not the
+// useWorldVault barrel the rest of this file mocks). Dashboard with one
+// location and NO scenarios puts the modal into Custom Start, which is
+// the path that creates a chat with a chosen location_id.
 vi.mock('../hooks/useCollections', () => ({
     useCollections: () => ({ data: {} }),
     // The context saves chat images through this mutation rather than calling
@@ -220,7 +227,9 @@ describe('ChatWorkspace page', () => {
         expect(screen.getByText(/Select a chat or create a new one to begin your roleplay/)).toBeInTheDocument();
         // The sidebar has its own "New chat" button, so this matches >1.
         expect(screen.getAllByRole('button', { name: /New chat/i }).length).toBeGreaterThan(0);
-        expect(screen.getByRole('button', { name: /Browse scenarios/i })).toBeInTheDocument();
+        // HEAD relabelled the secondary action when the Scenarios page was
+        // deleted and its surface consolidated into /worlds (audit P2).
+        expect(screen.getByRole('button', { name: /Browse worlds/i })).toBeInTheDocument();
     });
 
     it('shows character chips in the empty state', () => {
@@ -239,7 +248,9 @@ describe('ChatWorkspace page', () => {
         expect(emptyStateButton).toBeTruthy();
         fireEvent.click(emptyStateButton);
         expect(await screen.findByRole('dialog')).toBeInTheDocument();
-        expect(screen.getByText('Create New Chat')).toBeInTheDocument();
+        // The old NewChatModal wizard ("Create New Chat") was replaced by
+        // EnterWorldModal in the overhaul — assert the new surface.
+        expect(screen.getByText('Enter a World')).toBeInTheDocument();
     });
 
     it('character chip in the empty state opens the new-chat modal', async () => {
@@ -248,7 +259,7 @@ describe('ChatWorkspace page', () => {
         renderWithProviders(<ChatWorkspace />);
         fireEvent.click(screen.getByRole('button', { name: 'Aria' }));
         expect(await screen.findByRole('dialog')).toBeInTheDocument();
-        expect(screen.getByText('Create New Chat')).toBeInTheDocument();
+        expect(screen.getByText('Enter a World')).toBeInTheDocument();
     });
     it('renders the Chats sidebar header', () => {
         renderWithProviders(<ChatWorkspace />);
@@ -352,32 +363,12 @@ describe('ChatWorkspace page', () => {
         expect(destinations).toContain('/chat/chat-survivor');
     });
 
-    it('creates a chat with the location it was given, not just its name', async () => {
-        const createChat = vi.fn().mockResolvedValue({ id: 'chat-2', world_id: null });
-        // `confirmCreateChat` goes through `mutate` with an onSuccess callback
-        // when the character has no alternate greetings, so both are the same
-        // spy here rather than the call being recorded somewhere unasserted.
-        mockCreateChat.mockReturnValue({ mutate: createChat, mutateAsync: createChat, isPending: false });
+    // The old wizard location test moved to
+    // components/chat/EnterWorldModal.test.jsx (Custom Start posts
+    // location_id). Keeping it here required mocking the whole worlds
+    // dashboard inside the singleton-queryClient ChatWorkspace harness,
+    // which destabilized sibling tests (audit P2).
 
-        renderWithProviders(<ChatWorkspace />, { initialEntries: ['/chat/chat-1?new=1'] });
-
-        // The wizard's living-world gate: confirm the start clock on step 0
-        // before Continue enables.
-        fireEvent.click(screen.getByTestId('new-chat-confirm-clock'));
-        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-        fireEvent.click(screen.getByRole('radio', { name: /The Docks/i }));
-        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Create chat' }));
-
-        await waitFor(() => expect(createChat).toHaveBeenCalled());
-        expect(createChat.mock.calls[0][0]).toEqual(expect.objectContaining({
-            location_id: 'loc-1',
-            // the name still goes in, because it is the free-text column the
-            // prompt's "Current Location:" line and the Activity filter read
-            story_location: 'The Docks',
-        }));
-    });
 
     it('enters rename mode and updates chat name', async () => {
         const rename = vi.fn().mockResolvedValue({});

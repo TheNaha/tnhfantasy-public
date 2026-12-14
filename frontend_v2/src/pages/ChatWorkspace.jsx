@@ -24,6 +24,7 @@ import MessageTimeline from '../components/chat/MessageTimeline';
 import CharacterAffinityHUD from '../components/chat/CharacterAffinityHUD';
 import DiscoveredNpcsCard from '../components/chat/DiscoveredNpcsCard';
 import EmptyState from '../components/EmptyState';
+import { QueryErrorState } from '../components/common/QueryState';
 import StageModeView from '../components/chat/StageModeView';
 import { ChatWorkspaceProvider, useChatWorkspace } from '../contexts/ChatWorkspaceContext';
 import { useLocations } from '../hooks/useLocations';
@@ -32,6 +33,8 @@ import ModalOverlay from '../components/common/ModalOverlay';
 import InspectorShell from '../components/common/InspectorShell';
 import { assetUrl } from '../utils/assetUrl';
 import { getAvatarUrl } from '../hooks/useWorldVault';
+import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
+import { invalidateVaultAggregates } from '../hooks/useWorldVaultResource';
 
 export default function ChatWorkspace() {
     return (
@@ -336,7 +339,7 @@ function ChatWorkspaceLayout() {
                                     <button
                                         type="button"
                                         onClick={() => openContextTab('scene')}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/35 text-amber-200 text-[11px] font-semibold hover:bg-amber-500/30 transition-colors"
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/35 text-amber-200 text-2xs font-semibold hover:bg-amber-500/30 transition-colors"
                                     >
                                         ✦ {discoveredNpcs.length} New NPC{discoveredNpcs.length === 1 ? '' : 's'}
                                     </button>
@@ -360,7 +363,7 @@ function ChatWorkspaceLayout() {
                                 {showDisplayPopover && (
                                     <div className="absolute right-0 mt-1.5 w-60 rounded-xl bg-gray-900/95 backdrop-blur-xl border border-white/15 p-3 shadow-2xl space-y-3 z-50">
                                         <div>
-                                            <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-400 mb-1.5">Reading Width</div>
+                                            <div className="text-2xs font-semibold uppercase tracking-wider text-gray-400 mb-1.5">Reading Width</div>
                                             <div className="grid grid-cols-3 gap-1">
                                                 {[['compact', 'Compact'], ['standard', 'Standard'], ['wide', 'Wide']].map(([val, lbl]) => (
                                                     <button
@@ -368,7 +371,7 @@ function ChatWorkspaceLayout() {
                                                         type="button"
                                                         onClick={() => updateChatWidth(val)}
                                                         className={clsx(
-                                                            "px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors",
+                                                            "px-2 py-1 rounded-lg text-2xs font-medium border transition-colors",
                                                             chatWidth === val
                                                                 ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-100"
                                                                 : "bg-white/5 border-white/10 text-gray-400 hover:text-white"
@@ -380,7 +383,7 @@ function ChatWorkspaceLayout() {
                                             </div>
                                         </div>
                                         <div>
-                                            <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-400 mb-1.5">Text Size</div>
+                                            <div className="text-2xs font-semibold uppercase tracking-wider text-gray-400 mb-1.5">Text Size</div>
                                             <div className="grid grid-cols-3 gap-1">
                                                 {[['sm', 'S'], ['md', 'M'], ['lg', 'L']].map(([val, lbl]) => (
                                                     <button
@@ -388,7 +391,7 @@ function ChatWorkspaceLayout() {
                                                         type="button"
                                                         onClick={() => updateChatFontSize(val)}
                                                         className={clsx(
-                                                            "px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors",
+                                                            "px-2 py-1 rounded-lg text-2xs font-medium border transition-colors",
                                                             chatFontSize === val
                                                                 ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-100"
                                                                 : "bg-white/5 border-white/10 text-gray-400 hover:text-white"
@@ -403,7 +406,7 @@ function ChatWorkspaceLayout() {
                                             <button
                                                 type="button"
                                                 onClick={() => { resetWorkspaceLayout(); setShowDisplayPopover(false); }}
-                                                className="inline-flex items-center gap-1 text-[11px] text-gray-400 hover:text-white"
+                                                className="inline-flex items-center gap-1 text-2xs text-gray-400 hover:text-white"
                                             >
                                                 <RotateCcw size={11} /> Reset layout
                                             </button>
@@ -473,7 +476,7 @@ function ChatWorkspaceLayout() {
                                                 {linkedCharacter.name}
                                             </div>
                                             {liveMood && (
-                                                <p className="text-[11px] text-cyan-200/90 line-clamp-2 mt-0.5 leading-snug">
+                                                <p className="text-2xs text-cyan-200/90 line-clamp-2 mt-0.5 leading-snug">
                                                     {liveMood}
                                                 </p>
                                             )}
@@ -494,7 +497,15 @@ function ChatWorkspaceLayout() {
                         )}
                         <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 pb-16 custom-scrollbar" ref={listContainerRef}>
                             <div className={clsx(chatColumnMaxWidthCls, "mx-auto h-full transition-[max-width] duration-200")}>
-                                {!activeChatId && messages.length === 0 ? (
+                                {context?.isChatsError ? (
+                                    <div className="h-full flex items-center justify-center px-4">
+                                        <QueryErrorState
+                                            noun="chats"
+                                            error={context.chatsError}
+                                            onRetry={() => context.refetchChats?.()}
+                                        />
+                                    </div>
+                                ) : !activeChatId && messages.length === 0 ? (
                                     <div className="h-full flex flex-col items-center justify-center px-4">
                                         <EmptyState
                                             type="roleplay"
@@ -559,9 +570,26 @@ function ChatWorkspaceLayout() {
                                             chatId={activeChatId}
                                             discoveredNpcs={discoveredNpcs}
                                             onPromoted={() => {
-                                                queryClient.invalidateQueries({ queryKey: ['chat', activeChatId] });
-                                                queryClient.invalidateQueries({ queryKey: ['characters'] });
-                                                queryClient.invalidateQueries({ queryKey: ['world-dashboard'] });
+                                                // Real keys are buildQueryKey(...) ones;
+                                                // the bare spellings matched no query,
+                                                // so the NPC card kept offering Promote
+                                                // (audit F-1).
+                                                queryClient.invalidateQueries({
+                                                    queryKey: buildQueryKey(QUERY_KEYS.CHATS, activeChatId),
+                                                });
+                                                queryClient.invalidateQueries({
+                                                    queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS),
+                                                });
+                                                if (context?.activeChat?.world_id) {
+                                                    queryClient.invalidateQueries({
+                                                        queryKey: buildQueryKey(
+                                                            QUERY_KEYS.WORLDS,
+                                                            context.activeChat.world_id,
+                                                            'dashboard',
+                                                        ),
+                                                    });
+                                                }
+                                                invalidateVaultAggregates(queryClient);
                                             }}
                                         />
                                     </div>

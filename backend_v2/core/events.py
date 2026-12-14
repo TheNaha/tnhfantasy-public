@@ -2,7 +2,7 @@
 #
 # ARCHITECTURE:
 # - EventBus: Central pub/sub system for backend events
-# - WebSocket: Forwards events to connected frontend clients  
+# - WebSocket: Forwards events to connected frontend clients
 # - Events are typed and include structured data payloads
 # - Event replay: Last 100 events buffered for debugging
 import asyncio
@@ -63,25 +63,27 @@ REDACTED = "***REDACTED***"
 
 # Query/header parameter names whose value is a credential. Matched
 # case-insensitively so `?Token=`, `&API_KEY=` and `Authorization:` all hit.
-SECRET_PARAM_NAMES = frozenset({
-    "access_token",
-    "api_key",
-    "apikey",
-    "auth",
-    "authorization",
-    "civitai_token",
-    "hf_token",
-    "key",
-    "password",
-    "proxy-authorization",
-    "secret",
-    "sig",
-    "signature",
-    "token",
-    "x-amz-credential",
-    "x-amz-signature",
-    "x-api-key",
-})
+SECRET_PARAM_NAMES = frozenset(
+    {
+        "access_token",
+        "api_key",
+        "apikey",
+        "auth",
+        "authorization",
+        "civitai_token",
+        "hf_token",
+        "key",
+        "password",
+        "proxy-authorization",
+        "secret",
+        "sig",
+        "signature",
+        "token",
+        "x-amz-credential",
+        "x-amz-signature",
+        "x-api-key",
+    }
+)
 
 # Auth schemes that are followed by the actual credential rather than being it.
 _AUTH_SCHEMES = r"(?:bearer|token|basic|digest)"
@@ -93,13 +95,13 @@ _AUTH_SCHEMES = r"(?:bearer|token|basic|digest)"
 _SECRET_PARAM_RE = re.compile(
     r"(?i)(?<![\w-])("
     + "|".join(sorted(re.escape(name) for name in SECRET_PARAM_NAMES))
-    + r")(\"?\s*[=:]\s*\"?)((?:" + _AUTH_SCHEMES + r")\s+)?([^\s&\"'<>,;)\]}]+)"
+    + r")(\"?\s*[=:]\s*\"?)((?:"
+    + _AUTH_SCHEMES
+    + r")\s+)?([^\s&\"'<>,;)\]}]+)"
 )
 
 # `Bearer hf_xxx` on its own, with no parameter name in front of it.
-_SECRET_VALUE_RE = re.compile(
-    r"(?i)\b(" + _AUTH_SCHEMES + r"\s+)([^\s,;\"'}]+)"
-)
+_SECRET_VALUE_RE = re.compile(r"(?i)\b(" + _AUTH_SCHEMES + r"\s+)([^\s,;\"'}]+)")
 
 
 def redact_secrets(value: Any) -> Any:
@@ -127,6 +129,7 @@ def redact_secrets(value: Any) -> Any:
 
 class EventType(str, Enum):
     """Event types for real-time updates."""
+
     # Job events
     JOB_CREATED = "job.created"
     JOB_UPDATED = "job.updated"
@@ -135,7 +138,7 @@ class EventType(str, Enum):
     JOB_POST_PROCESSING = "job.post_processing"
     JOB_FAILED = "job.failed"
     JOB_CANCELLED = "job.cancelled"
-    
+
     # NOTE: there is deliberately no `download.*` family here. Model-download
     # status is served by polling the model-status endpoints, not pushed, so the
     # four members that used to sit in this enum (`download.started`,
@@ -156,16 +159,16 @@ class EventType(str, Enum):
     # Provider events
     PROVIDER_STATUS = "provider.status"
     PROVIDER_STATS_UPDATE = "provider.stats_update"  # Modal stats, sync counts
-    
+
     # Model status events (for frontend cache invalidation)
     MODEL_STATUS_UPDATE = "model.status_update"  # Per-provider model status changes
-    
+
     # Reconciliation events
     RECONCILIATION_STARTED = "reconciliation.started"
     RECONCILIATION_PROGRESS = "reconciliation.progress"
     RECONCILIATION_COMPLETED = "reconciliation.completed"
     RECONCILIATION_FAILED = "reconciliation.failed"
-    
+
     # Model sync events (for per-model download progress)
     MODEL_SYNC_STARTED = "model.sync_started"
     MODEL_SYNC_PROGRESS = "model.sync_progress"
@@ -196,34 +199,35 @@ CONTENT_BEARING_EVENT_TYPES = {EventType.JOB_COMPLETED}
 @dataclass
 class Event:
     """Event payload for SSE streaming."""
+
     type: EventType
     data: dict[str, Any]
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     sequence_number: int | None = None
-    
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "type": self.type.value,
             "data": self.data,
             "timestamp": self.timestamp.isoformat(),
-            "sequence_number": self.sequence_number
+            "sequence_number": self.sequence_number,
         }
 
 
 class EventBus:
     """
     In-memory event bus for real-time updates.
-    
+
     Publishers emit events, subscribers receive them via async generators.
     Topics are derived from event type prefixes (job, download, provider, etc.)
-    
+
     Features:
     - Event replay buffer (last 100 events for debugging)
     - Non-blocking publish (slow subscribers don't block publishers)
     - Multi-topic subscriptions
     """
-    
+
     def __init__(self, replay_buffer_size: int = 100):
         self._subscribers: dict[str, list[asyncio.Queue]] = {}
         self._lock = asyncio.Lock()
@@ -316,24 +320,24 @@ class EventBus:
         except Exception:  # pragma: no cover - diagnostics must never raise
             return None
         return None
-    
+
     async def publish(self, event: Event) -> None:
         """
         Publish an event to all subscribers of its topic.
-        
+
         Args:
             event: Event to publish
         """
         # Extract topic from event type (e.g., "job" from "job.created")
         topic = event.type.value.split(".")[0]
-        
+
         async with self._lock:
             self._sequence_counter += 1
             event.sequence_number = self._sequence_counter
             # Add to replay buffer
             if self._replay_enabled:
                 self._replay_buffer.append(event)
-            
+
             queues = self._subscribers.get(topic, [])
             for queue in queues:
                 try:
@@ -402,23 +406,23 @@ class EventBus:
             event=event,
         )
         return False
-    
+
     async def subscribe(self, topic: str, max_queue_size: int = 100) -> AsyncGenerator[Event, None]:
         """
         Subscribe to events of a specific topic.
-        
+
         Args:
             topic: Topic to subscribe to (e.g., "job", "download")
             max_queue_size: Maximum events to buffer
-            
+
         Yields:
             Events as they are published
         """
         queue: asyncio.Queue = asyncio.Queue(maxsize=max_queue_size)
-        
+
         async with self._lock:
             self._subscribers.setdefault(topic, []).append(queue)
-        
+
         try:
             while True:
                 event = await queue.get()
@@ -426,11 +430,11 @@ class EventBus:
         finally:
             async with self._lock:
                 self._subscribers[topic].remove(queue)
-    
+
     async def subscribe_multiple(self, topics: list[str], max_queue_size: int = 100) -> AsyncGenerator[Event, None]:
         """
         Subscribe to multiple topics.
-        
+
         Args:
             topics: List of topics to subscribe to
             max_queue_size: Maximum events to buffer per topic
@@ -443,11 +447,8 @@ class EventBus:
                 topic_queues[topic] = queue
                 self._subscribers.setdefault(topic, []).append(queue)
 
-        pending_gets = {
-            asyncio.create_task(queue.get()): topic
-            for topic, queue in topic_queues.items()
-        }
-        
+        pending_gets = {asyncio.create_task(queue.get()): topic for topic, queue in topic_queues.items()}
+
         try:
             while True:
                 done, _ = await asyncio.wait(
@@ -478,7 +479,7 @@ class EventBus:
                 for topic, queue in topic_queues.items():
                     if queue in self._subscribers.get(topic, []):
                         self._subscribers[topic].remove(queue)
-    
+
     def subscriber_count(self, topic: str) -> int:
         """Get number of subscribers for a topic."""
         return len(self._subscribers.get(topic, []))
@@ -494,10 +495,7 @@ class EventBus:
     def get_stats(self) -> dict[str, Any]:
         """Get a snapshot of event bus health for diagnostics."""
         return {
-            "subscriber_counts": {
-                topic: len(queues)
-                for topic, queues in self._subscribers.items()
-            },
+            "subscriber_counts": {topic: len(queues) for topic, queues in self._subscribers.items()},
             "replay_buffer_size": len(self._replay_buffer),
             "replay_buffer_capacity": self._replay_buffer.maxlen,
             "dropped_events": self._dropped_events,
@@ -507,11 +505,11 @@ class EventBus:
             "evicted_events_for_terminal": self._evicted_events_for_terminal,
             "last_drop": dict(self._last_drop) if self._last_drop else None,
         }
-    
+
     def get_replay_buffer(self, limit: int | None = None) -> list[Event]:
         """
         Get recent events from replay buffer (for debugging).
-        
+
         Args:
             limit: Maximum number of events to return (None = all)
         """
@@ -519,7 +517,7 @@ class EventBus:
         if limit:
             return events[-limit:]
         return events
-    
+
     def clear_replay_buffer(self) -> None:
         """Clear the replay buffer."""
         self._replay_buffer.clear()
@@ -546,8 +544,12 @@ async def _notify_cross_process(event_type: EventType, job_data: dict[str, Any])
     Runs on a thread-bound psycopg2 connection because NOTIFY requires
     autocommit and can't share the SQLAlchemy async session. The payload is
     deliberately small: event type + job id. Sibling processes re-read the
-    job from the DB if they need more detail.
+    job from the DB if they need more detail. Progress-type events are
+    paced per job id (`_should_notify_cross_process`); terminal events
+    always pass.
     """
+    if not _should_notify_cross_process(event_type, job_data.get("id")):
+        return
     payload = json.dumps(
         {
             "event": event_type.value,
@@ -569,6 +571,36 @@ async def _notify_cross_process(event_type: EventType, job_data: dict[str, Any])
 #: the event was already broadcast in-process, so re-emitting it would deliver
 #: every job event to local clients twice.
 ORIGIN_ID = uuid.uuid4().hex
+
+
+#: Cross-process NOTIFY pacing for progress frames (P-4, 2026-12-13).
+#: Streaming replies emit JOB_PROGRESS per frame (~60 Hz); each one paid a
+#: `to_thread` NOTIFY. Coalesce per job id: at most one NOTIFY per 500 ms
+#: per job for progress-type events. Terminal/transition events bypass the
+#: gate immediately (they do not touch the pacing clock). The in-process
+#: EventBus publish above is untouched — only cross-process fan-out pacing
+#: changes. Id-less emits share the "" key. When more than 1024 keys exist,
+#: up to 512 stale keys (>interval old) are pruned per notify call.
+#: Restored 2026-12-14 (audit A-1: overhaul commit dropped the gate).
+PROGRESS_NOTIFY_INTERVAL_SECONDS = 0.5
+_last_progress_notify_at: dict[str, float] = {}
+
+
+def _should_notify_cross_process(event_type: EventType, job_id: Any) -> bool:
+    """Pacing gate for `_notify_cross_process` (see interval note above)."""
+    if event_type not in (EventType.JOB_PROGRESS, EventType.JOB_UPDATED):
+        return True
+    key = str(job_id or "")
+    now = time.monotonic()
+    last = _last_progress_notify_at.get(key)
+    if last is not None and now - last < PROGRESS_NOTIFY_INTERVAL_SECONDS:
+        return False
+    _last_progress_notify_at[key] = now
+    if len(_last_progress_notify_at) > 1024:
+        cutoff = now - PROGRESS_NOTIFY_INTERVAL_SECONDS
+        for stale in [k for k, ts in _last_progress_notify_at.items() if ts < cutoff][:512]:
+            del _last_progress_notify_at[stale]
+    return True
 
 
 #: One reused autocommit connection for cross-process NOTIFY, guarded by a lock
@@ -611,20 +643,14 @@ async def emit_provider_event(event_type: EventType, provider_id: str, data: dic
 
 async def emit_provider_stats(provider_id: str, stats: dict[str, Any]) -> None:
     """Emit provider stats update (replaces polling for modal-stats)."""
-    await event_bus.publish(Event(
-        type=EventType.PROVIDER_STATS_UPDATE,
-        data={"provider_id": provider_id, "stats": stats}
-    ))
+    await event_bus.publish(
+        Event(type=EventType.PROVIDER_STATS_UPDATE, data={"provider_id": provider_id, "stats": stats})
+    )
 
 
 async def emit_model_status_update(provider_id: str, file_id: int, status: str, extra: dict[str, Any] = None) -> None:
     """Emit model status update (replaces polling for sync-status)."""
-    data = {
-        "provider_id": provider_id,
-        "file_id": file_id,
-        "status": status,
-        **(extra or {})
-    }
+    data = {"provider_id": provider_id, "file_id": file_id, "status": status, **(extra or {})}
     await event_bus.publish(Event(type=EventType.MODEL_STATUS_UPDATE, data=data))
 
 
@@ -719,9 +745,7 @@ async def wait_for_job_completion(
         try:
             return await asyncio.to_thread(_read_job_terminal_state_sync, job_id)
         except Exception as exc:
-            logger.warning(
-                "wait_for_job_completion_poll_failed", job_id=job_id, error=str(exc)
-            )
+            logger.warning("wait_for_job_completion_poll_failed", job_id=job_id, error=str(exc))
             return None
 
     try:

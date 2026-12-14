@@ -312,7 +312,10 @@ export default function RoleplayWorkspace() {
                             <h2 id="roleplay-worlds-heading" className="mt-1 text-xl font-semibold text-white">Worlds</h2>
                         </div>
                         <div className="flex items-center gap-3">
-                            <button type="button" onClick={() => navigate('/scenarios')} className="hidden py-1 text-sm text-slate-400 hover:text-white sm:block">
+                            {/* F-7 (audit): /scenarios now redirects to /worlds and
+                                drops intent; scenarios live in each world's
+                                Overview tab, so go straight to the list. */}
+                            <button type="button" onClick={() => navigate('/worlds')} className="hidden py-1 text-sm text-slate-400 hover:text-white sm:block">
                                 Scenarios
                             </button>
                             <button type="button" onClick={() => navigate('/world-vault')} className="py-1 text-sm text-cyan-300 hover:text-cyan-200">
@@ -513,11 +516,11 @@ export default function RoleplayWorkspace() {
                 {/* Slim stats strip (counts; no longer a card grid). */}
                 {!worldError && (
                     <section aria-label="Vault counts" className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm text-slate-400">
-                        <Stat icon={Users} label="Characters" value={counts.characters || 0} onClick={() => navigate('/characters')} />
+                        <Stat icon={Users} label="Characters" value={counts.characters || 0} onClick={() => navigate('/worlds', { state: { tab: 'cast' } })} />
                         <Stat icon={MessageSquare} label="Chats" value={counts.chats || 0} onClick={() => navigate('/chat')} />
                         <Stat icon={BookOpen} label="Stories" value={counts.stories || 0} onClick={() => navigate('/story')} />
-                        <Stat icon={ScrollText} label="Lorebooks" value={counts.lorebooks || 0} onClick={() => navigate('/lorebooks')} />
-                        <Stat icon={MapPin} label="Locations" value={counts.locations || 0} onClick={() => navigate('/locations')} />
+                        <Stat icon={ScrollText} label="Lorebooks" value={counts.lorebooks || 0} onClick={() => navigate('/worlds', { state: { tab: 'lore' } })} />
+                        <Stat icon={MapPin} label="Locations" value={counts.locations || 0} onClick={() => navigate('/worlds', { state: { tab: 'atlas' } })} />
                         <Stat icon={Globe2} label="Worlds" value={worlds.length} onClick={() => navigate('/worlds')} />
                         {healthTotal > 0 && (
                             <button

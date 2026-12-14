@@ -59,4 +59,35 @@ export function thumbUrl(filename, { size = "medium" } = {}) {
 }
 
 
+/**
+ * Stored-path art URL (audit D-5): vault rows store `image_path` values in
+ * mixed shapes (`/static/…`, absolute http, output-relative). Returns null
+ * for empty input so callers can chain fallbacks with `||`.
+ * This was copy-pasted identically in WorldGalleryPanel and
+ * StoryChapterArtBanner; scenario-art resolution (below) was copy-pasted
+ * three ways with divergent fallback rules.
+ */
+export function resolveArtUrl(path) {
+    if (!path) return null;
+    const str = String(path);
+    if (str.startsWith('/static') || str.startsWith('http') || str.startsWith('/api/')) return str;
+    return assetUrl(str);
+}
+
+/**
+ * Scenario card art: cover → its location's image → first cast avatar →
+ * world cover. `locById`/`charById` are plain id→row maps; `worldCover`
+ * is the dashboard's resolved cover path. Returns `{src, isPortrait}`.
+ */
+export function resolveScenarioArt(scen, { locById = {}, charById = {}, worldCover = null } = {}) {
+    if (scen?.cover_image_path) return { src: resolveArtUrl(scen.cover_image_path), isPortrait: false };
+    const loc = scen?.location_id ? locById[scen.location_id] : null;
+    if (loc?.image_path) return { src: resolveArtUrl(loc.image_path), isPortrait: false };
+    const cid = (scen?.character_ids || [])[0] || scen?.character_id;
+    const ch = cid ? charById[cid] : null;
+    if (ch?.avatar_path) return { src: `/api/v2/characters/${ch.id}/avatar`, isPortrait: true };
+    if (worldCover) return { src: resolveArtUrl(worldCover), isPortrait: false };
+    return { src: null, isPortrait: false };
+}
+
 export default { assetUrl, assetMetadataUrl, thumbUrl };

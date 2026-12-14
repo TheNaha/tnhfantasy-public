@@ -83,7 +83,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
             <div className="w-full max-w-2xl mx-auto my-2.5 group/message">
                 <div className="flex items-center gap-3 mb-1.5 select-none">
                     <div className="flex-1 h-px bg-gradient-to-r from-transparent via-amber-400/35 to-transparent" />
-                    <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-300/80">
+                    <span className="text-2xs font-semibold uppercase tracking-[0.2em] text-amber-300/80">
                         ✦ Scene
                     </span>
                     <div className="flex-1 h-px bg-gradient-to-r from-transparent via-amber-400/35 to-transparent" />

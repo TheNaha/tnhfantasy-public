@@ -1,13 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { ImageIcon, ChevronDown, ChevronUp, Sparkles, Loader2, Images } from 'lucide-react';
 import clsx from 'clsx';
-import { assetUrl } from '../../utils/assetUrl';
+import { resolveArtUrl } from '../../utils/assetUrl';
 
-const resolveArtUrl = (path) => {
-    if (!path) return null;
-    if (path.startsWith('/static') || path.startsWith('http') || path.startsWith('/api/')) return path;
-    return assetUrl(path);
-};
+// resolveArtUrl unified into utils/assetUrl.resolveArtUrl (audit D-5).
 
 export default React.memo(function StoryChapterArtBanner({
     storyImages = [],

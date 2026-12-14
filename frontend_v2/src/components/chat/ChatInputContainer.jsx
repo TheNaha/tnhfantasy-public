@@ -270,7 +270,7 @@ export default function ChatInputContainer({
                 {activeChat?.additional_character_ids?.length > 0 && (
                     <div className="mb-1.5 flex items-center justify-end">
                         <div className="inline-flex items-center gap-2 bg-gray-900/80 border border-white/10 rounded-lg px-2.5 py-1 shadow-sm">
-                            <span className="text-[11px] font-medium text-gray-400 uppercase tracking-wider">Reply as:</span>
+                            <span className="text-2xs font-medium text-gray-400 uppercase tracking-wider">Reply as:</span>
                             <select
                                 value={targetCharacterId}
                                 onChange={(e) => setTargetCharacterId(e.target.value)}

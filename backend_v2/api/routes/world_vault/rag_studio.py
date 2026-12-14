@@ -27,6 +27,9 @@ from core.entities import (
     World,
 )
 from core.exceptions import NotFoundError, ValidationError
+from infrastructure.logging import get_logger
+
+logger = get_logger("rag_studio")
 from infrastructure.database import get_session_sync
 from services.embedding_service import get_embedding_service
 from services.rag_spaces_service import (
@@ -70,9 +73,25 @@ class TestRetrievalRequest(BaseModel):
 
 
 def _run_rebuild_background(space_id: str) -> None:
-    with get_session_sync() as bg_session:
-        try:
+    # Log + record the failure in rebuild progress: rebuild_embedding_space
+    # already sets progress "error" on its own except path, but a failure
+    # before that (e.g. session open) used to be swallowed here, leaving
+    # progress stuck at "building" and the UI spinning (audit B-13).
+    try:
+        with get_session_sync() as bg_session:
             rebuild_embedding_space(bg_session, space_id)
+    except Exception as exc:
+        logger.warning("rebuild_background_failed", space_id=space_id, error=str(exc))
+        try:
+            from services.rag_spaces_service import _REBUILD_LOCK, _REBUILD_PROGRESS
+
+            with _REBUILD_LOCK:
+                prev = _REBUILD_PROGRESS.get(space_id, {})
+                _REBUILD_PROGRESS[space_id] = {
+                    **prev,
+                    "status": "error",
+                    "error": str(exc)[:250],
+                }
         except Exception:
             pass
 
@@ -90,39 +109,54 @@ def list_embedding_spaces(session: Session = Depends(get_session)):
             select(EmbeddingSpace).order_by(EmbeddingSpace.is_active.desc(), EmbeddingSpace.created_at.asc())
         ).all()
     )
+    from sqlalchemy import func
+
     from core.entities import EmbeddingVector
 
-    live_lore_ids = set(session.exec(select(LorebookEntry.id)).all())
-    live_mem_ids = set(session.exec(select(CharacterMemory.id)).all())
-    live_ep_ids = set(session.exec(select(TimelineEpisode.id)).all())
-    lore_cnt = len(live_lore_ids)
-    mem_cnt = len(live_mem_ids)
-    ep_cnt = len(live_ep_ids)
+    # SQL-side counts (audit A-4): the old code materialized every id set
+    # plus every vector row in Python. Corpus counts are COUNTs; live
+    # per-space counts are JOINs against each entity table so orphaned
+    # vectors (deleted/rerolled rows) never inflate the UI ratio >100%.
+    lore_cnt = int(session.exec(select(func.count(LorebookEntry.id))).one() or 0)
+    mem_cnt = int(session.exec(select(func.count(CharacterMemory.id))).one() or 0)
+    ep_cnt = int(session.exec(select(func.count(TimelineEpisode.id))).one() or 0)
     total_entities = lore_cnt + mem_cnt + ep_cnt
-    live_ids_by_type = {
-        "lorebook_entry": live_lore_ids,
-        "character_memory": live_mem_ids,
-        "timeline_episode": live_ep_ids,
-    }
-    # Compute live non-orphaned vector counts per space so deleted/rerolled rows
-    # never inflate the UI ratio above 100% (e.g. 730 / 655).
     live_counts: dict[str, int] = {}
-    rows = session.exec(
-        select(EmbeddingVector.space_id, EmbeddingVector.entity_type, EmbeddingVector.entity_id)
-    ).all()
-    for sp_id, e_type, e_id in rows:
-        valid = live_ids_by_type.get(str(e_type))
-        if valid is not None and str(e_id) in valid:
-            live_counts[str(sp_id)] = live_counts.get(str(sp_id), 0) + 1
+    _joins = (
+        (
+            select(EmbeddingVector.space_id, func.count(EmbeddingVector.id))
+            .join(
+                LorebookEntry,
+                (EmbeddingVector.entity_type == "lorebook_entry") & (LorebookEntry.id == EmbeddingVector.entity_id),
+            )
+            .group_by(EmbeddingVector.space_id)
+        ),
+        (
+            select(EmbeddingVector.space_id, func.count(EmbeddingVector.id))
+            .join(
+                CharacterMemory,
+                (EmbeddingVector.entity_type == "character_memory") & (CharacterMemory.id == EmbeddingVector.entity_id),
+            )
+            .group_by(EmbeddingVector.space_id)
+        ),
+        (
+            select(EmbeddingVector.space_id, func.count(EmbeddingVector.id))
+            .join(
+                TimelineEpisode,
+                (EmbeddingVector.entity_type == "timeline_episode") & (TimelineEpisode.id == EmbeddingVector.entity_id),
+            )
+            .group_by(EmbeddingVector.space_id)
+        ),
+    )
+    for _q in _joins:
+        for sp_id, cnt in session.exec(_q).all():
+            live_counts[str(sp_id)] = live_counts.get(str(sp_id), 0) + int(cnt or 0)
 
     providers = [
         {"id": p.id, "name": getattr(p, "display_name", None) or getattr(p, "name", None) or p.id, "type": p.type}
         for p in session.exec(select(Provider)).all()
     ]
-    worlds = [
-        {"id": w.id, "name": w.name}
-        for w in session.exec(select(World).order_by(World.name.asc())).all()
-    ]
+    worlds = [{"id": w.id, "name": w.name} for w in session.exec(select(World).order_by(World.name.asc())).all()]
 
     return {
         "spaces": [
@@ -180,8 +214,16 @@ async def create_embedding_space(
     )
 
     if req.probe:
+        # B-11 (audit): the request Session is not thread-safe — the probe
+        # runs in a worker thread with its OWN session (house pattern,
+        # context_builder._run). `space` is still transient (not added), so
+        # only its fields are read cross-thread, never written.
+        def _probe():
+            with get_session_sync() as probe_session:
+                return get_embedding_service().embed_for_space(probe_session, space, ["dimension probe"])
+
         try:
-            vecs = await asyncio.to_thread(get_embedding_service().embed_for_space, session, space, ["dimension probe"])
+            vecs = await asyncio.to_thread(_probe)
             if vecs and vecs[0]:
                 space.dimensions = len(vecs[0])
         except Exception as exc:
@@ -249,7 +291,12 @@ async def trigger_rebuild_embedding_space(
     if space is None:
         raise NotFoundError("EmbeddingSpace", space_id)
     if req.sync:
-        result = await asyncio.to_thread(rebuild_embedding_space, session, space_id)
+
+        def _rebuild_sync():
+            with get_session_sync() as rebuild_session:
+                return rebuild_embedding_space(rebuild_session, space_id)
+
+        result = await asyncio.to_thread(_rebuild_sync)
         return result
     background_tasks.add_task(_run_rebuild_background, space_id)
     return {"queued": True, "space_id": space_id, "progress": get_rebuild_progress(space_id)}
@@ -272,17 +319,36 @@ def get_space_rebuild_status(space_id: str, session: Session = Depends(get_sessi
 
 @router.patch("/reranker")
 def update_reranker_settings(req: UpdateRerankerRequest):
-    """Update CPU Cross-Encoder reranker settings in config.json."""
-    cfg = app_config.get_config()
-    ai = dict(cfg.get("ai") or {})
+    """Update CPU Cross-Encoder reranker settings in config.json.
+
+    Goes through `update_config` (lock + validation + persist). The
+    previous version called `app_config.save_config(...)`, which does
+    not exist — every PATCH 500'd after mutating the live config dict
+    in place (audit B-0, 2026-12-14).
+    """
+    import math
+
+    updates: dict = {}
     if req.enabled is not None:
-        ai["rerankerEnabled"] = bool(req.enabled)
+        updates["rerankerEnabled"] = bool(req.enabled)
     if req.model is not None and req.model.strip():
-        ai["rerankerModel"] = req.model.strip()
+        model = req.model.strip()
+        # Allow-list: an arbitrary string becomes a CrossEncoder download
+        # target in reranker_service (audit B-10).
+        allowed = {r["id"] for r in AVAILABLE_CPU_RERANKERS}
+        if model not in allowed:
+            raise ValidationError(f"Unknown reranker model '{model}'. Available: {', '.join(sorted(allowed))}")
+        updates["rerankerModel"] = model
     if req.min_score is not None:
-        ai["rerankerMinScore"] = max(-15.0, min(15.0, float(req.min_score)))
-    cfg["ai"] = ai
-    app_config.save_config(cfg)
+        score = float(req.min_score)
+        if not math.isfinite(score):
+            raise ValidationError("min_score must be finite")
+        updates["rerankerMinScore"] = max(-15.0, min(15.0, score))
+    if updates:
+        try:
+            app_config.update_config({"ai": updates})
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
     return reranker_config()
 
 
@@ -294,11 +360,15 @@ async def run_live_retrieval_test(
     """Test Hybrid RRF + CPU Cross-Encoder Reranking live against your World Vault lorebooks."""
     if not (req.query or "").strip():
         raise ValidationError("query is required")
-    return await asyncio.to_thread(
-        test_retrieval_pipeline,
-        session,
-        query=req.query.strip(),
-        world_id=req.world_id or None,
-        space_id=req.space_id or None,
-        limit=max(1, min(15, int(req.limit or 6))),
-    )
+
+    def _test_sync():
+        with get_session_sync() as test_session:
+            return test_retrieval_pipeline(
+                test_session,
+                query=req.query.strip(),
+                world_id=req.world_id or None,
+                space_id=req.space_id or None,
+                limit=max(1, min(15, int(req.limit or 6))),
+            )
+
+    return await asyncio.to_thread(_test_sync)

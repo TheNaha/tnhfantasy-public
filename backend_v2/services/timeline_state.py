@@ -7,7 +7,9 @@ Single source of truth for the mutable per-timeline world state shared across:
 - Living World Presence (`living_world_service.resolve_world_presence`)
 - Statekeeper (`updater_service`)
 - Context Builder (`context_builder.build_system_prompt_sections`)
-- World Hub Active Timeline Overlay (`GET /api/v2/worlds/{world_id}/hub`)
+- World Hub Active Timeline Overlay (served via the worlds dashboard /
+  timeline-graph routes in `api/routes/world_vault/worlds.py`; there is no
+  dedicated `/hub` route — audit D-4)
 
 Base World tables (`World`, `Location`, `Character`, `WorldEdge`) remain the
 Genesis / Canon (Day 0) record. Every active timeline carries structured deltas
@@ -33,37 +35,10 @@ COARSE_STATE_DOMAINS: tuple[str, ...] = (
     "illustrate",
 )
 
-# Backwards-compatible mapping from coarse domains to Statekeeper field names.
-DOMAIN_TO_UPDATER_FIELDS: dict[str, tuple[str, ...]] = {
-    "scene_and_time": (
-        "story_location",
-        "story_time",
-        "world_clock",
-        "location_states",
-        "scene_summary",
-    ),
-    "characters": (
-        "character_mood",
-        "character_expression",
-        "current_activity",
-        "character_outfit",
-        "relationship_status",
-        "relationships",
-        "npc_whereabouts",
-        "npc_schedule_overrides",
-        "inventory",
-        "character_skills",
-        "user_skills",
-        "emotional_tone",
-        "scene_tension",
-    ),
-    "world_and_memory": (
-        "world_flags",
-        "new_memories",
-        "new_lore",
-    ),
-    "illustrate": (),
-}
+# NOTE (audit D-3, 2026-12-14): DOMAIN_TO_UPDATER_FIELDS and its only
+# consumer domains_to_allowed_fields() had zero callers repo-wide
+# (grep-proven) and were deleted. LEGACY_GATE_TO_DOMAIN below stays:
+# legacy_gates_to_domains() is exercised by test_timeline_state_contract.
 
 # Map legacy 16 Laya audit gates into the 4 coarse domains so older prompts or
 # callers continue working seamlessly.
@@ -87,19 +62,6 @@ LEGACY_GATE_TO_DOMAIN: dict[str, str] = {
 }
 
 
-def domains_to_allowed_fields(domains: dict[str, bool] | list[str] | set[str]) -> set[str]:
-    """Expand coarse domain flags into the allowed Statekeeper output fields."""
-    allowed: set[str] = set()
-    if isinstance(domains, dict):
-        active = [k for k, v in domains.items() if v]
-    else:
-        active = list(domains or [])
-    for dom in active:
-        for field in DOMAIN_TO_UPDATER_FIELDS.get(str(dom), ()):
-            allowed.add(field)
-    return allowed
-
-
 def legacy_gates_to_domains(gates: dict[str, Any] | None, threshold: float = 0.5) -> dict[str, bool]:
     """Collapse legacy 16 numeric/bool gates (or already-coarse flags) into the 4 domains."""
     out = {d: False for d in COARSE_STATE_DOMAINS}
@@ -121,6 +83,7 @@ def legacy_gates_to_domains(gates: dict[str, Any] | None, threshold: float = 0.5
 
 
 # ── Normalization Helpers ───────────────────────────────────────────────────
+
 
 def normalize_whereabouts_entry(raw: Any) -> dict[str, Any] | None:
     """Normalize a single `npc_whereabouts` value (string or dict) into a canonical dict."""
@@ -369,7 +332,9 @@ def merge_state_deltas(
             if not actor_name or not isinstance(slots, list):
                 continue
             cur_slots = list(existing.get(actor_name) or [])
-            by_phase = {str(s.get("phase") or "").strip().lower(): i for i, s in enumerate(cur_slots) if isinstance(s, dict)}
+            by_phase = {
+                str(s.get("phase") or "").strip().lower(): i for i, s in enumerate(cur_slots) if isinstance(s, dict)
+            }
             for slot in slots:
                 if not isinstance(slot, dict):
                     continue
@@ -447,6 +412,7 @@ def merge_state_deltas(
 
 
 # ── World Hub Active Timeline Overlay ───────────────────────────────────────
+
 
 def resolve_world_overlay(
     session: Session,

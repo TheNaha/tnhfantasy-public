@@ -80,7 +80,7 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
     const [saving, setSaving] = useState(false);
 
     const { data: voices = [] } = useVoices();
-    const { data: lorebooks = [] } = useLorebooks();
+    const { data: lorebooks = [], isError: lorebooksError, refetch: refetchLorebooks } = useLorebooks();
     const { data: worlds = [] } = useWorlds();
 
     const isEditing = !!character;
@@ -715,7 +715,18 @@ export function CharacterModal({ isOpen, onClose, character, onSave, activeTab: 
                                 </div>
                             )}
 
-                            {editableLorebooks.length === 0 && danglingLorebookIds.length === 0 ? (
+                            {lorebooksError ? (
+                                <div role="alert" className="flex items-center gap-2 text-2xs text-red-300" data-testid="character-lorebooks-error">
+                                    <span>Couldn’t load lorebooks.</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => refetchLorebooks()}
+                                        className="px-2 py-0.5 rounded-md bg-red-500/15 hover:bg-red-500/25 border border-red-400/30 text-red-200 font-semibold"
+                                    >
+                                        Retry
+                                    </button>
+                                </div>
+                            ) : editableLorebooks.length === 0 && danglingLorebookIds.length === 0 ? (
                                 <p className="text-2xs text-gray-600" data-testid="character-lorebooks-empty">
                                     {embeddedLorebook
                                         ? 'This character’s card is the only lorebook attached to it.'

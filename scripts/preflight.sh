@@ -100,12 +100,14 @@ fi
 
 echo
 echo "==> Network exposure"
-# The backend publishes NO host port. The frontend does, and it is a reverse proxy
-# to that backend — `nginx.conf` (`server_name _`, `location /api/`) in prod,
-# `vite.config.js` in dev — so the frontend's bind address IS the API's reach.
-# `docker-compose.yml:158` defaults it to loopback and Traefik reaches the
+# The frontend publishes a host port and is a reverse proxy to the backend —
+# `nginx.conf` (`server_name _`, `location /api/`) in prod, `vite.config.js`
+# in dev — so the frontend's bind address IS part of the API's reach.
+# `docker-compose.yml` defaults it to loopback and Traefik reaches the
 # service on the external `proxy` network without a host port, so a wildcard buys
 # nothing and costs the entire unauthenticated API on every interface.
+# The backend ALSO publishes host ports (loopback + one named VPN/LAN
+# address) — see the backend check below; both are checked.
 #
 # This was measured, not assumed: `curl http://192.168.1.28:5174/api/ready`
 # answered 200 while the backend answered nothing on any host port.
@@ -141,10 +143,10 @@ case "$frontend_bind" in
     ;;
 esac
 
-# The backend DOES publish a host port (`docker-compose.yml`:
-# `${COMFY_BACKEND_BIND:-100.150.0.4}:8002:8002`) — AGENTS.md's "backend
-# publishes NO host port" is the intended posture, but the compose default
-# above is a real publish. Two failure modes the frontend check cannot see:
+# The backend DOES publish host ports (`docker-compose.yml`:
+# `${COMFY_BACKEND_BIND:-10.10.0.1}:8002:8002` plus loopback) — AGENTS.md's
+# "backend publishes NO host port" is the intended posture, but the compose
+# default above is a real publish. Two failure modes the frontend check cannot see:
 #   * 0.0.0.0 — the exact posture AGENTS.md forbids for this unauthenticated
 #     API (DELETE /api/jobs and everything else), which this script would
 #     otherwise pass in silence;
@@ -154,7 +156,7 @@ esac
 # Same shell-over-.env precedence rule as the frontend check: dotenv/compose
 # take the LAST assignment, so read `tail -1` of both sources.
 backend_bind=${COMFY_BACKEND_BIND:-$(grep -E "^COMFY_BACKEND_BIND=" .env 2>/dev/null | tail -1 | cut -d= -f2-)}
-backend_bind=${backend_bind:-100.150.0.4}
+backend_bind=${backend_bind:-10.10.0.1}
 case "$backend_bind" in
   ""|127.*|localhost|::1)
     ok "backend is bound to loopback only (${backend_bind})"
@@ -177,6 +179,20 @@ case "$backend_bind" in
     fi
     ;;
 esac
+
+# Default database password + credential encryption (S-2/S-4, 2026-12-13):
+# `docker-compose.yml` defaults POSTGRES_PASSWORD to the well-known local
+# value `comfy` (the DB has no host port in prod, which mitigates but does
+# not remove it — the dev override publishes it on loopback). And with
+# COMFY_CREDENTIAL_SECRET unset, provider credentials sit plaintext in the
+# DB (the UI surfaces the encryption status). Neither is a hard failure —
+# first-boot must keep working — but both should be loud, not silent.
+if ! grep -qE "^POSTGRES_PASSWORD=.+" .env 2>/dev/null && [ -z "${POSTGRES_PASSWORD:-}" ]; then
+  note "POSTGRES_PASSWORD is unset — compose falls back to the known default 'comfy'. The production DB has no host port, but set a real password in .env anyway (the dev override publishes 5432 on loopback)."
+fi
+if ! grep -qE "^COMFY_CREDENTIAL_SECRET=.+" .env 2>/dev/null && [ -z "${COMFY_CREDENTIAL_SECRET:-}" ]; then
+  note "COMFY_CREDENTIAL_SECRET is unset — provider credentials are stored PLAINTEXT in the database (the settings UI shows encryption is off). Set a long random secret in .env to enable Fernet encryption at rest; existing rows stay readable either way."
+fi
 
 echo
 echo "==> Autostart path"

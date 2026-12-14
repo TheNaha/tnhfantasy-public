@@ -65,9 +65,27 @@ function namedRevealGroups() {
     return found;
 }
 
-/** Just the `group-hover/` names, which are the ones the CSS block rescues. */
+/** Just the `group-hover/` names, which are the ones the CSS block rescues.
+ *
+ * Only groups paired with `opacity-0` on the same element are hover-REVEALS:
+ * a group that merely recolors on hover (the ChatWorkspace portrait resize
+ * handle `group-hover/split:bg-cyan-400/70`, the composer resize grip
+ * `group-hover/resize:bg-cyan-400/70` — both added by the 2026-12-14-audited
+ * overhaul) is fully visible on touch already and needs no rescue; counting
+ * it would demand a dead `.group-hover\\/split\\:opacity-100` selector.
+ * The opacity pairing is checked per class-attribute string.
+ */
 function namedHoverGroups() {
-    return new Set([...namedRevealGroups().keys()].filter((k) => k.startsWith('group-hover/')).map((k) => k.slice('group-hover/'.length)));
+    const found = new Set();
+    for (const file of sourceFiles()) {
+        const text = readFileSync(file, 'utf8');
+        for (const m of text.matchAll(/className\s*=\s*(?:\{`([^`]*)`\}|"([^"]*)"|'([^']*)')/g)) {
+            const cls = m[1] ?? m[2] ?? m[3] ?? '';
+            if (!/(^|\s)(\w+:)?opacity-0(\s|$)/.test(cls)) continue;
+            for (const g of cls.matchAll(/group-hover\/([a-z][a-z0-9-]*)/g)) found.add(g[1]);
+        }
+    }
+    return found;
 }
 
 /** The `@media (hover: none)` block's escaped selectors. */

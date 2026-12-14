@@ -235,19 +235,20 @@ class GenerateLocationImageRequest(BaseModel):
     checkpoint: str | None = None
 
 
-@router.post("/{location_id}/generate-image")
-async def generate_location_image(
-    location_id: str,
-    request: GenerateLocationImageRequest | None = None,
-    session: Session = Depends(get_session),
-    location_repo: LocationRepository = Depends(get_location_repo),
-):
-    """Queue a ComfyUI scene illustration job for this Location using its `image_prompt` or description."""
-    from services.image_submission import submit_image_job
+def _location_image_inputs(session: Session, location_id: str, req: GenerateLocationImageRequest):
+    """Sync read phase of `generate_location_image` (runs via run_db).
+
+    The route used to `repo.get` + checkpoint resolution inline in an
+    `async def`, blocking the event loop on DB reads (B-8). Returns
+    `(prompt, checkpoint, location_id, world_id)` or None (caller raises
+    NotFoundError). Restored 2026-12-14 (audit B-8).
+    """
+    from core.entities import Location
     from services.model_availability_service import ModelAvailabilityService
 
-    location = get_or_404(location_repo.get(location_id), "Location", location_id)
-    req = request or GenerateLocationImageRequest()
+    location = session.get(Location, location_id)
+    if location is None:
+        return None
     prompt = (req.prompt or "").strip() or (location.image_prompt or "").strip()
     if not prompt:
         parts = [
@@ -259,6 +260,25 @@ async def generate_location_image(
         ]
         prompt = ", ".join(p for p in parts if p)
     checkpoint = req.checkpoint or ModelAvailabilityService(session).resolve_checkpoint()
+    return prompt, checkpoint, location.id, location.world_id
+
+
+@router.post("/{location_id}/generate-image")
+async def generate_location_image(
+    location_id: str,
+    request: GenerateLocationImageRequest | None = None,
+    session: Session = Depends(get_session),
+    location_repo: LocationRepository = Depends(get_location_repo),
+):
+    """Queue a ComfyUI scene illustration job for this Location using its `image_prompt` or description."""
+    from infrastructure.db_executor import run_db
+    from services.image_submission import submit_image_job
+
+    req = request or GenerateLocationImageRequest()
+    inputs = await run_db(_location_image_inputs, session, location_id, req)
+    if inputs is None:
+        raise NotFoundError("Location", location_id)
+    prompt, checkpoint, loc_id, world_id = inputs
     job = await submit_image_job(
         session,
         prompt=prompt,
@@ -266,9 +286,9 @@ async def generate_location_image(
         filename_prefix="LocationScene",
         source="location_image",
         workspace="world",
-        extra_metadata={"location_id": location.id, "world_id": location.world_id},
+        extra_metadata={"location_id": loc_id, "world_id": world_id},
     )
-    return {"job_id": job.id, "status": "queued", "location_id": location.id, "prompt": prompt}
+    return {"job_id": job.id, "status": "queued", "location_id": loc_id, "prompt": prompt}
 
 
 def _require_location(location_id: str) -> None:

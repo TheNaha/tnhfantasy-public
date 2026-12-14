@@ -597,8 +597,13 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                             >
                                 <Plus size={14} />
                             </button>
+                            {/* F-7 (audit): /lorebooks redirects to the generic
+                                /worlds list and loses this chat's world. Link to
+                                the chat's own world hub on its Lore tab instead
+                                (WorldHub reads state.tab); fall back to /worlds. */}
                             <Link
-                                to="/lorebooks"
+                                to={activeChat?.world_id ? `/worlds/${activeChat.world_id}` : '/worlds'}
+                                state={activeChat?.world_id ? { tab: 'lore' } : undefined}
                                 className="inline-flex items-center min-h-[24px] px-2 text-xs text-blue-400 hover:text-blue-300 font-medium rounded bg-blue-500/10 hover:bg-blue-500/20 transition-colors"
                             >
                                 Manage
