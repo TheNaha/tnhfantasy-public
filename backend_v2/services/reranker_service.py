@@ -8,6 +8,7 @@ scene-relevant lorebook entries, memories, and timeline episodes reach the Actor
 from __future__ import annotations
 
 import threading
+from collections import OrderedDict
 from typing import Any, Callable, Sequence, TypeVar
 
 import structlog
@@ -52,22 +53,32 @@ class RerankerService:
         with cls._lock:
             if cls._instance is None:
                 cls._instance = super().__new__(cls)
-                cls._instance._models = {}
+                cls._instance._models = OrderedDict()
                 cls._instance._model_lock = threading.Lock()
                 cls._instance._predict_lock = threading.Lock()
         return cls._instance
 
     def _get_model(self, model_name: str):
         if model_name in self._models:
+            self._models.move_to_end(model_name)
             return self._models[model_name]
         with self._model_lock:
             if model_name in self._models:
+                self._models.move_to_end(model_name)
                 return self._models[model_name]
             logger.info("loading_reranker_model", model=model_name)
             from sentence_transformers import CrossEncoder
 
             model = CrossEncoder(model_name, device="cpu")
             self._models[model_name] = model
+            # Bound retained CrossEncoders (audit A-6): at most 2 models
+            # (the configured one + one alternate) live in process memory.
+            while len(self._models) > 2:
+                oldest = next(iter(self._models))
+                if oldest == model_name:
+                    break
+                del self._models[oldest]
+                logger.info("reranker_model_evicted", model=oldest)
             logger.info("reranker_model_loaded", model=model_name)
             return model
 

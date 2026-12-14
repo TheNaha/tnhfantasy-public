@@ -109,28 +109,48 @@ def list_embedding_spaces(session: Session = Depends(get_session)):
             select(EmbeddingSpace).order_by(EmbeddingSpace.is_active.desc(), EmbeddingSpace.created_at.asc())
         ).all()
     )
+    from sqlalchemy import func
+
     from core.entities import EmbeddingVector
 
-    live_lore_ids = set(session.exec(select(LorebookEntry.id)).all())
-    live_mem_ids = set(session.exec(select(CharacterMemory.id)).all())
-    live_ep_ids = set(session.exec(select(TimelineEpisode.id)).all())
-    lore_cnt = len(live_lore_ids)
-    mem_cnt = len(live_mem_ids)
-    ep_cnt = len(live_ep_ids)
+    # SQL-side counts (audit A-4): the old code materialized every id set
+    # plus every vector row in Python. Corpus counts are COUNTs; live
+    # per-space counts are JOINs against each entity table so orphaned
+    # vectors (deleted/rerolled rows) never inflate the UI ratio >100%.
+    lore_cnt = int(session.exec(select(func.count(LorebookEntry.id))).one() or 0)
+    mem_cnt = int(session.exec(select(func.count(CharacterMemory.id))).one() or 0)
+    ep_cnt = int(session.exec(select(func.count(TimelineEpisode.id))).one() or 0)
     total_entities = lore_cnt + mem_cnt + ep_cnt
-    live_ids_by_type = {
-        "lorebook_entry": live_lore_ids,
-        "character_memory": live_mem_ids,
-        "timeline_episode": live_ep_ids,
-    }
-    # Compute live non-orphaned vector counts per space so deleted/rerolled rows
-    # never inflate the UI ratio above 100% (e.g. 730 / 655).
     live_counts: dict[str, int] = {}
-    rows = session.exec(select(EmbeddingVector.space_id, EmbeddingVector.entity_type, EmbeddingVector.entity_id)).all()
-    for sp_id, e_type, e_id in rows:
-        valid = live_ids_by_type.get(str(e_type))
-        if valid is not None and str(e_id) in valid:
-            live_counts[str(sp_id)] = live_counts.get(str(sp_id), 0) + 1
+    _joins = (
+        (
+            select(EmbeddingVector.space_id, func.count(EmbeddingVector.id))
+            .join(
+                LorebookEntry,
+                (EmbeddingVector.entity_type == "lorebook_entry") & (LorebookEntry.id == EmbeddingVector.entity_id),
+            )
+            .group_by(EmbeddingVector.space_id)
+        ),
+        (
+            select(EmbeddingVector.space_id, func.count(EmbeddingVector.id))
+            .join(
+                CharacterMemory,
+                (EmbeddingVector.entity_type == "character_memory") & (CharacterMemory.id == EmbeddingVector.entity_id),
+            )
+            .group_by(EmbeddingVector.space_id)
+        ),
+        (
+            select(EmbeddingVector.space_id, func.count(EmbeddingVector.id))
+            .join(
+                TimelineEpisode,
+                (EmbeddingVector.entity_type == "timeline_episode") & (TimelineEpisode.id == EmbeddingVector.entity_id),
+            )
+            .group_by(EmbeddingVector.space_id)
+        ),
+    )
+    for _q in _joins:
+        for sp_id, cnt in session.exec(_q).all():
+            live_counts[str(sp_id)] = live_counts.get(str(sp_id), 0) + int(cnt or 0)
 
     providers = [
         {"id": p.id, "name": getattr(p, "display_name", None) or getattr(p, "name", None) or p.id, "type": p.type}
@@ -194,8 +214,16 @@ async def create_embedding_space(
     )
 
     if req.probe:
+        # B-11 (audit): the request Session is not thread-safe — the probe
+        # runs in a worker thread with its OWN session (house pattern,
+        # context_builder._run). `space` is still transient (not added), so
+        # only its fields are read cross-thread, never written.
+        def _probe():
+            with get_session_sync() as probe_session:
+                return get_embedding_service().embed_for_space(probe_session, space, ["dimension probe"])
+
         try:
-            vecs = await asyncio.to_thread(get_embedding_service().embed_for_space, session, space, ["dimension probe"])
+            vecs = await asyncio.to_thread(_probe)
             if vecs and vecs[0]:
                 space.dimensions = len(vecs[0])
         except Exception as exc:
@@ -263,7 +291,12 @@ async def trigger_rebuild_embedding_space(
     if space is None:
         raise NotFoundError("EmbeddingSpace", space_id)
     if req.sync:
-        result = await asyncio.to_thread(rebuild_embedding_space, session, space_id)
+
+        def _rebuild_sync():
+            with get_session_sync() as rebuild_session:
+                return rebuild_embedding_space(rebuild_session, space_id)
+
+        result = await asyncio.to_thread(_rebuild_sync)
         return result
     background_tasks.add_task(_run_rebuild_background, space_id)
     return {"queued": True, "space_id": space_id, "progress": get_rebuild_progress(space_id)}
@@ -327,11 +360,15 @@ async def run_live_retrieval_test(
     """Test Hybrid RRF + CPU Cross-Encoder Reranking live against your World Vault lorebooks."""
     if not (req.query or "").strip():
         raise ValidationError("query is required")
-    return await asyncio.to_thread(
-        test_retrieval_pipeline,
-        session,
-        query=req.query.strip(),
-        world_id=req.world_id or None,
-        space_id=req.space_id or None,
-        limit=max(1, min(15, int(req.limit or 6))),
-    )
+
+    def _test_sync():
+        with get_session_sync() as test_session:
+            return test_retrieval_pipeline(
+                test_session,
+                query=req.query.strip(),
+                world_id=req.world_id or None,
+                space_id=req.space_id or None,
+                limit=max(1, min(15, int(req.limit or 6))),
+            )
+
+    return await asyncio.to_thread(_test_sync)

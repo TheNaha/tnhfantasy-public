@@ -42,6 +42,7 @@ from core.entities import (
     WorldEdge,
 )
 from core.exceptions import ValidationError
+from core.pipeline_limits import STRUCTURED_LLM_REPAIR_TIMEOUT_SECONDS
 from infrastructure.logging import get_logger
 from services.structured_llm import run_structured_json
 
@@ -344,7 +345,7 @@ async def generate_deep_lorebook_entries(
             system_prompt=sys_prompt,
             user_content=user_msg,
             temperature=0.35,
-            timeout=240.0,
+            timeout=STRUCTURED_LLM_REPAIR_TIMEOUT_SECONDS,
         )
         if res is None or not res.entries:
             return []
@@ -902,9 +903,28 @@ async def run_overseer_on_world(session: Session, world_id: str) -> dict[str, An
 
     session.commit()
 
-    for entry in created_entries:
-        txt = f"{' '.join(entry.keys or [])} {entry.content or ''}".strip()
-        embed_entity_into_active_spaces(session, entity_type="lorebook_entry", entity_id=entry.id, text=txt)
+    # Embed loop offloaded (audit A-3/B-11): sync CPU embed + DB writes on
+    # the request session would block the event loop and is not thread-safe
+    # to share. Snapshot pairs here, embed in a worker thread on its own
+    # session. Failures are logged per-entry, never fatal (post-commit).
+    _embed_jobs = [
+        (entry.id, f"{' '.join(entry.keys or [])} {entry.content or ''}".strip()) for entry in created_entries
+    ]
+    if _embed_jobs:
+
+        def _embed_all():
+            from infrastructure.database import get_session_sync
+
+            with get_session_sync() as embed_session:
+                for _eid, _txt in _embed_jobs:
+                    try:
+                        embed_entity_into_active_spaces(
+                            embed_session, entity_type="lorebook_entry", entity_id=_eid, text=_txt
+                        )
+                    except Exception as _exc:
+                        logger.warning("overseer_embed_entry_failed", entry_id=_eid, error=str(_exc))
+
+        await asyncio.to_thread(_embed_all)
 
     return {
         "world_id": world_id,
@@ -1349,19 +1369,32 @@ async def reroll_world_from_scratch(session: Session, world_id: str) -> dict[str
     session.commit()
 
     # 7. Embed every new lorebook entry into all active & fallback embedding spaces
+    # Offloaded like the overseer loop above (audit A-3/B-11).
     embedded_count = 0
-    for entry in new_lb_entries:
-        txt = f"{' '.join(entry.keys or [])} {entry.content or ''}".strip()
-        try:
-            embed_entity_into_active_spaces(
-                session,
-                entity_type="lorebook_entry",
-                entity_id=entry.id,
-                text=txt,
-            )
-            embedded_count += 1
-        except Exception as exc:
-            logger.warning("reroll_embed_entry_failed", entry_id=entry.id, error=str(exc))
+    _embed_jobs = [
+        (entry.id, f"{' '.join(entry.keys or [])} {entry.content or ''}".strip()) for entry in new_lb_entries
+    ]
+    if _embed_jobs:
+
+        def _embed_all():
+            from infrastructure.database import get_session_sync
+
+            count = 0
+            with get_session_sync() as embed_session:
+                for _eid, _txt in _embed_jobs:
+                    try:
+                        embed_entity_into_active_spaces(
+                            embed_session,
+                            entity_type="lorebook_entry",
+                            entity_id=_eid,
+                            text=_txt,
+                        )
+                        count += 1
+                    except Exception as _exc:
+                        logger.warning("reroll_embed_entry_failed", entry_id=_eid, error=str(_exc))
+            return count
+
+        embedded_count = await asyncio.to_thread(_embed_all)
 
     return {
         "world_id": world.id,

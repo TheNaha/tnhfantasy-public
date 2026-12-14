@@ -105,3 +105,26 @@ PROVIDER_STATUS_TIMEOUT_SECONDS = 10.0
 # the GPU, so one chat cannot author an unbounded number of large,
 # many-step images.
 DEFAULT_SCENE_GRAPH_BUDGET = 4.0
+
+# --- World Architect / structured-LLM fan-out (audit A-2/A-5, 2026-12-14) ---
+# The architect's deep-lore and reroll passes gather one LLM call per domain /
+# character / location concurrently. Uncapped, a 20-character world fired 50+
+# simultaneous paid calls sharing one sync Session. One semaphore at the
+# _run_llm_completion choke point caps paid-call concurrency process-wide;
+# the per-task session reads inside the call then interleave at most 3-wide
+# (and only at await points, never mid-flush).
+STRUCTURED_LLM_CONCURRENCY = 3
+STRUCTURED_LLM_TIMEOUT_SECONDS = 180.0
+STRUCTURED_LLM_REPAIR_TIMEOUT_SECONDS = 240.0
+STRUCTURED_LLM_MAX_REPAIRS = 1
+FIELD_TEXT_TIMEOUT_SECONDS = 120.0
+
+# --- Episodic compression (audit A-5) ---
+EPISODIC_COMPRESS_MIN_TURNS = 12
+EPISODIC_COMPRESS_KEEP_RECENT = 10
+
+# --- RAG hybrid retrieval caps (audit A-5) ---
+RAG_VECTOR_CANDIDATES = 20
+RAG_KEYWORD_CANDIDATES = 15
+RAG_RRF_TOP = 12
+RAG_EPISODE_TOP = 10

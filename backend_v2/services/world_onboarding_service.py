@@ -80,8 +80,27 @@ from services.updater_service import (
     snapshot_copy,
 )
 from services.world_ownership import link_to_world
+from core.pipeline_limits import STRUCTURED_LLM_CONCURRENCY
 
 logger = get_logger("world_onboarding_service")
+
+# Paid-LLM concurrency cap (audit A-2): architect/reroll gathers fan out one
+# call per domain/character/location. This semaphore at the
+# _run_llm_completion choke point bounds simultaneous paid calls
+# process-wide. Created lazily per running loop (a module-level semaphore
+# binds to the first loop and breaks under uvicorn/test loop churn).
+_llm_semaphores: dict[int, asyncio.Semaphore] = {}
+
+
+def _llm_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    sem = _llm_semaphores.get(key)
+    if sem is None:
+        _llm_semaphores.clear()
+        sem = asyncio.Semaphore(STRUCTURED_LLM_CONCURRENCY)
+        _llm_semaphores[key] = sem
+    return sem
 
 
 # Fallback copy of the `world_onboarding` system prompt (config.DEFAULT_CONFIG),
@@ -682,7 +701,7 @@ def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-async def _run_llm_completion(
+async def _run_llm_completion_locked(
     session: Session,
     *,
     kind: str,
@@ -809,6 +828,29 @@ async def _run_llm_json(
         if parsed is not None:
             return parsed, engine_label
     return None, "heuristic"
+
+
+async def _run_llm_completion(
+    session: Session,
+    *,
+    kind: str,
+    system_prompt: str,
+    user_content: Any,
+    max_output_tokens: int,
+    temperature: float,
+    timeout: float,
+) -> tuple[Optional[str], str]:
+    """Concurrency-capped entry point; see `_run_llm_completion_locked`."""
+    async with _llm_semaphore():
+        return await _run_llm_completion_locked(
+            session,
+            kind=kind,
+            system_prompt=system_prompt,
+            user_content=user_content,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
+            timeout=timeout,
+        )
 
 
 async def _run_llm_text(
@@ -2206,24 +2248,12 @@ def _field_evidence(char_name: str, description: str, personality: str, scenario
     )
 
 
-_PERSONALITY_FIELD_PROMPT = (
-    "You distill a character card's personality into a rich personality profile for a living-world roleplay engine. Write 3-5 sentences (more if the card supports it): core traits, how they present to strangers vs intimates, speech habits and tells, wants and fears, and the contradictions that make them playable. Distill ONLY what the card evidence supports — never contradict it, never invent a backstory. Plain prose, no markdown, no labels. Return the profile text only."
-)
-_SCENARIO_FIELD_PROMPT = (
-    "You write the scenario (scene setup) for a character card entering a living-world roleplay engine. Write one rich paragraph (3-6 sentences): where and when the story opens, {{user}}'s role in it as the card implies, the central tension or hook, and what is at stake. Distill ONLY what the card evidence supports; expand implication into concrete scene facts but never contradict the card. Plain prose, no markdown. Return the scenario text only."
-)
-_WORLD_DESCRIPTION_FIELD_PROMPT = (
-    "You describe a roleplay world for a living-world engine. Write 4-6 strictly setting-first sentences: what this place is, its atmosphere and sensory texture, social/magic/tech rules, and the central tension that gives scenes stakes. Never use 'you'/'your' and do not turn the world overview into a character biography. Ground every claim in the card evidence. Plain prose, no markdown. Return the description only."
-)
-_LOCATION_DETAIL_FIELD_PROMPT = (
-    "You describe one reusable physical place in a roleplay world. Return exactly three lines:\nDESCRIPTION: 2-3 strictly character-neutral sentences describing the physical space, architecture, objects, and general purpose — NEVER mention any character's name, 'you'/'your', or scripted events/dialogue.\nATMOSPHERE: one short character-neutral sensory sentence (light, sound, smell, texture).\nIMAGE_PROMPT: one comma-separated renderable empty-scenery prompt (setting, lighting, weather, architecture, mood, no humans, no text).\nGround all three in the card evidence provided; invent texture, not contradictions. No markdown."
-)
-_MES_EXAMPLE_FIELD_PROMPT = (
-    "You write example dialogue (<START> blocks) for a character card, matching the greeting's voice, tics, and formatting exactly. Write 2 short exchanges: {{user}} speaks, then the character replies in voice (action in asterisks if the greeting does that). Reuse names/places the card establishes. Return only the exchanges, each block separated by <START>."
-)
-_LORE_SYNTHESIS_PROMPT = (
-    'You write codex lore entries for a roleplay world whose card carries no embedded lorebook. Return ONLY JSON: {"entries": [{"keys": ["trigger", "words"], "category": "faction|place|rule|history|item|figure", "content": "one standalone fact a scene can act on, 1-3 sentences"}]}. Write 3-6 entries grounded in the card evidence: the world\'s operating rules, its factions or powers, its defining places, its stakes. Distill, never contradict.'
-)
+_PERSONALITY_FIELD_PROMPT = "You distill a character card's personality into a rich personality profile for a living-world roleplay engine. Write 3-5 sentences (more if the card supports it): core traits, how they present to strangers vs intimates, speech habits and tells, wants and fears, and the contradictions that make them playable. Distill ONLY what the card evidence supports — never contradict it, never invent a backstory. Plain prose, no markdown, no labels. Return the profile text only."
+_SCENARIO_FIELD_PROMPT = "You write the scenario (scene setup) for a character card entering a living-world roleplay engine. Write one rich paragraph (3-6 sentences): where and when the story opens, {{user}}'s role in it as the card implies, the central tension or hook, and what is at stake. Distill ONLY what the card evidence supports; expand implication into concrete scene facts but never contradict the card. Plain prose, no markdown. Return the scenario text only."
+_WORLD_DESCRIPTION_FIELD_PROMPT = "You describe a roleplay world for a living-world engine. Write 4-6 strictly setting-first sentences: what this place is, its atmosphere and sensory texture, social/magic/tech rules, and the central tension that gives scenes stakes. Never use 'you'/'your' and do not turn the world overview into a character biography. Ground every claim in the card evidence. Plain prose, no markdown. Return the description only."
+_LOCATION_DETAIL_FIELD_PROMPT = "You describe one reusable physical place in a roleplay world. Return exactly three lines:\nDESCRIPTION: 2-3 strictly character-neutral sentences describing the physical space, architecture, objects, and general purpose — NEVER mention any character's name, 'you'/'your', or scripted events/dialogue.\nATMOSPHERE: one short character-neutral sensory sentence (light, sound, smell, texture).\nIMAGE_PROMPT: one comma-separated renderable empty-scenery prompt (setting, lighting, weather, architecture, mood, no humans, no text).\nGround all three in the card evidence provided; invent texture, not contradictions. No markdown."
+_MES_EXAMPLE_FIELD_PROMPT = "You write example dialogue (<START> blocks) for a character card, matching the greeting's voice, tics, and formatting exactly. Write 2 short exchanges: {{user}} speaks, then the character replies in voice (action in asterisks if the greeting does that). Reuse names/places the card establishes. Return only the exchanges, each block separated by <START>."
+_LORE_SYNTHESIS_PROMPT = 'You write codex lore entries for a roleplay world whose card carries no embedded lorebook. Return ONLY JSON: {"entries": [{"keys": ["trigger", "words"], "category": "faction|place|rule|history|item|figure", "content": "one standalone fact a scene can act on, 1-3 sentences"}]}. Write 3-6 entries grounded in the card evidence: the world\'s operating rules, its factions or powers, its defining places, its stakes. Distill, never contradict.'
 
 
 #: Generous field-length ceilings (no artificial truncation of verbose LLM prose).

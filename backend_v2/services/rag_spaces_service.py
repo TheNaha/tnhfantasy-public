@@ -17,6 +17,8 @@ from typing import Any
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from core.pipeline_limits import RAG_EPISODE_TOP, RAG_KEYWORD_CANDIDATES, RAG_RRF_TOP, RAG_VECTOR_CANDIDATES
+
 from core.entities import CharacterMemory, EmbeddingSpace, EmbeddingVector, LorebookEntry, TimelineEpisode
 from infrastructure.logging import get_logger
 from services.embedding_service import get_embedding_service
@@ -226,13 +228,13 @@ def hybrid_rerank_lorebook_entries(
             entity_type="lorebook_entry",
             query_vec=q_vec,
             candidate_ids=set(by_id.keys()),
-            limit=20,
+            limit=RAG_VECTOR_CANDIDATES,
         )
 
     text_map = {eid: f"{' '.join(e.keys or [])} {e.content or ''}".strip() for eid, e in by_id.items()}
-    kw_ranked = _keyword_score_texts(query, text_map)[:20]
+    kw_ranked = _keyword_score_texts(query, text_map)[:RAG_VECTOR_CANDIDATES]
 
-    fused = _rrf_fuse(vec_ranked, kw_ranked, limit=15)
+    fused = _rrf_fuse(vec_ranked, kw_ranked, limit=RAG_KEYWORD_CANDIDATES)
     candidates = [by_id[eid] for eid, _ in fused if eid in by_id]
 
     rerank_meta = reranker_config()
@@ -301,18 +303,23 @@ def hybrid_rerank_episodes(
             entity_type="timeline_episode",
             query_vec=q_vec,
             candidate_ids=set(by_id.keys()),
-            limit=12,
+            limit=RAG_RRF_TOP,
         )
-    kw_ranked = _keyword_score_texts(query, {eid: ep.summary for eid, ep in by_id.items()})[:12]
-    fused = _rrf_fuse(vec_ranked, kw_ranked, limit=10)
-    candidates = [by_id[eid] for eid, _ in fused if eid in by_id] or episodes[-limit:]
+    kw_ranked = _keyword_score_texts(query, {eid: ep.summary for eid, ep in by_id.items()})[:RAG_RRF_TOP]
+    fused = _rrf_fuse(vec_ranked, kw_ranked, limit=RAG_EPISODE_TOP)
+    candidates = [by_id[eid] for eid, _ in fused if eid in by_id]
+    if not candidates:
+        # No vector/keyword signal at all: recency is the only sane pick.
+        return episodes[-limit:]
     reranked = get_reranker_service().rerank(
         query,
         candidates,
         text_fn=lambda ep: ep.summary,
         limit=limit,
     )
-    return [ep for ep, _ in reranked] or episodes[-limit:]
+    # Empty here means every candidate scored below the reranker cutoff —
+    # returning recency anyway would defeat the cutoff (audit S-B6).
+    return [ep for ep, _ in reranked]
 
 
 def upsert_entity_embedding(
@@ -392,9 +399,24 @@ def embed_entity_into_active_spaces(
                 session.add(sp)
                 written += 1
         except Exception as exc:
+            # Roll back before touching the session for the next space: a
+            # failed flush leaves it poisoned, and the next space's writes
+            # (or the final commit) would fail with it (audit S-B3).
+            try:
+                session.rollback()
+            except Exception:
+                pass
             logger.warning("embed_entity_space_failed", space_id=sp.id, entity_type=entity_type, error=str(exc))
     if written:
-        session.commit()
+        try:
+            session.commit()
+        except Exception as exc:
+            try:
+                session.rollback()
+            except Exception:
+                pass
+            logger.warning("embed_entity_commit_failed", entity_type=entity_type, entity_id=entity_id, error=str(exc))
+            return 0
     return written
 
 

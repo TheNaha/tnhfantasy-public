@@ -146,9 +146,14 @@ def list_scenarios(
         if scenario_kind is not None:
             stmt = stmt.where(Scenario.scenario_kind == scenario_kind)
         stmt = stmt.order_by(Scenario.is_primary.desc(), Scenario.created_at.desc())
-        all_rows = list(session.exec(stmt).all())
-        total = len(all_rows)
-        scenarios = all_rows if limit is None else all_rows[offset : offset + limit]
+        # SQL-side count + window (audit A-4): was load-all-then-slice.
+        from sqlalchemy import func as _func
+
+        total = int(session.exec(select(_func.count()).select_from(stmt.subquery())).one() or 0)
+        if limit is None:
+            scenarios = list(session.exec(stmt).all())
+        else:
+            scenarios = list(session.exec(stmt.limit(limit).offset(offset)).all())
     else:
         scenarios = scenario_repo.list() if limit is None else scenario_repo.list_page(limit, offset)
         total = total_rows(session, Scenario)
