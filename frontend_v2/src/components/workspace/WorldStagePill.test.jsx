@@ -1,5 +1,6 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import WorldStagePill from './WorldStagePill';
@@ -54,7 +55,11 @@ describe('WorldStagePill', () => {
     it('renders formatted clock & location and opens live travel/time/NPC popover', async () => {
         const onMentionCharacter = vi.fn();
 
+        // The pill reads dashboard/presence through keyed RQ hooks (restored
+        // 2026-12-14 audit F-2); without a provider useQuery throws.
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         render(
+            <QueryClientProvider client={queryClient}>
             <MemoryRouter>
                 <WorldStagePill
                     worldId="world-1"
@@ -69,6 +74,7 @@ describe('WorldStagePill', () => {
                     onMentionCharacter={onMentionCharacter}
                 />
             </MemoryRouter>
+            </QueryClientProvider>
         );
 
         const trigger = screen.getByTestId('world-stage-pill');

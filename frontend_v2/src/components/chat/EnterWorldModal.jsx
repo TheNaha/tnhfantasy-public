@@ -23,6 +23,8 @@ import {
 import toast from 'react-hot-toast';
 import ModalOverlay from '../common/ModalOverlay';
 import { useWorlds, useWorldDashboard } from '../../hooks/useWorlds';
+import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
+import { invalidateVaultAggregates } from '../../hooks/useWorldVaultResource';
 import { usePersonas } from '../../hooks/usePersonas';
 import { api } from '../../api';
 import { assetUrl } from '../../utils/assetUrl';
@@ -63,7 +65,14 @@ export default function EnterWorldModal({
     const [overrideCharIds, setOverrideCharIds] = useState([]);
 
     const { data: allWorlds = [], isLoading: worldsLoading } = useWorlds({ enabled: isOpen });
-    const { data: allPersonas = [] } = usePersonas({ enabled: isOpen });
+    const { data: personasData = [] } = usePersonas({ enabled: isOpen });
+    // Normalize once: a non-array payload (error envelope served from cache)
+    // is truthy, so `data || []` does not protect downstream .filter/for..of
+    // (audit P2 crash). allWorlds already goes through Array.isArray below.
+    const allPersonas = useMemo(
+        () => (Array.isArray(personasData) ? personasData : []),
+        [personasData],
+    );
     const { data: dashboard, isLoading: dashLoading } = useWorldDashboard(selectedWorldId, {
         enabled: isOpen && Boolean(selectedWorldId),
     });
@@ -123,7 +132,10 @@ export default function EnterWorldModal({
     const locById = useMemo(() => Object.fromEntries(locations.map((l) => [l.id, l])), [locations]);
     const personaById = useMemo(() => {
         const map = {};
-        for (const p of allPersonas || []) map[p.id] = p;
+        // Array.isArray, not `|| []`: a non-array payload (error envelope in
+        // cache) is truthy and `for..of` over it throws, crashing the modal
+        // (audit P2: surfaced by ChatWorkspace full-file test pollution).
+        for (const p of allPersonas) map[p.id] = p;
         for (const p of worldPersonas || []) map[p.id] = p;
         return map;
     }, [allPersonas, worldPersonas]);
@@ -188,33 +200,58 @@ export default function EnterWorldModal({
         setLaunching(true);
         try {
             const targetScen = scenarioOverride || (!isCustomStart ? activeScenario : null);
+            // F-3 (audit): a double-click on a non-selected card passes that
+            // scenario as `scenarioOverride`, but the Customize override state
+            // only syncs to the *selected* scenario in a post-render effect —
+            // so the launch sent that scenario's id with the PREVIOUS
+            // scenario's persona/location/day/cast. When the override differs
+            // from the active scenario, derive its defaults directly here.
+            const launchOverrides =
+                scenarioOverride && scenarioOverride.id !== activeScenario?.id
+                    ? {
+                          personaId: scenarioOverride.suggested_persona_id || worldPersonas[0]?.id || '',
+                          locationId: scenarioOverride.location_id || locations[0]?.id || '',
+                          day: scenarioOverride.start_day || 1,
+                          phase: scenarioOverride.start_phase || cal.phases?.[0]?.name || 'Evening',
+                          charIds: (scenarioOverride.character_ids || []).length
+                              ? scenarioOverride.character_ids
+                              : scenarioOverride.character_id
+                                ? [scenarioOverride.character_id]
+                                : characters.slice(0, 1).map((c) => c.id),
+                      }
+                    : null;
+            const effPersonaId = launchOverrides ? launchOverrides.personaId : overridePersonaId;
+            const effLocationId = launchOverrides ? launchOverrides.locationId : overrideLocationId;
+            const effDay = launchOverrides ? launchOverrides.day : overrideDay;
+            const effPhase = launchOverrides ? launchOverrides.phase : overridePhase;
+            const effCharIds = launchOverrides ? launchOverrides.charIds : overrideCharIds;
             let result;
             if (targetScen) {
                 const payload = {
                     mode,
                     ...(customTitle.trim() ? { name: customTitle.trim() } : {}),
-                    ...(overridePersonaId ? { persona_id: overridePersonaId } : {}),
-                    ...(overrideLocationId ? { location_id: overrideLocationId } : {}),
-                    ...(overrideDay ? { start_day: Number(overrideDay) } : {}),
-                    ...(overridePhase ? { start_phase: overridePhase, start_tick: tickOfPhase(cal, overridePhase) } : {}),
-                    ...(overrideCharIds.length ? { character_ids: overrideCharIds } : {}),
+                    ...(effPersonaId ? { persona_id: effPersonaId } : {}),
+                    ...(effLocationId ? { location_id: effLocationId } : {}),
+                    ...(effDay ? { start_day: Number(effDay) } : {}),
+                    ...(effPhase ? { start_phase: effPhase, start_tick: tickOfPhase(cal, effPhase) } : {}),
+                    ...(effCharIds.length ? { character_ids: effCharIds } : {}),
                 };
                 result = await api.post(`/api/v2/scenarios/${targetScen.id}/launch`, payload);
             } else {
                 // Custom start without an existing scenario
-                const phase = overridePhase || cal.phases?.[0]?.name || 'Evening';
+                const phase = effPhase || cal.phases?.[0]?.name || 'Evening';
                 const tick = tickOfPhase(cal, phase);
-                const loc = locById[overrideLocationId] || locations[0] || null;
+                const loc = locById[effLocationId] || locations[0] || null;
                 if (mode === 'chat') {
                     const chat = await api.post('/api/v2/chats', {
                         name: customTitle.trim() || `${world?.name || 'World'} — New Session`,
                         world_id: selectedWorldId,
-                        character_id: overrideCharIds[0] || characters[0]?.id || null,
-                        additional_character_ids: overrideCharIds.slice(1),
-                        persona_id: overridePersonaId || null,
+                        character_id: effCharIds[0] || characters[0]?.id || null,
+                        additional_character_ids: effCharIds.slice(1),
+                        persona_id: effPersonaId || null,
                         location_id: loc?.id || null,
                         story_location: loc?.name || 'Starting Scene',
-                        start_day: Number(overrideDay) || 1,
+                        start_day: Number(effDay) || 1,
                         start_phase: phase,
                         start_tick: tick,
                         active_lorebook_ids: lorebooks.map((lb) => lb.id),
@@ -224,10 +261,10 @@ export default function EnterWorldModal({
                     const story = await api.post('/api/v2/stories', {
                         title: customTitle.trim() || `${world?.name || 'World'} — New Story`,
                         world_id: selectedWorldId,
-                        character_ids: overrideCharIds.length ? overrideCharIds : characters.slice(0, 1).map((c) => c.id),
+                        character_ids: effCharIds.length ? effCharIds : characters.slice(0, 1).map((c) => c.id),
                         location_ids: loc ? [loc.id] : [],
                         lorebook_ids: lorebooks.map((lb) => lb.id),
-                        start_day: Number(overrideDay) || 1,
+                        start_day: Number(effDay) || 1,
                         start_phase: phase,
                         start_tick: tick,
                         statekeeper_enabled: true,
@@ -236,12 +273,21 @@ export default function EnterWorldModal({
                 }
             }
 
-            queryClient.invalidateQueries({ queryKey: ['chats'] });
-            queryClient.invalidateQueries({ queryKey: ['stories'] });
-            queryClient.invalidateQueries({ queryKey: ['worlds'] });
+            // Real keys hang off ['world_vault', …] (buildQueryKey); the bare
+            // ['chats']/['stories']/['worlds'] spellings matched nothing and
+            // the lists stayed stale for the full 5-min staleTime (audit F-1).
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS) });
             if (selectedWorldId) {
-                queryClient.invalidateQueries({ queryKey: ['worlds', selectedWorldId] });
+                queryClient.invalidateQueries({
+                    queryKey: buildQueryKey(QUERY_KEYS.WORLDS, selectedWorldId),
+                });
+                queryClient.invalidateQueries({
+                    queryKey: buildQueryKey(QUERY_KEYS.WORLDS, selectedWorldId, 'dashboard'),
+                });
             }
+            invalidateVaultAggregates(queryClient);
 
             toast.success(result.mode === 'story' ? 'Entered Story mode' : 'Entered World');
             if (onLaunched) {
@@ -267,7 +313,7 @@ export default function EnterWorldModal({
 
     if (!isOpen) return null;
 
-    const globalPersonas = (allPersonas || []).filter((p) => p.world_id !== selectedWorldId);
+    const globalPersonas = allPersonas.filter((p) => p.world_id !== selectedWorldId);
 
     const renderScenarioCard = (scen) => {
         const isSelected = !isCustomStart && selectedScenarioId === scen.id;
@@ -319,7 +365,7 @@ export default function EnterWorldModal({
                     <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/45 to-transparent" />
                     <div className="absolute top-2 left-2 flex items-center gap-1.5">
                         <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider backdrop-blur-md border ${
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-semibold uppercase tracking-wider backdrop-blur-md border ${
                                 isTransfer
                                     ? 'bg-purple-500/25 border-purple-400/40 text-purple-200'
                                     : scen.is_primary
@@ -337,7 +383,7 @@ export default function EnterWorldModal({
                                 <div
                                     key={ch.id}
                                     title={ch.name}
-                                    className="w-7 h-7 rounded-full border-2 border-gray-950 overflow-hidden bg-gray-800 flex items-center justify-center text-[10px] font-bold text-cyan-200"
+                                    className="w-7 h-7 rounded-full border-2 border-gray-950 overflow-hidden bg-gray-800 flex items-center justify-center text-2xs font-bold text-cyan-200"
                                 >
                                     {ch.avatar_path ? (
                                         <img src={`/api/v2/characters/${ch.id}/avatar`} alt={ch.name} className="w-full h-full object-cover object-top" />
@@ -360,7 +406,7 @@ export default function EnterWorldModal({
                         </p>
                     </div>
 
-                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                    <div className="flex flex-wrap gap-1.5 text-2xs">
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/5 text-cyan-200 border border-white/10">
                             <Clock size={11} /> {clockText}
                         </span>
@@ -388,6 +434,9 @@ export default function EnterWorldModal({
     return (
         <ModalOverlay isOpen={isOpen} onClose={onClose} className="z-50 bg-black/75 backdrop-blur-sm">
             <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={selectedWorldId ? (world?.name || 'Enter World') : 'Enter a World'}
                 onClick={(e) => e.stopPropagation()}
                 className="w-full max-w-5xl flex flex-col max-h-[88vh] bg-gray-950 border border-white/10 rounded-2xl overflow-hidden shadow-2xl"
             >
@@ -547,7 +596,7 @@ export default function EnterWorldModal({
                                                     <p className="text-xs text-gray-400 line-clamp-2 min-h-[2rem]">
                                                         {w.description || 'Explore this living world.'}
                                                     </p>
-                                                    <div className="flex items-center justify-between pt-1 text-[11px] text-gray-400 border-t border-white/5">
+                                                    <div className="flex items-center justify-between pt-1 text-2xs text-gray-400 border-t border-white/5">
                                                         <span className="inline-flex items-center gap-2">
                                                             <span className="inline-flex items-center gap-1"><Users size={11} className="text-cyan-400" /> {counts.Character ?? counts.characters ?? 0}</span>
                                                             <span className="inline-flex items-center gap-1"><MapPin size={11} className="text-emerald-400" /> {counts.Location ?? counts.locations ?? 0}</span>
@@ -591,7 +640,7 @@ export default function EnterWorldModal({
                                                 />
                                             </div>
                                         )}
-                                        <span className="text-[11px] text-gray-500 hidden sm:inline">Click to select · Double-click to enter immediately</span>
+                                        <span className="text-2xs text-gray-500 hidden sm:inline">Click to select · Double-click to enter immediately</span>
                                     </div>
                                 </div>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -647,7 +696,7 @@ export default function EnterWorldModal({
                                 {showCustomize && (
                                     <div className="p-4 pt-2 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                                         <div>
-                                            <label className="block text-[11px] text-gray-400 mb-1">Session Title</label>
+                                            <label className="block text-2xs text-gray-400 mb-1">Session Title</label>
                                             <input
                                                 type="text"
                                                 value={customTitle}
@@ -657,7 +706,7 @@ export default function EnterWorldModal({
                                             />
                                         </div>
                                         <div>
-                                            <label className="block text-[11px] text-gray-400 mb-1">Persona</label>
+                                            <label className="block text-2xs text-gray-400 mb-1">Persona</label>
                                             <select
                                                 value={overridePersonaId}
                                                 onChange={(e) => setOverridePersonaId(e.target.value)}
@@ -681,7 +730,7 @@ export default function EnterWorldModal({
                                             </select>
                                         </div>
                                         <div>
-                                            <label className="block text-[11px] text-gray-400 mb-1">Starting Location</label>
+                                            <label className="block text-2xs text-gray-400 mb-1">Starting Location</label>
                                             <select
                                                 value={overrideLocationId}
                                                 onChange={(e) => setOverrideLocationId(e.target.value)}
@@ -694,7 +743,7 @@ export default function EnterWorldModal({
                                         </div>
                                         <div className="flex gap-2">
                                             <div className="w-20">
-                                                <label className="block text-[11px] text-gray-400 mb-1">{cal.day_noun}</label>
+                                                <label className="block text-2xs text-gray-400 mb-1">{cal.day_noun}</label>
                                                 <input
                                                     type="number"
                                                     min={1}
@@ -704,7 +753,7 @@ export default function EnterWorldModal({
                                                 />
                                             </div>
                                             <div className="flex-1">
-                                                <label className="block text-[11px] text-gray-400 mb-1">Phase</label>
+                                                <label className="block text-2xs text-gray-400 mb-1">Phase</label>
                                                 <select
                                                     value={overridePhase}
                                                     onChange={(e) => setOverridePhase(e.target.value)}

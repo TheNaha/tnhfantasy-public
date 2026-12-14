@@ -401,7 +401,7 @@ export default function WorldArtStudioModal({ isOpen, onClose, world, dashboard,
                                         }`}
                                     >
                                         {cfgItem.label}
-                                        <span className={`ml-1.5 text-[10px] ${modelFamily === id ? 'text-slate-900/80' : 'text-gray-500'}`}>
+                                        <span className={`ml-1.5 text-2xs ${modelFamily === id ? 'text-slate-900/80' : 'text-gray-500'}`}>
                                             {cfgItem.badge}
                                         </span>
                                     </button>
@@ -549,7 +549,7 @@ export default function WorldArtStudioModal({ isOpen, onClose, world, dashboard,
                                 <button
                                     type="button"
                                     onClick={selectMissing}
-                                    className="text-[11px] text-cyan-400 hover:text-cyan-300"
+                                    className="text-2xs text-cyan-400 hover:text-cyan-300"
                                 >
                                     Select missing
                                 </button>
@@ -557,7 +557,7 @@ export default function WorldArtStudioModal({ isOpen, onClose, world, dashboard,
                                 <button
                                     type="button"
                                     onClick={() => setSelectedKeys(new Set())}
-                                    className="text-[11px] text-gray-400 hover:text-gray-200"
+                                    className="text-2xs text-gray-400 hover:text-gray-200"
                                 >
                                     Clear
                                 </button>
@@ -615,21 +615,21 @@ export default function WorldArtStudioModal({ isOpen, onClose, world, dashboard,
                                                                     <span className="text-xs font-semibold text-white truncate">
                                                                         {item.label}
                                                                     </span>
-                                                                    <span className="text-[10px] text-gray-500 shrink-0">
+                                                                    <span className="text-2xs text-gray-500 shrink-0">
                                                                         {entry.width || item.width}×{entry.height || item.height}
                                                                     </span>
                                                                     {item.hasArt ? (
-                                                                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 shrink-0">
+                                                                        <span className="text-2xs px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 shrink-0">
                                                                             Has art
                                                                         </span>
                                                                     ) : (
-                                                                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-400/25 shrink-0">
+                                                                        <span className="text-2xs px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-400/25 shrink-0">
                                                                             Missing
                                                                         </span>
                                                                     )}
                                                                 </div>
                                                                 {currentPrompt && !expanded && (
-                                                                    <p className="text-[11px] text-gray-400 truncate mt-0.5">
+                                                                    <p className="text-2xs text-gray-400 truncate mt-0.5">
                                                                         {currentPrompt}
                                                                     </p>
                                                                 )}
@@ -654,7 +654,7 @@ export default function WorldArtStudioModal({ isOpen, onClose, world, dashboard,
                                                                 type="button"
                                                                 onClick={() => setExpandedKey(expanded ? null : item.key)}
                                                                 title="Edit prompt manually"
-                                                                className="px-2 py-1 rounded-lg text-[11px] text-gray-400 hover:text-white hover:bg-white/10 transition-colors"
+                                                                className="px-2 py-1 rounded-lg text-2xs text-gray-400 hover:text-white hover:bg-white/10 transition-colors"
                                                             >
                                                                 {expanded ? 'Hide' : 'Edit'}
                                                             </button>

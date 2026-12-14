@@ -254,13 +254,13 @@ export default function DeployTab({ provider }) {
                 <div className="flex flex-wrap items-start justify-between gap-4">
                     <div className="space-y-1">
                         <div className="flex items-center gap-2">
-                            <span className="rounded bg-purple-500/20 px-2 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-purple-300 border border-purple-500/30">
+                            <span className="rounded bg-purple-500/20 px-2 py-0.5 font-mono text-2xs font-semibold uppercase tracking-wider text-purple-300 border border-purple-500/30">
                                 {details.transport}
                             </span>
                             <h3 className="text-base font-semibold text-white">{details.label}</h3>
                         </div>
                         <p className="text-xs text-gray-400">{details.description}</p>
-                        <div className="mt-2 flex items-center gap-3 font-mono text-[11px] text-gray-400">
+                        <div className="mt-2 flex items-center gap-3 font-mono text-2xs text-gray-400">
                             <span>Artifact: <span className="text-purple-300">{details.artifact}</span></span>
                             <span>•</span>
                             <span>Target: <span className="text-gray-300">{target}</span></span>
@@ -277,7 +277,7 @@ export default function DeployTab({ provider }) {
                                 disabled={isDeploying}
                                 className="h-4 w-4 rounded border-gray-700 bg-gray-800 text-blue-600 focus:ring-0"
                             />
-                            <span>Dry run (<code className="font-mono text-[11px] text-gray-400">--dry-run</code>)</span>
+                            <span>Dry run (<code className="font-mono text-2xs text-gray-400">--dry-run</code>)</span>
                         </label>
 
                         {target !== 'beam' && (
@@ -339,13 +339,13 @@ export default function DeployTab({ provider }) {
                             Build & Deployment Console
                         </h4>
                         {isDeploying ? (
-                            <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold bg-purple-500/10 text-purple-400 border border-purple-500/20">
+                            <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-2xs font-semibold bg-purple-500/10 text-purple-400 border border-purple-500/20">
                                 <Loader2 size={12} className="animate-spin" />
                                 <span>Streaming Live ({elapsedSeconds}s)</span>
                             </span>
                         ) : currentDeploy ? (
                             <span
-                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-semibold ${
                                     currentDeploy.ok
                                         ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
                                         : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
@@ -365,7 +365,7 @@ export default function DeployTab({ provider }) {
                             </span>
                         ) : null}
                         {currentDeploy?.timestamp && !isDeploying && (
-                            <span className="text-[11px] text-gray-500">
+                            <span className="text-2xs text-gray-500">
                                 {formatTimestamp(currentDeploy.timestamp)}
                             </span>
                         )}
@@ -387,7 +387,7 @@ export default function DeployTab({ provider }) {
                             <button
                                 type="button"
                                 onClick={() => handleCopyOutput(outputText)}
-                                className="inline-flex items-center gap-1 text-[11px] text-gray-400 hover:text-white transition-colors px-2 py-1 rounded hover:bg-white/5"
+                                className="inline-flex items-center gap-1 text-2xs text-gray-400 hover:text-white transition-colors px-2 py-1 rounded hover:bg-white/5"
                             >
                                 {copied ? <CheckCircle2 size={12} className="text-emerald-400" /> : <Copy size={12} />}
                                 <span>{copied ? 'Copied' : 'Copy Output'}</span>
@@ -412,7 +412,7 @@ export default function DeployTab({ provider }) {
                 <div className="relative">
                     <pre
                         ref={consoleRef}
-                        className="max-h-96 min-h-[160px] overflow-y-auto rounded-xl border border-black/40 bg-black/80 p-4 font-mono text-[11px] leading-relaxed text-gray-300 select-text whitespace-pre-wrap"
+                        className="max-h-96 min-h-[160px] overflow-y-auto rounded-xl border border-black/40 bg-black/80 p-4 font-mono text-2xs leading-relaxed text-gray-300 select-text whitespace-pre-wrap"
                     >
                         {outputText || (
                             <span className="italic text-gray-600">

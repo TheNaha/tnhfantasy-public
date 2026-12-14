@@ -1,8 +1,26 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import { Save, Trash2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../api';
 import { resolveCalendar, tickOfPhase } from '../../utils/worldClock';
+import { QueryClientContext } from '@tanstack/react-query';
+import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
+import { invalidateVaultAggregates } from '../../hooks/useWorldVaultResource';
+
+function notifyVaultChanged(queryClient) {
+    // F-6 (audit): same cross-reader invalidation as WorldHubPanels — drawer
+    // writes (character/location/lore edits) must reach chat/story readers.
+    if (!queryClient) return;
+    invalidateVaultAggregates(queryClient);
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOREBOOKS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOCATIONS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.PERSONAS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.SCENARIOS) });
+}
+
 
 /**
  * Wide right-hand slide-over editor drawer for full CRUD editing on WorldHub.
@@ -22,6 +40,7 @@ export default function WorldEntityDrawer({
     onClose,
     onSaved,
 }) {
+    const queryClient = useContext(QueryClientContext);
     const [draft, setDraft] = useState({});
     const [saving, setSaving] = useState(false);
     const [deleting, setDeleting] = useState(false);
@@ -198,6 +217,7 @@ export default function WorldEntityDrawer({
                 });
                 toast.success('Lore entry saved & re-embedded');
             }
+            notifyVaultChanged(queryClient);
             onSaved?.(kind);
             onClose?.();
         } catch (err) {
@@ -229,6 +249,7 @@ export default function WorldEntityDrawer({
                 await api.delete(`/api/v2/lorebooks/${lorebookId}/entries/${entity.id}`);
                 toast.success('Deleted lore entry');
             }
+            notifyVaultChanged(queryClient);
             onSaved?.(kind);
             onClose?.();
         } catch (err) {

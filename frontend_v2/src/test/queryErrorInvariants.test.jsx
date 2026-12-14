@@ -520,6 +520,14 @@ const HAND_ROLLED_EXEMPTIONS = new Map([
     // its copy table is a lookup keyed on `type`, so there is no query in the
     // file and no guard for the resolver to read. Every caller is individually
     // covered by the `<EmptyState` describe blocks above.
+    // `locations` is a prop: WorldHub derives it from useWorldDashboard and
+    // returns <QueryErrorState noun="world" .../> when isError || !world
+    // BEFORE rendering this panel, so a failed dashboard can never reach the
+    // "No locations in this world yet" copy — it is unreachable on outage.
+    // When the dashboard DID load and the world genuinely has no locations,
+    // the copy is correct. The guard lives in the parent by design.
+    ['components/world/WorldAtlasPanel.jsx',
+        'locations is a prop from WorldHub useWorldDashboard, and WorldHub returns QueryErrorState when isError or no world before rendering this panel, so a failed fetch cannot reach the empty copy; the copy only renders for a loaded world with zero locations'],
     ['components/EmptyState.jsx',
         'the shared <EmptyState> component itself: its copy is a `type` lookup table, there is no query and no guard in the file, and every caller is covered by the <EmptyState> blocks above'],
 

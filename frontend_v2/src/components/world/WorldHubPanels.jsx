@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     BookOpen,
@@ -22,6 +22,28 @@ import { api } from '../../api';
 import { assetUrl } from '../../utils/assetUrl';
 import { formatWorldClock, resolveCalendar, tickOfPhase } from '../../utils/worldClock';
 import CalendarStripEditor from '../chat/CalendarStripEditor';
+import { useConfirmation } from '../../store/confirmationStore';
+import { QueryClientContext } from '@tanstack/react-query';
+import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
+import { invalidateVaultAggregates } from '../../hooks/useWorldVaultResource';
+
+function notifyVaultChanged(queryClient) {
+    // F-6 (audit): raw api.* writes here only refreshed the dashboard, so
+    // chat system-prompt previews / story readers kept stale lore/characters
+    // for the full staleTime (STATE_MANAGEMENT.md §5). Invalidate the vault
+    // aggregates + chat/story namespaces too. Null-client safe for
+    // QueryClient-less test harnesses (pill pattern).
+    if (!queryClient) return;
+    invalidateVaultAggregates(queryClient);
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOREBOOKS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOCATIONS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.PERSONAS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.SCENARIOS) });
+}
+
 
 /**
  * Tab 1: Overview & Scenarios + World Personas
@@ -34,11 +56,11 @@ export function WorldScenariosPersonasPanel({
 }) {
     const navigate = useNavigate();
     const cal = resolveCalendar(world);
-    const scenarios = dashboard?.scenarios || [];
-    const personas = dashboard?.personas || [];
-    const characters = dashboard?.characters || [];
-    const locations = dashboard?.locations || [];
-    const lorebooks = dashboard?.lorebooks || [];
+    const scenarios = useMemo(() => dashboard?.scenarios || [], [dashboard?.scenarios]);
+    const personas = useMemo(() => dashboard?.personas || [], [dashboard?.personas]);
+    const characters = useMemo(() => dashboard?.characters || [], [dashboard?.characters]);
+    const locations = useMemo(() => dashboard?.locations || [], [dashboard?.locations]);
+    const lorebooks = useMemo(() => dashboard?.lorebooks || [], [dashboard?.lorebooks]);
 
     const charById = Object.fromEntries(characters.map((c) => [c.id, c]));
     const locById = Object.fromEntries(locations.map((l) => [l.id, l]));
@@ -53,6 +75,8 @@ export function WorldScenariosPersonasPanel({
     });
     const transferScenarios = scenarios.filter((s) => s.scenario_kind === 'transfer');
 
+    const { confirm } = useConfirmation();
+    const queryClient = useContext(QueryClientContext);
     const [launchingId, setLaunchingId] = useState(null);
     const [showNewScenario, setShowNewScenario] = useState(false);
     const [scenDraft, setScenDraft] = useState({
@@ -65,6 +89,21 @@ export function WorldScenariosPersonasPanel({
         suggested_persona_id: personas[0]?.id || '',
         character_ids: characters.slice(0, 1).map((c) => c.id),
     });
+    // F-8 (audit): mount-time defaults go stale when dashboard data arrives
+    // after mount (or the world changes). Backfill only still-empty/invalid
+    // fields — never clobber what the user already picked (the lorebooks
+    // panel's selectedLbId effect above is the same pattern).
+    useEffect(() => {
+        setScenDraft((d) => {
+            const patch = {};
+            if (!d.location_id && locations[0]) patch.location_id = locations[0].id;
+            if (!d.suggested_persona_id && personas[0]) patch.suggested_persona_id = personas[0].id;
+            if ((!d.character_ids || d.character_ids.length === 0) && characters[0]) {
+                patch.character_ids = characters.slice(0, 1).map((c) => c.id);
+            }
+            return Object.keys(patch).length ? { ...d, ...patch } : d;
+        });
+    }, [locations, personas, characters]);
 
     const [showNewPersona, setShowNewPersona] = useState(false);
     const [personaDraft, setPersonaDraft] = useState({ name: '', description: '' });
@@ -108,6 +147,7 @@ export function WorldScenariosPersonasPanel({
             toast.success('Scenario created');
             setShowNewScenario(false);
             setScenDraft((d) => ({ ...d, name: '', description: '', opening_message: '' }));
+            notifyVaultChanged(queryClient);
             onRefresh?.();
         } catch (err) {
             toast.error(err?.message || 'Failed to create scenario');
@@ -117,9 +157,18 @@ export function WorldScenariosPersonasPanel({
     };
 
     const handleDeleteScenario = async (scen) => {
+        // F-4 (audit): icon-click deletes were immediate and irreversible.
+        const ok = await confirm({
+            title: 'Delete Scenario',
+            message: `Delete scenario "${scen.name}"? This cannot be undone.`,
+            confirmText: 'Delete',
+            isDangerous: true,
+        });
+        if (!ok) return;
         try {
             await api.delete(`/api/v2/scenarios/${scen.id}`);
             toast.success(`Deleted "${scen.name}"`);
+            notifyVaultChanged(queryClient);
             onRefresh?.();
         } catch (err) {
             toast.error(err?.message || 'Failed to delete scenario');
@@ -139,6 +188,7 @@ export function WorldScenariosPersonasPanel({
             toast.success('World Persona created');
             setShowNewPersona(false);
             setPersonaDraft({ name: '', description: '' });
+            notifyVaultChanged(queryClient);
             onRefresh?.();
         } catch (err) {
             toast.error(err?.message || 'Failed to create persona');
@@ -148,9 +198,17 @@ export function WorldScenariosPersonasPanel({
     };
 
     const handleDeletePersona = async (p) => {
+        const ok = await confirm({
+            title: 'Delete Persona',
+            message: `Delete persona "${p.name}"? This cannot be undone.`,
+            confirmText: 'Delete',
+            isDangerous: true,
+        });
+        if (!ok) return;
         try {
             await api.delete(`/api/v2/personas/${p.id}`);
             toast.success(`Deleted persona "${p.name}"`);
+            notifyVaultChanged(queryClient);
             onRefresh?.();
         } catch (err) {
             toast.error(err?.message || 'Failed to delete persona');
@@ -191,7 +249,7 @@ export function WorldScenariosPersonasPanel({
                     )}
                     <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/45 to-transparent" />
                     <div className="absolute top-2 left-2.5">
-                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase border backdrop-blur ${
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-semibold uppercase border backdrop-blur ${
                             isTransfer
                                 ? 'bg-purple-500/25 border-purple-400/40 text-purple-200'
                                 : s.is_primary
@@ -231,7 +289,7 @@ export function WorldScenariosPersonasPanel({
                             {s.handoff_summary || s.description || s.opening_message || 'Ready to launch.'}
                         </p>
                     </div>
-                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                    <div className="flex flex-wrap gap-1.5 text-2xs">
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/5 text-cyan-200 border border-white/10">
                             <Clock size={11} /> {clockText}
                         </span>
@@ -465,6 +523,8 @@ export function WorldLoreCalendarPanel({
     onEditEntity,
     refreshKey = 0,
 }) {
+    const { confirm } = useConfirmation();
+    const queryClient = useContext(QueryClientContext);
     const [selectedLbId, setSelectedLbId] = useState(lorebooks[0]?.id || null);
     const [entries, setEntries] = useState([]);
     const [loadingEntries, setLoadingEntries] = useState(false);
@@ -485,6 +545,7 @@ export function WorldLoreCalendarPanel({
             } else {
                 toast.success(`Lorekeeper reviewed ${res?.reviewed || 0} memories — no duplicates found`);
             }
+            notifyVaultChanged(queryClient);
             onRefresh?.();
         } catch (err) {
             toast.error(err?.message || 'Lorekeeper consolidation failed');
@@ -560,6 +621,13 @@ export function WorldLoreCalendarPanel({
     };
 
     const handleDeleteEntry = async (entry) => {
+        const ok = await confirm({
+            title: 'Delete Lore Entry',
+            message: 'Delete this lorebook entry? This cannot be undone.',
+            confirmText: 'Delete',
+            isDangerous: true,
+        });
+        if (!ok) return;
         try {
             await api.delete(`/api/v2/lorebooks/${selectedLbId}/entries/${entry.id}`);
             setEntries((prev) => prev.filter((e) => e.id !== entry.id));
@@ -574,6 +642,7 @@ export function WorldLoreCalendarPanel({
         try {
             await api.put(`/api/v2/worlds/${world.id}`, { calendar: calDraft });
             toast.success('World calendar saved');
+            notifyVaultChanged(queryClient);
             onRefresh?.();
         } catch (err) {
             toast.error(err?.message || 'Failed to save calendar');
@@ -670,7 +739,7 @@ export function WorldLoreCalendarPanel({
                                                     <button
                                                         type="button"
                                                         onClick={() => handleToggleAlwaysOn(entry)}
-                                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${
+                                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-semibold border transition-colors ${
                                                             isAlways
                                                                 ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200'
                                                                 : 'bg-gray-800 border-white/15 text-gray-300 hover:border-cyan-400/40'
@@ -681,7 +750,7 @@ export function WorldLoreCalendarPanel({
                                                         {isAlways ? 'Core Rule (Always-On)' : 'Triggered Lore'}
                                                     </button>
                                                     {(entry.keys || []).map((k) => (
-                                                        <span key={k} className="px-1.5 py-0.5 rounded bg-gray-900 text-[10px] text-gray-400 border border-white/10">
+                                                        <span key={k} className="px-1.5 py-0.5 rounded bg-gray-900 text-2xs text-gray-400 border border-white/10">
                                                             {k}
                                                         </span>
                                                     ))}
@@ -752,7 +821,7 @@ export function WorldLoreCalendarPanel({
                                         {co.direction === 'outgoing' ? '→ ' : '← '}
                                         {co.other_world_name || 'Connected World'}
                                     </div>
-                                    {co.label && <div className="text-[11px] text-gray-400 mt-0.5">{co.label}</div>}
+                                    {co.label && <div className="text-2xs text-gray-400 mt-0.5">{co.label}</div>}
                                 </div>
                             ))}
                         </div>
@@ -767,9 +836,21 @@ export function WorldLoreCalendarPanel({
  * Embedded Character Relationships panel for the Cast & Relationships tab
  */
 export function WorldRelationshipsPanel({ characters = [], characterEdges = [], onRefresh }) {
+    const { confirm } = useConfirmation();
+    const queryClient = useContext(QueryClientContext);
     const charById = Object.fromEntries(characters.map((c) => [c.id, c]));
     const [sourceId, setSourceId] = useState(characters[0]?.id || '');
     const [targetId, setTargetId] = useState(characters[1]?.id || '');
+    // F-8 (audit): backfill source/target once characters arrive; keep any
+    // user pick that still exists in the list.
+    useEffect(() => {
+        if (!sourceId && characters[0]) setSourceId(characters[0].id);
+        else if (sourceId && !characters.some((c) => c.id === sourceId) && characters[0]) setSourceId(characters[0].id);
+    }, [characters, sourceId]);
+    useEffect(() => {
+        if (!targetId && characters[1]) setTargetId(characters[1].id);
+        else if (targetId && !characters.some((c) => c.id === targetId) && characters[1]) setTargetId(characters[1].id);
+    }, [characters, targetId]);
     const [label, setLabel] = useState('');
 
     const handleAdd = async (e) => {
@@ -788,6 +869,7 @@ export function WorldRelationshipsPanel({ characters = [], characterEdges = [], 
             });
             setLabel('');
             toast.success('Relationship added');
+            notifyVaultChanged(queryClient);
             onRefresh?.();
         } catch (err) {
             toast.error(err?.message || 'Failed to add relationship');
@@ -795,9 +877,17 @@ export function WorldRelationshipsPanel({ characters = [], characterEdges = [], 
     };
 
     const handleDelete = async (edgeId) => {
+        const ok = await confirm({
+            title: 'Delete Relationship',
+            message: 'Remove this character relationship?',
+            confirmText: 'Delete',
+            isDangerous: true,
+        });
+        if (!ok) return;
         try {
             await api.delete(`/api/v2/world-vault/graph-edges/${edgeId}`);
             toast.success('Relationship removed');
+            notifyVaultChanged(queryClient);
             onRefresh?.();
         } catch (err) {
             toast.error(err?.message || 'Failed to remove relationship');
@@ -844,8 +934,8 @@ export function WorldRelationshipsPanel({ characters = [], characterEdges = [], 
                                 <span className="mx-2 text-rose-300">— {edge.label || edge.relation_type} →</span>
                                 <span className="font-semibold text-white">{charById[edge.target_character_id]?.name || 'Character'}</span>
                             </div>
-                            <button type="button" onClick={() => handleDelete(edge.id)} className="p-1 text-gray-500 hover:text-red-400">
-                                <Trash2 size={12} />
+                            <button type="button" aria-label={`Delete relationship ${edge.label || edge.relation_type || ''}`} onClick={() => handleDelete(edge.id)} className="p-1 text-gray-500 hover:text-red-400">
+                                <Trash2 size={12} aria-hidden="true" />
                             </button>
                         </div>
                     ))}
