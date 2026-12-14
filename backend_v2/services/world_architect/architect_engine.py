@@ -41,6 +41,7 @@ from core.entities import (
     World,
     WorldEdge,
 )
+from core.exceptions import ValidationError
 from infrastructure.logging import get_logger
 from services.structured_llm import run_structured_json
 
@@ -48,6 +49,7 @@ logger = get_logger("world_architect")
 
 
 # ── Pydantic Schemas for Validated Structured Passes ────────────────────────
+
 
 class AnchorIdentityResult(BaseModel):
     canonical_character_name: str = ""
@@ -155,9 +157,7 @@ _EXPLICIT_NAME_RE = re.compile(
 _HEADING_IDENTITY_RE = re.compile(
     r"(?:^|\n)\s*#{1,3}\s+([A-Z][a-zA-Z'’\-]{1,24})\s+(?:Identity|Profile|Overview|Bio|Character)\b"
 )
-_NAMED_IN_PROSE_RE = re.compile(
-    r"\b(?:(?:her|his|their)\s+name\s+is|named|called)\s+([A-Z][a-zA-Z'’\-]{2,24})\b"
-)
+_NAMED_IN_PROSE_RE = re.compile(r"\b(?:(?:her|his|their)\s+name\s+is|named|called)\s+([A-Z][a-zA-Z'’\-]{2,24})\b")
 
 
 def _scrub_old_name_on_character(ch: Character, old_name: str, new_name: str) -> None:
@@ -293,6 +293,7 @@ def _needs_scenario_rewrite(scen: dict[str, Any]) -> bool:
 
 # ── Deep Encyclopedia Lorebook Generator (6 Parallel Domains -> 30-45 Entries) ─
 
+
 async def generate_deep_lorebook_entries(
     session: Session,
     *,
@@ -372,10 +373,7 @@ async def generate_deep_lorebook_entries(
             )
         return out
 
-    domain_tasks = [
-        _run_domain(cat, title, focus)
-        for cat, title, focus in DEEP_LOREBOOK_DOMAINS
-    ]
+    domain_tasks = [_run_domain(cat, title, focus) for cat, title, focus in DEEP_LOREBOOK_DOMAINS]
     domain_results = await asyncio.gather(*domain_tasks, return_exceptions=True)
 
     merged: list[dict[str, Any]] = []
@@ -395,6 +393,7 @@ async def generate_deep_lorebook_entries(
 
 
 # ── Wave 1 + Wave 2 + Wave 3 Blueprint Enrichment ───────────────────────────
+
 
 async def apply_three_wave_enrichment(
     session: Session,
@@ -502,9 +501,7 @@ async def apply_three_wave_enrichment(
     loc_names = [str(l.get("name") or "").strip() for l in locs_bp if isinstance(l, dict) and l.get("name")]
     cal = world_bp.get("calendar") if isinstance(world_bp.get("calendar"), dict) else {}
     phase_names = [
-        p["name"] if isinstance(p, dict) and p.get("name") else str(p)
-        for p in (cal.get("phases") or [])
-        if p
+        p["name"] if isinstance(p, dict) and p.get("name") else str(p) for p in (cal.get("phases") or []) if p
     ] or ["Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"]
 
     stale_indices = [i for i, sc in enumerate(scens_bp) if isinstance(sc, dict) and _needs_scenario_rewrite(sc)]
@@ -554,10 +551,7 @@ async def apply_three_wave_enrichment(
             wave2_tasks.append(_enrich_scenario_chunk(stale_indices[i : i + 5]))
 
     existing_entries = list(lore_bp.get("entries") or [])
-    cast_summary = "\n".join(
-        f"- {c.get('name')}: {str(c.get('description') or '')[:1200]}"
-        for c in chars_bp
-    )
+    cast_summary = "\n".join(f"- {c.get('name')}: {str(c.get('description') or '')[:1200]}" for c in chars_bp)
 
     deep_lore_coro = None
     if len(existing_entries) < 28:
@@ -611,7 +605,8 @@ async def apply_three_wave_enrichment(
         repair_tasks = []
         existing_loc_low = {str(l.get("name") or "").strip().lower() for l in locs_bp}
         add_locs = [
-            ml for ml in audit.missing_locations
+            ml
+            for ml in audit.missing_locations
             if ml.name.strip() and _clean_location_name(ml.name).lower() not in existing_loc_low
         ][: max(0, 5 - len(locs_bp))]
 
@@ -677,6 +672,7 @@ async def apply_three_wave_enrichment(
 
 # ── On-Demand Lore Overseer Audit for Existing Worlds (`WorldHub`) ──────────
 
+
 async def run_overseer_on_world(session: Session, world_id: str) -> dict[str, Any]:
     """Run the Lore Overseer Judge on an existing World in Postgres and apply targeted gap repairs."""
     from services.rag_spaces_service import embed_entity_into_active_spaces
@@ -696,9 +692,7 @@ async def run_overseer_on_world(session: Session, world_id: str) -> dict[str, An
     lorebooks = list(session.exec(select(Lorebook).where(Lorebook.world_id == world_id)).all())
     lb_ids = [lb.id for lb in lorebooks]
     lore_entries = (
-        list(session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id.in_(lb_ids))).all())
-        if lb_ids
-        else []
+        list(session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id.in_(lb_ids))).all()) if lb_ids else []
     )
     cast_names = [c.name for c in chars if c.name]
     cal = world.calendar if isinstance(world.calendar, dict) else {}
@@ -925,6 +919,7 @@ async def run_overseer_on_world(session: Session, world_id: str) -> dict[str, An
 
 # ── Single-Click Full Reroll World From Scratch (`WorldHub`) ────────────────
 
+
 async def reroll_world_from_scratch(session: Session, world_id: str) -> dict[str, Any]:
     """Full one-click reroll of an existing World using the uncapped 3-Wave Architect pipeline.
 
@@ -962,7 +957,12 @@ async def reroll_world_from_scratch(session: Session, world_id: str) -> dict[str
     primary_char = chars[0] if chars else None
     cal = timeline_service.resolve_calendar(world)
     phase_names = [p["name"] for p in (cal.get("phases") or []) if isinstance(p, dict) and p.get("name")] or [
-        "Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"
+        "Dawn",
+        "Morning",
+        "Midday",
+        "Afternoon",
+        "Evening",
+        "Night",
     ]
 
     cast_fixed = 0
@@ -1219,6 +1219,7 @@ async def reroll_world_from_scratch(session: Session, world_id: str) -> dict[str
     all_char_ids = [c.id for c in chars]
 
     if scens:
+
         async def _reroll_scen_chunk(chunk: list[tuple[int, Scenario]]) -> list[tuple[Scenario, ScenarioBatchItem]]:
             lines = []
             for idx, sc in chunk:
@@ -1230,8 +1231,7 @@ async def reroll_world_from_scratch(session: Session, world_id: str) -> dict[str
                 f"Locations: {', '.join(loc_names) or 'Starting Scene'}\n"
                 f"Phases: {', '.join(phase_names)}\n\n"
                 "Write an evocative 2-6 word Title and a rich 2-3 sentence third-person teaser Premise "
-                "(NEVER copy-paste the raw greeting) for each:\n\n"
-                + "\n\n---\n\n".join(lines)
+                "(NEVER copy-paste the raw greeting) for each:\n\n" + "\n\n---\n\n".join(lines)
             )
             res = await run_structured_json(
                 session,
@@ -1288,18 +1288,11 @@ async def reroll_world_from_scratch(session: Session, world_id: str) -> dict[str
         session.flush()
         lorebooks.append(target_lb)
 
-    # Clear previous auto-generated entries on full reroll so we get a clean 30-45 encyclopedia set
-    old_entries = list(
-        session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id == target_lb.id)).all()
-    )
-    for oe in old_entries:
-        session.delete(oe)
-    session.flush()
-
-    cast_summary = "\n".join(
-        f"- {c.name}: {c.description or ''}"
-        for c in chars[:4]
-    )
+    # Generate FIRST, replace second (audit B-12): the old order deleted
+    # every existing entry and flushed before the six LLM domains ran,
+    # so a total generation failure committed an emptied lorebook —
+    # user lore permanently gone, replaced by nothing.
+    cast_summary = "\n".join(f"- {c.name}: {c.description or ''}" for c in chars[:4])
     deep_entries = await generate_deep_lorebook_entries(
         session,
         world_name=world.name,
@@ -1309,6 +1302,21 @@ async def reroll_world_from_scratch(session: Session, world_id: str) -> dict[str
         existing_entries=[],
         entries_per_domain=6,
     )
+
+    if not deep_entries:
+        # Nothing generated: keep the existing lorebook intact. The
+        # caller gets a legible error instead of a silent wipe.
+        session.rollback()
+        raise ValidationError(
+            "Deep lorebook generation returned no entries; the existing lorebook was left unchanged. "
+            "Check the provider connection and retry."
+        )
+
+    # Clear previous auto-generated entries on full reroll so we get a clean 30-45 encyclopedia set
+    old_entries = list(session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id == target_lb.id)).all())
+    for oe in old_entries:
+        session.delete(oe)
+    session.flush()
 
     new_lb_entries: list[LorebookEntry] = []
     for item in deep_entries:

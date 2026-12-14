@@ -1037,7 +1037,16 @@ def create_chat(
     initial_snapshot = snapshot_copy(inherited_snapshot) if inherited_snapshot else {}
     if isinstance(req.state_snapshot, dict) and req.state_snapshot:
         initial_snapshot.update(snapshot_copy(req.state_snapshot))
-    if character or scenario or req.override_greeting or req.state_snapshot or anchor_commit or req.require_anchor or location_id or story_location:
+    if (
+        character
+        or scenario
+        or req.override_greeting
+        or req.state_snapshot
+        or anchor_commit
+        or req.require_anchor
+        or location_id
+        or story_location
+    ):
         initial_snapshot = seed_initial_state_snapshot(
             session=session,
             character=character,
@@ -1074,9 +1083,7 @@ def create_chat(
         # Both columns are NOT NULL, so an unset value takes the entity's own
         # default rather than being written as null.
         director_autonomy_level=req.director_autonomy_level or "balanced",
-        max_autonomous_turns=(
-            req.max_autonomous_turns if req.max_autonomous_turns is not None else 0
-        ),
+        max_autonomous_turns=(req.max_autonomous_turns if req.max_autonomous_turns is not None else 0),
         state_snapshot=initial_snapshot,
     )
     chat.created_at = datetime.now(timezone.utc)
@@ -1129,7 +1136,8 @@ def create_chat(
             kind="chat",
             chat_id=chat.id,
             name=chat.name,
-            start_day=resolved_start_day or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
+            start_day=resolved_start_day
+            or (_seeded_clock.get("day") if isinstance(_seeded_clock.get("day"), int) else None),
             start_phase=_explicit_phase or _effective_phase,
             start_tick=resolved_start_tick,
             start_location_id=location_id,
@@ -1281,9 +1289,7 @@ def list_chat_episodes(
         raise NotFoundError("Chat", chat_id)
     episodes = list(
         session.exec(
-            select(TimelineEpisode)
-            .where(TimelineEpisode.chat_id == chat_id)
-            .order_by(TimelineEpisode.turn_start.asc())
+            select(TimelineEpisode).where(TimelineEpisode.chat_id == chat_id).order_by(TimelineEpisode.turn_start.asc())
         ).all()
     )
     return {"chat_id": chat_id, "episodes": [ep.model_dump() for ep in episodes]}
@@ -1476,7 +1482,18 @@ def update_chat(
     if "director_mode" in update_fields and update_fields["director_mode"]:
         # Mirror into the snapshot: the pipeline/updater read director_mode
         # from state_snapshot, so the column and the snapshot must not drift.
-        _snapshot = dict(chat.state_snapshot or {})
+        # snapshot_copy, not dict(): a shallow copy shares nested dicts
+        # (world_clock, …) with the ORM's loaded value, so the new dict
+        # compares equal on flush and the write is silently lost. When the
+        # client supplied its own state_snapshot in the same PATCH it is
+        # the base (discarding it would lose client state); the mirror is
+        # applied on top either way. Restored 2026-12-14 (audit B-1).
+        from services.updater_service import snapshot_copy
+
+        if isinstance(update_fields.get("state_snapshot"), dict):
+            _snapshot = snapshot_copy(update_fields["state_snapshot"])
+        else:
+            _snapshot = snapshot_copy(chat.state_snapshot)
         _snapshot["director_mode"] = update_fields["director_mode"]
         update_fields["state_snapshot"] = _snapshot
     changed_state = {}

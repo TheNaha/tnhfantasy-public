@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import re
 import uuid
@@ -11,7 +12,8 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from api.deps import get_session, get_session_sync
@@ -59,9 +61,17 @@ class AgentProfileCreate(BaseModel):
     model_target: str = "rp"
     model_override: Optional[str] = None
     enabled: bool = True
-    temperature: Optional[float] = None
-    top_p: Optional[float] = None
-    max_tokens: Optional[int] = None
+    temperature: Optional[float] = Field(default=None, ge=0, le=2)
+    top_p: Optional[float] = Field(default=None, ge=0, le=1)
+    max_tokens: Optional[int] = Field(default=None, ge=1, le=32768)
+
+    @field_validator("temperature", "top_p")
+    @classmethod
+    def _finite_samplers(cls, value):
+        if value is not None and not math.isfinite(value):
+            raise ValueError("sampler values must be finite")
+        return value
+
     # `avatar_path` is deliberately absent, exactly as `CharacterCreate` omits
     # it: the path is server-owned and `POST /{agent_id}/avatar` is the only
     # writer. Declaring it here made `GET /{agent_id}/avatar` a
@@ -88,9 +98,17 @@ class AgentProfileUpdate(BaseModel):
     model_target: Optional[str] = None
     model_override: Optional[str] = None
     enabled: Optional[bool] = None
-    temperature: Optional[float] = None
-    top_p: Optional[float] = None
-    max_tokens: Optional[int] = None
+    temperature: Optional[float] = Field(default=None, ge=0, le=2)
+    top_p: Optional[float] = Field(default=None, ge=0, le=1)
+    max_tokens: Optional[int] = Field(default=None, ge=1, le=32768)
+
+    @field_validator("temperature", "top_p")
+    @classmethod
+    def _finite_samplers(cls, value):
+        if value is not None and not math.isfinite(value):
+            raise ValueError("sampler values must be finite")
+        return value
+
     # Server-owned; see `AgentProfileCreate`.
     # `extra="forbid"` turns sending it into a 422, which is the honest answer.
 
@@ -149,9 +167,7 @@ def _get_agent_or_404(session: Session, agent_id: str) -> AgentProfile:
     return profile
 
 
-def _get_variant_or_404(
-    session: Session, profile: AgentProfile, variant_id: str
-) -> AgentPromptVariant:
+def _get_variant_or_404(session: Session, profile: AgentProfile, variant_id: str) -> AgentPromptVariant:
     variant = session.get(AgentPromptVariant, variant_id)
     if variant is None or variant.agent_id != profile.id:
         variant = session.exec(
@@ -174,14 +190,10 @@ def list_agents(
 ) -> List[AgentProfile]:
     """Registered agent profiles, or one page of them (see `list_pagination`)."""
     limit, offset = page
-    stmt = select(AgentProfile).order_by(
-        AgentProfile.is_builtin.desc(), AgentProfile.created_at.asc()
-    )
+    stmt = select(AgentProfile).order_by(AgentProfile.is_builtin.desc(), AgentProfile.created_at.asc())
     if enabled_only:
         stmt = stmt.where(AgentProfile.enabled == True)  # noqa: E712
-    profiles = paginate(
-        session, stmt, model=AgentProfile, limit=limit, offset=offset
-    )
+    profiles = paginate(session, stmt, model=AgentProfile, limit=limit, offset=offset)
     where = (AgentProfile.enabled == True,) if enabled_only else ()  # noqa: E712
     set_page_headers(
         response,
@@ -227,7 +239,15 @@ def create_agent(
         updated_at=now,
     )
     session.add(profile)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        # Concurrent duplicate slug won the unique index between the
+        # check above and the insert (crossover pattern, worlds.py):
+        # roll back and answer the same ValidationError the check would.
+        # Restored 2026-12-14 (audit B-3).
+        session.rollback()
+        raise ValidationError(f"An agent with slug '{clean_slug}' already exists.")
     session.refresh(profile)
     return profile
 
@@ -262,9 +282,7 @@ def update_agent(
         if not clean_slug:
             raise ValidationError("Agent slug must contain at least one alphanumeric character.")
         if clean_slug != profile.slug:
-            existing = session.exec(
-                select(AgentProfile).where(AgentProfile.slug == clean_slug)
-            ).first()
+            existing = session.exec(select(AgentProfile).where(AgentProfile.slug == clean_slug)).first()
             if existing:
                 raise ValidationError(f"An agent with slug '{clean_slug}' already exists.")
             profile.slug = clean_slug
@@ -288,7 +306,11 @@ def update_agent(
         profile.max_tokens = req.max_tokens
     profile.updated_at = datetime.now(timezone.utc)
     session.add(profile)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise ValidationError(f"An agent with slug '{profile.slug}' already exists.")
     session.refresh(profile)
     return profile
 
@@ -320,9 +342,7 @@ async def upload_agent_avatar(
         with get_session_sync() as db_session:
             fresh = db_session.get(AgentProfile, profile_id)
             if fresh is None:
-                fresh = db_session.exec(
-                    select(AgentProfile).where(AgentProfile.slug == lookup_key)
-                ).first()
+                fresh = db_session.exec(select(AgentProfile).where(AgentProfile.slug == lookup_key)).first()
             if fresh is None:
                 return
             fresh.avatar_path = avatar_path
@@ -343,6 +363,7 @@ def _require_agent_id(agent_id: str) -> str:
         if not profile:
             raise NotFoundError("AgentProfile", agent_id)
         return profile.id
+
 
 @router.get("/{agent_id}/avatar")
 def get_agent_avatar(agent_id: str, session: Session = Depends(get_session)):
@@ -391,9 +412,7 @@ def delete_agent(
         # holds on SQLite (where a missing ON DELETE CASCADE would
         # otherwise surface as an IntegrityError only in tests that
         # enable foreign keys).
-        variants = s.exec(
-            select(AgentPromptVariant).where(AgentPromptVariant.agent_id == prof.id)
-        ).all()
+        variants = s.exec(select(AgentPromptVariant).where(AgentPromptVariant.agent_id == prof.id)).all()
         for variant in variants:
             s.delete(variant)
         # Flush the child deletes before the parent: SQLModel defines the
@@ -402,7 +421,10 @@ def delete_agent(
         s.flush()
 
     return delete_entity(
-        session, profile, kind=None, label="AgentProfile",
+        session,
+        profile,
+        kind=None,
+        label="AgentProfile",
         pre_delete=_delete_variants,
         result={"deleted": True, "id": profile.id, "slug": profile.slug},
     )
@@ -436,9 +458,7 @@ def create_agent_variant(
     if not clean_slug:
         raise ValidationError("Variant slug must contain at least one alphanumeric character.")
 
-    existing = session.exec(
-        select(AgentPromptVariant).where(AgentPromptVariant.slug == clean_slug)
-    ).first()
+    existing = session.exec(select(AgentPromptVariant).where(AgentPromptVariant.slug == clean_slug)).first()
     if existing:
         raise ValidationError(f"A prompt variant with slug '{clean_slug}' already exists.")
 
@@ -459,7 +479,11 @@ def create_agent_variant(
         updated_at=now,
     )
     session.add(variant)
-    session.flush()
+    try:
+        session.flush()
+    except IntegrityError:
+        session.rollback()
+        raise ValidationError(f"A prompt variant with slug '{clean_slug}' already exists.")
     if req.activate:
         activate_variant(session, variant)
     session.commit()
@@ -546,7 +570,10 @@ def delete_agent_variant(
     variant = _get_variant_or_404(session, profile, variant_id)
 
     return delete_entity(
-        session, variant, kind=None, label="AgentPromptVariant",
+        session,
+        variant,
+        kind=None,
+        label="AgentPromptVariant",
         result={"deleted": True, "id": variant.id, "slug": variant.slug},
     )
 

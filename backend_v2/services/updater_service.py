@@ -108,6 +108,7 @@ def _seed_clock_tick(world_id: str | None, time_label: str, session: Session | N
         logger.warning("seed_clock_tick_failed", world_id=world_id, error=str(exc))
         return None
 
+
 def _resolve_monotonic_clock(
     cal: Dict[str, Any],
     *,
@@ -140,9 +141,7 @@ def _resolve_monotonic_clock(
     from services.timeline_service import phase_at_tick, tick_of_phase
 
     ticks_per_day = cal["ticks_per_day"]
-    prior_valid = (
-        isinstance(prior_tick, int) and not isinstance(prior_tick, bool) and 0 <= prior_tick < ticks_per_day
-    )
+    prior_valid = isinstance(prior_tick, int) and not isinstance(prior_tick, bool) and 0 <= prior_tick < ticks_per_day
     if explicit_tick is not None:
         if prior_valid and new_day == prior_day and explicit_tick < prior_tick:
             new_day = prior_day + 1
@@ -1365,7 +1364,11 @@ def _apply_updater_result(
                 _summary_raw = str(deltas.get("scene_summary") or "").strip()
                 _loc_desc = (
                     f"{loc_clean} is a newly visited setting in this world. "
-                    + (f"First encountered during {_time_note.lower()}" if _time_note else "First encountered during active roleplay")
+                    + (
+                        f"First encountered during {_time_note.lower()}"
+                        if _time_note
+                        else "First encountered during active roleplay"
+                    )
                     + (f" under {_weather_note.lower()} conditions. " if _weather_note else ". ")
                     + (_summary_raw if _summary_raw else f"An emerging part of the world around {chat.name}.")
                 )
@@ -1649,7 +1652,11 @@ def _apply_updater_result(
                 "affinity": 50,
             }
             entry["status"] = t_status
-            if isinstance(r_up.get("affinity"), (int, float)) and r_up["affinity"] == r_up["affinity"] and abs(r_up["affinity"]) != float("inf"):
+            if (
+                isinstance(r_up.get("affinity"), (int, float))
+                and r_up["affinity"] == r_up["affinity"]
+                and abs(r_up["affinity"]) != float("inf")
+            ):
                 entry["affinity"] = max(0, min(100, int(r_up["affinity"])))
             rel_by_target[t_key] = entry
 
@@ -1853,9 +1860,13 @@ def _apply_updater_result(
             for d in _disc_list
             if isinstance(d, dict) and d.get("name")
         }
-        _wc_day = (snapshot.get("world_clock") or {}).get("day", 1) if isinstance(snapshot.get("world_clock"), dict) else 1
+        _wc_day = (
+            (snapshot.get("world_clock") or {}).get("day", 1) if isinstance(snapshot.get("world_clock"), dict) else 1
+        )
         _candidate_npcs: List[tuple[str, str]] = []
-        for _ru in (deltas.get("relationships_update") or []) if isinstance(deltas.get("relationships_update"), list) else []:
+        for _ru in (
+            (deltas.get("relationships_update") or []) if isinstance(deltas.get("relationships_update"), list) else []
+        ):
             if isinstance(_ru, dict) and str(_ru.get("target_type") or "").lower() != "user":
                 _nm = str(_ru.get("target_name") or "").strip()
                 if _nm:
@@ -1941,22 +1952,9 @@ def _apply_updater_result(
 
     action_summary = "; ".join(summary_parts) if summary_parts else "State confirmed consistent (no changes needed)"
 
-    # 5b. Canonical living-world deltas (npc_whereabouts, npc_schedule_overrides,
-    # location_states, world_flags) merged through the single TimelineState module.
-    _lw_delta_keys = ("npc_whereabouts", "npc_schedule_overrides", "location_states", "world_flags")
-    _lw_deltas = {k: deltas[k] for k in _lw_delta_keys if k in deltas and deltas[k]}
-    if _lw_deltas:
-        from services.timeline_state import merge_state_deltas
-
-        snapshot = merge_state_deltas(
-            snapshot,
-            _lw_deltas,
-            day=clock.get("day") if isinstance(clock.get("day"), int) else 1,
-            phase=clock.get("time_of_day") if isinstance(clock.get("time_of_day"), str) else None,
-        )
-        for _k in _lw_deltas:
-            if _k not in applied_fields:
-                applied_fields.append(_k)
+    # NOTE: the canonical living-world deltas merge ran once above (§5b).
+    # A second identical merge used to run here (audit B-14) with a stale
+    # clock — idempotent, but double work and a drift trap. Deleted.
 
     last_updater_result = {
         "applied": True,
@@ -2058,7 +2056,9 @@ def _apply_updater_result(
                     # timeline fact.
                     try:
                         _world_row = session.get(World, chat.world_id) if chat.world_id else None
-                        _cross_phase = _seal_clock.get("time_of_day") if isinstance(_seal_clock.get("time_of_day"), str) else None
+                        _cross_phase = (
+                            _seal_clock.get("time_of_day") if isinstance(_seal_clock.get("time_of_day"), str) else None
+                        )
                         if (
                             _world_row is not None
                             and _cross_phase
@@ -2072,7 +2072,9 @@ def _apply_updater_result(
                                 snapshot_after=copy.deepcopy(snapshot),
                                 clock_day=_seal_clock.get("day") if isinstance(_seal_clock.get("day"), int) else None,
                                 clock_phase=_cross_phase,
-                                clock_tick=_seal_clock.get("tick") if isinstance(_seal_clock.get("tick"), int) else None,
+                                clock_tick=_seal_clock.get("tick")
+                                if isinstance(_seal_clock.get("tick"), int)
+                                else None,
                                 clock_location_id=chat.location_id,
                                 clock_location_label=_seal_clock.get("location") or chat.story_location,
                                 summary=f"Phase crossing: {_cross_phase}",
@@ -2103,15 +2105,103 @@ def _apply_updater_result(
 
 
 _STORY_GATE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("gate_world_clock", ("dawn", "morning", "noon", "afternoon", "evening", "dusk", "night", "midnight", "hour", "hours", "next day", "days later", "sunrise", "sunset", "slept", "woke")),
-    ("gate_location_or_scene", ("entered", "arrived", "walked into", "stepped into", "traveled", "left the", "reached the", "tavern", "castle", "forest", "harbor", "hall", "chamber", "street", "city")),
-    ("gate_weather_environment", ("rain", "storm", "snow", "fog", "mist", "wind", "thunder", "sunlight", "blizzard", "heat")),
-    ("gate_inventory_or_items", ("picked up", "handed", "gave", "took the", "drew", "equipped", "dropped", "lost the", "coin", "key", "letter", "blade", "potion", "relic", "map")),
-    ("gate_physical_condition", ("wounded", "bleeding", "injured", "exhausted", "healed", "bruised", "scar", "poison", "tired", "collapsed")),
-    ("gate_character_outfit", ("wearing", "changed into", "cloak", "armor", "dress", "robe", "coat", "uniform", "removed")),
-    ("gate_relationship_dynamic", ("trusted", "betrayed", "kissed", "embraced", "vowed", "promised", "argued", "reconciled", "forgave", "ally", "enemy")),
-    ("gate_quests_or_goals", ("quest", "mission", "objective", "goal", "vow", "search for", "must find", "promised to", "task")),
-    ("gate_lore_discovery", ("ancient", "legend", "prophecy", "secret", "history", "chronicle", "forbidden", "revealed")),
+    (
+        "gate_world_clock",
+        (
+            "dawn",
+            "morning",
+            "noon",
+            "afternoon",
+            "evening",
+            "dusk",
+            "night",
+            "midnight",
+            "hour",
+            "hours",
+            "next day",
+            "days later",
+            "sunrise",
+            "sunset",
+            "slept",
+            "woke",
+        ),
+    ),
+    (
+        "gate_location_or_scene",
+        (
+            "entered",
+            "arrived",
+            "walked into",
+            "stepped into",
+            "traveled",
+            "left the",
+            "reached the",
+            "tavern",
+            "castle",
+            "forest",
+            "harbor",
+            "hall",
+            "chamber",
+            "street",
+            "city",
+        ),
+    ),
+    (
+        "gate_weather_environment",
+        ("rain", "storm", "snow", "fog", "mist", "wind", "thunder", "sunlight", "blizzard", "heat"),
+    ),
+    (
+        "gate_inventory_or_items",
+        (
+            "picked up",
+            "handed",
+            "gave",
+            "took the",
+            "drew",
+            "equipped",
+            "dropped",
+            "lost the",
+            "coin",
+            "key",
+            "letter",
+            "blade",
+            "potion",
+            "relic",
+            "map",
+        ),
+    ),
+    (
+        "gate_physical_condition",
+        ("wounded", "bleeding", "injured", "exhausted", "healed", "bruised", "scar", "poison", "tired", "collapsed"),
+    ),
+    (
+        "gate_character_outfit",
+        ("wearing", "changed into", "cloak", "armor", "dress", "robe", "coat", "uniform", "removed"),
+    ),
+    (
+        "gate_relationship_dynamic",
+        (
+            "trusted",
+            "betrayed",
+            "kissed",
+            "embraced",
+            "vowed",
+            "promised",
+            "argued",
+            "reconciled",
+            "forgave",
+            "ally",
+            "enemy",
+        ),
+    ),
+    (
+        "gate_quests_or_goals",
+        ("quest", "mission", "objective", "goal", "vow", "search for", "must find", "promised to", "task"),
+    ),
+    (
+        "gate_lore_discovery",
+        ("ancient", "legend", "prophecy", "secret", "history", "chronicle", "forbidden", "revealed"),
+    ),
     ("gate_social_status", ("bounty", "knight", "exile", "wanted", "promoted", "noble", "outlaw", "reputation")),
     ("gate_durable_memory", ("remembered", "confessed", "truth", "never forget", "swore", "secretly")),
 )
@@ -2396,12 +2486,15 @@ def _apply_story_updater_result(
     _pre_delta_phase = prev_phase
     try:
         day_delta = int(deltas.get("clock_day_delta") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         day_delta = 0
+    # Finite-but-huge deltas (1e308) would push the day past any sane
+    # bound; clamp before adding (PG INTEGER ceiling, audit B-6).
+    day_delta = max(0, min(day_delta, 2_147_483_647))
     if day_delta > 0:
         cur_day += day_delta
         applied_fields.append("clock_day_delta")
-    _new_day = max(1, cur_day)
+    _new_day = max(1, min(cur_day, 2_147_483_647))
     # Monotonic tick resolution, same contract as the chat path: a
     # phase-only label keeps the prior tick inside its band and never
     # rewinds same-day to a band start behind it (see
@@ -2628,7 +2721,11 @@ def _apply_story_updater_result(
                 )
             )
             if target_commit is not None and target_commit.timeline_id == timeline.id:
-                existing_snap = copy.deepcopy(target_commit.snapshot_after) if isinstance(target_commit.snapshot_after, dict) else {}
+                existing_snap = (
+                    copy.deepcopy(target_commit.snapshot_after)
+                    if isinstance(target_commit.snapshot_after, dict)
+                    else {}
+                )
                 existing_snap["state_snapshot"] = copy.deepcopy(snapshot)
                 existing_snap["memory"] = story.memory
                 target_commit.snapshot_after = existing_snap

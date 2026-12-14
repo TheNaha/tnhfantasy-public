@@ -384,9 +384,7 @@ def embed_entity_into_active_spaces(
                 if not sp.dimensions:
                     sp.dimensions = len(vecs[0])
                 sp.vector_count = int(
-                    session.exec(
-                        select(func.count(EmbeddingVector.id)).where(EmbeddingVector.space_id == sp.id)
-                    ).one()
+                    session.exec(select(func.count(EmbeddingVector.id)).where(EmbeddingVector.space_id == sp.id)).one()
                     or 0
                 )
                 sp.status = "ready"
@@ -479,7 +477,14 @@ def rebuild_embedding_space(session: Session, space_id: str, *, force: bool = Tr
         )
         space.dimensions = detected_dim or space.dimensions
         space.vector_count = count_after
-        space.status = "ready" if (count_after > 0 or total == 0) and failed == 0 else ("error" if processed == 0 and total > 0 else "ready")
+        # "partial" when some entries failed (audit S-B5): the old ternary
+        # reported "ready" whenever anything processed, hiding failures.
+        if failed == 0:
+            space.status = "ready" if (count_after > 0 or total == 0) else "error"
+        elif processed == 0 and total > 0:
+            space.status = "error"
+        else:
+            space.status = "partial"
         space.last_built_at = datetime.now(timezone.utc)
         space.updated_at = datetime.now(timezone.utc)
         session.add(space)
@@ -503,6 +508,13 @@ def rebuild_embedding_space(session: Session, space_id: str, *, force: bool = Tr
             "last_error": space.last_error,
         }
     except Exception as exc:
+        # Roll back first: the inner per-entry handler may have left the
+        # session in a failed state, and committing the error row on a
+        # poisoned session would fail too (audit S-B5).
+        try:
+            session.rollback()
+        except Exception:
+            pass
         space.status = "error"
         space.last_error = str(exc)[:400]
         space.updated_at = datetime.now(timezone.utc)

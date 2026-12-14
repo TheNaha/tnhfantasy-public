@@ -105,7 +105,9 @@ def _get_enrichment_settings() -> Dict[str, Any]:
         temp = 0.35
     try:
         max_out = int(ai_cfg.get("enrichmentMaxOutputTokens", 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: a hand-edited config with 1e999 loads as inf and
+        # int(inf) raises (audit B-4/B-5, restored 2026-12-14).
         max_out = 0
     return {
         "depth": depth,
@@ -167,7 +169,18 @@ def _detect_presence_kind(
         "is not a person, but a",
     )
     has_world_marker = any(m in combined for m in world_markers)
-    person_markers = ("hair:", "eyes:", "height:", "age:", "body:", "skin:", "personality:", "outfit:", "breast", "tail")
+    person_markers = (
+        "hair:",
+        "eyes:",
+        "height:",
+        "age:",
+        "body:",
+        "skin:",
+        "personality:",
+        "outfit:",
+        "breast",
+        "tail",
+    )
     person_hits = sum(1 for m in person_markers if m in combined)
     # Strong individual-character prose cues (e.g. Eleanora, S-Class Hero 'Comet'):
     # multiple third-person singular pronouns plus personal traits without explicit
@@ -229,7 +242,11 @@ def _clean_card_summary(
     cleaned = re.sub(r"(?m)^\s*#+\s*[^\n]+$", " ", cleaned)
     cleaned = re.sub(r"^\s*[\w\s]+\s*=\s*", "", cleaned)
     # Strip raw key-value card headers ("Name: Dani Age: 21 years old Height: 5'4 ...")
-    cleaned = re.sub(r"(?i)\b(?:name|full|nickname|pronouns|identity|sex|sexuality|age|height|skin|hair|eyes|body|species|gender|ethnicity|occupation|archetype|overview|personality)\s*:\s*", "", cleaned)
+    cleaned = re.sub(
+        r"(?i)\b(?:name|full|nickname|pronouns|identity|sex|sexuality|age|height|skin|hair|eyes|body|species|gender|ethnicity|occupation|archetype|overview|personality)\s*:\s*",
+        "",
+        cleaned,
+    )
     cleaned = re.sub(r"[-*_#`{}[\]=]{2,}", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .:-,;{}[]")
     if not cleaned or len(cleaned) < 12:
@@ -263,14 +280,25 @@ def _normalize_blueprint_calendar(
     if isinstance(raw_cal, dict) and raw_cal:
         patched_cal = dict(raw_cal)
         raw_phases = patched_cal.get("phases")
-        hours_per_day = int(patched_cal.get("hours_per_day") or 24)
-        minutes_per_hour = int(patched_cal.get("minutes_per_hour") or 60)
+        # LLM-synthesized calendars are unvalidated JSON: int(inf) raises
+        # OverflowError, int("x") ValueError — either would abort the whole
+        # blueprint. Fall back per-field (restored 2026-12-14, audit B-5).
+        try:
+            hours_per_day = int(patched_cal.get("hours_per_day") or 24)
+        except (TypeError, ValueError, OverflowError):
+            hours_per_day = 24
+        try:
+            minutes_per_hour = int(patched_cal.get("minutes_per_hour") or 60)
+        except (TypeError, ValueError, OverflowError):
+            minutes_per_hour = 60
         if isinstance(raw_phases, list) and len(raw_phases) >= 2 and minutes_per_hour >= 30:
-            numeric_ticks = [
-                int(p["start_tick"])
-                for p in raw_phases
-                if isinstance(p, dict) and isinstance(p.get("start_tick"), (int, float))
-            ]
+            numeric_ticks = []
+            for _p in raw_phases:
+                if isinstance(_p, dict) and isinstance(_p.get("start_tick"), (int, float)):
+                    try:
+                        numeric_ticks.append(int(_p["start_tick"]))
+                    except (TypeError, ValueError, OverflowError):
+                        continue
             if numeric_ticks and 0 < max(numeric_ticks) < hours_per_day:
                 scaled_phases = []
                 for p in raw_phases:
@@ -285,9 +313,18 @@ def _normalize_blueprint_calendar(
         is_modern = any(
             k in combined
             for k in (
-                "modern", "contemporary", "university", "college", "high school",
-                "apartment", "smartphone", "suburban", "convenience store", "campus",
-                "nothing here is magical", "ordinary day",
+                "modern",
+                "contemporary",
+                "university",
+                "college",
+                "high school",
+                "apartment",
+                "smartphone",
+                "suburban",
+                "convenience store",
+                "campus",
+                "nothing here is magical",
+                "ordinary day",
             )
         )
         seed: Dict[str, Any] = {}
@@ -309,7 +346,10 @@ def _normalize_blueprint_calendar(
                 "hours_per_day": 24,
                 "minutes_per_hour": 60,
             }
-        elif any(k in combined for k in ("medieval", "kingdom", "guild", "dungeon", "magic", "elven", "isekai", "knight", "realm")):
+        elif any(
+            k in combined
+            for k in ("medieval", "kingdom", "guild", "dungeon", "magic", "elven", "isekai", "knight", "realm")
+        ):
             seed = {
                 "day_noun": "Day",
                 "era_name": "Age of Legends",
@@ -375,7 +415,7 @@ def _assign_location_coordinates_and_edges(
             seen_pairs.add(pair)
             try:
                 ticks = int(conn.get("travel_ticks", 25))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 ticks = 25
             edges.append(
                 {
@@ -495,8 +535,16 @@ def _build_visual_prompts(
     is_modern = any(
         k in combined_low
         for k in (
-            "modern", "contemporary", "university", "college", "high school",
-            "apartment", "suburban", "convenience store", "campus", "city",
+            "modern",
+            "contemporary",
+            "university",
+            "college",
+            "high school",
+            "apartment",
+            "suburban",
+            "convenience store",
+            "campus",
+            "city",
         )
     )
     banner_prompt = str(llm_bp.get("world_banner_prompt") or "").strip() or (
@@ -513,7 +561,13 @@ def _build_visual_prompts(
         if not str(loc.get("image_prompt") or "").strip():
             atmos = str(loc.get("atmosphere") or "").strip()
             ldesc = re.sub(r"\s+", " ", str(loc.get("description") or "").strip())[:180]
-            parts = [str(loc.get("name") or "Scene"), ldesc, atmos, f"setting of {world_name}", "scenery, no humans, environmental illustration, no text"]
+            parts = [
+                str(loc.get("name") or "Scene"),
+                ldesc,
+                atmos,
+                f"setting of {world_name}",
+                "scenery, no humans, environmental illustration, no text",
+            ]
             loc["image_prompt"] = ", ".join(p for p in parts if p)[:450]
     return {
         "banner_prompt": banner_prompt[:600],
@@ -796,7 +850,9 @@ async def _analyze_avatar_with_vision(
     b64_img = base64.b64encode(avatar_bytes).decode("ascii")
     data_uri = f"data:image/png;base64,{b64_img}"
     blocks = app_config.get_system_prompt_blocks() or {}
-    system_prompt = blocks.get("vision_avatar_analysis") or app_config.DEFAULT_CONFIG["system_prompts"]["vision_avatar_analysis"]
+    system_prompt = (
+        blocks.get("vision_avatar_analysis") or app_config.DEFAULT_CONFIG["system_prompts"]["vision_avatar_analysis"]
+    )
     user_content = [
         {
             "type": "text",
@@ -1394,10 +1450,31 @@ def _derive_scenario_title(text: str, idx: int, loc: Optional[str] = None) -> st
     # Check for quotes naming a tavern, forge, institution, etc. Dialogue lines
     # ("Oh, good! You...", "Hey, you!...", "So... uh...") are NOT place names:
     # reject quotes containing dialogue punctuation or conversational starters.
-    _DIALOGUE_STARTERS = frozenset({
-        "oh", "hey", "so", "well", "wait", "um", "uh", "ah", "hi", "hello",
-        "no", "yes", "yeah", "nope", "wow", "whoa", "hm", "hmm", "you", "i", "we",
-    })
+    _DIALOGUE_STARTERS = frozenset(
+        {
+            "oh",
+            "hey",
+            "so",
+            "well",
+            "wait",
+            "um",
+            "uh",
+            "ah",
+            "hi",
+            "hello",
+            "no",
+            "yes",
+            "yeah",
+            "nope",
+            "wow",
+            "whoa",
+            "hm",
+            "hmm",
+            "you",
+            "i",
+            "we",
+        }
+    )
     m_name = re.search(r"['\"‘“]([^'\"’”]{3,35})['\"’”]", text or "")
     if m_name:
         spot = m_name.group(1).strip()
@@ -1440,20 +1517,114 @@ _SECOND_PERSON_RE = re.compile(
 )
 
 _DUAL_NON_NAME_WORDS = {
-    "the", "of", "in", "at", "on", "to", "for", "from", "with", "by", "a", "an",
-    "world", "city", "town", "village", "academy", "school", "university", "college",
-    "house", "apartment", "manor", "castle", "tower", "guild", "kingdom", "empire",
-    "brass", "smoke", "sticky", "notes", "sugar", "blood", "iron", "fire", "ice",
-    "night", "day", "sun", "moon", "star", "light", "dark", "shadow", "rain", "storm",
-    "law", "order", "beauty", "beast", "magic", "sword", "shield",
+    "the",
+    "of",
+    "in",
+    "at",
+    "on",
+    "to",
+    "for",
+    "from",
+    "with",
+    "by",
+    "a",
+    "an",
+    "world",
+    "city",
+    "town",
+    "village",
+    "academy",
+    "school",
+    "university",
+    "college",
+    "house",
+    "apartment",
+    "manor",
+    "castle",
+    "tower",
+    "guild",
+    "kingdom",
+    "empire",
+    "brass",
+    "smoke",
+    "sticky",
+    "notes",
+    "sugar",
+    "blood",
+    "iron",
+    "fire",
+    "ice",
+    "night",
+    "day",
+    "sun",
+    "moon",
+    "star",
+    "light",
+    "dark",
+    "shadow",
+    "rain",
+    "storm",
+    "law",
+    "order",
+    "beauty",
+    "beast",
+    "magic",
+    "sword",
+    "shield",
 }
 
 _COMMON_FIRST_WORD_STOP = {
-    "the", "new", "old", "red", "blue", "dark", "grey", "gray", "sun", "moon", "star",
-    "day", "night", "rain", "wind", "fire", "ice", "iron", "gold", "silver", "glass",
-    "stone", "wood", "rose", "lily", "may", "art", "max", "grace", "hope", "faith",
-    "joy", "ash", "ivy", "sage", "sky", "brook", "cliff", "glen", "vale", "marsh",
-    "rook", "king", "queen", "lord", "lady", "sir", "miss", "master", "doctor", "prof",
+    "the",
+    "new",
+    "old",
+    "red",
+    "blue",
+    "dark",
+    "grey",
+    "gray",
+    "sun",
+    "moon",
+    "star",
+    "day",
+    "night",
+    "rain",
+    "wind",
+    "fire",
+    "ice",
+    "iron",
+    "gold",
+    "silver",
+    "glass",
+    "stone",
+    "wood",
+    "rose",
+    "lily",
+    "may",
+    "art",
+    "max",
+    "grace",
+    "hope",
+    "faith",
+    "joy",
+    "ash",
+    "ivy",
+    "sage",
+    "sky",
+    "brook",
+    "cliff",
+    "glen",
+    "vale",
+    "marsh",
+    "rook",
+    "king",
+    "queen",
+    "lord",
+    "lady",
+    "sir",
+    "miss",
+    "master",
+    "doctor",
+    "prof",
 }
 
 
@@ -1613,7 +1784,8 @@ async def _enforce_neutral_setting_text(
     owner_note = (
         f"- Because '{label}' is a private/owned room, you may mention the owner's static belongings or ownership, "
         "but NEVER narrate active scenes, dialogue, or interactions.\n"
-        if loc_title and any(
+        if loc_title
+        and any(
             re.search(rf"\b{re.escape(str(n).split()[0])}(?:['’]s|s['’])?\b", loc_title, re.IGNORECASE)
             for n in character_names
             if str(n or "").strip() and len(str(n).split()[0]) >= 3
@@ -1632,9 +1804,7 @@ async def _enforce_neutral_setting_text(
     )
     for _attempt in range(2):
         user_msg = (
-            f"{kind.title()} Name: {label}\n"
-            f"Violations to remove: {', '.join(violations[:8])}\n\n"
-            f"Draft:\n{current}"
+            f"{kind.title()} Name: {label}\nViolations to remove: {', '.join(violations[:8])}\n\nDraft:\n{current}"
         )
         rewritten = await _run_field_text(session, system_prompt=sys_prompt, user_content=user_msg, floor=1200)
         rewritten = (rewritten or "").strip()
@@ -1669,9 +1839,7 @@ async def _enrich_scenarios_with_llm(
         return scenarios
     loc_names = [str(l.get("name") or "").strip() for l in (locations or []) if isinstance(l, dict) and l.get("name")]
     phase_names = [
-        p["name"] if isinstance(p, dict) and p.get("name") else str(p)
-        for p in (calendar.get("phases") or [])
-        if p
+        p["name"] if isinstance(p, dict) and p.get("name") else str(p) for p in (calendar.get("phases") or []) if p
     ]
     batch = scenarios[:12]
     items_text = "\n".join(
@@ -2039,47 +2207,22 @@ def _field_evidence(char_name: str, description: str, personality: str, scenario
 
 
 _PERSONALITY_FIELD_PROMPT = (
-    "You distill a character card's personality into a deep, verbose, richly textured personality dossier for a "
-    "living-world roleplay engine. Write 3-4 full paragraphs covering: core temperament and emotional architecture; "
-    "how they present to strangers vs close intimates; distinct speech patterns, cadence, physical tells, and habits; "
-    "deepest desires, quiet insecurities, boundaries, and internal contradictions; and how their mood shifts under "
-    "stress, affection, or surprise. Ground every detail in the card evidence — expand implications with psychological "
-    "depth, never contradict the card. Plain prose, no markdown headings. Return the profile text only."
+    "You distill a character card's personality into a rich personality profile for a living-world roleplay engine. Write 3-5 sentences (more if the card supports it): core traits, how they present to strangers vs intimates, speech habits and tells, wants and fears, and the contradictions that make them playable. Distill ONLY what the card evidence supports — never contradict it, never invent a backstory. Plain prose, no markdown, no labels. Return the profile text only."
 )
 _SCENARIO_FIELD_PROMPT = (
-    "You write a vivid, evocative scenario setup for a character card entering a living-world roleplay engine. Write "
-    "2 rich paragraphs covering: where and when the scene opens, the ambient atmosphere, {{user}}'s exact relationship "
-    "and role in this world as the card implies, the immediate dramatic or emotional hook, and what is at stake if "
-    "things shift. Ground every claim in the card evidence; expand implication into concrete scene facts without "
-    "contradicting the card. Plain prose, no markdown. Return the scenario text only."
+    "You write the scenario (scene setup) for a character card entering a living-world roleplay engine. Write one rich paragraph (3-6 sentences): where and when the story opens, {{user}}'s role in it as the card implies, the central tension or hook, and what is at stake. Distill ONLY what the card evidence supports; expand implication into concrete scene facts but never contradict the card. Plain prose, no markdown. Return the scenario text only."
 )
 _WORLD_DESCRIPTION_FIELD_PROMPT = (
-    "You write a comprehensive, atmospheric encyclopedia overview of a roleplay world for a living-world engine. "
-    "Write 3-4 rich paragraphs covering: the physical setting, geography, climate, and sensory texture; daily rhythms "
-    "and local culture; social structures, institutions, or factions that shape life here; and the underlying tensions, "
-    "customs, or operating rules (magic/tech/social norms) that give scenes stakes. Strict neutral third person — "
-    "NEVER use 'you'/'your' or name individual cast members. Plain prose, no markdown. Return the description only."
+    "You describe a roleplay world for a living-world engine. Write 4-6 strictly setting-first sentences: what this place is, its atmosphere and sensory texture, social/magic/tech rules, and the central tension that gives scenes stakes. Never use 'you'/'your' and do not turn the world overview into a character biography. Ground every claim in the card evidence. Plain prose, no markdown. Return the description only."
 )
 _LOCATION_DETAIL_FIELD_PROMPT = (
-    "You write an encyclopedic, atmospheric entry for one location in a roleplay world. Return exactly two labeled blocks:\n"
-    "DESCRIPTION: 2-3 rich, vivid third-person paragraphs detailing architecture, spatial layout, lighting across times "
-    "of day, textures, ambient sounds, smells, and ordinary everyday activity. NEVER use 'you'/'your' or narrate active "
-    "character scenes.\n"
-    "ATMOSPHERE: 1-2 evocative sensory sentences a writer can reuse immediately.\n"
-    "Ground both in the card evidence provided. No markdown."
+    "You describe one reusable physical place in a roleplay world. Return exactly three lines:\nDESCRIPTION: 2-3 strictly character-neutral sentences describing the physical space, architecture, objects, and general purpose — NEVER mention any character's name, 'you'/'your', or scripted events/dialogue.\nATMOSPHERE: one short character-neutral sensory sentence (light, sound, smell, texture).\nIMAGE_PROMPT: one comma-separated renderable empty-scenery prompt (setting, lighting, weather, architecture, mood, no humans, no text).\nGround all three in the card evidence provided; invent texture, not contradictions. No markdown."
 )
 _MES_EXAMPLE_FIELD_PROMPT = (
-    "You write example dialogue (<START> blocks) for a character card, matching the greeting's voice, tics, and "
-    "formatting exactly. Write 3 vivid exchanges: {{user}} speaks, then the character replies in authentic voice "
-    "(action in asterisks if the greeting does that). Reuse names/places the card establishes. Return only the "
-    "exchanges, each block separated by <START>."
+    "You write example dialogue (<START> blocks) for a character card, matching the greeting's voice, tics, and formatting exactly. Write 2 short exchanges: {{user}} speaks, then the character replies in voice (action in asterisks if the greeting does that). Reuse names/places the card establishes. Return only the exchanges, each block separated by <START>."
 )
 _LORE_SYNTHESIS_PROMPT = (
-    "You write rich, encyclopedic codex lore entries for a roleplay world. Return ONLY JSON: "
-    '{"entries": [{"keys": ["trigger", "words"], "category": "faction|place|rule|history|culture|item|figure", '
-    '"content": "2-3 vivid paragraphs of grounded worldbuilding lore, concrete customs, sensory details, and actionable hooks"}]}. '
-    "Write 6-10 rich entries grounded in the card evidence covering the world's culture, operating rules, institutions, "
-    "neighborhoods, customs, and history. Distill and expand naturally, never contradict."
+    'You write codex lore entries for a roleplay world whose card carries no embedded lorebook. Return ONLY JSON: {"entries": [{"keys": ["trigger", "words"], "category": "faction|place|rule|history|item|figure", "content": "one standalone fact a scene can act on, 1-3 sentences"}]}. Write 3-6 entries grounded in the card evidence: the world\'s operating rules, its factions or powers, its defining places, its stakes. Distill, never contradict.'
 )
 
 
@@ -2374,8 +2517,7 @@ async def _synthesize_card_blueprint(
             session,
             kind="world_onboarding",
             system_prompt=llm_system,
-            user_content=llm_user
-            + "\n\nIMPORTANT: reply with valid JSON only — no markdown fences, no commentary.",
+            user_content=llm_user + "\n\nIMPORTANT: reply with valid JSON only — no markdown fences, no commentary.",
             max_output_tokens=bp_token_budget,
             temperature=0.1,
             timeout=180.0,
@@ -2384,7 +2526,9 @@ async def _synthesize_card_blueprint(
 
     # 3. Combine Vision + LLM + Heuristic fallbacks
     presence_kind = _detect_presence_kind(char_name, description, personality, llm_bp.get("presence_kind"))
-    provenance["presence_kind"] = "enriched" if llm_bp.get("presence_kind") in ("person", "entity", "place") else "fallback"
+    provenance["presence_kind"] = (
+        "enriched" if llm_bp.get("presence_kind") in ("person", "entity", "place") else "fallback"
+    )
     is_world_card = presence_kind == "place" or _looks_like_world_card_data(description, personality)
     card_summary = _clean_card_summary(char_name, description, personality, llm_bp.get("card_summary"))
     provenance["card_summary"] = "enriched" if llm_bp.get("card_summary") else "fallback"
@@ -2477,7 +2621,9 @@ async def _synthesize_card_blueprint(
                 locations.append(
                     {
                         "name": str(eloc["name"]).strip()[:75],
-                        "description": str(eloc.get("description") or f"Region in {char_name}'s world.")[:_LOCATION_DESCRIPTION_CAP],
+                        "description": str(eloc.get("description") or f"Region in {char_name}'s world.")[
+                            :_LOCATION_DESCRIPTION_CAP
+                        ],
                         "atmosphere": str(eloc.get("atmosphere") or "").strip()[:_ATMOSPHERE_CAP],
                         "tags": eloc.get("tags") if isinstance(eloc.get("tags"), list) else ["world location"],
                         "default_time": str(eloc.get("default_time") or default_time),
@@ -2579,7 +2725,9 @@ async def _synthesize_card_blueprint(
     provenance["personality"] = "card" if len(personality) >= 120 else "fallback"
     provenance["scenario"] = "card" if len(scenario_text) >= 120 else "fallback"
     provenance["world_name"] = "enriched" if llm_bp.get("world_name") else "fallback"
-    provenance["world_description"] = "enriched" if len(str(llm_bp.get("world_description") or "")) >= 200 else "fallback"
+    provenance["world_description"] = (
+        "enriched" if len(str(llm_bp.get("world_description") or "")) >= 200 else "fallback"
+    )
     provenance["lorebook"] = "card" if mapped_book else "fallback"
 
     if depth != "fast":
@@ -2626,7 +2774,9 @@ async def _synthesize_card_blueprint(
             _filled = await _run_field_text(
                 session,
                 system_prompt=_loc_prompt,
-                user_content=(f"Place: {_loc.get('name')}\nExisting note: {_loc.get('description') or ''}\n\n{_evidence}"),
+                user_content=(
+                    f"Place: {_loc.get('name')}\nExisting note: {_loc.get('description') or ''}\n\n{_evidence}"
+                ),
                 floor=600,
             )
             _desc_part, _atmos_part, _img_part = _filled, "", ""
@@ -2730,7 +2880,9 @@ async def _synthesize_card_blueprint(
     raw_calendar = llm_bp.get("calendar")
     raw_connections = llm_bp.get("location_connections")
     raw_schedule = llm_bp.get("character_schedule")
-    if depth != "fast" and (not isinstance(raw_calendar, dict) or not raw_connections or (presence_kind != "place" and not raw_schedule)):
+    if depth != "fast" and (
+        not isinstance(raw_calendar, dict) or not raw_connections or (presence_kind != "place" and not raw_schedule)
+    ):
         _sched_prompt = _enrichment_prompt(
             "world_schedules_enrich",
             app_config.DEFAULT_CONFIG["system_prompts"]["world_schedules_enrich"],
@@ -2779,9 +2931,7 @@ async def _synthesize_card_blueprint(
     provenance["locations"] = "enriched" if locations else "missing"
     provenance["location_connections"] = "enriched" if raw_connections else "fallback"
 
-    character_schedule = _build_character_schedule(
-        char_name, presence_kind, world_calendar, locations, raw_schedule
-    )
+    character_schedule = _build_character_schedule(char_name, presence_kind, world_calendar, locations, raw_schedule)
     provenance["character_schedule"] = "enriched" if raw_schedule else "fallback"
 
     art_prompts = _build_visual_prompts(world_name, world_description, locations, llm_bp)
@@ -3010,7 +3160,8 @@ async def _synthesize_card_blueprint(
         "source_card": source_card,
         "world": {
             "mode": "merge" if existing_world_match else "create",
-            "existing_world_id": char_data.get("world_id") or (existing_world_match.id if existing_world_match else None),
+            "existing_world_id": char_data.get("world_id")
+            or (existing_world_match.id if existing_world_match else None),
             "suggested_existing_world_id": existing_world_match.id if existing_world_match else None,
             "suggested_existing_world_name": existing_world_match.name if existing_world_match else None,
             "auto_merge_by_name": True,
@@ -4408,7 +4559,9 @@ def commit_world_blueprint(
     else:
         changed_world = False
         if isinstance(raw_cal, dict) and raw_cal and not (world.calendar or {}).get("era_name"):
-            world.calendar = _normalize_blueprint_calendar(raw_cal, world_name=world.name, description=world.description or "")
+            world.calendar = _normalize_blueprint_calendar(
+                raw_cal, world_name=world.name, description=world.description or ""
+            )
             changed_world = True
         if raw_art_prompts and not (world.art_prompts or {}).get("banner_prompt"):
             world.art_prompts = {**(world.art_prompts or {}), **raw_art_prompts}
@@ -4439,7 +4592,11 @@ def commit_world_blueprint(
         for idx, entry in enumerate(lore_cfg.get("entries") or []):
             if not isinstance(entry, dict) or not entry.get("content"):
                 continue
-            keys = [str(k).strip() for k in (entry.get("keys") if isinstance(entry.get("keys"), list) else []) if str(k).strip()]
+            keys = [
+                str(k).strip()
+                for k in (entry.get("keys") if isinstance(entry.get("keys"), list) else [])
+                if str(k).strip()
+            ]
             is_constant = bool(entry.get("constant", False))
             # Keyed entries stay triggered (`always_on=False`) unless explicitly
             # marked `always_on=True`, so character hobbies/trivia do not leak
@@ -4573,7 +4730,7 @@ def commit_world_blueprint(
             continue
         try:
             travel_ticks = max(5, min(240, int(conn_bp.get("travel_ticks", 25))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             travel_ticks = 25
         terrain = str(conn_bp.get("terrain") or "route").strip()[:80]
         _safe_create_world_edge(
@@ -4816,8 +4973,10 @@ def commit_world_blueprint(
 
     _bp_cal = _ts_bp.resolve_calendar(world)
     _default_loc_obj = next(iter(locations_by_name.values()), None)
-    _default_cast_ids = [c.id for c in characters_by_name.values()] if characters_by_name else (
-        [primary_character.id] if primary_character else []
+    _default_cast_ids = (
+        [c.id for c in characters_by_name.values()]
+        if characters_by_name
+        else ([primary_character.id] if primary_character else [])
     )
     _default_lorebook_ids = [created_lorebook_id] if "created_lorebook_id" in locals() and created_lorebook_id else []
     _bp_snapshot = dict(payload.get("initial_state_snapshot") or {})
@@ -4835,13 +4994,17 @@ def commit_world_blueprint(
             continue
         desc_text = str(scen_bp.get("description") or "").strip()
         first_mes_text = str(scen_bp.get("first_mes") or desc_text).strip()
-        scen_loc_name = str(
-            scen_bp.get("location_name")
-            or scen_bp.get("default_location")
-            or scen_bp.get("location")
-            or _bp_wc.get("location")
-            or ""
-        ).strip().lower()
+        scen_loc_name = (
+            str(
+                scen_bp.get("location_name")
+                or scen_bp.get("default_location")
+                or scen_bp.get("location")
+                or _bp_wc.get("location")
+                or ""
+            )
+            .strip()
+            .lower()
+        )
         scen_loc = locations_by_name.get(scen_loc_name) if scen_loc_name else None
         if scen_loc is None and locations_by_name and first_mes_text:
             low_mes = first_mes_text.lower()
@@ -4867,11 +5030,11 @@ def commit_world_blueprint(
         scen_day = coerce_int(scen_bp.get("start_day") or _bp_wc.get("day"), 1)
         import copy as _scen_copy
 
-        scen_resolved_phase = (
-            _ts_bp.phase_at_tick(_bp_cal, scen_tick) if scen_tick is not None else scen_phase or None
-        )
+        scen_resolved_phase = _ts_bp.phase_at_tick(_bp_cal, scen_tick) if scen_tick is not None else scen_phase or None
         scen_snapshot = _scen_copy.deepcopy(_bp_snapshot) if isinstance(_bp_snapshot, dict) else {}
-        scen_wc = dict(scen_snapshot.get("world_clock") or {}) if isinstance(scen_snapshot.get("world_clock"), dict) else {}
+        scen_wc = (
+            dict(scen_snapshot.get("world_clock") or {}) if isinstance(scen_snapshot.get("world_clock"), dict) else {}
+        )
         scen_wc["day"] = scen_day
         if scen_tick is not None:
             scen_wc["tick"] = scen_tick
@@ -5207,7 +5370,10 @@ async def enrich_blueprint_stage(
     world_desc = str(world.get("description") or "")
     char_name = str(primary.get("name") or "Character")
     presence_kind = _detect_presence_kind(
-        char_name, str(primary.get("description") or ""), str(primary.get("personality") or ""), primary.get("presence_kind")
+        char_name,
+        str(primary.get("description") or ""),
+        str(primary.get("personality") or ""),
+        primary.get("presence_kind"),
     )
     engine_used = "heuristic"
 

@@ -1262,6 +1262,12 @@ def _validate_config(config: dict[str, Any]) -> None:
         _check_range("ai", "enrichmentMaxOutputTokens", ai.get("enrichmentMaxOutputTokens"), minimum=0, maximum=1048576)
         _check_bool("ai", "enrichmentUseVision", ai.get("enrichmentUseVision"))
         _check_bool("ai", "enrichmentAutoGenerateArt", ai.get("enrichmentAutoGenerateArt"))
+        # Reranker leaves (audit B-10): allow-listed but previously
+        # unvalidated — a string/inf rerankerMinScore persisted, then
+        # `float(...)` in reranker_config() raised on every retrieval.
+        _check_bool("ai", "rerankerEnabled", ai.get("rerankerEnabled"))
+        _check_str("ai", "rerankerModel", ai.get("rerankerModel"))
+        _check_range("ai", "rerankerMinScore", ai.get("rerankerMinScore"), minimum=-15, maximum=15)
 
     if "generator" in config:
         generator = _section_body(config, "generator")

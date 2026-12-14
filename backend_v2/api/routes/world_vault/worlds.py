@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 from pydantic import field_validator
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from api.routes.world_vault.crud_tails import apply_update, delete_entity, get_or_404, persist_new
 from api.routes.world_vault.update_guards import reject_explicit_null
@@ -83,8 +83,7 @@ def _validate_tick_phases(calendar: dict | None) -> None:
     # names so a stored band-dict calendar validates against string labels
     # (and vice versa) instead of dict-vs-string equality.
     phase_names = [
-        entry["name"] if isinstance(entry, dict) and isinstance(entry.get("name"), str) else entry
-        for entry in phases
+        entry["name"] if isinstance(entry, dict) and isinstance(entry.get("name"), str) else entry for entry in phases
     ]
     for entry in raw:
         name = entry["name"] if isinstance(entry, dict) and isinstance(entry.get("name"), str) else entry
@@ -139,14 +138,16 @@ def list_worlds(
     char_avatars_by_world: dict[str, list[dict]] = {wid: [] for wid in world_ids}
     if world_ids:
         for wid, img in session.exec(
-            select(Location.world_id, Location.image_path)
-            .where(Location.world_id.in_(world_ids), Location.image_path.is_not(None))
+            select(Location.world_id, Location.image_path).where(
+                Location.world_id.in_(world_ids), Location.image_path.is_not(None)
+            )
         ).all():
             if wid and img and wid not in loc_art_by_world:
                 loc_art_by_world[wid] = img
         for wid, cid, cname, av in session.exec(
-            select(Character.world_id, Character.id, Character.name, Character.avatar_path)
-            .where(Character.world_id.in_(world_ids))
+            select(Character.world_id, Character.id, Character.name, Character.avatar_path).where(
+                Character.world_id.in_(world_ids)
+            )
         ).all():
             if wid in char_avatars_by_world and len(char_avatars_by_world[wid]) < 4:
                 char_avatars_by_world[wid].append({"id": cid, "name": cname, "avatar_path": av})
@@ -162,7 +163,8 @@ def list_worlds(
                 "counts": counts[w.id],
                 "resolved_cover_image_path": resolved_cover,
                 "preview_avatars": avatars,
-                "is_bucket": bool(getattr(w, "is_default", False)) or (w.name or "").strip().lower().startswith("freeform"),
+                "is_bucket": bool(getattr(w, "is_default", False))
+                or (w.name or "").strip().lower().startswith("freeform"),
             }
         )
     return out
@@ -269,11 +271,7 @@ def get_world_dashboard(
 
     # Resolve available timelines and the active overlay view (Canon vs Live Timeline)
     world_timelines = list(
-        session.exec(
-            select(Timeline)
-            .where(Timeline.world_id == world_id)
-            .order_by(Timeline.updated_at.desc())
-        ).all()
+        session.exec(select(Timeline).where(Timeline.world_id == world_id).order_by(Timeline.updated_at.desc())).all()
     )
     available_timelines = [
         {
@@ -349,7 +347,9 @@ def get_world_dashboard(
                 "source_location_id": e.source_entity_id,
                 "target_location_id": e.target_entity_id,
                 "label": e.label,
-                "travel_ticks": (e.edge_metadata or {}).get("travel_ticks", 30) if isinstance(e.edge_metadata, dict) else 30,
+                "travel_ticks": (e.edge_metadata or {}).get("travel_ticks", 30)
+                if isinstance(e.edge_metadata, dict)
+                else 30,
                 "terrain": (e.edge_metadata or {}).get("terrain") if isinstance(e.edge_metadata, dict) else None,
             }
             for e in raw_edges
@@ -428,7 +428,9 @@ def get_world_dashboard(
             for p in personas
         ],
         "stories": [{"id": s.id, "title": s.title, "timeline_id": s.timeline_id} for s in stories],
-        "chats": [{"id": c.id, "name": c.name, "character_id": c.character_id, "timeline_id": c.timeline_id} for c in chats],
+        "chats": [
+            {"id": c.id, "name": c.name, "character_id": c.character_id, "timeline_id": c.timeline_id} for c in chats
+        ],
         "locations": [
             {
                 "id": l.id,
@@ -884,8 +886,10 @@ def delete_crossover(
 class WorldArtGenerateRequest(BaseModel):
     art_kind: str = "cover"  # "cover" | "map"
     prompt: str | None = None
-    width: int = 1280
-    height: int = 720
+    # Bounds (B-6): unbounded values reached provider payloads unchecked.
+    # Restored 2026-12-14 (audit B-6: overhaul commit dropped the Field).
+    width: int = Field(default=1280, ge=64, le=4096)
+    height: int = Field(default=720, ge=64, le=4096)
 
 
 @router.post("/{world_id}/generate-art")
@@ -902,11 +906,7 @@ async def generate_world_art(
         raise ValidationError("art_kind must be 'cover' or 'map'")
 
     art_prompts = world.art_prompts if isinstance(world.art_prompts, dict) else {}
-    default_prompt = (
-        art_prompts.get("map_prompt")
-        if art_kind == "map"
-        else art_prompts.get("cover_prompt")
-    )
+    default_prompt = art_prompts.get("map_prompt") if art_kind == "map" else art_prompts.get("cover_prompt")
     if not default_prompt:
         if art_kind == "map":
             default_prompt = (
@@ -1021,10 +1021,7 @@ def re_enrich_world(
             else {}
         )
         pname = str(inferred.get("name") or inferred.get("role_title") or f"{world.name} Protagonist").strip()[:60]
-        pdesc = (
-            str(inferred.get("description") or "").strip()
-            or f"A protagonist living in {world.name}."
-        )
+        pdesc = str(inferred.get("description") or "").strip() or f"A protagonist living in {world.name}."
         world_persona = Persona(
             name=pname,
             description=pdesc,
@@ -1091,7 +1088,9 @@ def re_enrich_world(
 
     # If the world has no scenarios at all but has a character with first_mes / alternate_greetings, mint First Scenarios
     if not scenarios and primary_char:
-        greetings = [g for g in [primary_char.first_mes, *(primary_char.alternate_greetings or [])] if g and str(g).strip()]
+        greetings = [
+            g for g in [primary_char.first_mes, *(primary_char.alternate_greetings or [])] if g and str(g).strip()
+        ]
         if not greetings:
             greetings = [f"Begin your journey in {world.name} with {primary_char.name}."]
         for idx, gtext in enumerate(greetings[:8]):
@@ -1121,9 +1120,7 @@ def re_enrich_world(
     # Lorebook hygiene: keyless entries -> always_on=True, keyed entries -> always_on=False (if not explicitly set)
     lore_entries_updated = 0
     if all_lb_ids:
-        lb_entries = list(
-            session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id.in_(all_lb_ids))).all()
-        )
+        lb_entries = list(session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id.in_(all_lb_ids))).all())
         for e in lb_entries:
             keys = [k for k in (e.keys or []) if k]
             if not keys and not e.always_on:
@@ -1210,8 +1207,10 @@ class ArtStudioBatchItem(BaseModel):
     target_id: str | None = None
     prompt: str
     negative_prompt: str | None = None
-    width: int | None = None
-    height: int | None = None
+    # Bounded like WorldArtGenerateRequest; these flow into job payloads
+    # and (for steps/cfg below) onto the persisted World row (audit B-6).
+    width: int | None = Field(default=None, ge=64, le=4096)
+    height: int | None = Field(default=None, ge=64, le=4096)
 
 
 class ArtStudioBatchGenerateRequest(BaseModel):
@@ -1220,8 +1219,8 @@ class ArtStudioBatchGenerateRequest(BaseModel):
     lora: str | None = None
     style_hint: str = ""
     negative_prompt: str | None = None
-    steps: int | None = None
-    cfg: float | None = None
+    steps: int | None = Field(default=None, ge=1, le=150)
+    cfg: float | None = Field(default=None, ge=0, le=30)
     sampler_name: str | None = None
     scheduler: str | None = None
     items: list[ArtStudioBatchItem] = []
@@ -1287,19 +1286,23 @@ async def suggest_world_art_prompts(
         elif kind == "persona" and t.target_id in personas:
             pr = personas[t.target_id]
             label = pr.name
-            context_text = f"Protagonist / player persona portrait for {pr.name} in {world.name}: {(pr.description or '')[:320]}"
+            context_text = (
+                f"Protagonist / player persona portrait for {pr.name} in {world.name}: {(pr.description or '')[:320]}"
+            )
         else:
             continue
 
-        resolved_targets.append({
-            "index": idx,
-            "kind": kind,
-            "target_id": t.target_id,
-            "label": label,
-            "context": context_text,
-            "width": w_dim,
-            "height": h_dim,
-        })
+        resolved_targets.append(
+            {
+                "index": idx,
+                "kind": kind,
+                "target_id": t.target_id,
+                "label": label,
+                "context": context_text,
+                "width": w_dim,
+                "height": h_dim,
+            }
+        )
 
     if not resolved_targets:
         return {"model_family": family, "preset": preset, "prompts": []}
@@ -1317,17 +1320,15 @@ async def suggest_world_art_prompts(
 
     _blocks = _app_config.get_system_prompt_blocks()
     _base_art_prompt = (
-        _blocks.get("world_art_studio")
-        or _app_config.DEFAULT_CONFIG["system_prompts"]["world_art_studio"]
+        _blocks.get("world_art_studio") or _app_config.DEFAULT_CONFIG["system_prompts"]["world_art_studio"]
     )
     sys_prompt = (
         f"{_base_art_prompt}\n"
         f"Target model family: {preset['label']} ({preset['dialect']} dialect). {dialect_instr}\n"
-        "Return strict JSON only (no markdown): {\"prompts\": [{\"index\": 0, \"prompt\": \"...\"}]}"
+        'Return strict JSON only (no markdown): {"prompts": [{"index": 0, "prompt": "..."}]}'
     )
     items_block = "\n".join(
-        f"{item['index']}. [{item['kind']}] {item['label']} — {item['context']}"
-        for item in resolved_targets
+        f"{item['index']}. [{item['kind']}] {item['label']} — {item['context']}" for item in resolved_targets
     )
     user_prompt = (
         f"World: {world.name}\n"
@@ -1358,7 +1359,11 @@ async def suggest_world_art_prompts(
     out = []
     for item in resolved_targets:
         body = llm_by_idx.get(item["index"]) or item["context"]
-        if preset["dialect"] == "danbooru" and item["kind"] in ("cover", "map", "location") and "no humans" not in body.lower():
+        if (
+            preset["dialect"] == "danbooru"
+            and item["kind"] in ("cover", "map", "location")
+            and "no humans" not in body.lower()
+        ):
             body = f"scenery, no humans, {body}, no text"
         if item["kind"] == "map" and "no text" not in body.lower():
             body = f"{body}, no text, no letters, no labels, textless map"
@@ -1367,15 +1372,17 @@ async def suggest_world_art_prompts(
         if item["kind"] == "map":
             extra_map_neg = "text, letters, words, labels, typography, calligraphy, English text, title, banner text"
             neg_prompt = f"{neg_prompt}, {extra_map_neg}" if neg_prompt else extra_map_neg
-        out.append({
-            "kind": item["kind"],
-            "target_id": item["target_id"],
-            "label": item["label"],
-            "prompt": full_prompt[:700],
-            "negative_prompt": neg_prompt,
-            "width": item["width"],
-            "height": item["height"],
-        })
+        out.append(
+            {
+                "kind": item["kind"],
+                "target_id": item["target_id"],
+                "label": item["label"],
+                "prompt": full_prompt[:700],
+                "negative_prompt": neg_prompt,
+                "width": item["width"],
+                "height": item["height"],
+            }
+        )
 
     return {
         "model_family": family,
@@ -1482,12 +1489,14 @@ async def batch_generate_world_art(
             extra_metadata=extra_meta,
         )
         job = await submission.create_and_enqueue_job(workflow, metadata=metadata, task_type="image")
-        queued.append({
-            "job_id": job.id,
-            "kind": kind,
-            "target_id": item.target_id,
-            "status": job.status,
-        })
+        queued.append(
+            {
+                "job_id": job.id,
+                "kind": kind,
+                "target_id": item.target_id,
+                "status": job.status,
+            }
+        )
 
     return {
         "world_id": world.id,
@@ -1515,9 +1524,7 @@ async def consolidate_world_memories(
     if not char_ids:
         return {"world_id": world.id, "reviewed": 0, "consolidated_groups": 0, "removed_duplicates": 0}
 
-    agent = session.exec(
-        select(AgentProfile).where(AgentProfile.slug == "lorekeeper")
-    ).first()
+    agent = session.exec(select(AgentProfile).where(AgentProfile.slug == "lorekeeper")).first()
     _blocks = _app_config.get_system_prompt_blocks()
     sys_prompt = (
         _blocks.get("lorekeeper_consolidate")
@@ -1552,8 +1559,7 @@ async def consolidate_world_memories(
         reviewed += len(mems)
         mem_by_id = {m.id: m for m in mems}
         mem_lines = "\n".join(
-            f"- id={m.id} (importance={m.importance:.2f}): {(m.content or '').strip()[:260]}"
-            for m in mems
+            f"- id={m.id} (importance={m.importance:.2f}): {(m.content or '').strip()[:260]}" for m in mems
         )
         parsed, _ = await _run_llm_json(
             session,
@@ -1680,7 +1686,9 @@ def promote_discovered_npc(
             disc = snap.get("discovered_npcs")
             if isinstance(disc, list):
                 snap["discovered_npcs"] = [
-                    d for d in disc if not (isinstance(d, dict) and str(d.get("name") or "").strip().lower() == clean_name.lower())
+                    d
+                    for d in disc
+                    if not (isinstance(d, dict) and str(d.get("name") or "").strip().lower() == clean_name.lower())
                 ]
                 chat.state_snapshot = snap
                 chat.updated_at = now

@@ -61,8 +61,8 @@ class ScenarioCreate(BaseModel):
     character_ids: list[str] = Field(default_factory=list)
     character_id: str | None = None
     location_id: str | None = None
-    start_day: int | None = None
-    start_tick: int | None = None
+    start_day: int | None = Field(default=None, ge=1, le=2_147_483_647)
+    start_tick: int | None = Field(default=None, ge=0)
     start_phase: str | None = None
     lorebook_ids: list[str] = Field(default_factory=list)
     suggested_persona_id: str | None = None
@@ -107,8 +107,8 @@ class ScenarioUpdate(BaseModel):
     character_ids: list[str] | None = None
     character_id: str | None = None
     location_id: str | None = None
-    start_day: int | None = None
-    start_tick: int | None = None
+    start_day: int | None = Field(default=None, ge=1, le=2_147_483_647)
+    start_tick: int | None = Field(default=None, ge=0)
     start_phase: str | None = None
     lorebook_ids: list[str] | None = None
     suggested_persona_id: str | None = None
@@ -346,8 +346,8 @@ class LaunchScenarioRequest(BaseModel):
     persona_name: str | None = None
     character_ids: list[str] | None = None
     location_id: str | None = None
-    start_day: int | None = None
-    start_tick: int | None = None
+    start_day: int | None = Field(default=None, ge=1, le=2_147_483_647)
+    start_tick: int | None = Field(default=None, ge=0)
     start_phase: str | None = None
     lorebook_ids: list[str] | None = None
 
@@ -398,13 +398,21 @@ def launch_scenario_bundle(
     if loc is None and world:
         loc = session.exec(select(Location).where(Location.world_id == world.id)).first()
         loc_id = loc.id if loc else None
-    loc_label = loc.name if loc else (primary_char.default_location if primary_char and primary_char.default_location else "Starting Scene")
+    loc_label = (
+        loc.name
+        if loc
+        else (primary_char.default_location if primary_char and primary_char.default_location else "Starting Scene")
+    )
 
     # Resolve start clock
     start_day = req.start_day if req.start_day is not None else (scenario.start_day or 1)
-    start_phase = req.start_phase or scenario.start_phase or (cal["phases"][0]["name"] if cal.get("phases") else "Evening")
-    start_tick = req.start_tick if req.start_tick is not None else (
-        scenario.start_tick if scenario.start_tick is not None else _ts.tick_of_phase(cal, start_phase)
+    start_phase = (
+        req.start_phase or scenario.start_phase or (cal["phases"][0]["name"] if cal.get("phases") else "Evening")
+    )
+    start_tick = (
+        req.start_tick
+        if req.start_tick is not None
+        else (scenario.start_tick if scenario.start_tick is not None else _ts.tick_of_phase(cal, start_phase))
     )
     start_phase = _ts.phase_at_tick(cal, start_tick)
     story_time_label = _ts.format_clock_tick(world, start_day, start_tick)
@@ -421,7 +429,9 @@ def launch_scenario_bundle(
     elif source_commit is not None:
         _csnap, _ = _ts.snapshot_at(session, source_commit)
         if isinstance(_csnap, dict):
-            base_snap = snapshot_copy(_csnap.get("state_snapshot") if isinstance(_csnap.get("state_snapshot"), dict) else _csnap)
+            base_snap = snapshot_copy(
+                _csnap.get("state_snapshot") if isinstance(_csnap.get("state_snapshot"), dict) else _csnap
+            )
 
     if not base_snap:
         base_snap = seed_initial_state_snapshot(

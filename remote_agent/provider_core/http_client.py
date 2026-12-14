@@ -50,6 +50,11 @@ def get_file_size_cap() -> int:
     if not raw:
         return DEFAULT_GET_FILE_SIZE_CAP
     try:
-        return int(raw)
+        cap = int(raw)
     except ValueError:
         return DEFAULT_GET_FILE_SIZE_CAP
+    # Mirror the deployable/backend copies: non-positive disables the cap
+    # (0), it never becomes a negative ceiling. The forks are pinned by
+    # test_provider_core_parity — do not unify them, match them.
+    # Restored 2026-12-14 (audit B-15: overhaul commit dropped the clamp).
+    return cap if cap > 0 else 0

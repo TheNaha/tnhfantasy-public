@@ -748,6 +748,7 @@ def latest_commit(
         stmt = stmt.where(TimelineCommit.sealed_at.is_(None))
     return session.exec(stmt.order_by(TimelineCommit.seq.desc()).limit(1)).first()
 
+
 def commit_count(session: Session, timeline: Timeline) -> int:
     """Total commits on the timeline (COUNT query — no row materialization)."""
     return int(
@@ -859,7 +860,10 @@ def append_time_jump(
     else:
         new_tick = head.clock_tick if head is not None and head.clock_tick is not None else 0
         new_phase = phase_at_tick(cal, new_tick)
-    new_day = int(day) if isinstance(day, int) and day >= 1 else 1
+    # PG INTEGER ceiling (B-6): a huge jump day would overflow clock_day
+    # on insert and put an arbitrary-precision int in the snapshot.
+    # Restored 2026-12-14 (audit B-9: overhaul commit dropped the clamp).
+    new_day = min(int(day), 2_147_483_647) if isinstance(day, int) and day >= 1 else 1
 
     owner = (
         session.get(Chat, timeline.chat_id)
@@ -933,26 +937,22 @@ def build_world_timeline_graph(
         ).all()
     )
 
-    tl_ids = [t.id for t in timelines]
-    commits_by_tl: dict[str, list[TimelineCommit]] = {tid: [] for tid in tl_ids}
-    if tl_ids:
-        all_commits = list(
-            session.exec(
-                select(TimelineCommit)
-                .where(TimelineCommit.timeline_id.in_(tl_ids))
-                .order_by(TimelineCommit.timeline_id.asc(), TimelineCommit.seq.asc())
-            ).all()
-        )
-        for c in all_commits:
-            commits_by_tl.setdefault(c.timeline_id, []).append(c)
-
+    # Bounded per-timeline reads (I-1, the I-10 pattern): the old code
+    # materialized every commit of every timeline (incl. snapshot_after,
+    # never serialized) and windowed in Python. The newest
+    # `commits_per_timeline` rows per timeline plus a COUNT and a single
+    # head lookup produce the identical payload. Restored 2026-12-14
+    # (audit B-9: the overhaul commit reverted this to load-all).
     edges: list[dict] = []
     lane_payloads: list[dict] = []
     for t in timelines:
-        all_c = commits_by_tl.get(t.id, [])
-        window = all_c[-commits_per_timeline:] if len(all_c) > commits_per_timeline else all_c
-        head_seq = next((c.seq for c in all_c if c.id == t.head_commit_id), None)
-        tip = all_c[-1] if all_c else None
+        window = latest_commits(session, t, commits_per_timeline)
+        total = commit_count(session, t)
+        head_seq = None
+        if t.head_commit_id:
+            head_row = session.get(TimelineCommit, t.head_commit_id)
+            head_seq = head_row.seq if head_row is not None else None
+        tip = window[-1] if window else None
 
         if t.forked_from_commit_id and window:
             edges.append(
@@ -1017,7 +1017,7 @@ def build_world_timeline_graph(
                 "head_commit_id": t.head_commit_id,
                 "head_seq": head_seq,
                 "tip_commit_id": tip.id if tip else None,
-                "commit_count": len(all_c),
+                "commit_count": total,
                 "commits": serialized_commits,
             }
         )
@@ -1257,7 +1257,11 @@ def execute_timeline_merge(
             session.add(entry)
             session.flush()
             journal_entry_id = entry.id
-        except Exception:
+        except Exception as exc:
+            # The merge still proceeds without the canon journal entry; say
+            # so (B-7) instead of silently reporting a journal-less merge.
+            # Restored 2026-12-14 (audit B-9).
+            logger.warning("merge_canon_entry_failed", error=str(exc))
             journal_entry_id = None
 
     owner_chat = session.get(Chat, target_timeline.chat_id) if target_timeline.chat_id else None
@@ -1278,8 +1282,8 @@ def execute_timeline_merge(
                 owner_chat.id,
                 {"summary": merge_summary, "location": owner_chat.story_location, "time": owner_chat.story_time},
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("merge_world_state_marker_failed", chat_id=owner_chat.id, error=str(exc))
     elif owner_story is not None:
         owner_story.state_snapshot = _copy.deepcopy(merged_state)
         owner_story.updated_at = now

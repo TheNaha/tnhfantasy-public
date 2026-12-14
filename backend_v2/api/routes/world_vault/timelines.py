@@ -15,7 +15,7 @@ import copy
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 from sqlalchemy import func
 from api.deps import get_session
@@ -280,7 +280,11 @@ def rewind_timeline(timeline_id: str, data: RewindRequest, session: Session = De
         chat.updated_at = datetime.now(timezone.utc)
         session.add(chat)
     if story is not None and restored_snap is not None:
-        inner = restored_snap.get("state_snapshot") if isinstance(restored_snap.get("state_snapshot"), dict) else restored_snap
+        inner = (
+            restored_snap.get("state_snapshot")
+            if isinstance(restored_snap.get("state_snapshot"), dict)
+            else restored_snap
+        )
         story.state_snapshot = copy.deepcopy(inner)
         story.updated_at = datetime.now(timezone.utc)
         session.add(story)
@@ -294,9 +298,7 @@ def rewind_timeline(timeline_id: str, data: RewindRequest, session: Session = De
             marker_text = f"— time loop #{loop_count}: returned to {target.kind} #{target.seq} (persona retains future memories) —"
         else:
             marker_text = (
-                f"— rewound to {target.kind} #{target.seq} —"
-                if not approximate
-                else "— rewound (state approximate) —"
+                f"— rewound to {target.kind} #{target.seq} —" if not approximate else "— rewound (state approximate) —"
             )
         session.add(
             Message(
@@ -330,8 +332,10 @@ def rewind_timeline(timeline_id: str, data: RewindRequest, session: Session = De
 
 
 class TimeJumpRequest(BaseModel):
-    day: int
-    tick: int | None = None
+    # Bounded: `day` lands in the snapshot + PG INTEGER clock_day column;
+    # an unbounded value overflowed at commit (audit B-6/B-9).
+    day: int = Field(ge=1, le=2_147_483_647)
+    tick: int | None = Field(default=None, ge=0)
     phase: str | None = None
     location_label: str | None = None
     location_id: str | None = None
@@ -703,9 +707,7 @@ async def create_transfer_scenario(
     snap, _ = timeline_service.snapshot_at(session, commit)
     lived_state: dict = {}
     if isinstance(snap, dict):
-        lived_state = copy.deepcopy(
-            snap["state_snapshot"] if isinstance(snap.get("state_snapshot"), dict) else snap
-        )
+        lived_state = copy.deepcopy(snap["state_snapshot"] if isinstance(snap.get("state_snapshot"), dict) else snap)
     elif chat is not None and isinstance(chat.state_snapshot, dict):
         lived_state = copy.deepcopy(chat.state_snapshot)
     elif story is not None and isinstance(story.state_snapshot, dict):
@@ -713,8 +715,10 @@ async def create_transfer_scenario(
 
     wc = lived_state.get("world_clock") if isinstance(lived_state.get("world_clock"), dict) else {}
     day = commit.clock_day or (wc.get("day") if isinstance(wc.get("day"), int) else timeline.start_day or 1)
-    tick = commit.clock_tick if commit.clock_tick is not None else (
-        wc.get("tick") if isinstance(wc.get("tick"), int) else timeline.start_tick
+    tick = (
+        commit.clock_tick
+        if commit.clock_tick is not None
+        else (wc.get("tick") if isinstance(wc.get("tick"), int) else timeline.start_tick)
     )
     phase = commit.clock_phase or wc.get("time_of_day") or timeline.start_phase
     if tick is not None and not phase:
@@ -722,7 +726,11 @@ async def create_transfer_scenario(
     elif phase and tick is None:
         tick = timeline_service.tick_of_phase(cal, phase)
 
-    loc_id = commit.clock_location_id or (chat.location_id if chat else (story.location_ids[0] if story and story.location_ids else timeline.start_location_id))
+    loc_id = commit.clock_location_id or (
+        chat.location_id
+        if chat
+        else (story.location_ids[0] if story and story.location_ids else timeline.start_location_id)
+    )
     loc_label = commit.clock_location_label or wc.get("location") or timeline.start_location_label or "Current Scene"
 
     cast_ids: list[str] = []
@@ -770,7 +778,11 @@ async def create_transfer_scenario(
             )
             if chapters and chapters[0].content:
                 snippets.append(" ".join(chapters[0].content.split())[-500:])
-        raw_transcript = "\n".join(snippets) if snippets else (commit.summary or f"Continued from {timeline.name or 'timeline'} at {loc_label}.")
+        raw_transcript = (
+            "\n".join(snippets)
+            if snippets
+            else (commit.summary or f"Continued from {timeline.name or 'timeline'} at {loc_label}.")
+        )
         # Use the off-path Chronicler Agent to write a crisp 'Previously on...' brief
         # (falls back cleanly to the raw snippet if LLM is unavailable).
         handoff_summary = raw_transcript
@@ -780,9 +792,7 @@ async def create_transfer_scenario(
                 from core.entities import AgentProfile
                 from services.world_onboarding_service import _run_llm_text
 
-                chronicler = session.exec(
-                    select(AgentProfile).where(AgentProfile.slug == "chronicler")
-                ).first()
+                chronicler = session.exec(select(AgentProfile).where(AgentProfile.slug == "chronicler")).first()
                 _blocks = _app_config.get_system_prompt_blocks()
                 chron_sys = (
                     _blocks.get("chronicler_handoff")
@@ -808,13 +818,18 @@ async def create_transfer_scenario(
             except Exception:
                 pass
 
-    clock_str = timeline_service.format_clock_tick(world, day, tick) if tick is not None else f"{cal['day_noun']} {day} · {phase or ''}".strip(" ·")
+    clock_str = (
+        timeline_service.format_clock_tick(world, day, tick)
+        if tick is not None
+        else f"{cal['day_noun']} {day} · {phase or ''}".strip(" ·")
+    )
     scenario_name = (data.name or "").strip() or f"{timeline.name or 'Timeline'} — {clock_str} ({loc_label})"
     now = datetime.now(timezone.utc)
 
     scenario = Scenario(
         name=scenario_name[:120],
-        description=(data.description or "").strip() or f"Timeline checkpoint from '{timeline.name or 'timeline'}' (#{commit.seq}) at {loc_label}.",
+        description=(data.description or "").strip()
+        or f"Timeline checkpoint from '{timeline.name or 'timeline'}' (#{commit.seq}) at {loc_label}.",
         prompt_template=f"Continue seamlessly from the timeline checkpoint at {loc_label} ({clock_str}).\n\nPreviously:\n{handoff_summary}",
         world_id=timeline.world_id,
         character_id=cast_ids[0] if cast_ids else None,
@@ -893,9 +908,7 @@ def promote_timeline_to_canon(
     snap, _ = timeline_service.snapshot_at(session, commit)
     lived_state: dict = {}
     if isinstance(snap, dict):
-        lived_state = copy.deepcopy(
-            snap["state_snapshot"] if isinstance(snap.get("state_snapshot"), dict) else snap
-        )
+        lived_state = copy.deepcopy(snap["state_snapshot"] if isinstance(snap.get("state_snapshot"), dict) else snap)
     elif chat is not None and isinstance(chat.state_snapshot, dict):
         lived_state = copy.deepcopy(chat.state_snapshot)
     elif story is not None and isinstance(story.state_snapshot, dict):
@@ -903,8 +916,10 @@ def promote_timeline_to_canon(
 
     wc = lived_state.get("world_clock") if isinstance(lived_state.get("world_clock"), dict) else {}
     day = commit.clock_day or (wc.get("day") if isinstance(wc.get("day"), int) else timeline.start_day or 1)
-    tick = commit.clock_tick if commit.clock_tick is not None else (
-        wc.get("tick") if isinstance(wc.get("tick"), int) else timeline.start_tick
+    tick = (
+        commit.clock_tick
+        if commit.clock_tick is not None
+        else (wc.get("tick") if isinstance(wc.get("tick"), int) else timeline.start_tick)
     )
     phase = commit.clock_phase or wc.get("time_of_day") or timeline.start_phase
     if tick is not None:
@@ -954,7 +969,11 @@ def promote_timeline_to_canon(
             if new_loc:
                 char.default_location = world_locs.get(new_loc.lower(), new_loc)
                 changed = True
-            elif loc_label and chat is not None and char.id in ([chat.character_id] + list(chat.additional_character_ids or [])):
+            elif (
+                loc_label
+                and chat is not None
+                and char.id in ([chat.character_id] + list(chat.additional_character_ids or []))
+            ):
                 char.default_location = loc_label
                 changed = True
             if phase:
@@ -995,7 +1014,9 @@ def promote_timeline_to_canon(
             "day": day,
             "tick": tick,
             "phase": phase,
-            "label": timeline_service.format_clock_tick(world, day, tick) if tick is not None else f"{cal['day_noun']} {day}",
+            "label": timeline_service.format_clock_tick(world, day, tick)
+            if tick is not None
+            else f"{cal['day_noun']} {day}",
         },
         "updated_scenario_id": updated_scenario_id,
         "updated_characters": updated_characters,
