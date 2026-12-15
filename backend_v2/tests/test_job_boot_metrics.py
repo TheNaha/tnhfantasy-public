@@ -122,7 +122,11 @@ class TestReducerWiring:
 
         svc = JobService(session)
         reducer = _ImageReducer("job-red", svc, total_nodes=2, provider_id="modal-x")
-        await reducer({"event": "started"})  # first streaming frame from provider
+        # The image reducer deliberately does NOT stamp on the synthetic local
+        # `started` frame (engines yield it before any RPC); the first
+        # provider-originated frame is what gets measured.
+        await reducer({"event": "started"})
+        await reducer({"event": "progress", "value": 5})
 
         stamped = await svc.get_job("job-red")
         assert (stamped.metadata_ or {}).get("boot_seconds") is not None

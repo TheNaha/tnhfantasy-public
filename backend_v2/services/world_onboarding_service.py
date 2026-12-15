@@ -2795,10 +2795,13 @@ async def _synthesize_card_blueprint(
         for _loc in locations:
             if _loc_enriched >= 6:
                 break
+            # A missing image_prompt alone must not trigger this pass:
+            # `_synthesize_location_image_prompts` fills it deterministically
+            # downstream, so firing here paid for an LLM call that mostly
+            # re-derived text the card already supplied.
             if (
                 len(str(_loc.get("description") or "")) >= 180
                 and len(str(_loc.get("atmosphere") or "")) >= 40
-                and len(str(_loc.get("image_prompt") or "")) >= 25
             ):
                 continue
             _filled = await _run_field_text(

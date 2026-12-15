@@ -78,6 +78,12 @@ class EmbeddingService:
 
     def _get_local_model(self, model_name: str | None = None):
         target = model_name or self._model_name
+        # The default model's instance lives on `self._model` (set when the
+        # default finishes loading, and swappable in tests). Consult it first
+        # for the default target so a swapped model is honoured instead of
+        # silently loading the real one.
+        if target == self._model_name and self._model is not None:
+            return self._model
         if target in self._models:
             self._models.move_to_end(target)
             return self._models[target]
@@ -121,12 +127,33 @@ class EmbeddingService:
         return embedding.tolist()
 
     def generate_embeddings(self, texts: list[str], *, model_name: str | None = None) -> list[list[float]]:
-        """Generate a batch of local CPU embedding vectors."""
+        """Generate a batch of local CPU embedding vectors.
+
+        Blank entries get a zero vector of the model's dimension (never an
+        encoding of "") so a batch stays positionally aligned with its input;
+        the single-text path returns [] instead (backwards-compatible).
+        """
         if not texts:
             return []
+        live = [i for i, t in enumerate(texts) if t and t.strip()]
+        if not live:
+            # Still need the dimension — but only load the model if we must answer.
+            model = self._get_local_model(model_name)
+            dim = self._dimension or model.get_sentence_embedding_dimension()
+            return [[0.0] * dim for _ in texts]
+
+        def _rows(encoded):
+            # SentenceTransformer returns an ndarray; tolerate plain lists too.
+            rows = encoded.tolist() if hasattr(encoded, "tolist") else encoded
+            return [[float(v) for v in row] for row in rows]
+
         model = self._get_local_model(model_name)
-        embeddings = model.encode(texts, normalize_embeddings=True)
-        return embeddings.tolist()
+        if len(live) == len(texts):
+            return _rows(model.encode(texts, normalize_embeddings=True))
+        dim = self._dimension or model.get_sentence_embedding_dimension()
+        encoded = _rows(model.encode([texts[i] for i in live], normalize_embeddings=True))
+        encoded_by_index = dict(zip(live, encoded))
+        return [encoded_by_index[i] if i in encoded_by_index else [0.0] * dim for i in range(len(texts))]
 
     def generate_remote_embeddings(
         self,

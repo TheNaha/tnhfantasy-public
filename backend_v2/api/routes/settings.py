@@ -381,9 +381,9 @@ def get_settings_schema() -> dict[str, Any]:
                 },
                 "enrichmentMaxOutputTokens": {
                     "type": "integer",
-                    "min": 512,
+                    "min": 0,
                     "max": 32768,
-                    "description": "Output token budget for World Architect enrichment passes",
+                    "description": "Output token budget for World Architect enrichment passes (0 = pipeline default)",
                     "default": _default("ai.enrichmentMaxOutputTokens"),
                 },
                 "enrichmentUseVision": {

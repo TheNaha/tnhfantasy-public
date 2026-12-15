@@ -52,10 +52,16 @@ class TestTheDocstringMatchesTheSchema:
         assert "max_autonomous_turns" in Chat.model_fields
 
     def test_the_chat_column_default_is_the_constant(self):
+        """Superseded 2026-12-16: the cap is no longer the column default.
+
+        Default 0 = 1:1 turns (opt-in autoplay), cap 4 in pipeline_limits.
+        The two facts are pinned separately so neither can drift silently.
+        """
         from core.entities import Chat
         from core.pipeline_limits import MAX_AUTONOMOUS_TURNS
 
-        assert Chat.model_fields["max_autonomous_turns"].default == MAX_AUTONOMOUS_TURNS
+        assert Chat.model_fields["max_autonomous_turns"].default == 0
+        assert MAX_AUTONOMOUS_TURNS == 4
 
 
 class TestTheModuleIsTheOneSourceOfTruth:

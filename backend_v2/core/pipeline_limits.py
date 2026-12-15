@@ -19,11 +19,14 @@ therefore cannot report a limit the pipeline does not enforce.
 
 from __future__ import annotations
 
-# The autonomous multi-turn budget: how many turns one interaction may chain
-# before control returns to the user. Also the default for
-# `Chat.max_autonomous_turns` — the only entity that has one. `Story` has no
-# such column: a story continues inside its own chapters and has no Director
-# turn budget of its own.
+# The autonomous multi-turn CAP: how many turns one interaction may chain
+# before control returns to the user, when a chat opts in. It is NOT the
+# column default — `Chat.max_autonomous_turns` defaults to 0 (1:1
+# user/character turns; multi-turn autoplay is opt-in per chat, see
+# docs/features/roleplay-caching-ux-hardening-plan.md). The manifest exports
+# this cap; the drift tests pin cap, manifest and column default as three
+# separate facts. `Story` has no such column: a story continues inside its
+# own chapters and has no Director turn budget of its own.
 MAX_AUTONOMOUS_TURNS = 4
 
 # How many generation ATTEMPTS one turn may make when the reply keeps

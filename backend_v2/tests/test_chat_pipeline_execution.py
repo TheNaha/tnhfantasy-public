@@ -347,7 +347,8 @@ class TestAutonomousChain:
         """
         from services.pipeline_stages import update_stage
 
-        chat, char = _seed_chat(session)
+        # Opt in explicitly: the column default is 0 (1:1 turns).
+        chat, char = _seed_chat(session, max_autonomous_turns=4)
         ctx = {
             "session": session,
             "job_service": JobService(session),
@@ -586,7 +587,7 @@ class TestContinuation:
         """
         from services import job_processing
 
-        chat, char = _seed_chat(session)
+        chat, char = _seed_chat(session, max_autonomous_turns=4)
 
         audit = _audit_decision(is_complete=False)
         triage = _audit_decision(workflow_stage="triage", next_speaker="character")
@@ -617,14 +618,20 @@ class TestContinuation:
             },
         )
 
+        # Superseded 2026-12-16: continuation now gates on the provider's
+        # finish_reason == "length", not the judge's is_complete.
         await job_processing._finalize_llm_job(
             job=job,
             job_id=job.id,
             job_service=job_service,
             load_balancer=None,
             provider_id="test-provider",
-            final_result={"status": "success", "outputs": [{"role": "assistant", "content": "I was about to say—"}]},
-            outputs=[{"role": "assistant", "content": "I was about to say—"}],
+            final_result={
+                "status": "success",
+                "finish_reason": "length",
+                "outputs": [{"role": "assistant", "content": "I was about to say—", "finish_reason": "length"}],
+            },
+            outputs=[{"role": "assistant", "content": "I was about to say—", "finish_reason": "length"}],
         )
 
         no_enqueue.assert_awaited()
@@ -641,7 +648,7 @@ class TestContinuation:
         """
         from services import job_processing
 
-        chat, char = _seed_chat(session)
+        chat, char = _seed_chat(session, max_autonomous_turns=4)
         truncated = "I was about to say—"
         session.add(
             Message(
@@ -688,8 +695,12 @@ class TestContinuation:
             job_service=job_service,
             load_balancer=None,
             provider_id="test-provider",
-            final_result={"status": "success", "outputs": [{"role": "assistant", "content": truncated}]},
-            outputs=[{"role": "assistant", "content": truncated}],
+            final_result={
+                "status": "success",
+                "finish_reason": "length",
+                "outputs": [{"role": "assistant", "content": truncated, "finish_reason": "length"}],
+            },
+            outputs=[{"role": "assistant", "content": truncated, "finish_reason": "length"}],
         )
 
         jobs = session.exec(select(Job).where(Job.task_type == "llm")).all()
@@ -929,7 +940,10 @@ class TestPipelineManifest:
         from core import pipeline_limits
         from core.entities import Chat
 
-        assert Chat.model_fields["max_autonomous_turns"].default == pipeline_limits.MAX_AUTONOMOUS_TURNS
+        # Superseded 2026-12-16: the column default (0 = 1:1, opt-in autoplay)
+        # is a separate fact from the cap the manifest exports (4).
+        assert Chat.model_fields["max_autonomous_turns"].default == 0
+        assert pipeline_limits.MAX_AUTONOMOUS_TURNS == 4
 
     def test_the_stage_order_is_the_order_the_code_runs(self):
         """The audit declares what follows it, and that is what runs.

@@ -4,7 +4,12 @@ Pins the four limit sources so a change to one without the others fails CI:
 
   1. The manifest docstring in services/chat_pipeline.py (quoted values)
   2. The limits module core/pipeline_limits.py
-  3. The Chat.max_autonomous_turns column default in core/entities.py
+  3. The Chat.max_autonomous_turns column default in core/entities.py —
+     deliberately NOT the cap: default 0 (1:1 turns, opt-in autoplay per
+     docs/features/roleplay-caching-ux-hardening-plan.md) while
+     MAX_AUTONOMOUS_TURNS=4 is the per-chat ceiling the manifest exports.
+     Pinning them as one fact is what hid this split; they are pinned as
+     two facts now, so changing either side alone still fails loudly.
   4. No hardcoded numeric literals used as limits in pipeline_runner.py /
      pipeline_stages.py (they must import from core.pipeline_limits)
 """
@@ -75,15 +80,15 @@ class TestManifestQuotedLimitsMatchLimitsModule:
 
 
 class TestEntityDefaultMatchesLimitsModule:
-    """The entity column default must come from the same place as the limits module."""
+    """The entity default is a separate fact from the cap (see module docstring)."""
 
     def test_max_autonomous_turns_default(self):
-        expected = _limit_values()
         from core.entities import Chat
 
-        assert Chat.model_fields["max_autonomous_turns"].default == expected[
-            "MAX_AUTONOMOUS_TURNS"
-        ]
+        # 0 = 1:1 turns; autoplay is opt-in per chat up to the cap.
+        assert Chat.model_fields["max_autonomous_turns"].default == 0
+        # The cap itself stays pinned to the limits module.
+        assert _limit_values()["MAX_AUTONOMOUS_TURNS"] == 4
 
 
 class TestNoHardcodedLimitLiteralsInExecutors:

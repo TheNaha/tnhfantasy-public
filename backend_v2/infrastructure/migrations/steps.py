@@ -3149,11 +3149,16 @@ def _migration_049_seed_starter_pack(conn) -> bool:
             _scen_cols = {col["name"] for col in inspector.get_columns("scenarios")}
             _primary_col = ", is_primary" if "is_primary" in _scen_cols else ""
             _primary_val = ", 1" if "is_primary" in _scen_cols else ""
+            # `scenario_kind` (migration 133) is NOT NULL on a fresh ORM-created
+            # table with the default only in Python, so a seed INSERT must name
+            # it — the same fresh-vs-migrated trap as `sort_order` below.
+            _kind_col = ", scenario_kind" if "scenario_kind" in _scen_cols else ""
+            _kind_val = ", 'opening'" if "scenario_kind" in _scen_cols else ""
             if seed_world_id is not None and "world_id" in _scen_cols:
                 conn.execute(
                     text(f"""
-                        INSERT INTO scenarios (id, name, description, prompt_template, world_id, variant_index{_primary_col}, created_at, updated_at)
-                        VALUES (:id, :name, :description, :prompt_template, :world_id, 0{_primary_val}, :created_at, :updated_at)
+                        INSERT INTO scenarios (id, name, description, prompt_template, world_id, variant_index{_primary_col}{_kind_col}, created_at, updated_at)
+                        VALUES (:id, :name, :description, :prompt_template, :world_id, 0{_primary_val}{_kind_val}, :created_at, :updated_at)
                     """),
                     {
                         "id": "demo-sword-sorcery",
@@ -3174,8 +3179,8 @@ def _migration_049_seed_starter_pack(conn) -> bool:
             else:
                 conn.execute(
                     text(f"""
-                        INSERT INTO scenarios (id, name, description, prompt_template{_primary_col}, created_at, updated_at)
-                        VALUES (:id, :name, :description, :prompt_template{_primary_val}, :created_at, :updated_at)
+                        INSERT INTO scenarios (id, name, description, prompt_template{_primary_col}{_kind_col}, created_at, updated_at)
+                        VALUES (:id, :name, :description, :prompt_template{_primary_val}{_kind_val}, :created_at, :updated_at)
                     """),
                     {
                         "id": "demo-sword-sorcery",

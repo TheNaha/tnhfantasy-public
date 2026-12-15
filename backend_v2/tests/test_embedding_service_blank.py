@@ -9,7 +9,7 @@ _REAL_BATCH = embedding_module.EmbeddingService.generate_embeddings
 
 
 class _FakeModel:
-    def encode(self, texts, convert_to_numpy=True):  # noqa: ARG002
+    def encode(self, texts, **kwargs):  # noqa: ARG002 — accept normalize_embeddings etc.
         return [[1.0, 2.0, 3.0] for _ in texts]
 
     def get_sentence_embedding_dimension(self) -> int:

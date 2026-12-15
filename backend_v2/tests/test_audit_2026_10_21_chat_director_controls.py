@@ -129,10 +129,14 @@ class TestTheControlsAreValidated:
         assert response.status_code == 422, response.text
 
     def test_a_turn_budget_below_one_is_a_422(self, client):
-        """Zero turns is not a budget; the chain would never run."""
+        """0 is the 1:1 default (valid); a negative budget is a 422."""
         chat_id = _new_chat(client)
-        response = client.patch(
+        ok = client.patch(
             f"/api/v2/chats/{chat_id}", json={"max_autonomous_turns": 0}
+        )
+        assert ok.status_code == 200, ok.text
+        response = client.patch(
+            f"/api/v2/chats/{chat_id}", json={"max_autonomous_turns": -1}
         )
         assert response.status_code == 422, response.text
 
@@ -158,7 +162,8 @@ class TestTheControlsAreValidated:
         session.expire_all()
         chat = session.get(Chat, chat_id)
         assert chat.director_autonomy_level == "balanced"
-        assert chat.max_autonomous_turns == 4
+        # Column default is 0 (1:1 turns); the null left it alone.
+        assert chat.max_autonomous_turns == 0
 
     def test_the_chat_still_works_after_the_patch(self, client, session):
         """The control is on a live chat, not a detached row."""

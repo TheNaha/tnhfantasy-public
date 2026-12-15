@@ -22,6 +22,7 @@ the routing invariant that the blocking work leaves the loop.
 import ast
 import asyncio
 import inspect
+import re
 import textwrap
 import threading
 from pathlib import Path
@@ -458,12 +459,21 @@ class TestQueueBackgroundTasksAreTracked:
 
 class TestDatabasePoolSizing:
     def test_pool_constants_are_explicit_and_generous(self):
+        # Assert the SHIPPED defaults (the literals in database.py), not the
+        # process env: compose deliberately runs a smaller pool (10+10) for
+        # memory on this host, and pinning the env value made the test
+        # host-dependent.
         import infrastructure.database as db
 
+        source = Path(db.__file__).read_text()
+        size_m = re.search(r'DB_POOL_SIZE\s*=\s*_positive_int_env\("COMFY_DB_POOL_SIZE",\s*(\d+)\)', source)
+        overflow_m = re.search(r'DB_MAX_OVERFLOW\s*=\s*_positive_int_env\("COMFY_DB_MAX_OVERFLOW",\s*(\d+)\)', source)
+        assert size_m and overflow_m, "pool defaults not found in database.py"
+        default_size, default_overflow = int(size_m.group(1)), int(overflow_m.group(1))
         # SQLAlchemy's non-SQLite default ceiling is 15 (pool_size 5 +
         # max_overflow 10).
-        assert db.DB_POOL_SIZE + db.DB_MAX_OVERFLOW > 15
-        assert db.DB_POOL_SIZE >= 20
+        assert default_size + default_overflow > 15
+        assert default_size >= 20
         assert db.DB_POOL_TIMEOUT > 0
 
     def test_positive_int_env_reads_and_falls_back(self, monkeypatch):

@@ -937,6 +937,7 @@ def promote_timeline_to_canon(
             select(Scenario)
             .where(Scenario.world_id == world.id, Scenario.scenario_kind == "opening")
             .order_by(Scenario.is_primary.desc(), Scenario.variant_index.asc())
+            .limit(1)
         ).first()
         if primary_scen is not None:
             primary_scen.start_day = day

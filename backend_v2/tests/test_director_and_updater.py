@@ -453,12 +453,14 @@ class TestDirectorCascadeAndUpdater:
         assert res2["state_snapshot"]["character_expression"] == "angry"
 
     def test_chat_entity_defaults_max_autonomous_turns_to_4(self, session: Session):
+        # Superseded 2026-12-16: default is 0 (1:1 turns, opt-in autoplay);
+        # 4 is the cap in core.pipeline_limits, pinned separately there.
         chat = Chat(title="Autonomous Conductor Chat")
         session.add(chat)
         session.commit()
         session.refresh(chat)
 
-        assert chat.max_autonomous_turns == 4
+        assert chat.max_autonomous_turns == 0
         assert chat.director_autonomy_level == "balanced"
         assert chat.director_enabled is True
 

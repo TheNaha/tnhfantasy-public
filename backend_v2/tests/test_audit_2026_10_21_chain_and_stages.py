@@ -387,7 +387,8 @@ class TestOneFailingStageDoesNotCancelTheOthers:
     ):
         from services import job_processing
 
-        chat, char = _seed_chat(session)
+        # Opt in explicitly: the column default is 0 (1:1 turns).
+        chat, char = _seed_chat(session, max_autonomous_turns=4)
 
         async def _boom(ctx):
             raise RuntimeError("the audit exploded")

@@ -408,9 +408,19 @@ def test_story_commit_carries_state_snapshot(session, world: World):
     _append_story_commit(session, chapter, _beat.id)
     session.commit()
     head = timeline_service.head_commit(session, timeline)
-    assert head.snapshot_after["state_snapshot"] == lived
+    # Superseded 2026-12-16: story commits now advance the clock by the
+    # per-beat baseline and normalise phase from tick, instead of carrying
+    # the snapshot byte-identical. Inventory/location/day carry unchanged.
+    carried = head.snapshot_after["state_snapshot"]
+    assert carried["inventory"] == lived["inventory"]
+    assert carried["world_clock"]["day"] == 2
+    assert carried["world_clock"]["location"] == "Keep"
+    assert carried["world_clock"]["tick"] == (960 + timeline_service.STORY_BEAT_BASELINE_TICKS)
+    assert carried["world_clock"]["time_of_day"] == timeline_service.phase_at_tick(
+        timeline_service.resolve_calendar(world), carried["world_clock"]["tick"]
+    )
     assert head.clock_day == 2
-    assert head.clock_phase == "Morning"
+    assert head.clock_phase == carried["world_clock"]["time_of_day"]
 
 
 def test_migration_124_normalizes_clocks(session):

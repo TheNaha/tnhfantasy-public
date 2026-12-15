@@ -61,8 +61,11 @@ class TestWorldReachesThePrompt:
         assert "end of a pier" in block["content"]
 
     def test_the_worlds_lorebooks_are_injected(self, session):
+        # Superseded 2026-12-16: keyed entries only inject on a key match
+        # (strict gating). A keyless entry is always-on lore, which is what
+        # this membership test is actually about.
         lorebook = _seed(session, _cls=Lorebook, name="Pier", description="d")
-        entry = _seed(session, _cls=LorebookEntry, lorebook_id=lorebook.id, content="The tide is wrong.", keys=["tide"])
+        entry = _seed(session, _cls=LorebookEntry, lorebook_id=lorebook.id, content="The tide is wrong.", keys=[])
         assert entry.id
         world = _seed(session, _cls=World, name="W", description="d")
         # The world joins the book, not the other way round: ownership is
@@ -169,9 +172,11 @@ class TestWorldMembershipIsWritable:
         assert client.put(f"/api/v2/locations/{loc.id}", json={"world_id": world["id"]}).status_code == 200
 
         body = client.get(f"/api/v2/worlds/{world['id']}/dashboard").json()
-        assert body["lorebooks"] == [{"id": lorebook.id, "name": "L"}]
-        assert body["scenarios"] == [{"id": scenario.id, "name": "S"}]
-        assert body["locations"] == [{"id": loc.id, "name": "Loc"}]
+        # Dashboard member dicts are additive (description etc. joined the
+        # overhaul); pin membership by id+name, not the exact shape.
+        assert [(m["id"], m["name"]) for m in body["lorebooks"]] == [(lorebook.id, "L")]
+        assert [(m["id"], m["name"]) for m in body["scenarios"]] == [(scenario.id, "S")]
+        assert [(m["id"], m["name"]) for m in body["locations"]] == [(loc.id, "Loc")]
 
     def test_a_member_with_no_world_id_field_is_left_alone(self, client, session):
         """An unrelated partial update must not silently detach.
@@ -185,9 +190,8 @@ class TestWorldMembershipIsWritable:
 
         resp = client.put(f"/api/v2/lorebooks/{lorebook.id}", json={"description": "after"})
         assert resp.status_code == 200, resp.text
-        assert client.get(f"/api/v2/worlds/{world['id']}/dashboard").json()["lorebooks"] == [
-            {"id": lorebook.id, "name": "Before"}
-        ]
+        members = client.get(f"/api/v2/worlds/{world['id']}/dashboard").json()["lorebooks"]
+        assert [(m["id"], m["name"]) for m in members] == [(lorebook.id, "Before")]
 
     def test_an_unknown_world_is_a_404_not_a_stored_dangling_fk(self, client, session):
         """A typo'd world id never lands in the column.
@@ -272,8 +276,10 @@ class TestWorldMembershipIsWritable:
 
 class TestCharacterLorebooks:
     def test_a_characters_lorebooks_reach_the_prompt(self, session):
+        # Keyless (always-on) entry: keyed lore injects only on a key match
+        # since the 2026-12-14 strict-gating change.
         lorebook = _seed(session, _cls=Lorebook, name="L", description="d")
-        _seed(session, _cls=LorebookEntry, lorebook_id=lorebook.id, content="She was a doctor.", keys=["doctor"])
+        _seed(session, _cls=LorebookEntry, lorebook_id=lorebook.id, content="She was a doctor.", keys=[])
         char = _seed(session, name="Ada", description="a doctor", lorebook_ids=[lorebook.id])
         chat = _seed(session, _cls=Chat, name="c", chat_type="chat", character_id=char.id)
 
