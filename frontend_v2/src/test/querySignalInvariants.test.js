@@ -217,7 +217,8 @@ describe('every request-making queryFn forwards the AbortSignal', () => {
         // nothing in the window to find.
         const KEYSTROKE_KEYED = {
             'useWorldVaultSearch.js': '/api/v2/world-vault/search',
-            'useLocations.js': '/api/v2/locations/search',
+            // useLocations.js: /api/v2/locations/search removed 2026-12-16 —
+            // its only caller (useSearchLocations) was dead code.
             'useCivitaiSearch.js': '/api/v2/models/external/',
             'usePrompts.js': 'promptsApi.listPrompts',
             'useMessages.js': '/api/v2/chats/${chatId}/messages',
