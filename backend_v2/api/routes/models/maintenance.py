@@ -356,8 +356,8 @@ async def resync_model_from_civitai(
     from core.entities import ModelV2
 
     # The route awaits CivitAI, so the model lookup before it and the metadata
-    # write after it both run in a worker thread.
-    civitai_model_id = await asyncio.to_thread(_civitai_id_for_resync, session, model_id)
+    # write after it both run in a worker thread (own sessions there).
+    civitai_model_id = await asyncio.to_thread(_civitai_id_for_resync, model_id)
 
     # Fetch fresh data from CivitAI with civitai.red fallback and 429 retry
     headers = _civitai_headers()
@@ -407,42 +407,44 @@ async def resync_model_from_civitai(
 
     # Apply metadata using shared helper
     return await asyncio.to_thread(
-        _apply_resync_sync, session, model_id, civitai_data
+        _apply_resync_sync, model_id, civitai_data
     )
 
 
-def _civitai_id_for_resync(session: Session, model_id: str) -> str:
-    """The model's CivitAI id, or 404/422. Runs off the event loop."""
+def _civitai_id_for_resync(model_id: str) -> str:
+    """The model's CivitAI id, or 404/422. Runs off the event loop, own session."""
     from core.entities import ModelV2
+    from infrastructure.database import get_session_sync
 
-    model = session.get(ModelV2, model_id)
-    if not model:
-        raise NotFoundError("Resource", "Model not found")
+    with get_session_sync() as session:
+        model = session.get(ModelV2, model_id)
+        if not model:
+            raise NotFoundError("Resource", "Model not found")
+        if not model.civitai_model_id:
+            raise ValidationError("Model has no CivitAI ID - cannot resync")
+        return model.civitai_model_id
 
-    if not model.civitai_model_id:
-        raise ValidationError("Model has no CivitAI ID - cannot resync")
-    return model.civitai_model_id
 
-
-def _apply_resync_sync(session: Session, model_id: str, civitai_data: dict) -> dict:
+def _apply_resync_sync(model_id: str, civitai_data: dict) -> dict:
     """Apply fetched CivitAI metadata to the model and build the response."""
     from core.entities import ModelV2
+    from infrastructure.database import get_session_sync
 
-    model = session.get(ModelV2, model_id)
-    if not model:
-        raise NotFoundError("Resource", "Model not found")
+    with get_session_sync() as session:
+        model = session.get(ModelV2, model_id)
+        if not model:
+            raise NotFoundError("Resource", "Model not found")
 
-    _apply_civitai_metadata(model, civitai_data, session)
-    session.commit()
+        _apply_civitai_metadata(model, civitai_data, session)
+        session.commit()
 
-    # Get service for dict conversion
-    service = get_model_service_v2(session)
+        service = get_model_service_v2(session)
 
-    return {
-        "status": "success",
-        "message": f"Resynced model '{model.name}' from CivitAI",
-        "model": service.repo.model_to_dict(model)
-    }
+        return {
+            "status": "success",
+            "message": f"Resynced model '{model.name}' from CivitAI",
+            "model": service.repo.model_to_dict(model)
+        }
 
 
 # ============================================================================

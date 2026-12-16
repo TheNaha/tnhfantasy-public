@@ -55,7 +55,10 @@ class AnalyzeExistingCharacterRequest(BaseModel):
 
 
 class AnalyzeTextStoryRequest(BaseModel):
-    raw_text: str
+    # JSON routes have no body-size cap; a multi-MB paste would also stall
+    # the loop in the sync chunk/word processing downstream. 2M chars is far
+    # above any real story text and matches the document-upload budget class.
+    raw_text: str = Field(max_length=2_000_000)
     title: Optional[str] = None
 
 
@@ -114,10 +117,10 @@ class EnrichStageRequest(BaseModel):
 
 
 class IngestStoryChainedRequest(BaseModel):
-    raw_text: str
+    raw_text: str = Field(max_length=2_000_000)
     title: Optional[str] = None
-    chunk_size_words: int = 3500
-    overlap_words: int = 200
+    chunk_size_words: int = Field(default=3500, ge=100, le=50_000)
+    overlap_words: int = Field(default=200, ge=0, le=10_000)
 
 
 class CrossoverPreviewRequest(BaseModel):
@@ -257,7 +260,7 @@ async def analyze_existing_character_endpoint(
 @router.post("/analyze-document")
 async def analyze_document_endpoint(
     file: Optional[UploadFile] = File(None),
-    raw_text: Optional[str] = Form(None),
+    raw_text: Optional[str] = Form(None, max_length=2_000_000),
     title: Optional[str] = Form(None),
     session: Session = Depends(get_session),
 ):
@@ -414,7 +417,8 @@ async def crossover_preview_endpoint(
     )
 
     if request.commit_immediately:
-        launched = await asyncio.to_thread(_commit_crossover_chat_sync, session, request, preview)
+        # Own session in the thread: the request session stays on the loop.
+        launched = await asyncio.to_thread(_commit_crossover_chat_sync, request, preview)
         preview["launched_chat_id"] = launched["chat_id"]
         preview["launched_scenario_id"] = launched["scenario_id"]
 
@@ -422,6 +426,17 @@ async def crossover_preview_endpoint(
 
 
 def _commit_crossover_chat_sync(
+    request: CrossoverPreviewRequest,
+    preview: Dict[str, Any],
+) -> Dict[str, str]:
+    """Own-session entry point (runs in a worker thread)."""
+    from infrastructure.database import get_session_sync
+
+    with get_session_sync() as session:
+        return _commit_crossover_chat_inner(session, request, preview)
+
+
+def _commit_crossover_chat_inner(
     session: Session,
     request: CrossoverPreviewRequest,
     preview: Dict[str, Any],
@@ -538,17 +553,27 @@ def _commit_crossover_chat_sync(
     return {"chat_id": chat.id, "scenario_id": scenario.id}
 
 
+def _with_own_session(fn, /, *args, **kwargs):
+    """Run a session-taking sync service fn with a fresh off-loop session.
+
+    The request `Session` must never enter a worker thread (it is not
+    thread-safe and the loop keeps using it); the service fn runs wholly
+    inside `fn`'s own session and returns plain data.
+    """
+    from infrastructure.database import get_session_sync
+
+    with get_session_sync() as _s:
+        return fn(_s, *args, **kwargs)
+
+
 @router.post("/commit")
 async def commit_blueprint_endpoint(
     request: CommitBlueprintRequest,
     session: Session = Depends(get_session),
 ):
     """Commit an edited WorldOnboardingBlueprint into the World Vault."""
-    return await asyncio.to_thread(
-        commit_world_blueprint,
-        session,
-        request.model_dump(),
-    )
+    payload = request.model_dump()
+    return await asyncio.to_thread(_with_own_session, commit_world_blueprint, payload)
 
 
 @router.post("/commit-canon/{chat_id}")
@@ -558,8 +583,8 @@ async def commit_canon_endpoint(
 ):
     """Promote a Chat's Statekeeper chronology, locations, and relationships to World Vault Canon."""
     return await asyncio.to_thread(
+        _with_own_session,
         commit_chat_to_world_canon,
-        session,
         chat_id=chat_id,
     )
 
@@ -641,8 +666,8 @@ async def fast_travel_endpoint(
 ):
     """Move a Chat to a selected World Vault Location and update the World Clock."""
     return await asyncio.to_thread(
+        _with_own_session,
         fast_travel_chat,
-        session,
         chat_id=chat_id,
         location_id=request.location_id,
         location_name=request.location_name,
@@ -670,26 +695,31 @@ async def visualize_item_endpoint(
     # every other request for their duration. `run_db` returns plain data
     # here — no ORM object crosses the thread boundary.
     def _resolve() -> tuple[str | None, str | None, str | None, str | None]:
-        chat = session.get(Chat, chat_id)
-        if not chat:
-            raise NotFoundError("Chat", chat_id)
-        if not chat.allow_image_generation:
-            raise ValidationError("Image generation is disabled for this chat")
+        # Own session: `run_db` executes on the offload pool, and the request
+        # session must not enter a worker thread.
+        from infrastructure.database import get_session_sync
 
-        character = session.get(Character, chat.character_id) if chat.character_id else None
-        checkpoint = character.checkpoint if character and character.checkpoint else None
-        if not checkpoint:
-            scenario_ckpt, _ = resolve_scenario_defaults(session, chat)
-            checkpoint = scenario_ckpt
-        if not checkpoint:
-            checkpoint = ModelAvailabilityService(session).resolve_checkpoint()
+        with get_session_sync() as db_session:
+            chat = db_session.get(Chat, chat_id)
+            if not chat:
+                raise NotFoundError("Chat", chat_id)
+            if not chat.allow_image_generation:
+                raise ValidationError("Image generation is disabled for this chat")
 
-        return (
-            chat.story_location,
-            chat.character_id,
-            character.lora if character and character.lora else None,
-            checkpoint,
-        )
+            character = db_session.get(Character, chat.character_id) if chat.character_id else None
+            checkpoint = character.checkpoint if character and character.checkpoint else None
+            if not checkpoint:
+                scenario_ckpt, _ = resolve_scenario_defaults(db_session, chat)
+                checkpoint = scenario_ckpt
+            if not checkpoint:
+                checkpoint = ModelAvailabilityService(db_session).resolve_checkpoint()
+
+            return (
+                chat.story_location,
+                chat.character_id,
+                character.lora if character and character.lora else None,
+                checkpoint,
+            )
 
     story_location, character_id, lora, checkpoint = await run_db(_resolve)
 

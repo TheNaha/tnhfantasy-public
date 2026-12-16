@@ -2873,7 +2873,10 @@ async def _synthesize_card_blueprint(
                     max_output_tokens=_field_token_budget(session, floor=1200),
                     timeout=120.0,
                 )
-            except Exception:
+            except Exception as _lore_exc:
+                # Lore synthesis is best-effort (the codex is optional), but a
+                # silent drop reads as "the card had no lore" — name it.
+                logger.warning("lore_synthesis_failed", error=str(_lore_exc))
                 _lore_parsed = None
             _synth_entries = []
             for _e in (_lore_parsed or {}).get("entries") or []:

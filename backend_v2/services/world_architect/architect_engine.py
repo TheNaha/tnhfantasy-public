@@ -446,11 +446,11 @@ async def apply_three_wave_enrichment(
     # 1b. Unconditional Canonical Anchor LLM pass (never skips on prefix heuristics)
     anchor_user = (
         f"World: {world_name}\n"
-        f"World Description:\n{world_desc}\n\n"
+        f"World Description:\n{world_desc[:2500]}\n\n"
         f"Card Name: {primary_char.get('name')}\n"
-        f"Character Description:\n{str(primary_char.get('description') or '')}\n\n"
-        f"Character Personality:\n{str(primary_char.get('personality') or '')}\n\n"
-        f"Opening Message:\n{str(primary_char.get('first_mes') or '')}"
+        f"Character Description:\n{str(primary_char.get('description') or '')[:2500]}\n\n"
+        f"Character Personality:\n{str(primary_char.get('personality') or '')[:2500]}\n\n"
+        f"Opening Message:\n{str(primary_char.get('first_mes') or '')[:2500]}"
     )
     anchor = await run_structured_json(
         session,
@@ -1174,9 +1174,9 @@ async def reroll_world_from_scratch(session: Session, world_id: str) -> dict[str
         ev = (
             f"Character: {ch.name}\n"
             f"World: {world.name}\n"
-            f"Description:\n{ch.description or ''}\n\n"
-            f"Current Personality:\n{ch.personality or ''}\n\n"
-            f"Opening Message:\n{ch.first_mes or ''}"
+            f"Description:\n{(ch.description or '')[:2500]}\n\n"
+            f"Current Personality:\n{(ch.personality or '')[:2500]}\n\n"
+            f"Opening Message:\n{(ch.first_mes or '')[:2500]}"
         )
         pers = await _run_field_text(
             session,

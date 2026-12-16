@@ -1037,17 +1037,25 @@ async def commit_character_card_import(
             filename=filename,
             use_vision=use_vision,
         )
-        result = await asyncio.to_thread(commit_world_blueprint, session, blueprint)
+        # Own session in the thread — the request session never crosses over.
+        def _commit_world():
+            with get_session_sync() as _s:
+                return commit_world_blueprint(_s, blueprint)
+
+        result = await asyncio.to_thread(_commit_world)
         return {"scope": "world", "blueprint": blueprint, "result": result}
 
     if (match_action or "auto").strip().lower() == "create":
-        return await asyncio.to_thread(_import_card_payload, session, payload, filename, force_new=True)
+        return await asyncio.to_thread(_import_card_payload, payload, filename, force_new=True)
 
-    return await asyncio.to_thread(_import_card_payload, session, payload, filename, force_new=False)
+    return await asyncio.to_thread(_import_card_payload, payload, filename, force_new=False)
 
 
-def _import_card_payload(session: Session, payload: bytes, filename: str, *, force_new: bool = False) -> dict:
-    """The one-shot import, shared by the old route and the commit route."""
+def _import_card_payload(payload: bytes, filename: str, *, force_new: bool = False) -> dict:
+    """The one-shot import, shared by the old route and the commit route.
+
+    Opens its own session (runs in a worker thread off the request session).
+    """
     parsed = _parse_card_upload(payload, filename)
     char_data = parsed["char_data"]
     if force_new:
@@ -1057,7 +1065,8 @@ def _import_card_payload(session: Session, payload: bytes, filename: str, *, for
             extensions = (metadata.get("data") or {}).get("extensions")
             if isinstance(extensions, dict):
                 extensions.pop(APP_EXTENSION_KEY, None)
-    return _import_parsed_card(session, parsed)
+    with get_session_sync() as _s:
+        return _import_parsed_card(_s, parsed)
 
 
 @router.post("/import")
@@ -1524,7 +1533,7 @@ async def generate_animated_avatar(
     # The prompt is built from session-loaded character columns, and only the
     # job creation below is awaited.
     character_id, workflow, metadata = await asyncio.to_thread(
-        _animate_avatar_prep_sync, character_repo, character_id, request
+        _animate_avatar_prep_sync, character_id, request
     )
 
     # Through the shared submission path, not a bare `create_job` +
@@ -1537,16 +1546,21 @@ async def generate_animated_avatar(
 
 
 def _animate_avatar_prep_sync(
-    character_repo: CharacterRepository,
     character_id: str,
     request: "AnimateAvatarRequest",
 ) -> tuple[str, dict, dict]:
     """Validate the character and build the AnimateDiff workflow.
 
     Synchronous on purpose: the job creation is awaited, so the route stays
-    `async def` and these reads would otherwise run on the event loop.
+    `async def` and these reads would otherwise run on the event loop. Own
+    session — the request session/repo never enters the thread.
     """
-    character = character_repo.get(character_id)
+    with get_session_sync() as _s:
+        character = CharacterRepository(_s).get(character_id)
+        return _animate_avatar_prep_inner(character, character_id, request)
+
+
+def _animate_avatar_prep_inner(character, character_id: str, request: "AnimateAvatarRequest"):
     if not character:
         raise NotFoundError("Character", character_id)
 

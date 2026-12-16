@@ -32,7 +32,11 @@ from core.entities import (
     World,
 )
 from core.exceptions import NotFoundError, ValidationError
+from infrastructure.logging import get_logger
 from services import timeline_service
+from services.updater_service import coerce_int
+
+logger = get_logger("timelines")
 
 router = APIRouter()
 
@@ -187,7 +191,8 @@ class RewindRequest(BaseModel):
     commit_id: str
     mode: str = "standard"  # "standard" | "time_loop"
     retain_inventory: bool = False
-    loop_note: str | None = None
+    # Stored verbatim into the snapshot and re-injected into later prompts.
+    loop_note: str | None = Field(default=None, max_length=2000)
 
 
 @router.post("/timelines/{timeline_id}/rewind")
@@ -233,7 +238,7 @@ def rewind_timeline(timeline_id: str, data: RewindRequest, session: Session = De
             current_snap = story.state_snapshot
         base_snap = restored_snap if isinstance(restored_snap, dict) else {}
         prev_loop = current_snap.get("time_loop") if isinstance(current_snap.get("time_loop"), dict) else {}
-        loop_count = int(prev_loop.get("loop_count") or 0) + 1
+        loop_count = coerce_int(prev_loop.get("loop_count"), 0) + 1
 
         # Preserve learned user_skills across loops
         retained_skills = list(base_snap.get("user_skills") or [])
@@ -661,7 +666,9 @@ class CreateTransferScenarioRequest(BaseModel):
     commit_id: str | None = None
     name: str | None = None
     description: str | None = None
-    handoff_summary: str | None = None
+    # Client-supplied handoff is embedded verbatim into the scenario prompt;
+    # the LLM-brief branch already caps at 900. Match it at the edge.
+    handoff_summary: str | None = Field(default=None, max_length=2000)
     launch_mode: str | None = None  # None | "chat" | "story"
     persona_id: str | None = None
 
@@ -815,8 +822,8 @@ async def create_transfer_scenario(
                 )
                 if brief and len(brief.strip()) >= 20:
                     handoff_summary = brief.strip()[:900]
-            except Exception:
-                pass
+            except Exception as _brief_exc:
+                logger.warning("transfer_scenario_brief_failed", error=str(_brief_exc))
 
     clock_str = (
         timeline_service.format_clock_tick(world, day, tick)

@@ -29,7 +29,7 @@ import os
 import struct
 import zipfile
 import zlib
-from typing import Any
+from typing import Any, Iterable
 
 logger = logging.getLogger("character_cards")
 
@@ -148,6 +148,28 @@ _LEGACY_DATA_ALIASES: dict[str, str] = {
 
 class CardParseError(ValueError):
     """Raised when a file cannot be interpreted as a character card."""
+
+
+#: Decompressed-size ceiling for archive (CHARX / bundle) imports. The
+#: compressed upload is already capped at the route, but ZIP members are
+#: read whole into RAM, so the *decompressed* total is what bounds memory:
+#: a 25 MB zip-bomb would otherwise expand without limit. 256 MB is generous
+#: headroom over any legitimate card/bundle (expression sets included).
+MAX_ARCHIVE_EXPANDED_BYTES = 256 * 1024 * 1024
+
+
+def check_archive_expanded_size(archive: zipfile.ZipFile, names: Iterable[str]) -> None:
+    """Reject an archive whose selected members expand past the ceiling.
+
+    Sums declared uncompressed sizes (``ZipInfo.file_size``) before any
+    member is read, so the check itself costs no decompression.
+    """
+    wanted = set(names)
+    total = sum(info.file_size for info in archive.infolist() if info.filename in wanted)
+    if total > MAX_ARCHIVE_EXPANDED_BYTES:
+        raise CardParseError(
+            f"Archive expands to {total} bytes, over the {MAX_ARCHIVE_EXPANDED_BYTES}-byte limit"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -564,6 +586,7 @@ def parse_charx_card(data: bytes) -> tuple[dict, bytes | None, dict[str, bytes]]
                 None,
             )
             avatar = archive.read(avatar_name) if avatar_name else None
+            check_archive_expanded_size(archive, assets)
             members = {name: archive.read(name) for name in assets}
             return mapped, avatar, members
     except zipfile.BadZipFile as exc:

@@ -112,6 +112,14 @@ def _parse_env_file(file_path: Path) -> Dict[str, str]:
     return env_vars
 
 
+# Parsed provider env files, keyed by provider id -> (path, mtime_ns, vars).
+# `can_create_engine` runs on async dispatch paths; without this every cache
+# miss stat+parsed up to 12 files on the loop. Keyed on mtime so an edited
+# credential file is picked up without a restart.
+_PROVIDER_ENV_CACHE: dict[str, tuple[Path, int, Dict[str, str]]] = {}
+_PROVIDER_ENV_CACHE_LOCK = threading.Lock()
+
+
 def get_provider_env(provider_id: str) -> Dict[str, str]:
     """
     Search for .env.<provider_id> in candidate directories.
@@ -122,12 +130,29 @@ def get_provider_env(provider_id: str) -> Dict[str, str]:
         f".env.{provider_id.replace('_', '-')}",
         f".env.{provider_id.replace('-', '_')}",
     ]
+    found: Path | None = None
     for base_dir in _ENV_SEARCH_PATHS:
         for candidate in candidates:
             file_path = base_dir / candidate
             if file_path.is_file():
-                return _parse_env_file(file_path)
-    return {}
+                found = file_path
+                break
+        if found is not None:
+            break
+    if found is None:
+        return {}
+    try:
+        mtime_ns = found.stat().st_mtime_ns
+    except OSError:
+        return _parse_env_file(found)
+    with _PROVIDER_ENV_CACHE_LOCK:
+        cached = _PROVIDER_ENV_CACHE.get(provider_id)
+        if cached is not None and cached[0] == found and cached[1] == mtime_ns:
+            return dict(cached[2])
+    parsed = _parse_env_file(found)
+    with _PROVIDER_ENV_CACHE_LOCK:
+        _PROVIDER_ENV_CACHE[provider_id] = (found, mtime_ns, parsed)
+    return dict(parsed)
 
 
 def can_create_engine(provider: Any) -> bool:

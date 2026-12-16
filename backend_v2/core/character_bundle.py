@@ -35,7 +35,9 @@ from typing import Any, Iterable
 
 from core.character_cards import (
     CARD_SPEC_V3,
+    CardParseError,
     build_card_payload,
+    check_archive_expanded_size,
     encode_png_card,
     parse_card_payload,
     parse_png_chunks,
@@ -198,6 +200,11 @@ def parse_bundle(data: bytes) -> dict[str, Any]:
     """
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         names = archive.namelist()
+        # Bound decompressed memory before reading members into RAM.
+        try:
+            check_archive_expanded_size(archive, names)
+        except CardParseError:
+            raise
         manifest = json.loads(archive.read("manifest.json")) if "manifest.json" in names else {}
         character = (
             json.loads(archive.read("character.json")) if "character.json" in names else {}
