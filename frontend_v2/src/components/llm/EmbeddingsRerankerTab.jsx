@@ -13,8 +13,11 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../api';
+import { useConfirmation } from '../../store/confirmationStore';
 
 export default function EmbeddingsRerankerTab() {
+    const { confirm } = useConfirmation();
+    const [busySpaceIds, setBusySpaceIds] = useState(() => new Set());
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
     const [rebuildingIds, setRebuildingIds] = useState({});
@@ -68,12 +71,20 @@ export default function EmbeddingsRerankerTab() {
     }, [rebuildingIds]);
 
     const handleActivate = async (spaceId, role) => {
+        if (busySpaceIds.has(spaceId)) return;
+        setBusySpaceIds((prev) => new Set(prev).add(spaceId));
         try {
             await api.post(`/api/v2/rag-studio/spaces/${encodeURIComponent(spaceId)}/activate`, { role });
             toast.success(role === 'active' ? 'Active embedding space switched' : 'Fallback embedding space updated');
             await loadData();
         } catch (err) {
             toast.error(err?.message || 'Failed to switch embedding space');
+        } finally {
+            setBusySpaceIds((prev) => {
+                const next = new Set(prev);
+                next.delete(spaceId);
+                return next;
+            });
         }
     };
 
@@ -90,12 +101,29 @@ export default function EmbeddingsRerankerTab() {
     };
 
     const handleDelete = async (spaceId) => {
+        if (busySpaceIds.has(spaceId)) return;
+        // FK-7: this was the last unconfirmed irreversible delete in the new
+        // panels — every sibling goes through confirmationStore.
+        const ok = await confirm({
+            title: 'Delete Embedding Space',
+            message: 'Delete this embedding space and all of its stored vectors? This cannot be undone.',
+            confirmText: 'Delete',
+            isDangerous: true,
+        });
+        if (!ok) return;
+        setBusySpaceIds((prev) => new Set(prev).add(spaceId));
         try {
             await api.delete(`/api/v2/rag-studio/spaces/${encodeURIComponent(spaceId)}`);
             toast.success('Embedding space deleted');
             await loadData();
         } catch (err) {
             toast.error(err?.message || 'Failed to delete space');
+        } finally {
+            setBusySpaceIds((prev) => {
+                const next = new Set(prev);
+                next.delete(spaceId);
+                return next;
+            });
         }
     };
 
@@ -355,9 +383,11 @@ export default function EmbeddingsRerankerTab() {
                                 {!sp.is_active && (
                                     <button
                                         type="button"
+                                        disabled={busySpaceIds.has(sp.id)}
                                         onClick={() => handleDelete(sp.id)}
-                                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-300 hover:bg-red-500/10"
+                                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-300 hover:bg-red-500/10 disabled:opacity-40"
                                         title="Delete space"
+                                        aria-label={`Delete embedding space ${sp.name}`}
                                     >
                                         <Trash2 size={14} />
                                     </button>
@@ -419,10 +449,18 @@ export default function EmbeddingsRerankerTab() {
                             step="0.5"
                             value={pendingMinScore ?? reranker.min_score}
                             disabled={savingReranker}
+                            aria-label="Minimum relevance score cutoff"
                             onChange={(e) => setPendingMinScore(parseFloat(e.target.value))}
                             onMouseUp={(e) => { handleUpdateReranker({ min_score: parseFloat(e.target.value) }); setPendingMinScore(null); }}
                             onTouchEnd={(e) => { handleUpdateReranker({ min_score: parseFloat(e.target.value) }); setPendingMinScore(null); }}
-                            onBlur={() => setPendingMinScore(null)}
+                            // Keyboard arrows only fire onChange; save the pending
+                            // value on blur instead of discarding it silently.
+                            onBlur={() => {
+                                if (pendingMinScore !== null && pendingMinScore !== reranker.min_score) {
+                                    handleUpdateReranker({ min_score: pendingMinScore });
+                                }
+                                setPendingMinScore(null);
+                            }}
                             className="w-full accent-purple-400"
                         />
                         <div className="flex justify-between text-2xs text-gray-500">

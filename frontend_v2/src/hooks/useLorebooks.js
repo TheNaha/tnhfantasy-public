@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
-import { reportError, useCreateResource, useDeleteResource, useUpdateResource, invalidateVaultAggregates, invalidateWorldMembership } from './useWorldVaultResource';
+import { useCreateResource, useDeleteResource, useUpdateResource, invalidateVaultAggregates, invalidateWorldMembership } from './useWorldVaultResource';
 
 const LOREBOOKS_KEY = buildQueryKey(QUERY_KEYS.LOREBOOKS);
 // There is no lorebook *detail* query. This key is nevertheless not a no-op:
@@ -19,14 +19,14 @@ const LOREBOOK_DETAIL_KEY = (id) => buildQueryKey(QUERY_KEYS.LOREBOOKS, id);
 // never refreshed). Both test files `vi.mock` this module, which is why the
 // suite stayed green. The regression test is
 // `useLorebooks.test.js`, which imports the real module.
-const LOREBOOK_ENTRIES_KEY = (lorebookId) => buildQueryKey(QUERY_KEYS.LOREBOOKS, lorebookId, 'entries');
+export const LOREBOOK_ENTRIES_KEY = (lorebookId) => buildQueryKey(QUERY_KEYS.LOREBOOKS, lorebookId, 'entries');
 
 // Entry content is the "World information" section of every chat's prompt
 // (`services/context_builder.py`), so a write to an entry leaves the
 // `['world_vault','chats',id,'system-prompt']` preview (and its token count)
 // stale exactly like a lorebook delete does. The container delete already
 // invalidated CHATS; the five entry mutations did not.
-function invalidateEntryReaders(queryClient, lorebookId) {
+export function invalidateEntryReaders(queryClient, lorebookId) {
     queryClient.invalidateQueries({ queryKey: LOREBOOK_ENTRIES_KEY(lorebookId) });
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
     invalidateVaultAggregates(queryClient);
@@ -98,19 +98,6 @@ export const useDeleteEntry = () => {
         onSuccess: (_, variables) => {
             invalidateEntryReaders(queryClient, variables.lorebookId);
         }
-    });
-};
-
-/**
- * Server-side entry search, fired by the Lorebooks page's explicit Search
- * button — a mutation is the right shape for that, a query would fire on every
- * keystroke. It used to `setQueryData` under a key nothing ever read, so the
- * page only ever saw `mutate.data`.
- */
-export const useSearchEntries = () => {
-    return useMutation({
-        mutationFn: ({ lorebookId, q, limit }) => api.get(`/api/v2/lorebooks/${lorebookId}/search`, { params: { q, limit } }),
-        onError: (err) => reportError('search lorebook entries', err),
     });
 };
 

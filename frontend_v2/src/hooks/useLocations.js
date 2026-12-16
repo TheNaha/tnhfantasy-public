@@ -48,12 +48,6 @@ export const useDeleteLocation = () => useDeleteResource({
     onDone: invalidateLocationReaders,
 });
 
-export const useSearchLocations = (query) => {
-    return useQuery({
-        queryKey: buildQueryKey(QUERY_KEYS.LOCATIONS, 'search', query),
-        queryFn: ({ signal }) => api.get('/api/v2/locations/search', { params: { q: query }, signal }),
-        enabled: !!query && query.length >= 2,
-    });
-};
+
 
 

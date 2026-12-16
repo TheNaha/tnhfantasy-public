@@ -13,7 +13,9 @@ import {
     Sparkles,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { useQueryClient } from '@tanstack/react-query';
 import { useWorldTimelineGraph } from '../../hooks/useWorlds';
+import { invalidateTimelineReaders } from '../../hooks/useTimeline';
 import { api } from '../../api';
 import { formatWorldClock, resolveCalendar } from '../../utils/worldClock';
 import { QueryErrorState } from '../common/QueryState';
@@ -36,6 +38,13 @@ const KIND_STYLES = {
 
 export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
     const navigate = useNavigate();
+    const queryClient = useQueryClient();
+    // Timeline writes rewrite chat/story readers; local refetch alone left
+    // open transcripts/clocks on pre-write data (STATE_MANAGEMENT §5).
+    const afterTimelineWrite = () => {
+        invalidateTimelineReaders(queryClient);
+        refetch();
+    };
     const { data, isLoading, isError, error, refetch } = useWorldTimelineGraph(worldId);
     const [selectedCommit, setSelectedCommit] = useState(null);
     const [selectedLane, setSelectedLane] = useState(null);
@@ -75,6 +84,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
     }, [timelines]);
 
     const handleRewind = async (lane, commit, mode = 'standard') => {
+        if (busyAction) return;
         setBusyAction(mode === 'time_loop' ? 'time-loop' : 'rewind');
         try {
             await api.post(`/api/v2/timelines/${lane.id}/rewind`, {
@@ -87,7 +97,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                     ? `Time Loop triggered on "${lane.name}" back to #${commit.seq} (persona retains memories)`
                     : `Rewound "${lane.name}" to #${commit.seq}`
             );
-            refetch();
+            afterTimelineWrite();
         } catch (err) {
             toast.error(err?.message || 'Failed to rewind timeline');
         } finally {
@@ -96,6 +106,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
     };
 
     const handleSaveTransferCheckpoint = async (lane, commit, launchMode = null) => {
+        if (busyAction) return;
         setBusyAction(launchMode ? `transfer-${launchMode}` : 'transfer');
         try {
             const res = await api.post(`/api/v2/timelines/${lane.id}/transfer-scenario`, {
@@ -107,7 +118,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                     ? `Transferred timeline into ${launchMode === 'story' ? 'Story' : 'Chat'} mode`
                     : 'Saved Transfer Scenario checkpoint to World Hub'
             );
-            refetch();
+            afterTimelineWrite();
             if (launchMode === 'story' && res?.launched?.story_id) {
                 navigate(`/story/${res.launched.story_id}`);
             } else if (launchMode === 'chat' && res?.launched?.chat_id) {
@@ -121,6 +132,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
     };
 
     const handlePromoteToCanon = async (lane, commit) => {
+        if (busyAction) return;
         setBusyAction('promote-canon');
         try {
             const res = await api.post(`/api/v2/timelines/${lane.id}/promote-to-canon`, {
@@ -129,7 +141,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
             toast.success(
                 `Promoted "${lane.name}" (#${commit.seq}) to World Canon${res?.clock?.label ? ` · ${res.clock.label}` : ''}`
             );
-            refetch();
+            afterTimelineWrite();
         } catch (err) {
             toast.error(err?.message || 'Failed to promote timeline to canon');
         } finally {
@@ -138,6 +150,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
     };
 
     const handleForkChat = async (lane, commit) => {
+        if (busyAction) return;
         setBusyAction('fork-chat');
         try {
             const chat = await api.post('/api/v2/chats', {
@@ -146,7 +159,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                 fork_from_commit_id: commit.id,
             });
             toast.success('Branched new Chat timeline');
-            refetch();
+            afterTimelineWrite();
             if (chat?.id) navigate(`/chat/${chat.id}`);
         } catch (err) {
             toast.error(err?.message || 'Failed to branch chat timeline');
@@ -498,7 +511,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                 targetTimeline={mergeConfig?.target}
                 sourceTimeline={mergeConfig?.source}
                 sourceCommit={mergeConfig?.commit}
-                onMerged={() => refetch()}
+                onMerged={() => afterTimelineWrite()}
             />
         </div>
     );

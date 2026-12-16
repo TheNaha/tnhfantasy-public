@@ -27,7 +27,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../hooks/useTimeline', () => ({
-    useChatTimeline: () => ({ data: timelineData, isLoading: false, isError: false, refetch: vi.fn() }),
+    useChatTimeline: (id) => ({ data: id === 'c2' ? { ...timelineData, timeline: { ...timelineData.timeline, id: 'tl-2', chat_id: 'c2', name: 'Other chat' }, forks: [] } : timelineData, isLoading: false, isError: false, refetch: vi.fn() }),
     useStoryTimeline: () => ({ data: timelineData, isLoading: false, isError: false, refetch: vi.fn() }),
     useRewindTimeline: () => ({ mutate: mocks.rewindMutate }),
     useForkChat: () => ({ mutate: mocks.forkChatMutate }),
@@ -105,6 +105,22 @@ describe('TimelineSpine', () => {
         fireEvent.click(rewindBtn);
         await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
         expect(mocks.rewindMutate).not.toHaveBeenCalled();
+    });
+
+    it('resets selection when the owner changes (FK-8: no cross-owner leak)', async () => {
+        const { rerender } = renderSpine();
+        fireEvent.click(screen.getByTestId('timeline-commit-2'));
+        expect(await screen.findByText(/Fork from here/)).toBeTruthy();
+        // Same component instance, different owner (callers pass no key=).
+        rerender(
+            <QueryClientProvider client={new QueryClient()}>
+                <MemoryRouter>
+                    <TimelineSpine kind="chat" ownerId="c2" />
+                </MemoryRouter>
+            </QueryClientProvider>,
+        );
+        expect(screen.queryByText(/Fork from here/)).toBeNull();
+        expect(screen.getByText(/Other chat/)).toBeTruthy();
     });
 
     it('records a time jump with day, phase and note', async () => {

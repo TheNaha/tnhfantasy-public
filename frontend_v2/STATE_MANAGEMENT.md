@@ -339,8 +339,9 @@ More §5 entries that follow the same rule:
   `calendarKnown`) when that snapshot invalidation lands; there is no manual
   fetch. World art (`useGenerateWorldArt`) invalidates the
   world dashboard key + `WORLDS_KEY`, not presence/timelines. Timeline
-  **merge** and the World Hub graph's raw rewind/fork perform **no
-  invalidation at all** (graph-query `refetch()` only), and location
+  **merge** and the World Hub graph's raw writes invalidate
+  CHATS+STORIES+MESSAGES+aggregates via `invalidateTimelineReaders`
+  (`hooks/useTimeline.js`, 2026-12-16 FK-3), and location
   `generate-image` posts invalidate nothing in either handler — open
   readers stay stale until remount or a realtime event covers them
   (`docs/.audit/docs-audit-2026-12-11.md` §4). New world read keys:

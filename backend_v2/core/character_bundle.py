@@ -35,7 +35,9 @@ from typing import Any, Iterable
 
 from core.character_cards import (
     CARD_SPEC_V3,
+    CardParseError,
     build_card_payload,
+    check_archive_expanded_size,
     encode_png_card,
     parse_card_payload,
     parse_png_chunks,
@@ -196,62 +198,74 @@ def parse_bundle(data: bytes) -> dict[str, Any]:
     SillyTavern card it carries), `expressions` (emotion -> bytes), `world`,
     `lorebooks`, `chat` and `manifest`.
     """
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        names = archive.namelist()
-        manifest = json.loads(archive.read("manifest.json")) if "manifest.json" in names else {}
-        character = (
-            json.loads(archive.read("character.json")) if "character.json" in names else {}
-        )
-        card: dict[str, Any] = {}
-        if "card.json" in names:
-            card = json.loads(archive.read("card.json"))
-        elif "card.png" in names:
-            # A bundle with only the PNG card still carries the card.
-            with archive.open("card.png") as handle:
-                chunks = parse_png_chunks(handle.read())
-            for keyword in ("ccv3", "chara"):
-                for raw in chunks.get(keyword, []):
-                    try:
-                        decoded = base64.b64decode(raw, validate=True)
-                        card = json.loads(decoded.decode("utf-8"))
-                        break
-                    except Exception:
-                        continue
-                if card:
-                    break
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            return _parse_bundle_members(archive)
+    except zipfile.BadZipFile as exc:
+        raise CardParseError("Bundle is not a valid ZIP file") from exc
+    except RuntimeError as exc:
+        # Encrypted member (zipfile raises RuntimeError on read).
+        raise CardParseError(f"Bundle could not be read: {exc}") from exc
 
-        expressions: dict[str, bytes] = {}
-        for name in names:
-            if name.startswith("expressions/") and not name.endswith("/"):
-                emotion = os.path.splitext(os.path.basename(name))[0]
-                expressions[emotion] = archive.read(name)
 
-        world = json.loads(archive.read("world.json")) if "world.json" in names else None
-        lorebooks = [
-            json.loads(archive.read(name))
-            for name in names
-            if name.startswith("lorebooks/") and name.endswith(".json")
-        ]
-        chat: list[dict[str, Any]] = []
-        if "chat.jsonl" in names:
-            for line in archive.read("chat.jsonl").decode("utf-8", errors="replace").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
+def _parse_bundle_members(archive: zipfile.ZipFile) -> dict[str, Any]:
+    names = archive.namelist()
+    # Bound decompressed memory before reading members into RAM.
+    check_archive_expanded_size(archive, names)
+    manifest = json.loads(archive.read("manifest.json")) if "manifest.json" in names else {}
+    character = (
+        json.loads(archive.read("character.json")) if "character.json" in names else {}
+    )
+    card: dict[str, Any] = {}
+    if "card.json" in names:
+        card = json.loads(archive.read("card.json"))
+    elif "card.png" in names:
+        # A bundle with only the PNG card still carries the card.
+        with archive.open("card.png") as handle:
+            chunks = parse_png_chunks(handle.read())
+        for keyword in ("ccv3", "chara"):
+            for raw in chunks.get(keyword, []):
                 try:
-                    chat.append(json.loads(line))
+                    decoded = base64.b64decode(raw, validate=True)
+                    card = json.loads(decoded.decode("utf-8"))
+                    break
                 except Exception:
                     continue
+            if card:
+                break
 
-        return {
-            "manifest": manifest,
-            "character": character,
-            "card": card,
-            "expressions": expressions,
-            "world": world,
-            "lorebooks": lorebooks,
-            "chat": chat,
-        }
+    expressions: dict[str, bytes] = {}
+    for name in names:
+        if name.startswith("expressions/") and not name.endswith("/"):
+            emotion = os.path.splitext(os.path.basename(name))[0]
+            expressions[emotion] = archive.read(name)
+
+    world = json.loads(archive.read("world.json")) if "world.json" in names else None
+    lorebooks = [
+        json.loads(archive.read(name))
+        for name in names
+        if name.startswith("lorebooks/") and name.endswith(".json")
+    ]
+    chat: list[dict[str, Any]] = []
+    if "chat.jsonl" in names:
+        for line in archive.read("chat.jsonl").decode("utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                chat.append(json.loads(line))
+            except Exception:
+                continue
+
+    return {
+        "manifest": manifest,
+        "character": character,
+        "card": card,
+        "expressions": expressions,
+        "world": world,
+        "lorebooks": lorebooks,
+        "chat": chat,
+    }
 
 
 def card_fields_from_bundle(bundle: dict[str, Any]) -> dict[str, Any]:

@@ -195,7 +195,6 @@ DEFAULT_CONFIG = {
         "enrichmentTemperature": 0.35,
         "enrichmentMaxOutputTokens": 0,
         "enrichmentUseVision": True,
-        "enrichmentAutoGenerateArt": False,
     },
     "system_prompts": {
         # --- Roleplay & Core Dialogue ---
@@ -475,7 +474,8 @@ class Settings(BaseSettings):
 
     # Downloads
     download_chunk_size: int = 8192
-    download_auto_remove_delay: int = 5
+    # `download_auto_remove_delay` was removed 2026-12-16: defined here and
+    # read nowhere (the downloads settings group was deleted 2026-12-06).
 
     # Modal
     modal_timeout: int = 300
@@ -1050,7 +1050,6 @@ SECTION_LEAF_ALLOW_LISTS: dict[str, frozenset[str]] = {
             "enrichmentTemperature",
             "enrichmentMaxOutputTokens",
             "enrichmentUseVision",
-            "enrichmentAutoGenerateArt",
         }
     ),
     "generator": frozenset({"default_checkpoint", "preview_method", "live_preview"}),
@@ -1261,7 +1260,6 @@ def _validate_config(config: dict[str, Any]) -> None:
         _check_range("ai", "enrichmentTemperature", ai.get("enrichmentTemperature"), minimum=0, maximum=2)
         _check_range("ai", "enrichmentMaxOutputTokens", ai.get("enrichmentMaxOutputTokens"), minimum=0, maximum=1048576)
         _check_bool("ai", "enrichmentUseVision", ai.get("enrichmentUseVision"))
-        _check_bool("ai", "enrichmentAutoGenerateArt", ai.get("enrichmentAutoGenerateArt"))
         # Reranker leaves (audit B-10): allow-listed but previously
         # unvalidated — a string/inf rerankerMinScore persisted, then
         # `float(...)` in reranker_config() raised on every retrieval.

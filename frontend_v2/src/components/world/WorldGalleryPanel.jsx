@@ -340,7 +340,16 @@ export default function WorldGalleryPanel({
                         >
                             <div
                                 onClick={() => handleOpenItem(item)}
-                                className={`relative ${item.aspect} bg-gray-950 overflow-hidden cursor-pointer`}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        handleOpenItem(item);
+                                    }
+                                }}
+                                role="button"
+                                tabIndex={0}
+                                aria-label={`View ${item.title || 'illustration'} fullscreen`}
+                                className={`relative ${item.aspect} bg-gray-950 overflow-hidden cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400`}
                             >
                                 {item.src ? (
                                     <>

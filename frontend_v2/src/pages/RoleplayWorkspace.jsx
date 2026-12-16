@@ -29,10 +29,9 @@ import { formatWorldClock, resolveCalendar } from '../utils/worldClock';
 import { bucketWorldId } from '../components/workspace/worldScope';
 import { isSetupComplete, markSetupComplete } from '../utils/setupComplete';
 import { EXPERT_TOOLS } from '../constants/navigation';
-import { assetUrl } from '../utils/assetUrl';
+import { resolveArtUrl } from '../utils/assetUrl';
 
 const charAvatarUrl = (charId) => (charId ? `/api/v2/characters/${charId}/avatar` : null);
-const resolveArtUrl = (path) => (!path ? null : (path.startsWith('/static') || path.startsWith('http') ? path : assetUrl(path)));
 
 const asList = (value) => Array.isArray(value) ? value : (value?.chats || value?.stories || value?.worlds || []);
 

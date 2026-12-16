@@ -37,6 +37,10 @@ from sqlmodel import Session, select
 
 router = APIRouter()
 
+from infrastructure.logging import get_logger
+
+logger = get_logger("worlds")
+
 # How far back `_latest_world_lived_snapshot` scans for a snapshot-carrying
 # commit. The newest is virtually always at the head; 200 sealed commits
 # back is generous headroom for story timelines whose snapshots are sparse.
@@ -319,7 +323,11 @@ def get_world_dashboard(
             if tl_story and isinstance(tl_story.state_snapshot, dict):
                 lived_state = tl_story.state_snapshot
 
-        overlay = resolve_world_overlay(session, world_id, lived_state)
+        # AK-6: reuse the member lists loaded above instead of re-querying
+        # characters/locations twice more inside presence+overlay.
+        overlay = resolve_world_overlay(
+            session, world_id, lived_state, characters=list(characters), locations=list(locations)
+        )
         active_view = {
             "mode": "timeline",
             "timeline_id": selected_tl.id,
@@ -668,9 +676,7 @@ def create_crossover_timeline(
                 owner_chat.state_snapshot = copy.deepcopy(merged)
                 session.add(owner_chat)
     except Exception as _stamp_exc:
-        from infrastructure.logging import get_logger
-
-        get_logger("worlds").warning("crossover_genesis_stamp_failed", name=payload.name, error=str(_stamp_exc))
+        logger.warning("crossover_genesis_stamp_failed", name=payload.name, error=str(_stamp_exc))
 
     for _parent_id, _parent_name in ((source.id, source.name), (target.id, target.name)):
         _existing = session.exec(
@@ -1351,8 +1357,10 @@ async def suggest_world_art_prompts(
             for p in parsed["prompts"]:
                 if isinstance(p, dict) and isinstance(p.get("index"), int) and p.get("prompt"):
                     llm_by_idx[p["index"]] = str(p["prompt"]).strip()
-    except Exception:
-        pass
+    except Exception as _art_exc:
+        # Fallback below uses generic context-derived prompts; log so a dead
+        # LLM path is visible instead of silently degrading art suggestions.
+        logger.warning("suggest_world_art_prompts_llm_failed", error=str(_art_exc))
 
     prefix_parts = [p for p in (preset["quality_prefix"], style_hint) if p]
     prefix = ", ".join(prefix_parts)
@@ -1513,16 +1521,85 @@ async def consolidate_world_memories(
     session: Session = Depends(get_session),
     world_repo: WorldRepository = Depends(get_world_repo),
 ):
-    """Run the off-path Lorekeeper Agent to consolidate and deduplicate long-term character memories."""
-    import config as _app_config
-    from core.entities import AgentProfile, CharacterMemory
+    """Run the off-path Lorekeeper Agent to consolidate and deduplicate long-term character memories.
+
+    The LLM calls stay on the loop (they await `_run_llm_json`); the sync
+    segments — member/memory reads, local embedding encodes, delete/commit —
+    run in the offload pool with a fresh session each, so nothing sync blocks
+    the loop and no session crosses threads (house pattern).
+    """
+    import asyncio as _asyncio
+
+    from core.entities import CharacterMemory
     from services.world_onboarding_service import _run_llm_json
 
     world = get_or_404(world_repo.get(world_id), "World", world_id)
+    world_name = world.name
+
+    def _load_char_work(char_id: str):
+        """(char name, memories) for one character, own session."""
+        from infrastructure.database import get_session_sync
+
+        with get_session_sync() as s:
+            ch = s.get(Character, char_id)
+            mems = list(
+                s.exec(
+                    select(CharacterMemory)
+                    .where(CharacterMemory.character_id == char_id)
+                    .order_by(CharacterMemory.created_at.desc())
+                    .limit(40)
+                ).all()
+            )
+            return (
+                ch.name if ch else "?",
+                [(m.id, m.importance, (m.content or "").strip()[:260]) for m in mems],
+            )
+
+    def _apply_groups(groups):
+        """Apply merged groups; embed off-loop. Returns (n_groups, n_removed)."""
+        from infrastructure.database import get_session_sync
+
+        emb_svc = None
+        try:
+            from services.embedding_service import get_embedding_service
+
+            emb_svc = get_embedding_service()
+        except Exception:
+            emb_svc = None
+        n_groups = 0
+        n_removed = 0
+        now = datetime.now(timezone.utc)
+        with get_session_sync() as s:
+            for memo_id, content, imp, drop_ids in groups:
+                keeper = s.get(CharacterMemory, memo_id)
+                if keeper is None:
+                    continue
+                vec = emb_svc.generate_embedding(content) if emb_svc is not None else None
+                keeper.content = content[:1200]
+                keeper.importance = imp
+                if vec:
+                    keeper.embedding = vec
+                keeper.last_accessed_at = now
+                s.add(keeper)
+                for dup_id in drop_ids:
+                    dup = s.get(CharacterMemory, dup_id)
+                    if dup is not None:
+                        s.delete(dup)
+                        n_removed += 1
+                n_groups += 1
+            s.commit()
+        return n_groups, n_removed
+
     chars = members_of(session, world_id, Character)
-    char_ids = [c.id for c in chars]
-    if not char_ids:
+    reviewed = 0
+    consolidated_groups = 0
+    removed_duplicates = 0
+    if not chars:
         return {"world_id": world.id, "reviewed": 0, "consolidated_groups": 0, "removed_duplicates": 0}
+
+    import config as _app_config
+
+    from core.entities import AgentProfile
 
     agent = session.exec(select(AgentProfile).where(AgentProfile.slug == "lorekeeper")).first()
     _blocks = _app_config.get_system_prompt_blocks()
@@ -1532,72 +1609,56 @@ async def consolidate_world_memories(
         or _app_config.DEFAULT_CONFIG["system_prompts"]["lorekeeper_consolidate"]
     )
 
-    reviewed = 0
-    consolidated_groups = 0
-    removed_duplicates = 0
-    now = datetime.now(timezone.utc)
-
-    emb_svc = None
-    try:
-        from services.embedding_service import get_embedding_service
-
-        emb_svc = get_embedding_service()
-    except Exception:
-        emb_svc = None
-
     for ch in chars:
-        mems = list(
-            session.exec(
-                select(CharacterMemory)
-                .where(CharacterMemory.character_id == ch.id)
-                .order_by(CharacterMemory.created_at.desc())
-                .limit(40)
-            ).all()
-        )
-        if len(mems) < 4:
+        _ch_name, mem_rows = await _asyncio.to_thread(_load_char_work, ch.id)
+        if len(mem_rows) < 4:
             continue
-        reviewed += len(mems)
-        mem_by_id = {m.id: m for m in mems}
-        mem_lines = "\n".join(
-            f"- id={m.id} (importance={m.importance:.2f}): {(m.content or '').strip()[:260]}" for m in mems
-        )
+        reviewed += len(mem_rows)
+        mem_ids = {row[0] for row in mem_rows}
+        mem_lines = "\n".join(f"- id={mid} (importance={imp:.2f}): {content}" for mid, imp, content in mem_rows)
         parsed, _ = await _run_llm_json(
             session,
             kind="world_onboarding",
             system_prompt=sys_prompt,
-            user_content=f"World: {world.name}\nCharacter: {ch.name}\n\nMemories:\n{mem_lines}",
+            user_content=f"World: {world_name}\nCharacter: {_ch_name}\n\nMemories:\n{mem_lines}",
             max_output_tokens=1400,
             temperature=0.2,
             timeout=60.0,
         )
         if not isinstance(parsed, dict) or not isinstance(parsed.get("consolidated"), list):
             continue
-
+        groups = []
         for group in parsed["consolidated"]:
             if not isinstance(group, dict):
                 continue
-            merged_ids = [mid for mid in (group.get("merged_ids") or []) if mid in mem_by_id]
+            merged_ids = [mid for mid in (group.get("merged_ids") or []) if mid in mem_ids]
             new_content = str(group.get("content") or "").strip()
             if len(merged_ids) < 2 or not new_content:
                 continue
             try:
                 imp = max(0.1, min(1.0, float(group.get("importance", 0.7))))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 imp = 0.7
-            vec = emb_svc.generate_embedding(new_content) if emb_svc is not None else None
-            keeper = mem_by_id[merged_ids[0]]
-            keeper.content = new_content[:1200]
-            keeper.importance = imp
-            if vec:
-                keeper.embedding = vec
-            keeper.last_accessed_at = now
-            session.add(keeper)
-            for dup_id in merged_ids[1:]:
-                session.delete(mem_by_id[dup_id])
-                removed_duplicates += 1
-            consolidated_groups += 1
+            groups.append((merged_ids[0], new_content, imp, merged_ids[1:]))
+        if groups:
+            # Per-character isolation: each character's groups commit in
+            # _apply_groups, so one character's embed failure must not 500
+            # the request after earlier characters already persisted (the
+            # pre-offload code committed once at the end; a failure then
+            # rolled everything back). Consolidation is idempotent — a
+            # re-run picks up whatever remains.
+            try:
+                n_groups, n_removed = await _asyncio.to_thread(_apply_groups, groups)
+            except Exception as _apply_exc:
+                logger.warning(
+                    "consolidate_memories_apply_failed",
+                    character_id=ch.id,
+                    error=str(_apply_exc),
+                )
+                continue
+            consolidated_groups += n_groups
+            removed_duplicates += n_removed
 
-    session.commit()
     return {
         "world_id": world.id,
         "reviewed": reviewed,

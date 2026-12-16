@@ -78,6 +78,8 @@ def resolve_world_presence(
     tick: int | None = None,
     phase: str | None = None,
     state_snapshot: dict[str, Any] | None = None,
+    characters: list[Character] | None = None,
+    locations: list[Location] | None = None,
 ) -> dict[str, Any]:
     """Resolve where every character in `world_id` is at the given time."""
     world = session.get(World, world_id)
@@ -94,8 +96,15 @@ def resolve_world_presence(
         resolved_phase = timeline_service.phase_names(cal)[0]
         resolved_tick = timeline_service.tick_of_phase(cal, resolved_phase)
 
-    locations = list(session.exec(select(Location).where(Location.world_id == world_id)).all())
-    characters = list(session.exec(select(Character).where(Character.world_id == world_id)).all())
+    # Preload params (AK-6): the dashboard already loaded both lists for the
+    # same world; re-querying them here (and again in the overlay) tripled
+    # the request's row materialisation.
+    locations = list(locations) if locations is not None else list(
+        session.exec(select(Location).where(Location.world_id == world_id)).all()
+    )
+    characters = list(characters) if characters is not None else list(
+        session.exec(select(Character).where(Character.world_id == world_id)).all()
+    )
 
     loc_by_id = {loc.id: loc for loc in locations}
     loc_by_name = {loc.name.strip().lower(): loc for loc in locations if loc.name}

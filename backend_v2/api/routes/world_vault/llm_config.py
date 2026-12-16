@@ -2,7 +2,7 @@ import asyncio
 import time
 from typing import Any
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from api.deps import get_session
@@ -43,13 +43,15 @@ class DecisionStepRequest(BaseModel):
     target: str = "util"
     path: str = "/v1/decisions"
     enabled: bool = True
-    timeout_seconds: int = 15
+    # A step timeout is a hang bound: cap it so a typo cannot park the
+    # decision pipeline for hours. 3600s is far above any real step.
+    timeout_seconds: int = Field(default=15, ge=1, le=3600)
 
 
 class DecisionPipelineRequest(BaseModel):
     steps: list[DecisionStepRequest]
     on_exhausted: str = "fail"
-    deadline_seconds: int | None = None
+    deadline_seconds: int | None = Field(default=None, ge=1, le=86400)
 
 
 class DefaultProviderResponse(BaseModel):
@@ -665,8 +667,9 @@ async def list_provider_models(provider_id: str, refresh: bool = True, session: 
 class ModelCapabilityRequest(BaseModel):
     provider_id: str = ""
     model_id: str
-    context_window: int | None = None
-    max_output_tokens: int | None = None
+    # PG-int columns: bound at the edge (422) instead of 500ing at commit.
+    context_window: int | None = Field(default=None, ge=1, le=2_147_483_647)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=2_147_483_647)
     supports_tools: bool | None = None
     supports_vision: bool | None = None
     supports_json_schema: bool | None = None

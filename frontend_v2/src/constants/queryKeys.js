@@ -40,8 +40,8 @@ export const QUERY_KEYS = {
     ENTITY: 'entity',
     DASHBOARD: 'dashboard',
     RELATIONSHIPS: 'relationships',
-    GRAPH_LAYOUT: 'graph-layout',
-    GRAPH_EDGES: 'graph-edges',
+    // graph-layout/graph-edges keys removed 2026-12-16: their hooks had no
+    // caller (graph edges are written via raw api calls in WorldHubPanels).
     TIMELINE: 'timeline',
     AGENTS: 'agents',
 };

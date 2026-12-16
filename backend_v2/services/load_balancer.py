@@ -868,7 +868,9 @@ class LoadBalancer:
         if engine is None:
             return
         try:
-            res = await engine.check_health()
+            # Same bound as the dispatch probe above — a hung health check
+            # must not pin this background task forever.
+            res = await asyncio.wait_for(engine.check_health(), timeout=_ENGINE_HEALTH_PROBE_TIMEOUT_SECONDS)
             ready_for = res.get("ready_for")
             is_ready = bool(res.get("ready") or res.get("status") in ("healthy", "ok"))
             _provider_health_cache[f"in_process:{provider.id}"] = is_ready

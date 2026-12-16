@@ -229,8 +229,15 @@ async def create_embedding_space(
         except Exception as exc:
             space.last_error = f"Probe failed: {str(exc)[:250]}"
 
+    from sqlalchemy.exc import IntegrityError
+
     session.add(space)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        # Lost the slug race between the existence check above and commit.
+        session.rollback()
+        raise ValidationError(f"Embedding space '{space_id}' already exists")
     session.refresh(space)
     return space
 

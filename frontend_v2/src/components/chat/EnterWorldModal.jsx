@@ -64,8 +64,11 @@ export default function EnterWorldModal({
     const [overridePhase, setOverridePhase] = useState('');
     const [overrideCharIds, setOverrideCharIds] = useState([]);
 
-    const { data: allWorlds = [], isLoading: worldsLoading } = useWorlds({ enabled: isOpen });
-    const { data: personasData = [] } = usePersonas({ enabled: isOpen });
+    // These hooks take no options object (the {enabled} passed here before
+    // was silently ignored; the lists are shared cache keys the host pages
+    // already fetch, so no extra traffic).
+    const { data: allWorlds = [], isLoading: worldsLoading } = useWorlds();
+    const { data: personasData = [] } = usePersonas();
     // Normalize once: a non-array payload (error envelope served from cache)
     // is truthy, so `data || []` does not protect downstream .filter/for..of
     // (audit P2 crash). allWorlds already goes through Array.isArray below.
@@ -73,9 +76,13 @@ export default function EnterWorldModal({
         () => (Array.isArray(personasData) ? personasData : []),
         [personasData],
     );
-    const { data: dashboard, isLoading: dashLoading } = useWorldDashboard(selectedWorldId, {
-        enabled: isOpen && Boolean(selectedWorldId),
-    });
+    // Second arg is a timeline id ('latest' default), NOT an options object —
+    // the object stringified to "[object Object]" and silently selected the
+    // canon overlay. Gate on open by nulling the world id when closed.
+    const { data: dashboard, isLoading: dashLoading } = useWorldDashboard(
+        isOpen ? selectedWorldId : null,
+        'latest',
+    );
 
     useEffect(() => {
         if (initialWorldId) {

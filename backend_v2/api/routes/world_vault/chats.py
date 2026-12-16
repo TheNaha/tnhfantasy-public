@@ -272,7 +272,8 @@ class UpdateChatRequest(BaseModel):
     scene_graph_budget: float | None = None
     temperature: float | None = None
     top_p: float | None = None
-    max_output_tokens: int | None = None
+    # PG-int column: an unbounded value 500s at commit instead of 422ing here.
+    max_output_tokens: int | None = Field(default=None, ge=1, le=2_147_483_647)
     frequency_penalty: float | None = None
     presence_penalty: float | None = None
     tts_voice_id: str | None = None

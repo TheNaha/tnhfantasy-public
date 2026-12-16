@@ -133,7 +133,6 @@ def _get_enrichment_settings() -> Dict[str, Any]:
         "temperature": max(0.0, min(2.0, temp)),
         "max_output_tokens": max(0, max_out),  # 0 = follow provider effective_limits() with no artificial cap
         "use_vision": bool(ai_cfg.get("enrichmentUseVision", True)),
-        "auto_generate_art": bool(ai_cfg.get("enrichmentAutoGenerateArt", False)),
     }
 
 
@@ -682,18 +681,17 @@ def _read_file_bytes(path: str | None) -> Optional[bytes]:
 
 
 def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
-    """Extract a JSON object from an LLM response that may include markdown fences."""
-    cleaned = (raw_text or "").strip()
-    if not cleaned:
+    """Extract a JSON object from an LLM response that may include markdown fences.
+
+    Delegates fence/brace extraction to `structured_llm._extract_json_block`
+    (the one implementation — fence variants and brace slicing now fixed in
+    exactly one place, DK-21); this wrapper only adds the parse + dict check.
+    """
+    from services.structured_llm import _extract_json_block
+
+    snippet = _extract_json_block(raw_text or "")
+    if not snippet:
         return None
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        return None
-    snippet = cleaned[start : end + 1]
     try:
         parsed = json.loads(snippet)
         return parsed if isinstance(parsed, dict) else None
@@ -2873,7 +2871,10 @@ async def _synthesize_card_blueprint(
                     max_output_tokens=_field_token_budget(session, floor=1200),
                     timeout=120.0,
                 )
-            except Exception:
+            except Exception as _lore_exc:
+                # Lore synthesis is best-effort (the codex is optional), but a
+                # silent drop reads as "the card had no lore" — name it.
+                logger.warning("lore_synthesis_failed", error=str(_lore_exc))
                 _lore_parsed = None
             _synth_entries = []
             for _e in (_lore_parsed or {}).get("entries") or []:

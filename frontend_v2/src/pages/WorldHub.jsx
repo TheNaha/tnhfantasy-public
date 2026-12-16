@@ -28,6 +28,8 @@ import {
     useWorldCrossovers,
 } from '../hooks/useWorlds';
 import { useUpdateCharacter } from '../hooks/useCharacters';
+import { useQueryClient } from '@tanstack/react-query';
+import { notifyVaultChanged } from '../hooks/useWorldVaultResource';
 import { api } from '../api';
 import { assetUrl } from '../utils/assetUrl';
 import { resolveCalendar } from '../utils/worldClock';
@@ -78,6 +80,7 @@ export default function WorldHub() {
     const [scheduleDraft, setScheduleDraft] = useState([]);
     const [generatingLocId, setGeneratingLocId] = useState(null);
 
+    const queryClient = useQueryClient();
     const { data: dashboard, isLoading, isError, error, refetch } = useWorldDashboard(worldId, viewTimelineId);
     const activeView = dashboard?.active_view || { mode: 'canon' };
     const availableTimelines = dashboard?.available_timelines || [];
@@ -109,6 +112,9 @@ export default function WorldHub() {
                 { id: toastId, duration: 6000 }
             );
             setLoreRefreshKey((k) => k + 1);
+            // Reroll rewrites cast/locations/scenarios/lore: chat previews,
+            // story readers and vault aggregates must not stay stale (§5).
+            notifyVaultChanged(queryClient);
             refetch();
         } catch (err) {
             toast.error(err?.message || 'Failed to reroll world', { id: toastId });
@@ -127,6 +133,7 @@ export default function WorldHub() {
                 `Lore Overseer (${res.score ?? '?'}/10): +${res.locations_added || 0} locations, ${res.locations_expanded || 0} expanded, +${res.lore_added || 0} lore, ${res.cast_fixed || 0} cast fixed`
             );
             setLoreRefreshKey((k) => k + 1);
+            notifyVaultChanged(queryClient);
             refetch();
         } catch (err) {
             toast.error(err?.message || 'Lore Overseer audit failed');
@@ -168,7 +175,7 @@ export default function WorldHub() {
     };
 
     const handleSaveSchedule = async () => {
-        if (!editingScheduleChar) return;
+        if (!editingScheduleChar || updateCharacter.isPending) return;
         try {
             await updateCharacter.mutateAsync({
                 id: editingScheduleChar.id,
@@ -178,7 +185,8 @@ export default function WorldHub() {
             setEditingScheduleChar(null);
             refetch();
         } catch {
-            toast.error('Failed to save character schedule');
+            // The mutation hook already reported this failure (reportError);
+            // a second generic toast was the double-toast bug (FK-13).
         }
     };
 
@@ -658,6 +666,7 @@ export default function WorldHub() {
                                     </button>
                                     <button
                                         type="button"
+                                        disabled={updateCharacter.isPending}
                                         onClick={handleSaveSchedule}
                                         className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold"
                                     >
