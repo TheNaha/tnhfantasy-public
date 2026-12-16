@@ -152,9 +152,8 @@ by editing `config.json`.
 | `memoryExtractionEnabled` | bool | `true` | boolean | Whether a chat reply may enqueue the paid background memory-extraction call. |
 | `enrichmentDepth` | string | `"balanced"` | `fast` \| `balanced` \| `deep` | World Architect card-enrichment depth: `fast` skips per-field fills and the dedicated schedules pass; `deep` also creates secondary-NPC character rows at commit. |
 | `enrichmentTemperature` | float | `0.35` | 0–2 | Temperature for enrichment LLM calls (the `_run_field_text` 0.4/0.7 retry pair is exempt). |
-| `enrichmentMaxOutputTokens` | int | `4096` | 512–32768 | Output-token anchor for enrichment budgets (blueprint floor/cap derive from it; see `docs/backend.md`). |
+| `enrichmentMaxOutputTokens` | int | `0` | 0–1048576 | `0` = no artificial cap (provider effective limits apply); positive = hard output cap for enrichment passes. Validated `0..1048576` in config; settings schema advertises `0..32768`. |
 | `enrichmentUseVision` | bool | `true` | boolean | AND-ed with the caller's vision flag for card-import enrichment. |
-| `enrichmentAutoGenerateArt` | bool | `false` | boolean | Exposed in the settings schema but **has no consumer at HEAD** — art generation is manual via the world's generate-art / location generate-image endpoints. |
 
 The four sampler-override leaves (`top_p`, `max_output_tokens`,
 `frequency_penalty`, `presence_penalty`) are **not present in

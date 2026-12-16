@@ -569,7 +569,6 @@ def _with_own_session(fn, /, *args, **kwargs):
 @router.post("/commit")
 async def commit_blueprint_endpoint(
     request: CommitBlueprintRequest,
-    session: Session = Depends(get_session),
 ):
     """Commit an edited WorldOnboardingBlueprint into the World Vault."""
     payload = request.model_dump()
@@ -579,7 +578,6 @@ async def commit_blueprint_endpoint(
 @router.post("/commit-canon/{chat_id}")
 async def commit_canon_endpoint(
     chat_id: str,
-    session: Session = Depends(get_session),
 ):
     """Promote a Chat's Statekeeper chronology, locations, and relationships to World Vault Canon."""
     return await asyncio.to_thread(
@@ -662,7 +660,6 @@ async def reverse_vision_endpoint(
 async def fast_travel_endpoint(
     chat_id: str,
     request: FastTravelRequest,
-    session: Session = Depends(get_session),
 ):
     """Move a Chat to a selected World Vault Location and update the World Clock."""
     return await asyncio.to_thread(

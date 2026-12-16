@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { GitBranch, Rewind, CircleDot, History, TimerReset } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -43,6 +43,8 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
     // must not leak into the next owner's spine (FK-8).
     const [prevOwner, setPrevOwner] = useState(`${kind}:${ownerId ?? ''}`);
     const ownerKey = `${kind}:${ownerId ?? ''}`;
+    const ownerKeyRef = useRef(ownerKey);
+    ownerKeyRef.current = ownerKey;
     if (prevOwner !== ownerKey) {
         setPrevOwner(ownerKey);
         setSelected(null);
@@ -52,6 +54,7 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
         setJumpPhase('');
         setJumpSummary('');
         setHasOlderMore(true);
+        setLoadingEarlier(false);
     }
 
     if (!ownerId) return null;
@@ -133,10 +136,15 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
     const handleLoadEarlier = async () => {
         const oldest = commits[0];
         if (!oldest || loadingEarlier) return;
+        const fetchOwnerKey = ownerKey;
         setLoadingEarlier(true);
         try {
             const path = isChat ? `/api/v2/chats/${ownerId}/timeline` : `/api/v2/stories/${ownerId}/timeline`;
             const page = await api.get(`${path}?before_seq=${oldest.seq}`);
+            // Owner switched mid-fetch (ref tracks the latest render): the
+            // reset already cleared state; applying this page would prepend
+            // the PREVIOUS owner's commits into the new owner's spine.
+            if (ownerKeyRef.current !== fetchOwnerKey) return;
             setEarlier((prev) => [...(page?.commits || []), ...prev]);
             if (!page?.has_older) setHasOlderMore(false);
         } catch (e) {

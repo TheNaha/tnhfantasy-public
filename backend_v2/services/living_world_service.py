@@ -99,10 +99,12 @@ def resolve_world_presence(
     # Preload params (AK-6): the dashboard already loaded both lists for the
     # same world; re-querying them here (and again in the overlay) tripled
     # the request's row materialisation.
-    if locations is None:
-        locations = list(session.exec(select(Location).where(Location.world_id == world_id)).all())
-    if characters is None:
-        characters = list(session.exec(select(Character).where(Character.world_id == world_id)).all())
+    locations = list(locations) if locations is not None else list(
+        session.exec(select(Location).where(Location.world_id == world_id)).all()
+    )
+    characters = list(characters) if characters is not None else list(
+        session.exec(select(Character).where(Character.world_id == world_id)).all()
+    )
 
     loc_by_id = {loc.id: loc for loc in locations}
     loc_by_name = {loc.name.strip().lower(): loc for loc in locations if loc.name}

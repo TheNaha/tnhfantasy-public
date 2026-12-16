@@ -463,10 +463,14 @@ def resolve_world_overlay(
     for card in presence.get("roaming") or []:
         presence_by_char[card["character_id"]] = card
 
-    if characters is None:
-        characters = list(session.exec(select(Character).where(Character.world_id == world_id)).all())
-    if locations is None:
-        locations = list(session.exec(select(Location).where(Location.world_id == world_id)).all())
+    # Materialise preloads defensively: presence consumes its copies first,
+    # so a one-shot iterable here would silently exhaust (reviewer nit).
+    characters = list(characters) if characters is not None else list(
+        session.exec(select(Character).where(Character.world_id == world_id)).all()
+    )
+    locations = list(locations) if locations is not None else list(
+        session.exec(select(Location).where(Location.world_id == world_id)).all()
+    )
 
     char_overlays: dict[str, dict[str, Any]] = {}
     for ch in characters:

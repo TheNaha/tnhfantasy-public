@@ -1641,7 +1641,21 @@ async def consolidate_world_memories(
                 imp = 0.7
             groups.append((merged_ids[0], new_content, imp, merged_ids[1:]))
         if groups:
-            n_groups, n_removed = await _asyncio.to_thread(_apply_groups, groups)
+            # Per-character isolation: each character's groups commit in
+            # _apply_groups, so one character's embed failure must not 500
+            # the request after earlier characters already persisted (the
+            # pre-offload code committed once at the end; a failure then
+            # rolled everything back). Consolidation is idempotent — a
+            # re-run picks up whatever remains.
+            try:
+                n_groups, n_removed = await _asyncio.to_thread(_apply_groups, groups)
+            except Exception as _apply_exc:
+                logger.warning(
+                    "consolidate_memories_apply_failed",
+                    character_id=ch.id,
+                    error=str(_apply_exc),
+                )
+                continue
             consolidated_groups += n_groups
             removed_duplicates += n_removed
 

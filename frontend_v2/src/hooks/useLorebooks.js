@@ -19,7 +19,7 @@ const LOREBOOK_DETAIL_KEY = (id) => buildQueryKey(QUERY_KEYS.LOREBOOKS, id);
 // never refreshed). Both test files `vi.mock` this module, which is why the
 // suite stayed green. The regression test is
 // `useLorebooks.test.js`, which imports the real module.
-const LOREBOOK_ENTRIES_KEY = (lorebookId) => buildQueryKey(QUERY_KEYS.LOREBOOKS, lorebookId, 'entries');
+export const LOREBOOK_ENTRIES_KEY = (lorebookId) => buildQueryKey(QUERY_KEYS.LOREBOOKS, lorebookId, 'entries');
 
 // Entry content is the "World information" section of every chat's prompt
 // (`services/context_builder.py`), so a write to an entry leaves the

@@ -710,8 +710,16 @@ async def resync_all(
     if req_mode == "random" and not sample_size:
         sample_size = CIVITAI_RANDOM_RESYNC_BATCH_SIZE
 
-    repo = get_model_repo_v2(session)
-    models = await asyncio.to_thread(repo.get_models_for_resync, include_relations=False)
+    def _load_resync_models():
+        # Own session in-thread (BK-1 class): the repo wraps the request
+        # session, which must never enter a worker thread. Ids only cross.
+        from infrastructure.database import get_session_sync
+
+        with get_session_sync() as _s:
+            return [m.id for m in get_model_repo_v2(_s).get_models_for_resync(include_relations=False)]
+
+    model_ids = await asyncio.to_thread(_load_resync_models)
+    models = model_ids  # count/sample logic below only needs the cardinality
     if not models:
         return {"status": "no_models", "count": 0}
 

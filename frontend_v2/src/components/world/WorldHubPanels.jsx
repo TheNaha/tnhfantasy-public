@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     BookOpen,
@@ -25,7 +25,7 @@ import CalendarStripEditor from '../chat/CalendarStripEditor';
 import { useConfirmation } from '../../store/confirmationStore';
 import { QueryClientContext } from '@tanstack/react-query';
 import { notifyVaultChanged } from '../../hooks/useWorldVaultResource';
-import { useLorebookEntries, invalidateEntryReaders } from '../../hooks/useLorebooks';
+import { useLorebookEntries, invalidateEntryReaders, LOREBOOK_ENTRIES_KEY } from '../../hooks/useLorebooks';
 import { QueryErrorState } from '../common/QueryState';
 
 
@@ -92,8 +92,16 @@ export function WorldScenariosPersonasPanel({
     const [showNewPersona, setShowNewPersona] = useState(false);
     const [personaDraft, setPersonaDraft] = useState({ name: '', description: '' });
     const [saving, setSaving] = useState(false);
-    // FK-13: in-flight delete guard (a re-click after confirm re-deleted → 404 toast).
-    const [deletingIds, setDeletingIds] = useState(() => new Set());
+    // FK-13: in-flight delete guard. A ref (not state) so the guard is
+    // synchronous at handler entry — state would lag a frame and a rapid
+    // double-click could stack two confirm dialogs past it.
+    const deletingIdsRef = useRef(new Set());
+    const [_deletingTick, setDeletingTick] = useState(0);
+    const markDeleting = (id, on) => {
+        if (on) deletingIdsRef.current.add(id);
+        else deletingIdsRef.current.delete(id);
+        setDeletingTick((n) => n + 1);
+    };
 
     const handleLaunch = async (scen, mode) => {
         setLaunchingId(`${scen.id}:${mode}`);
@@ -143,7 +151,8 @@ export function WorldScenariosPersonasPanel({
     };
 
     const handleDeleteScenario = async (scen) => {
-        if (deletingIds.has(scen.id)) return;
+        if (deletingIdsRef.current.has(scen.id)) return;
+        markDeleting(scen.id, true);
         // F-4 (audit): icon-click deletes were immediate and irreversible.
         const ok = await confirm({
             title: 'Delete Scenario',
@@ -151,8 +160,7 @@ export function WorldScenariosPersonasPanel({
             confirmText: 'Delete',
             isDangerous: true,
         });
-        if (!ok) return;
-        setDeletingIds((prev) => new Set(prev).add(scen.id));
+        if (!ok) { markDeleting(scen.id, false); return; }
         try {
             await api.delete(`/api/v2/scenarios/${scen.id}`);
             toast.success(`Deleted "${scen.name}"`);
@@ -161,11 +169,7 @@ export function WorldScenariosPersonasPanel({
         } catch (err) {
             toast.error(err?.message || 'Failed to delete scenario');
         } finally {
-            setDeletingIds((prev) => {
-                const next = new Set(prev);
-                next.delete(scen.id);
-                return next;
-            });
+            markDeleting(scen.id, false);
         }
     };
 
@@ -192,15 +196,15 @@ export function WorldScenariosPersonasPanel({
     };
 
     const handleDeletePersona = async (p) => {
-        if (deletingIds.has(p.id)) return;
+        if (deletingIdsRef.current.has(p.id)) return;
+        markDeleting(p.id, true);
         const ok = await confirm({
             title: 'Delete Persona',
             message: `Delete persona "${p.name}"? This cannot be undone.`,
             confirmText: 'Delete',
             isDangerous: true,
         });
-        if (!ok) return;
-        setDeletingIds((prev) => new Set(prev).add(p.id));
+        if (!ok) { markDeleting(p.id, false); return; }
         try {
             await api.delete(`/api/v2/personas/${p.id}`);
             toast.success(`Deleted persona "${p.name}"`);
@@ -209,11 +213,7 @@ export function WorldScenariosPersonasPanel({
         } catch (err) {
             toast.error(err?.message || 'Failed to delete persona');
         } finally {
-            setDeletingIds((prev) => {
-                const next = new Set(prev);
-                next.delete(p.id);
-                return next;
-            });
+            markDeleting(p.id, false);
         }
     };
 
@@ -525,6 +525,13 @@ export function WorldLoreCalendarPanel({
     const entries = Array.isArray(entriesQuery.data) ? entriesQuery.data : [];
     const loadingEntries = entriesQuery.isLoading;
     const entriesError = entriesQuery.error;
+    // FK-6 follow-up: await the entries refetch so the list never shows a
+    // just-deleted entry (re-clickable) or misses a just-added one between
+    // mutation response and refetch completion.
+    const refreshEntries = async () => {
+        invalidateEntryReaders(queryClient, selectedLbId);
+        await queryClient.refetchQueries({ queryKey: LOREBOOK_ENTRIES_KEY(selectedLbId), type: 'active' });
+    };
     const [newEntry, setNewEntry] = useState({ content: '', keysText: '', always_on: false });
     const [addingEntry, setAddingEntry] = useState(false);
     const [calDraft, setCalDraft] = useState(() => resolveCalendar(world));
@@ -585,7 +592,7 @@ export function WorldLoreCalendarPanel({
             });
             setNewEntry({ content: '', keysText: '', always_on: false });
             toast.success('Lore entry added');
-            invalidateEntryReaders(queryClient, selectedLbId);
+            await refreshEntries();
             notifyVaultChanged(queryClient);
         } catch (err) {
             toast.error(err?.message || 'Failed to add lore entry');
@@ -600,7 +607,7 @@ export function WorldLoreCalendarPanel({
                 always_on: !entry.always_on,
             });
             toast.success(updated.always_on ? 'Marked as Core World Rule (Always-On)' : 'Set to Triggered Reference Lore');
-            invalidateEntryReaders(queryClient, selectedLbId);
+            await refreshEntries();
             notifyVaultChanged(queryClient);
         } catch (err) {
             toast.error(err?.message || 'Failed to update entry');
@@ -618,7 +625,7 @@ export function WorldLoreCalendarPanel({
         try {
             await api.delete(`/api/v2/lorebooks/${selectedLbId}/entries/${entry.id}`);
             toast.success('Lore entry deleted');
-            invalidateEntryReaders(queryClient, selectedLbId);
+            await refreshEntries();
             notifyVaultChanged(queryClient);
         } catch (err) {
             toast.error(err?.message || 'Failed to delete entry');

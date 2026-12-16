@@ -572,6 +572,10 @@ def parse_charx_card(data: bytes) -> tuple[dict, bytes | None, dict[str, bytes]]
             )
             if not card_name:
                 raise CardParseError("CHARX archive must contain card.json")
+            # Ceiling BEFORE any member read (reviewer blocker): card and
+            # avatar are read below and assets excludes the card, so the
+            # summed set must be every member read in this function.
+            check_archive_expanded_size(archive, archive.namelist())
             card_payload = archive.read(card_name)
             mapped = parse_json_card(card_payload)
             assets = [name for name in archive.namelist() if not name.endswith("/") and name != card_name]
@@ -586,11 +590,13 @@ def parse_charx_card(data: bytes) -> tuple[dict, bytes | None, dict[str, bytes]]
                 None,
             )
             avatar = archive.read(avatar_name) if avatar_name else None
-            check_archive_expanded_size(archive, assets)
             members = {name: archive.read(name) for name in assets}
             return mapped, avatar, members
     except zipfile.BadZipFile as exc:
         raise CardParseError("CHARX archive is not a valid ZIP file") from exc
+    except RuntimeError as exc:
+        # Encrypted member (zipfile raises RuntimeError on read).
+        raise CardParseError(f"CHARX archive could not be read: {exc}") from exc
 
 
 def parse_card_file(data: bytes, filename: str | None = None) -> tuple[dict, bytes | None, dict[str, bytes]]:
