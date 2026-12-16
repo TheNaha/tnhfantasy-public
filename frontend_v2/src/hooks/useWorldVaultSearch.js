@@ -1,7 +1,6 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
-import { reportError } from './useWorldVaultResource';
 
 /**
  * Backend bound, mirrored here: `search_entities` declares
@@ -86,82 +85,3 @@ export const useWorldVaultRelationships = () => {
     });
 };
 
-export const useGraphLayout = (name = 'default') => {
-    return useQuery({
-        queryKey: buildQueryKey(QUERY_KEYS.GRAPH_LAYOUT, name),
-        queryFn: ({ signal }) => api.get(`/api/v2/world-vault/graph-layout/?name=${encodeURIComponent(name)}`, { signal }),
-        enabled: !!name,
-        staleTime: 30000,
-    });
-};
-
-export const useSaveGraphLayout = () => {
-    const queryClient = useQueryClient();
-    return useMutation({
-        mutationFn: ({ name = 'default', nodes }) =>
-            api.put(`/api/v2/world-vault/graph-layout/?name=${encodeURIComponent(name)}`, { nodes }),
-        onSuccess: (_, { name = 'default' }) => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.GRAPH_LAYOUT, name) });
-        },
-        onError: (error) => reportError('save graph layout', error),
-    });
-};
-
-/**
- * Discard the saved layout.
- *
- * The route existed (`DELETE /api/v2/world-vault/graph-layout/?name=…`) and
- * nothing in the frontend called it, so "Reset layout" could not be implemented
- * honestly: it reloaded the page, which re-read the saved layout and restored
- * exactly what the user was trying to discard.
- */
-export const useDeleteGraphLayout = () => {
-    const queryClient = useQueryClient();
-    return useMutation({
-        mutationFn: ({ name = 'default' } = {}) =>
-            api.delete(`/api/v2/world-vault/graph-layout/?name=${encodeURIComponent(name)}`),
-        onSuccess: (_, { name = 'default' }) => {
-            queryClient.setQueryData(buildQueryKey(QUERY_KEYS.GRAPH_LAYOUT, name), null);
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.GRAPH_LAYOUT, name) });
-        },
-        onError: (error) => reportError('reset graph layout', error),
-    });
-};
-
-/**
- * Stored graph edges — explicit, named relationships between vault entities
- * that complement the derived FK-based edges from `get_relationships`.
- */
-export const useGraphEdges = () => {
-    return useQuery({
-        queryKey: buildQueryKey(QUERY_KEYS.GRAPH_EDGES),
-        queryFn: ({ signal }) => api.get('/api/v2/world-vault/graph-edges', { signal }),
-        staleTime: 60000,
-    });
-};
-
-export const useCreateGraphEdge = () => {
-    const queryClient = useQueryClient();
-    return useMutation({
-        mutationFn: (edge) =>
-            api.post('/api/v2/world-vault/graph-edges', edge),
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.GRAPH_EDGES) });
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.RELATIONSHIPS) });
-        },
-        onError: (error) => reportError('create relationship link', error),
-    });
-};
-
-export const useDeleteGraphEdge = () => {
-    const queryClient = useQueryClient();
-    return useMutation({
-        mutationFn: ({ edgeId }) =>
-            api.delete(`/api/v2/world-vault/graph-edges/${encodeURIComponent(edgeId)}`),
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.GRAPH_EDGES) });
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.RELATIONSHIPS) });
-        },
-        onError: (error) => reportError('delete relationship link', error),
-    });
-};

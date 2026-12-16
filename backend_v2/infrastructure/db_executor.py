@@ -129,17 +129,13 @@ async def run_db(fn: Callable[..., T], *args: Any) -> T:
     return await loop.run_in_executor(executor, fn, *args)
 
 
-async def offload_sync(coro_factory: Callable[[], T]) -> T:
-    """Run a zero-argument callable on the offload pool.
-
-    The lambda-friendly form, for the common `k=lambda: self.session.commit()`
-    case where binding keywords is noise.
-    """
-    return await run_db(coro_factory)
-
-
 def shutdown_executor(wait: bool = True) -> None:
-    """Stop accepting work. Safe to call twice; never raises."""
+    """Stop accepting work. Safe to call twice; never raises.
+
+    Deliberately NOT wired into the app lifespan: the pool lives for the
+    process (see `_executor_closed` note above) and threading's atexit hook
+    joins the threads. Kept as the explicit teardown for embedders/tests.
+    """
     global _executor_closed
     if _executor_closed:
         return
@@ -158,4 +154,4 @@ def stats() -> dict[str, Any]:
     }
 
 
-__all__ = ["run_db", "offload_sync", "shutdown_executor", "stats", "executor"]
+__all__ = ["run_db", "shutdown_executor", "stats", "executor"]

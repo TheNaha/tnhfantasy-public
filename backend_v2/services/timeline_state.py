@@ -418,6 +418,9 @@ def resolve_world_overlay(
     session: Session,
     world_id: str,
     state_snapshot: dict[str, Any] | None,
+    *,
+    characters: list | None = None,
+    locations: list | None = None,
 ) -> dict[str, Any]:
     """Compute live overlaid presence, routines, location states, and consequences for World Hub."""
     from services.living_world_service import resolve_world_presence
@@ -437,6 +440,8 @@ def resolve_world_overlay(
         tick=tick,
         phase=phase,
         state_snapshot=snap if snap else None,
+        characters=characters,
+        locations=locations,
     )
 
     loc_states = normalize_location_states(snap)
@@ -458,8 +463,10 @@ def resolve_world_overlay(
     for card in presence.get("roaming") or []:
         presence_by_char[card["character_id"]] = card
 
-    characters = list(session.exec(select(Character).where(Character.world_id == world_id)).all())
-    locations = list(session.exec(select(Location).where(Location.world_id == world_id)).all())
+    if characters is None:
+        characters = list(session.exec(select(Character).where(Character.world_id == world_id)).all())
+    if locations is None:
+        locations = list(session.exec(select(Location).where(Location.world_id == world_id)).all())
 
     char_overlays: dict[str, dict[str, Any]] = {}
     for ch in characters:

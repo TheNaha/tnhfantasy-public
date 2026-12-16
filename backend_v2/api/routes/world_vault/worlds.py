@@ -323,7 +323,11 @@ def get_world_dashboard(
             if tl_story and isinstance(tl_story.state_snapshot, dict):
                 lived_state = tl_story.state_snapshot
 
-        overlay = resolve_world_overlay(session, world_id, lived_state)
+        # AK-6: reuse the member lists loaded above instead of re-querying
+        # characters/locations twice more inside presence+overlay.
+        overlay = resolve_world_overlay(
+            session, world_id, lived_state, characters=list(characters), locations=list(locations)
+        )
         active_view = {
             "mode": "timeline",
             "timeline_id": selected_tl.id,

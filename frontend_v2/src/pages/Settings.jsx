@@ -1203,12 +1203,11 @@ function ModelsSettings({ settings, onUpdate, onReset }) {
                 {/* "Auto-Remove Downloads" lived here and was removed. It was the
                     one literally non-functional control in the codebase: a
                     labelled switch bound to `settings.autoRemoveDownloads`,
-                    which persisted to localStorage and was read by nothing —
-                    not here, not in any hook, not in the backend. The real
-                    control is `downloads.auto_remove_delay` in config.json,
-                    surfaced on the Providers tab, and it is a different
-                    behaviour with a different name. Shipping a switch that
-                    cannot do anything is worse than shipping no switch. */}
+                    which persisted to localStorage and was read by nothing.
+                    The backend leaf it once purported to mirror
+                    (`download_auto_remove_delay`) was likewise read nowhere
+                    and was deleted 2026-12-16. Shipping a switch that cannot
+                    do anything is worse than shipping no switch. */}
             </div>
         </div>
     );

@@ -114,10 +114,6 @@ export function tickOfPhase(cal, phase) {
     return bands[0].start_tick;
 }
 
-export function phaseNames(cal) {
-    return (cal?.phases?.length ? cal.phases : resolveCalendar(null).phases).map((b) => b.name);
-}
-
 export function advanceTicks(cal, day, tick, minutes) {
     const ticksPerDay = cal?.ticks_per_day || 1440;
     const curDay = Number.isFinite(day) && day >= 1 ? Math.floor(day) : 1;
@@ -168,12 +164,3 @@ export function formatWorldClock(calOrWorld, day, tick, phase) {
     return `${cal.day_noun} ${curDay} · ${timeStr} · ${phaseName}`;
 }
 
-/** Short label for chips/headers: time + phase, no date sentence. */
-export function formatTimeOfDay(calOrWorld, tick, phase) {
-    const cal = calOrWorld?.ticks_per_day ? calOrWorld : resolveCalendar(calOrWorld);
-    let curTick = Number.isFinite(tick) ? Math.floor(tick) : tickOfPhase(cal, phase);
-    curTick = Math.max(0, Math.min(curTick, cal.ticks_per_day - 1));
-    const hours = Math.floor(curTick / cal.minutes_per_hour);
-    const minutes = curTick % cal.minutes_per_hour;
-    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')} · ${phaseAtTick(cal, curTick)}`;
-}

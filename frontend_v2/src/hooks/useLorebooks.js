@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
-import { reportError, useCreateResource, useDeleteResource, useUpdateResource, invalidateVaultAggregates, invalidateWorldMembership } from './useWorldVaultResource';
+import { useCreateResource, useDeleteResource, useUpdateResource, invalidateVaultAggregates, invalidateWorldMembership } from './useWorldVaultResource';
 
 const LOREBOOKS_KEY = buildQueryKey(QUERY_KEYS.LOREBOOKS);
 // There is no lorebook *detail* query. This key is nevertheless not a no-op:
@@ -98,19 +98,6 @@ export const useDeleteEntry = () => {
         onSuccess: (_, variables) => {
             invalidateEntryReaders(queryClient, variables.lorebookId);
         }
-    });
-};
-
-/**
- * Server-side entry search, fired by the Lorebooks page's explicit Search
- * button — a mutation is the right shape for that, a query would fire on every
- * keystroke. It used to `setQueryData` under a key nothing ever read, so the
- * page only ever saw `mutate.data`.
- */
-export const useSearchEntries = () => {
-    return useMutation({
-        mutationFn: ({ lorebookId, q, limit }) => api.get(`/api/v2/lorebooks/${lorebookId}/search`, { params: { q, limit } }),
-        onError: (err) => reportError('search lorebook entries', err),
     });
 };
 

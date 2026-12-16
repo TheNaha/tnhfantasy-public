@@ -52,15 +52,6 @@ export function worldBadge(item, worlds = [], bucketId) {
     return world?.name || 'Another world';
 }
 
-/** Display name for a scenario group (row 0's name) or a singleton. */
-export function scenarioGroupLabel(scenario, groupRows) {
-    if (!scenario) return '';
-    if (scenario.group_id && groupRows?.length > 1) {
-        return scenario.name;
-    }
-    return scenario.name;
-}
-
 /**
  * Collapse scenario rows by `group_id` for pickers/graph display.
  * Returns entries: `{ key, label, variants, groupId }` where `variants` are

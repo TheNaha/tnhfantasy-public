@@ -101,7 +101,9 @@ def get_safe_path(base_dir: str, requested_path: str) -> str:
 
     Containment is checked on *resolved* (realpath) paths, so a symlink
     inside ``base_dir`` that points outside can no longer be used to reach
-    the rest of the volume. Returns the resolved absolute path.
+    the rest of the volume. The returned path is the *logical* absolute path
+    (consistent with DATA_ROOT for relpath consumers); only the check uses
+    realpaths.
 
     Args:
         base_dir: The trusted base directory.
