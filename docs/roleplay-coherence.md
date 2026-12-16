@@ -93,7 +93,9 @@ walks the AST to keep a second writer from appearing.
 `StoryContextPanel` was the good implementation; `ChatContextPanel` was the same
 panel missing four things. The chat panel now has the Locations editor with
 create-in-place, a lorebook create-in-place, the inspector's edit handlers, and
-the cross-links. `NewChatModal`'s free-text location became a real select.
+the cross-links. The new-chat modal's free-text location became a real select (the modal
+itself is now `EnterWorldModal`, mounted in `ChatWorkspace` — the overhaul
+replaced the NewChatModal wizard).
 
 ### Content that was authored and silently dropped
 

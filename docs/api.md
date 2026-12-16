@@ -78,6 +78,10 @@ These endpoints accept an optional `Idempotency-Key` header (nothing else does):
 - `POST /api/v2/chats/{chat_id}/messages`
 - `POST /api/v2/chats/{chat_id}/messages/{message_id}/narrate`
 - `POST /api/v2/stories/{story_id}/chapters/{chapter_id}/narrate`
+- `POST /api/v2/timelines/{timeline_id}/travel` (overhaul) — scoped by
+  `(timeline_id, destination_location_id)`; the durable guard is semantic
+  (a retry at the destination tip no-ops even after the dedup window
+  closes), so the header only collapses concurrent retries.
 
 Behavior:
 
@@ -144,7 +148,14 @@ query validation, so they are recorded once here.
   `top_p`, `frequency_penalty`, `presence_penalty`) and `Location.map_x` /
   `map_y` reject `inf`/`nan` at the request edge with **422** (`allow_inf_nan`
   is off on those fields; sampler values otherwise copy verbatim into the
-  workflow and `json.dumps` would emit `Infinity` to providers). Config
+  workflow and `json.dumps` would emit `Infinity` to providers). The same
+  finite-sampler guard covers **story** sampler overrides (`stories.py`)
+  and **agent** sampler fields (`agents.py`) — the overhaul dropped the
+  story guard and 2026-12-14 B-2 restored it. `word_count_goal` is bounded
+  to the PG `INTEGER` range on story create (`Field(ge=0, le=2147483647)`)
+  and by a range validator on update. World/scenario/timeline numeric
+  fields (`start_day`, scenario variant/group indices) reject non-finite
+  and out-of-range values at the edge (2026-12-14 B-6). Config
   numeric leaves reject non-finite values the same way (`config.py` `_number`).
   `CreateChatRequest.start_day` is bounded to the Postgres `INTEGER` range
   (`le=2147483647`); a larger value used to pass validation and overflow on
@@ -267,6 +278,19 @@ alternates) can straddle a page boundary and appear in more than one page;
 
 - `POST /api/generate`: Submit a single generation workflow.
 - `POST /api/generate/batch`: Submit multiple workflows in one request.
+- **Fast mode (`fast_mode`, per-job):** a boolean in the job metadata
+  (or the `fast_mode` kwarg) requesting the provider's fast GPU tier.
+  Only Modal and Beam engines declare `supports_fast_mode`; the tier
+  itself is provider configuration (`fast_mode_enabled`,
+  `fast_class_name` default `ComfyUIFastStable`, `fast_gpu_type` on
+  Modal; `gpu_url_fast` + `fast_gpu_type` on Beam) — there is no tier
+  enum on the request. Fast mode is **never silently downgraded**: a
+  fast job on an engine without a fast tier, a Modal provider with
+  `fast_mode_enabled=false`, or a Beam provider with an empty
+  `gpu_url_fast` **fails non-retryably** rather than running on the
+  standard GPU. The generator UI exposes it as the persisted
+  `generatorStore.fastMode` draft ("Fast mode" toggle, mounted in the
+  Simple/Img2Img/Inpaint generators).
 
 Every LLM submission goes through `JobSubmissionService`
 (`services/job_submission_service.py`). A provider already stamped into the
@@ -388,6 +412,8 @@ DB-backed gallery index (replaces the old in-memory `GalleryIndexer`). The asset
 - `DELETE /api/v2/chats/{chat_id}/messages/{message_id}` — Delete a message.
 - `GET /api/v2/chats/{chat_id}/system-prompt` — Resolved system prompt (character card + active lorebook context).
 - `POST /api/v2/chats/{chat_id}/impersonate` — Generate an assistant turn without a user message (`no_reply`).
+- `GET /api/v2/chats/{chat_id}/episodes?limit=&offset=` — Compressed rolling episodic summaries (`TimelineEpisode`, ~1 per 12 turns). Paginated (2026-12-14 A-4): `limit` default **100**, le **500**; returns `{chat_id, episodes, total, limit, offset}` ordered by `turn_start`. **404** unknown chat.
+- `POST /api/v2/chats/{chat_id}/compress-episodes` — Force-compress the chat's turns into TimelineEpisode summaries now (the automatic pass runs post-turn every 12 turns, keeping the newest 10; failures are non-fatal — logged `episodic_compress_failed`, no job failure). **404** unknown chat.
 - `POST /api/v2/chats/{chat_id}/suggest` — Suggest a user reply (RAG over lorebooks).
 - `POST /api/v2/chats/{chat_id}/scene` — Generate the next scene/continuation.
 - `POST /api/v2/chats/{chat_id}/illustrate` — Illustrate the current turn.
@@ -498,6 +524,8 @@ pgvector-backed semantic knowledge entries (`LorebookEntry.embedding` is `Vector
 - `GET /api/v2/characters/{character_id}/export/preview` — What an export of this character can and cannot carry. The export is a PNG or an archive, so it has nowhere to say this; the export menu asks here first.
 
 ### Scenarios (`/api/v2/scenarios`)
+
+- `POST /api/v2/scenarios/{scenario_id}/launch` `{mode?: "chat"|"story", name?, persona_id?, persona_name?, character_ids?, location_id?, lorebook_ids?, start_day?: 1–2147483647, start_tick? ≥0}` — 1-click launch of a chat/story from a Scenario bundle (body optional). **404** unknown scenario.
 
 - `GET /api/v2/scenarios` — List scenarios.
 - `POST /api/v2/scenarios` — Create a scenario.
@@ -673,6 +701,26 @@ Laya, so it can only be used by naming it. The LLM Studio marks those.
 - `POST /api/v2/world-vault/onboarding/analyze-card` — Analyse a card for World Architect commit: builds a blueprint by splitting packed personality/scenario text out of the description and filling still-sparse fields (personality, scenario, world description, location rows incl. `atmosphere`, lorebook entries, example dialogue) with one budgeted LLM call per field; authored card text is never rewritten and a failed field keeps its heuristic value — the pass never fails the import. `POST /api/v2/world-vault/onboarding/commit` then commits the blueprint; synthesized lore entries keep `category`/`tags`/`secondary_keys` into `LorebookEntry`. Full gate/budget/retry contract: `docs/backend.md` → "World Architect analyze enrichment".
 - Living-world blueprint additions (same two routes): the blueprint now also carries `presence_kind` classification, a synthesised `calendar`, location `coordinates` + `location_connections` (`travel_ticks` clamped 5–240), per-character NPC schedules, and art prompts (`world_banner_prompt` / `world_map_prompt`, per-location `image_prompt`); commit accepts `secondary_npcs` and `location_connections` and writes them as real rows/edges. `POST /api/v2/world-vault/onboarding/enrich-stage` `{stage, blueprint}` runs one enrichment stage on demand (`calendar` | `schedules` | `locations` share one schedules call; `visual_prompts` per-location; `lore` synthesis capped at 8 entries) and returns `{blueprint, stage, engine_used}` — unknown stage **400**. Depth/temperature/budget come from the `ai.enrichment*` config leaves (`docs/config.md`).
 - `GET /api/v2/world-vault/onboarding/archetypes` — Seed templates for new worlds; reads `api/templates_data/` (3 files: `cyberpunk`, `high_fantasy`, `space_opera`).
+- `POST /api/v2/worlds/{world_id}/overseer/audit` — Run the Lore Overseer (World Judge) agent on an existing world: audits livability and fills concrete gaps. Synchronous LLM pass (no job row; job-enqueue deferred). **404** unknown world.
+- `POST /api/v2/worlds/{world_id}/reroll` — Full reroll of an existing world from scratch (uncapped 3-wave Architect, 30–45-entry encyclopedia lorebook). Synchronous; an empty deep-lore wave **commits** waves 1–6 rather than rolling back (`a9d66318`). **404** unknown world. Frontend: World Hub "Full Reroll" button — refetches the dashboard only, so open chat/story readers stay stale until remount.
+- `POST /api/v2/worlds/{world_id}/re-enrich` — Synchronous in-place enrichment upgrade of an existing world (no request body). **404** unknown world.
+- `POST /api/v2/worlds/{world_id}/art-studio/suggest-prompts` `{model_family?: "illustrious", style_hint?, targets?: [{kind, target_id?}]}` — Suggest per-target art prompts for the Art Studio; targets capped at 24, unknown `model_family` falls back to `illustrious`. Returns `{model_family, preset, prompts}`.
+- `POST /api/v2/worlds/{world_id}/art-studio/batch-generate` `{model_family?, checkpoint?, lora?, style_hint?, negative_prompt?, steps?: 1–150, cfg?: 0–30, sampler_name?, scheduler?, items: [{kind, target_id?, prompt, negative_prompt?, width?: 64–4096, height?: 64–4096}]}` — Queue one image job per item (`WorldArtStudioModal`); empty `items` → **400**. Returns `{queued_count, jobs}`.
+- `POST /api/v2/worlds/{world_id}/lorekeeper/consolidate` — Run the Lorekeeper consolidation over per-character memories (window 40, characters with <4 memories skipped). Synchronous.
+- `POST /api/v2/worlds/{world_id}/npcs/promote` `{name, summary?, default_location?, chat_id?}` — Promote an emergent NPC (discovered during roleplay) into a full cast Character: creates-or-reuses by case-insensitive name within the world (`name[:80]`, `summary[:300]`); empty name **400**. Frontend: `DiscoveredNpcsCard` in the chat workspace; the write also invalidates the chat detail + CHARACTERS + world dashboard (`STATE_MANAGEMENT.md` §5).
+
+### RAG & Embeddings Studio (`/api/v2/rag-studio`)
+
+The embedding-space registry and CPU reranker behind RAG retrieval (overhaul). No authentication. Frontend: `EmbeddingsRerankerTab.jsx` (LLM Studio "embeddings" tab).
+
+- `GET /api/v2/rag-studio/spaces` — List registered embedding spaces (active first, then oldest) with live coverage stats: corpus counts are SQL `COUNT`s (lore entries + character memories + timeline episodes) and per-space vector counts are JOINs against the entity tables, so orphaned vectors never inflate the ratio past 100%. Also returns the reranker config and the providers available for `openai_compatible` spaces.
+- `POST /api/v2/rag-studio/spaces` `{name, model_name, backend?: "openai_compatible"|"local_sentence_transformers", provider_id?, id?, probe?: true}` — Register a space; the id is slugified (≤64 chars) from `id` or `<provider>-<model>`. `openai_compatible` requires `provider_id`. Bad backend / empty name or model / duplicate id → **400** (`ValidationError`). `probe: true` probes the embedding dimension at registration.
+- `DELETE /api/v2/rag-studio/spaces/{space_id}` — Delete a non-active space and its stored vectors (`{"deleted": true, "space_id"}`). Deleting the **active** space is refused (**400** "Cannot delete the currently active embedding space. Activate another space first."). **404** unknown space.
+- `POST /api/v2/rag-studio/spaces/{space_id}/activate` `{role?: "active"|"fallback"}` — Switch the primary (or standby fallback) space in real time; deactivates every other space for that role. Bad role **400**, unknown space **404**.
+- `POST /api/v2/rag-studio/spaces/{space_id}/rebuild` `{sync?: false}` — Rebuild all vectors for the space. Default: background task, returns `{"queued": true, progress}`. `sync: true` runs inline and returns the rebuild result. A completed-with-errors rebuild reports status `"partial"` (`rag_spaces_service`). **404** unknown space.
+- `GET /api/v2/rag-studio/spaces/{space_id}/rebuild-status` — `{space_id, status, dimensions, vector_count, last_error, progress}`. **404** unknown space.
+- `PATCH /api/v2/rag-studio/reranker` `{enabled?, model?, min_score?}` — Update the CPU Cross-Encoder reranker in `config.json` via `update_config` (lock + validation + persist; a prior version called a nonexistent `save_config` and every PATCH 500'd — fixed 2026-12-14 B-0). `model` must be in the allow-list (`AVAILABLE_CPU_RERANKERS`); unknown → **400**. `min_score` must be finite (**400** on `inf`/`nan`), clamped to −15–15. Returns the resolved reranker config. The leaves are `ai.rerankerEnabled` / `ai.rerankerModel` / `ai.rerankerMinScore` (`docs/config.md` §4) — note they are **not** in the `PUT /api/settings` schema; this PATCH is the only writer.
+- `POST /api/v2/rag-studio/test-retrieval` `{query, world_id?, space_id?, limit?: 6}` — Live hybrid-RRF + rerank test against World Vault lorebooks; `limit` clamped 1–15, empty query **400**. Runs off-loop via `asyncio.to_thread` on a fresh session.
 
 ### Personas (`/api/v2/personas`)
 
@@ -721,9 +769,11 @@ system commits; `docs/backend.md` → "Timelines and tick clocks").
 - `GET /api/v2/chats/{chat_id}/timeline` and `GET /api/v2/stories/{story_id}/timeline` — Spine payload: `{timeline{…calendar fields}, commits, forks, head_commit_id, head_seq, tip_commit_id, total_commits, truncated, has_older, oldest_seq}`. `commits` is the **newest 500** (`SPINE_COMMIT_LIMIT`) computed with a bounded query (`COUNT(*)` + ordered `LIMIT`, never a full materialisation); `total_commits`/`truncated` say when the list is partial. Page backwards with `?before_seq=<oldest seq>` — the window is strictly older than that seq, `has_older`/`oldest_seq` drive the next page, and the no-cursor response is unchanged. 404 when the chat/story (or its timeline) is unknown.
 - `POST /api/v2/timelines/{timeline_id}/rewind` `{commit_id}` — Move `head_commit_id` to that commit and restore its snapshot. Returns `{timeline_id, head_commit_id, snapshot_approximate}` (`snapshot_approximate` true when no exact ancestor snapshot existed — computed, not hardcoded; story-beat forks report it the same way). Rewind is **never destructive**: the abandoned future stays reachable as the tip, and a SYSTEM marker records the rewind in the transcript. Sending from a rewound HEAD auto-forks.
 - `POST /api/v2/timelines/{timeline_id}/time-jump` `{day, tick?, phase?, location_id?, location_label?, summary?}` — **Set** the clock (any direction, tick wins over phase) and append a sealed `time_jump` commit; a rewound timeline refuses (**400**), as do out-of-range ticks and unknown phases. Chat timelines rewrite the live `state_snapshot.world_clock` and append a SYSTEM transcript message; **story timelines store no snapshot on the commit and leave the Story row untouched**. Returns `{timeline_id, commit_id, seq, kind, clock_day, clock_phase, clock_tick, summary}`.
-- `POST /api/v2/timelines/{timeline_id}/travel` `{destination_location_id}` — Travel along the `connects_to` graph (`living_world_service.execute_world_travel`): advances the clock by the Dijkstra cost (flat 45 ticks when unreachable — the destination is travelled to regardless), bounds the owner's `chronology_log` to the last 50 entries, updates the chat/story location, appends a sealed `travel` commit (plus a `world_tick` commit when the phase crossing lands on a tick phase), and answers `{timeline_id, commit_id, destination, route, clock, present_characters}`. **Not idempotent** — every call appends, even a cost-0 same-location hop; there is no `Idempotency-Key` handling. Rewound timeline or cross-world destination **400**; unknown timeline/destination **404**.
+- `POST /api/v2/timelines/{timeline_id}/travel` `{destination_location_id}` — Travel along the `connects_to` graph (`living_world_service.execute_world_travel`): advances the clock by the Dijkstra cost (flat 45 ticks when unreachable — the destination is travelled to regardless), bounds the owner's `chronology_log` to the last 50 entries, updates the chat/story location, appends a sealed `travel` commit (plus a `world_tick` commit when the phase crossing lands on a tick phase), and answers `{timeline_id, commit_id, destination, route, clock, present_characters}`. **Idempotent at the tip**: a repeat call (even cost-0) when the timeline is already at the destination appends neither a commit nor a clock advance (`execute_world_travel` semantic guard), and the optional `Idempotency-Key` header collapses concurrent retries in the dedup window. Rewound timeline or cross-world destination **400**; unknown timeline/destination **404**.
 - `POST /api/v2/timelines/{timeline_id}/merge/preview` and `POST /api/v2/timelines/{timeline_id}/merge` `{source_timeline_id, source_commit_id?, strategy: "target_wins"|"source_wins", summary?, record_canon: true}` — Two-parent Git-style merge. Preview writes nothing and returns the would-be `merged_snapshot`, a `diff` (`added_inventory` / `added_quests` / `updated_fields` / `merged_relationships`) and `conflicts`; execute appends the merge commit (`parent_commit_ids=[target_head, source_commit]`), optionally writes a canon `LorebookEntry` (`record_canon`, failures swallowed with `journal_entry_id: null`), and updates the target chat/story snapshot. Reconcile: inventory/quests/relationships union (case-insensitive dedupe), 8 scalar keys conflict-recorded and resolved per strategy, source clock wins only under `source_wins`; all other source-only snapshot keys are **dropped**. Cross-world merges need a crossover grant either way (**400** without); self-merge, bad strategy, empty timelines and a rewound target (execute only) are **400**. **Not idempotent.**
 - `POST /api/v2/stories/{story_id}/branches` `{beat_id, branch_name?}` — Fork a story at a beat: mints a **new Story row** + timeline continuing from that beat, reporting a truthful `snapshot_approximate` (**true** when the fork carries no exact ancestor snapshot). (Chat forks live under Chats, §Chats above; commit-anchored chat forks walk to the nearest ancestor carrying a message when the anchor is a genesis/`world_tick`/phase marker.)
+- `POST /api/v2/timelines/{timeline_id}/transfer-scenario` `{commit_id?, name?, description?, handoff_summary?, launch_mode?: "chat"|"story", persona_id?}` — Mint a reusable Transfer Scenario bundle at a commit (migration 133), optionally launching a chat/story from it immediately. Bad `launch_mode` **400** (`field: "launch_mode"`); unknown timeline/commit **404**.
+- `POST /api/v2/timelines/{timeline_id}/promote-to-canon` `{commit_id?, update_primary_scenario?: true, update_character_defaults?: true}` — Write the timeline head snapshot (clock, location, NPC whereabouts) back onto the World's primary opening Scenario and Character default locations/times — the explicit bridge from a per-timeline universe into base-World canon. **404** unknown timeline.
 
 ### Gallery
 
@@ -1383,5 +1433,7 @@ derived from `app.openapi()`, so it cannot name a route that does not exist.
 - `GET` `/api/v2/tags`
 - `GET` `/api/view/{path}`
 - `GET` `/metrics`
+
+<!-- END GENERATED ROUTE INDEX -->
 
 

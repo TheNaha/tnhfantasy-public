@@ -76,11 +76,11 @@ const queryClient = useQueryClient();
 const deleteMutation = useMutation({
   mutationFn: (jobId) => jobsApi.delete(jobId),
   onMutate: async (jobId) => {
-    await queryClient.cancelQueries({ queryKey: ['jobs', 'active'] });
-    const previousJobs = queryClient.getQueryData(['jobs', 'active']);
+    await queryClient.cancelQueries({ queryKey: ['jobs'] });
+    const previousJobs = queryClient.getQueryData(['jobs']);
     
     // Optimistic: remove immediately
-    queryClient.setQueryData(['jobs', 'active'], old => 
+    queryClient.setQueryData(['jobs'], old => 
       old?.filter(j => j.id !== jobId)
     );
     
@@ -88,13 +88,22 @@ const deleteMutation = useMutation({
   },
   onError: (err, jobId, context) => {
     // Rollback on failure
-    queryClient.setQueryData(['jobs', 'active'], context.previousJobs);
+    queryClient.setQueryData(['jobs'], context.previousJobs);
   },
   onSettled: () => {
-    queryClient.invalidateQueries({ queryKey: ['jobs', 'active'] });
+    queryClient.invalidateQueries({ queryKey: ['jobs'] });
   }
 });
 ```
+
+> The bare `['jobs']` prefix is deliberate, not shorthand: the 2026-12-13
+> pass narrowed writes to named keys (`['jobs','active'|'failed'|'queue']`),
+> but the roleplay overhaul reverted all four write sites to the bare
+> prefix (`useDashboardModals.js`, `useJobRecovery.js:23`, `Dashboard.jsx`),
+> and 2026-12-14 did not restore the narrowing. `FAILED_JOBS_QUERY_KEY =
+> ['jobs','failed']` still names the failed-list query itself
+> (`useJobRecovery.js:16`), so a bare-prefix invalidation still reaches it.
+> Do not "fix" the example back to named keys without fixing the sites.
 
 ### 2. WebSocket Integration (React Query & Hooks)
 
@@ -192,9 +201,9 @@ Use the shared invalidators rather than a guessed key:
   claimed the second was covered, so a deleted checkpoint stayed selectable and
   failed preflight. A few older provider-model paths still name both keys
   directly (`useProvidersPageData.js`, `useProviderModels.js`); new writes
-  should use the helper. `BatchResyncModal.jsx` invalidates only `[models]`,
-  because a resync rewrites metadata keyed by model id and cannot change the
-  filename the `['model-directory']` pickers are keyed by. The pickers read every
+  should use the helper. `BatchResyncModal.jsx` calls `invalidateModelCaches`
+  (both keys) since 2026-12-04 — an earlier version of this paragraph claimed
+  it invalidated only `[models]`, which was already false then. The pickers read every
   page (`useModelDirectories.js`: 500 per request, walking to `total`, ceiling 40
   pages) — one 500-row page used to cut a larger directory off silently — and
   `ModelRepositoryV2._directory_order` appends an `id` tiebreaker so that paging
@@ -247,10 +256,11 @@ Together they define the pattern:
 - a location or scenario **update/delete** rewrites the section a chat prompt is
   assembled from and nulls `chat.location_id` / `chat.scenario_id` and the story
   columns → both invalidate chats and stories (`useLocations.js`,
-  `useScenarios.js`). `WorldMap.jsx` writes locations through raw `api.*` rather
-  than the hooks, so it calls `invalidateLocationReaders` itself — it used to
-  call only `invalidateVaultAggregates`, leaving an open chat pointing at a
-  location that no longer existed;
+  `useScenarios.js`). Historically `WorldMap.jsx` wrote locations through raw
+  `api.*` and called `invalidateLocationReaders` itself; the page was deleted
+  in the roleplay overhaul and its writes now go through `WorldAtlasPanel` /
+  `WorldEntityDrawer`, whose local `notifyVaultChanged` helper (below) covers
+  the chat/story readers;
 - a **voice** delete nulls `Character.voice_model_id` and `Chat.tts_voice_id` →
   `useDeleteVoice` invalidates characters and chats (`useVoices.js`);
 - a **world** delete nulls `world_id` on Character, Lorebook, Location,
@@ -325,7 +335,9 @@ More §5 entries that follow the same rule:
   travel/time-jump invalidates only through its local `invalidateWorldStage`
   (owner CHATS-or-STORIES prefix + the owner id + its `'timeline'` key +
   the WORLDS detail) — **no MESSAGES, no vault aggregates** — and presence
-  is refetched by hand. World art (`useGenerateWorldArt`) invalidates the
+  refetches through the keyed `useWorldPresence` hook (gated on
+  `calendarKnown`) when that snapshot invalidation lands; there is no manual
+  fetch. World art (`useGenerateWorldArt`) invalidates the
   world dashboard key + `WORLDS_KEY`, not presence/timelines. Timeline
   **merge** and the World Hub graph's raw rewind/fork perform **no
   invalidation at all** (graph-query `refetch()` only), and location
@@ -337,6 +349,21 @@ More §5 entries that follow the same rule:
   so `useRunWorldTick` invalidates the CHATS + STORIES prefixes (plus
   WORLDS/CHARACTERS + aggregates) — prefix invalidation, not just the
   active chat's detail/timeline.
+- **World Hub raw writes (`notifyVaultChanged`):** the hub's editors write
+  through raw `api.*`, not the vault hooks, so two components carry an identical
+  local helper — `WorldHubPanels.jsx:30` and `WorldEntityDrawer.jsx:10`
+  (2026-12-14 F-6). Each invalidates the vault aggregates plus the CHATS,
+  STORIES, CHARACTERS, LOREBOOKS, LOCATIONS, PERSONAS and SCENARIOS prefixes,
+  null-client safe for QueryClient-less test harnesses. The duplication is
+  deliberate-but-ugly; a shared import would be a cleanup, not a behaviour
+  change. The same pattern inline: `EnterWorldModal.jsx:267-278` (launch →
+  CHATS + STORIES + WORLDS prefixes + selected world detail/dashboard +
+  aggregates) and the NPC-promote handler in `ChatWorkspace.jsx:577-590`
+  (chat detail + CHARACTERS + world dashboard + aggregates). ⚠ Counter-example:
+  `WorldArtStudioModal.jsx:326` invalidates `['worlds', world.id]`, which
+  matches no real key (real keys are `buildQueryKey`-built) — a dead
+  invalidation beside a live bare `['jobs']` at `:325` (flagged,
+  `docs/.audit/docs-audit-2026-12-16.md` §4).
 - **Asset metadata:** `['metadata', …]` queries are time-bounded
   (`staleTime` 5 min) and are **never invalidated** on asset writes — a
   rewritten/relinked file at the same path can show stale metadata for
@@ -391,7 +418,8 @@ More §5 entries that follow the same rule:
 - **State**: generation params (`prompt`, `negativePrompt`, `seed`, `steps`,
   `cfg`, `sampler`, `width`, `height`, `batchSize`), model selections
   (`selectedCheckpoint`, `selectedLoras`, `controlnets`, …), enhancement blocks
-  (`hiresFix`, `adetailer`), img2img/inpaint inputs, and `savedPresets[]`
+  (`hiresFix`, `adetailer`), img2img/inpaint inputs, `fastMode` (persisted
+  Fast-mode draft flag, overhaul), and `savedPresets[]`
 - **Methods**: one setter per field (`setPrompt`, `setSeed`, `setSteps`,
   `setSelectedCheckpoint`, `setHiresFix`, `setAdetailer`, …), plus
   `addPreset()` / `removePreset()`
@@ -406,7 +434,9 @@ More §5 entries that follow the same rule:
 
 - **Purpose**: `activeChatId` (hook: `useWorldVaultStore`), the bridge between
   URL-driven chat selection (`ChatWorkspaceContext`) and component-local state
-  (`Characters.jsx` clears it on unmount). Streaming job state moved to React
+  (`RouteQueryGuard.jsx:41` clears it when a guarded route resolves to
+  missing — the `Characters.jsx` unmount-clear this used to name was deleted
+  with that page in the overhaul). Streaming job state moved to React
   Query (`useStreamingJobs.js`), so this store holds nothing else. Not persisted.
 
 ### React Query Hooks

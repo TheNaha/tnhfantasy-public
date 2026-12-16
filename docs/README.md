@@ -78,6 +78,10 @@ code. Know which is which:
 | Worker storage guards: no symlink walk, atomic uploads, empty clip/setup failures, sidecar-aware delete | `tests/test_deployable_error_paths.py` |
 | A malformed LLM stream frame is skipped, not fatal | `tests/test_in_process_engines.py` |
 | Deleting an output file scrubs the chapter/message/album/session references to it | `tests/test_asset_reference_scrub.py` |
+| Calendar FE↔BE parity (the parity test the overhaul deleted and 2026-12-14 restored) | `tests/test_calendar_parity.py` |
+| Request-edge numeric bounds (finite samplers, PG-int ranges, BG-6 field bounds) restored after the overhaul dropped them | `tests/test_validation_boundaries_2026_12_13.py` |
+| Timeline state contract (`timeline_state` domain gates) | `tests/test_timeline_state_contract.py` |
+| RAG overseer + roleplay overhaul backend contracts (spaces, reranker, episodes, transfer/promote) | `tests/test_rag_overseer_contract.py`, `tests/test_roleplay_overhaul_backend.py` |
 | The two model-directory allowlists agree, and a custom import cannot name an arbitrary path | `tests/test_model_directory_allowlist.py` |
 | A world tick's clock survives the flush, and an onboarding helper's behaviour | `tests/test_world_tick_and_compile.py` |
 | Every directory sort builds, and OFFSET paging is a total order | `tests/test_model_repo_v2.py` |

@@ -148,13 +148,16 @@ by editing `config.json`.
 | `idleSimEnabled` | bool | `false` | boolean | Idle simulation (autonomous character activity while away). Registration switch `COMFY_IDLE_SIM_ENABLED` checked at startup; interval overridden by `COMFY_IDLE_SIM_INTERVAL_SECONDS`. |
 | `idleSimIntervalSeconds` | int | `600` | `>= 1` | Idle-simulation tick interval. |
 | `ragEnabled` | bool | `true` | boolean | Whether RAG/semantic memory search is enabled. |
-| `ragMaxDistance` | float | `0.6` | 0–2 | Cosine-distance cutoff for semantic retrieval (0 identical, 1.0 orthogonal, 2.0 opposite). Above this is noise. |
+| `ragMaxDistance` | float | `0.6` | 0–2 | Cosine-distance cutoff for semantic retrieval (0 identical, 1.0 orthogonal, 2.0 opposite). Above this is noise. Note the code-level fallback when the config read itself fails is tighter: `0.48` (`rag_pipeline._RAG_MAX_DISTANCE_FALLBACK`). |
 | `memoryExtractionEnabled` | bool | `true` | boolean | Whether a chat reply may enqueue the paid background memory-extraction call. |
 | `enrichmentDepth` | string | `"balanced"` | `fast` \| `balanced` \| `deep` | World Architect card-enrichment depth: `fast` skips per-field fills and the dedicated schedules pass; `deep` also creates secondary-NPC character rows at commit. |
 | `enrichmentTemperature` | float | `0.35` | 0–2 | Temperature for enrichment LLM calls (the `_run_field_text` 0.4/0.7 retry pair is exempt). |
-| `enrichmentMaxOutputTokens` | int | `4096` | 512–32768 | Output-token anchor for enrichment budgets (blueprint floor/cap derive from it; see `docs/backend.md`). |
+| `enrichmentMaxOutputTokens` | int | `0` | 0–1048576 (`config.py` validation); settings schema `min 0 / max 32768` ("0 = pipeline default") | Pipeline-default sentinel since the overhaul: enrichment budgets now derive from the resolved model's `effective_limits().max_output_tokens` (fallback 16384, blueprint floor 4096), not from this leaf. The only remaining backend reader reads `depth`/`use_vision`/`temperature` (`world_onboarding_service._get_enrichment_settings`). The schema-vs-validation max disagreement (32768 vs 1048576) is unverified intent — flagged in `docs/.audit/docs-audit-2026-12-16.md` §4. |
 | `enrichmentUseVision` | bool | `true` | boolean | AND-ed with the caller's vision flag for card-import enrichment. |
-| `enrichmentAutoGenerateArt` | bool | `false` | boolean | Exposed in the settings schema but **has no consumer at HEAD** — art generation is manual via the world's generate-art / location generate-image endpoints. |
+| `enrichmentAutoGenerateArt` | bool | `false` | boolean | Exposed in the settings schema but **has no consumer at HEAD** (re-verified 2026-12-16: returned by `_get_enrichment_settings`, never read) — art generation is manual via the world's generate-art / location generate-image endpoints. |
+| `rerankerEnabled` | bool | `true` | boolean | CPU Cross-Encoder reranker for RAG retrieval (overhaul). Written only via `PATCH /api/v2/rag-studio/reranker` — **not** in the `PUT /api/settings` schema. |
+| `rerankerModel` | string | `"cross-encoder/ms-marco-MiniLM-L-6-v2"` | allow-list (`AVAILABLE_CPU_RERANKERS` in `services/reranker_service.py`) | Reranker model id; an arbitrary string would become a download target, hence the allow-list (2026-12-14 B-10). Unknown model → `ValidationError` on PATCH. |
+| `rerankerMinScore` | float | `-2.0` | −15–15 (PATCH clamp; `inf`/`nan` → 400) | Minimum cross-encoder score for a retrieved hit to survive reranking. |
 
 The four sampler-override leaves (`top_p`, `max_output_tokens`,
 `frequency_penalty`, `presence_penalty`) are **not present in
@@ -164,7 +167,11 @@ writes `null` to clear one. Frontend-only leaf: `ttsEnabled`.
 ## Section: `system_prompts`
 
 Fixed system-prompt blocks the code looks up by name (allow-listed in
-`SYSTEM_PROMPT_KEYS`). Each key maps to a prompt template string:
+`SYSTEM_PROMPT_KEYS`). Each key maps to a prompt template string.
+**Not writable through `PUT /api/settings`** (422): `system_prompts` and
+`system_prompt_library` have their own routes
+(`api/routes/settings.py` — blocks at `:539-570`, library CRUD at
+`:608-685`); the six-section PUT above covers everything else.
 
 - Roleplay & Core Dialogue: `roleplay_default`, `narrator`,
   `suggest_instruction`, `chat_impersonate`, `chat_scene_illustrate`
@@ -175,8 +182,11 @@ Fixed system-prompt blocks the code looks up by name (allow-listed in
   `onboarding_personality`, `onboarding_scenario`, `onboarding_world_description`,
   `onboarding_location_detail`, `onboarding_mes_example`,
   `onboarding_lore_synthesis`, `world_schedules_enrich`, `world_lore_enrich`,
-  `world_crossover`, `world_tick`, `vision_avatar_analysis` (34 keys total
-  in `SYSTEM_PROMPT_KEYS`)
+  `world_crossover`, `world_tick`, `vision_avatar_analysis`,
+  `onboarding_scenario_enrich`, `world_art_studio`, `chronicler_handoff`,
+  `lorekeeper_consolidate`, `lore_overseer_audit`, `deep_lorebook_domain`,
+  `episodic_compress` (41 keys total in `SYSTEM_PROMPT_KEYS`; the last
+  seven arrived with the roleplay overhaul)
 - Prompt Studio & Expansion: `magic_prompt`
 - Character Generator Templates: `charGenDescriptionPrompt`,
   `charGenPersonalityPrompt`, `charGenScenarioPrompt`,
@@ -198,6 +208,12 @@ without touching the schema.
 ## Related
 
 - `.env.example` — every `COMFY_*` env var, code-cited (infra/secrets layer).
+- Provider-engine env vars live in `.env.example.provider.engines`, including
+  the overhaul additions `BEAM_FAST_GPU_URL` / `BEAM_FAST_GPU_TYPE` (Beam
+  fast-tier endpoint/type fallbacks, `engine_factory.py`) and
+  `WS_OPEN_ATTEMPTS` (Beam websocket-connect retries, default 3,
+  `beam_engine.py`). Deployable-side vars (`MODAL_FAST_GPU_TYPE`,
+  `BEAM_GPU_TIMEOUT`, …) are inventoried in `deployables/README.md`.
 - `backend_v2/config.py` — `DEFAULT_CONFIG`, `Settings`, `update_config`,
   `reset_config`, `SECTION_LEAF_ALLOW_LISTS`, `_validate_config`.
 - `docs/deployment.md` — `COMFY_CONFIG_PATH` and the production config.json

@@ -166,17 +166,25 @@ prompt and a budget from `effective_limits(session, "world_onboarding")`
   (`enrich-field`) now runs through the same `_run_field_text` helper
   (floor 800); the `field_enrich` role registration in `llm_router` is
   inert documentation — the live path uses `kind="world_onboarding"`.
-- **Budgets:** governed by the `ai.enrichment*` config leaves
-  (`docs/config.md`): `_field_token_budget` clamps the resolved model's
-  `max_output_tokens`, with the blueprint floor `min(2400,
-  enrichmentMaxOutputTokens)` / cap `max(4096, enrichmentMaxOutputTokens)`
-  (default 4096/4096) and field floors 800 (locations 600, stage visual
-  500, lore 1200, schedules 1000–2400) under the function cap 8192. Field
+- **Budgets:** `_field_token_budget` (overhaul) strictly follows the
+  resolved model's `effective_limits().max_output_tokens` with **no
+  artificial ceiling** unless a caller passes `cap:`; a zero/unresolved
+  budget falls back to **16384**. The blueprint pass uses `floor=4096`;
+  field floors are 800 (locations 600, stage visual 500, lore 1200,
+  schedules 1000–2400) applied as `max(floor, budget)` (or
+  `max(floor, min(budget, cap))` when a cap is passed). The
+  `ai.enrichmentMaxOutputTokens` leaf is now a **pipeline-default
+  sentinel** (default `0`; schema `min 0 / max 32768`, validation
+  0–1048576) — the only backend reader now reads `depth`/`use_vision`/
+  `temperature` from the enrichment settings, not the token leaf. Field
   temperatures come from `enrichmentTemperature` (default 0.35) except the
   `_run_field_text` 0.4/0.7 retry pair. Depth: `fast` skips the per-field
   fills and the dedicated schedules pass (the main blueprint pass still
   runs); `deep` additionally creates secondary-NPC character rows at
-  commit.
+  commit. Structured calls run through `services/structured_llm.py`
+  (`run_structured_json`, 180 s default timeout, 1 repair pass at temp
+  0.15, previous output capped at 12000 chars) under a process-wide
+  concurrency semaphore of 3 (`pipeline_limits.py`, 2026-12-14 A-2).
 - **Lore synthesis** (only when the card carries no embedded book) creates a
   `"{world} Lorebook"` with up to 6 entries (content capped 1200) and keeps
   `category`/`tags`/`secondary_keys` through `commit_world_blueprint` into
@@ -217,8 +225,12 @@ makes a world's cast, places, and clocks queryable instead of implicit:
   at the last 50 entries, updates the chat (location/time/snapshot) or
   story (snapshot + `location_ids`), and appends a sealed `travel` commit
   — plus a sealed `world_tick` commit when the phase crossing lands on a
-  `tick_phases` phase. A rewound timeline refuses (**400**). **Neither
-  travel nor merge is idempotent**: repeat calls append again.
+  `tick_phases` phase. A rewound timeline refuses (**400**). **Travel is
+  idempotent at the tip** (overhaul): a repeat call when the timeline is
+  already at the destination appends neither a commit nor a clock advance,
+  and the route honours the optional `Idempotency-Key` header (deduped via
+  `infrastructure.request_dedup`, scoped by timeline + destination).
+  **Merge is not idempotent**: re-executing appends a fresh merge commit.
 - **Time-jump** (`POST /timelines/{id}/time-jump`, `append_time_jump`):
   sets the clock in either direction (tick beats phase; neither keeps the
   head tick), refuses rewound timelines, and appends a sealed `time_jump`
@@ -341,7 +353,22 @@ adds `worlds.cover_image_path`/`map_image_path`/`art_prompts`,
 `locations.image_prompt`, `characters.summary`/`schedule`,
 `world_edges.edge_metadata` (per-column guards, re-runnable);
 `131_story_state_snapshot` adds `stories.state_snapshot` (JSON, default
-`{}`) + `stories.statekeeper_enabled` (default true).
+`{}`) + `stories.statekeeper_enabled` (default true);
+`132_lorebook_entry_always_on` adds `lorebook_entries.always_on`
+(`BOOLEAN DEFAULT FALSE`), backfilling entries whose `keys` are `'[]'`
+to `TRUE` (column-guarded, re-runnable);
+`133_scenario_bundles_and_transfer` adds 13 guarded `scenarios` columns
+(`scenario_kind` default `'opening'`, cast/location/clock/lorebook/
+persona/opening/snapshot/cover/source-lineage/handoff) + 3 indexes — the
+Scenario bundle/Transfer-Scenario surface (`POST /scenarios/{id}/launch`,
+`POST /timelines/{id}/transfer-scenario`);
+`134_seed_chronicler_and_lorekeeper_agents` seeds the builtin
+Chronicler/Lorekeeper `agent_profiles`;
+`135_embedding_spaces_episodes_and_overseer` creates `embedding_spaces`
++ `embedding_vectors` + `timeline_episodes`, seeds the default spaces
+and the Lore Overseer Judge agent — the RAG Studio / episodic-compression
+surface;
+`136_persona_avatar_path` adds `personas.avatar_path VARCHAR` (guarded).
 
 ## Background tasks and lifecycle
 
@@ -381,7 +408,11 @@ left every first evaluate paying a fresh ~24s load inside the step's
 timeout budget. It is
 skipped under pytest (`PYTEST_CURRENT_TEST`) — the boot smoke test runs the real
 lifespan and would otherwise download weights mid-test — and can be turned off
-with `COMFY_WARM_LOCAL_MODELS=0` (default on). Failures log at `debug`
+with `COMFY_WARM_LOCAL_MODELS=0` — the code default is on (`"1"`,
+`lifecycle.py`), but the compose stack defaults it **off**
+(`${COMFY_WARM_LOCAL_MODELS:-0}`, `docker-compose.yml:141`), and
+`.env.example` still shows `=1` with no compose caveat: the three sources
+disagree, compose governs in the stack. Failures log at `debug`
 (`embedding_warm_failed` / `laya_warm_failed`): a missing optional dependency
 must not fail startup.
 
@@ -854,9 +885,11 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -V -d
   hard-deleted at all is an open product decision
   (`docs/maintenance/audit-2026-11-15.md` §4).
 - `charGen*` prompts (8 of them) live in `DEFAULT_CONFIG` and are whitelisted in
-  Settings, and the **frontend** reads them (`frontend_v2/src/pages/Characters.jsx`
-  via `constants/charGenPrompts.js`); no *backend* code reads them, so a server
-  edit reaches the UI only through the settings fetch the frontend already makes.
+  Settings, and the **frontend** reads them (`frontend_v2/src/components/characters/CharacterModal.jsx`
+  via `constants/charGenPrompts.js` — the standalone Characters page was deleted
+  in the roleplay overhaul and its editor lives on as the modal); no *backend*
+  code reads them, so a server edit reaches the UI only through the settings
+  fetch the frontend already makes.
 
 ### Error handling
 

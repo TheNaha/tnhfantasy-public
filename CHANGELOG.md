@@ -4,6 +4,54 @@ All notable changes to TNHFantasy are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased] — 2026-12-16
+
+Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-16.md`.
+No source, config-code or test files were changed — documentation only
+(prose/comment/value corrections in `docs/*`, `frontend_v2/STATE_MANAGEMENT.md`,
+`deployables/README.md` and the `.env.example*` files, plus the gitignored
+audit record, force-added). Baseline is HEAD `53e06a9e`, which adds the
+roleplay overhaul (`4b983f5c`: RAG overseer, timeline state, World Hub
+consolidation, page deletions), Fast-mode GPU tiers (`ac545af6`), compose
+memory tuning (`eec315df`), the 2026-12-13 and 2026-12-14 maintenance
+passes, and the 2026-12-16 P0 baseline repairs on top of the 12-11 docs
+state (31 commits, 215 files).
+
+### Fixed
+- **`docs/api.md` generated-block marker restored.** `9a9b4dde` deleted the
+  `END GENERATED ROUTE INDEX` line, so `generate_api_docs.py` appended a
+  second index on every run instead of replacing; the contract test checked
+  path existence/coverage but not marker pairing, so it stayed green.
+  Marker restored; regeneration is now a no-op at 343 paths / 434 ops.
+- **Travel idempotency corrected.** Timeline travel honours
+  `Idempotency-Key` and no-ops at the destination tip (overhaul) — api.md
+  said "not idempotent, no header handling". Merge remains non-idempotent.
+- **RAG Studio documented** (`docs/api.md` §RAG & Embeddings Studio,
+  `docs/config.md` reranker leaves, `docs/frontend.md` EmbeddingsRerankerTab):
+  spaces CRUD/activate/rebuild (incl. `"partial"`), active-space delete
+  refusal, reranker PATCH allow-list + finite-score clamp, live retrieval
+  test. Overhaul world actions (re-enrich, art-studio suggest/batch,
+  lorekeeper consolidate, NPC promote, transfer-scenario, promote-to-canon,
+  scenario launch, episodes/compress) and Fast mode (never silently
+  downgraded) documented likewise.
+- **Frontend overhaul documented.** Six deleted vault pages → `/worlds`
+  redirects, nav trim (11→5 expert tools), World Hub six tabs + Lore
+  Overseer/Full Reroll, `EnterWorldModal`, `DiscoveredNpcsCard`,
+  FastModeToggle/`fastMode`. STATE_MANAGEMENT: jobs example now matches the
+  reverted bare `['jobs']` reality; BatchResyncModel, WorldMap, pill-presence
+  and Characters.jsx-unmount claims corrected; `notifyVaultChanged` entries.
+- **Config/env corrections.** `enrichmentMaxOutputTokens` default 0
+  (pipeline-default sentinel; budgets now derive from `effective_limits`);
+  7 new prompt keys (41 total); `BEAM_FAST_*`/`WS_OPEN_ATTEMPTS` pointers;
+  compose literals (`MALLOC_*`, pool 10+10, warm-models 0) in deployment.md;
+  `.env.example*` wrong defaults fixed (`WS_MAX_SIZE_MB` 20→64,
+  object-info TTL 30→600, embedding-model comment, dead
+  `ENABLE_MEMORY_SNAPSHOT` prose); deployables knob table (`BEAM_GPU_TIMEOUT`
+  3600, removed `MODAL_GPU_SCALEDOWN_SNAPSHOT`, `PROVIDER_HTTP_*` family).
+- **Pointers refreshed**: STATUS/AGENTS → the 2026-12-16 audit (backend
+  4,816 passed / 9 skipped; frontend 2,157 / 259 files at HEAD `53e06a9e`).
+  `docs/README.md` guard rows for the restored/new contract suites.
+
 ## [Unreleased] — 2026-12-11
 
 Documentation pass. Detail lives in `docs/.audit/docs-audit-2026-12-11.md`.

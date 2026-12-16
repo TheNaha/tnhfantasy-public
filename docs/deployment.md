@@ -117,12 +117,16 @@ the compose stack:
 | `COMFY_UVICORN_RELOAD` | `0` (base) / `1` (dev) | the dev override turns reload on |
 | `COMFY_PROVIDER_ENV_PATH` | `/comfyui` | where per-provider `.env.<provider_id>` files are looked up |
 | `POSTGRES_HOST` / `POSTGRES_PORT` | `db` / `5432` | the DSN is assembled from these plus `POSTGRES_*` |
+| `MALLOC_ARENA_MAX` / `MALLOC_TRIM_THRESHOLD_` | `2` / `131072` | glibc arena caps added by `eec315df` (measured idle RSS 1.35 GiB → 182 MiB); the trailing underscore on the second is the literal glibc variable name |
 
 The file also sets the container shape: db 4 CPU / 4 GiB with `shm_size: 1gb`,
 each app service 2 CPU / 2 GiB, `restart: unless-stopped` on all three, and
 bounded `json-file` logging (10m × 3). Everything else a service reads is
-`${VAR:-default}`, and the default matches its `.env.example` line — with one
-exception worth knowing: `COMFY_CORS_ORIGINS`. Compose passes it as
+`${VAR:-default}`, and the default usually matches its `.env.example` line —
+with three exceptions worth knowing: `COMFY_CORS_ORIGINS` (below), the DB
+pool (`COMFY_DB_POOL_SIZE`/`COMFY_DB_MAX_OVERFLOW` default **10/10** in
+compose vs 30/30 in code and `.env.example`), and `COMFY_WARM_LOCAL_MODELS`
+(compose default **0** vs code/example 1). Compose passes CORS as
 `${COMFY_CORS_ORIGINS:-[…]}`, an **interpolated default**, so a value in `.env`
 wins and the compose literal is only the fallback. The two lists name the same
 six origins with a different mesh address — compose's literal has this host's
