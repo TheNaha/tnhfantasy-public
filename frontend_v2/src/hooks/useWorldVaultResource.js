@@ -25,6 +25,26 @@ import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
  * `src/hooks/useVaultAggregateInvalidation.test.js` asserts the two spellings
  * are the same key.
  */
+/**
+ * Invalidate everything a raw `api.*` vault write can make stale: the
+ * aggregates above plus the member-list namespaces chats/stories render
+ * from (system-prompt previews, story readers — STATE_MANAGEMENT.md §5,
+ * "every write invalidates what reads it"). For panels that write via raw
+ * `api.*` instead of the resource hooks. Null-client safe for
+ * QueryClient-less test harnesses.
+ */
+export function notifyVaultChanged(queryClient) {
+    if (!queryClient) return;
+    invalidateVaultAggregates(queryClient);
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOREBOOKS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOCATIONS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.PERSONAS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.SCENARIOS) });
+}
+
 export function invalidateVaultAggregates(queryClient) {
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.TIMELINE) });
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.DASHBOARD) });

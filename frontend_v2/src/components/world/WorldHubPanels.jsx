@@ -24,25 +24,9 @@ import { formatWorldClock, resolveCalendar, tickOfPhase } from '../../utils/worl
 import CalendarStripEditor from '../chat/CalendarStripEditor';
 import { useConfirmation } from '../../store/confirmationStore';
 import { QueryClientContext } from '@tanstack/react-query';
-import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
-import { invalidateVaultAggregates } from '../../hooks/useWorldVaultResource';
-
-function notifyVaultChanged(queryClient) {
-    // F-6 (audit): raw api.* writes here only refreshed the dashboard, so
-    // chat system-prompt previews / story readers kept stale lore/characters
-    // for the full staleTime (STATE_MANAGEMENT.md §5). Invalidate the vault
-    // aggregates + chat/story namespaces too. Null-client safe for
-    // QueryClient-less test harnesses (pill pattern).
-    if (!queryClient) return;
-    invalidateVaultAggregates(queryClient);
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOREBOOKS) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOCATIONS) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.PERSONAS) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.SCENARIOS) });
-}
+import { notifyVaultChanged } from '../../hooks/useWorldVaultResource';
+import { useLorebookEntries, invalidateEntryReaders } from '../../hooks/useLorebooks';
+import { QueryErrorState } from '../common/QueryState';
 
 
 /**
@@ -108,6 +92,8 @@ export function WorldScenariosPersonasPanel({
     const [showNewPersona, setShowNewPersona] = useState(false);
     const [personaDraft, setPersonaDraft] = useState({ name: '', description: '' });
     const [saving, setSaving] = useState(false);
+    // FK-13: in-flight delete guard (a re-click after confirm re-deleted → 404 toast).
+    const [deletingIds, setDeletingIds] = useState(() => new Set());
 
     const handleLaunch = async (scen, mode) => {
         setLaunchingId(`${scen.id}:${mode}`);
@@ -157,6 +143,7 @@ export function WorldScenariosPersonasPanel({
     };
 
     const handleDeleteScenario = async (scen) => {
+        if (deletingIds.has(scen.id)) return;
         // F-4 (audit): icon-click deletes were immediate and irreversible.
         const ok = await confirm({
             title: 'Delete Scenario',
@@ -165,6 +152,7 @@ export function WorldScenariosPersonasPanel({
             isDangerous: true,
         });
         if (!ok) return;
+        setDeletingIds((prev) => new Set(prev).add(scen.id));
         try {
             await api.delete(`/api/v2/scenarios/${scen.id}`);
             toast.success(`Deleted "${scen.name}"`);
@@ -172,6 +160,12 @@ export function WorldScenariosPersonasPanel({
             onRefresh?.();
         } catch (err) {
             toast.error(err?.message || 'Failed to delete scenario');
+        } finally {
+            setDeletingIds((prev) => {
+                const next = new Set(prev);
+                next.delete(scen.id);
+                return next;
+            });
         }
     };
 
@@ -198,6 +192,7 @@ export function WorldScenariosPersonasPanel({
     };
 
     const handleDeletePersona = async (p) => {
+        if (deletingIds.has(p.id)) return;
         const ok = await confirm({
             title: 'Delete Persona',
             message: `Delete persona "${p.name}"? This cannot be undone.`,
@@ -205,6 +200,7 @@ export function WorldScenariosPersonasPanel({
             isDangerous: true,
         });
         if (!ok) return;
+        setDeletingIds((prev) => new Set(prev).add(p.id));
         try {
             await api.delete(`/api/v2/personas/${p.id}`);
             toast.success(`Deleted persona "${p.name}"`);
@@ -212,6 +208,12 @@ export function WorldScenariosPersonasPanel({
             onRefresh?.();
         } catch (err) {
             toast.error(err?.message || 'Failed to delete persona');
+        } finally {
+            setDeletingIds((prev) => {
+                const next = new Set(prev);
+                next.delete(p.id);
+                return next;
+            });
         }
     };
 
@@ -265,6 +267,7 @@ export function WorldScenariosPersonasPanel({
                             type="button"
                             onClick={() => handleDeleteScenario(s)}
                             title="Delete scenario"
+                            aria-label={`Delete scenario ${s.name || ''}`}
                             className="p-1.5 rounded-lg bg-gray-950/75 text-gray-400 hover:text-red-400 border border-white/10"
                         >
                             <Trash2 size={12} />
@@ -488,6 +491,7 @@ export function WorldScenariosPersonasPanel({
                                         onClick={() => handleDeletePersona(p)}
                                         className="p-1.5 rounded-lg text-gray-500 hover:text-red-400 hover:bg-white/5"
                                         title="Delete persona"
+                                        aria-label={`Delete persona ${p.name || ''}`}
                                     >
                                         <Trash2 size={13} />
                                     </button>
@@ -515,9 +519,14 @@ export function WorldLoreCalendarPanel({
     const { confirm } = useConfirmation();
     const queryClient = useContext(QueryClientContext);
     const [selectedLbId, setSelectedLbId] = useState(lorebooks[0]?.id || null);
-    const [entries, setEntries] = useState([]);
-    const [loadingEntries, setLoadingEntries] = useState(false);
+    // Canonical entries query (was a raw-effect fetch into useState with
+    // errors swallowed to "empty lorebook" — FK-6).
+    const entriesQuery = useLorebookEntries(selectedLbId);
+    const entries = Array.isArray(entriesQuery.data) ? entriesQuery.data : [];
+    const loadingEntries = entriesQuery.isLoading;
+    const entriesError = entriesQuery.error;
     const [newEntry, setNewEntry] = useState({ content: '', keysText: '', always_on: false });
+    const [addingEntry, setAddingEntry] = useState(false);
     const [calDraft, setCalDraft] = useState(() => resolveCalendar(world));
     const [savingCal, setSavingCal] = useState(false);
     const [consolidating, setConsolidating] = useState(false);
@@ -553,47 +562,35 @@ export function WorldLoreCalendarPanel({
         setCalDraft(resolveCalendar(world));
     }, [world]);
 
+    // Drawer edits reach this list via the hub's refreshKey bump.
     useEffect(() => {
-        if (!selectedLbId) {
-            setEntries([]);
-            return;
-        }
-        let cancelled = false;
-        setLoadingEntries(true);
-        api.get(`/api/v2/lorebooks/${selectedLbId}/entries`)
-            .then((data) => {
-                if (!cancelled) setEntries(Array.isArray(data) ? data : []);
-            })
-            .catch(() => {
-                if (!cancelled) setEntries([]);
-            })
-            .finally(() => {
-                if (!cancelled) setLoadingEntries(false);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [selectedLbId, refreshKey]);
+        if (refreshKey) entriesQuery.refetch();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [refreshKey]);
 
     const handleAddEntry = async (e) => {
         e.preventDefault();
-        if (!selectedLbId || !newEntry.content.trim()) return;
+        if (!selectedLbId || !newEntry.content.trim() || addingEntry) return;
         const keys = newEntry.keysText
             .split(',')
             .map((k) => k.trim())
             .filter(Boolean);
+        setAddingEntry(true);
         try {
-            const created = await api.post(`/api/v2/lorebooks/${selectedLbId}/entries`, {
+            await api.post(`/api/v2/lorebooks/${selectedLbId}/entries`, {
                 content: newEntry.content.trim(),
                 keys,
                 always_on: newEntry.always_on,
                 enabled: true,
             });
-            setEntries((prev) => [created, ...prev]);
             setNewEntry({ content: '', keysText: '', always_on: false });
             toast.success('Lore entry added');
+            invalidateEntryReaders(queryClient, selectedLbId);
+            notifyVaultChanged(queryClient);
         } catch (err) {
             toast.error(err?.message || 'Failed to add lore entry');
+        } finally {
+            setAddingEntry(false);
         }
     };
 
@@ -602,8 +599,9 @@ export function WorldLoreCalendarPanel({
             const updated = await api.put(`/api/v2/lorebooks/${selectedLbId}/entries/${entry.id}`, {
                 always_on: !entry.always_on,
             });
-            setEntries((prev) => prev.map((e) => (e.id === entry.id ? updated : e)));
             toast.success(updated.always_on ? 'Marked as Core World Rule (Always-On)' : 'Set to Triggered Reference Lore');
+            invalidateEntryReaders(queryClient, selectedLbId);
+            notifyVaultChanged(queryClient);
         } catch (err) {
             toast.error(err?.message || 'Failed to update entry');
         }
@@ -619,8 +617,9 @@ export function WorldLoreCalendarPanel({
         if (!ok) return;
         try {
             await api.delete(`/api/v2/lorebooks/${selectedLbId}/entries/${entry.id}`);
-            setEntries((prev) => prev.filter((e) => e.id !== entry.id));
             toast.success('Lore entry deleted');
+            invalidateEntryReaders(queryClient, selectedLbId);
+            notifyVaultChanged(queryClient);
         } catch (err) {
             toast.error(err?.message || 'Failed to delete entry');
         }
@@ -715,6 +714,8 @@ export function WorldLoreCalendarPanel({
 
                         {loadingEntries ? (
                             <p className="text-xs text-gray-500">Loading lore entries...</p>
+                        ) : entriesError ? (
+                            <QueryErrorState noun="lore entries" error={entriesError} onRetry={() => entriesQuery.refetch()} className="!p-3" />
                         ) : entries.length === 0 ? (
                             <p className="text-xs text-gray-500">No entries in this lorebook yet.</p>
                         ) : (
@@ -763,6 +764,7 @@ export function WorldLoreCalendarPanel({
                                                     onClick={() => handleDeleteEntry(entry)}
                                                     className="p-1.5 rounded-lg text-gray-500 hover:text-red-400 hover:bg-white/5"
                                                     title="Delete lore entry"
+                                                    aria-label={`Delete lore entry: ${(entry.content || '').slice(0, 40)}`}
                                                 >
                                                     <Trash2 size={13} />
                                                 </button>
@@ -842,11 +844,15 @@ export function WorldRelationshipsPanel({ characters = [], characterEdges = [], 
     }, [characters, targetId]);
     const [label, setLabel] = useState('');
 
+    const [addingRel, setAddingRel] = useState(false);
+
     const handleAdd = async (e) => {
         e.preventDefault();
+        if (addingRel) return;
         if (!sourceId || !targetId || sourceId === targetId) {
             return toast.error('Pick two different characters');
         }
+        setAddingRel(true);
         try {
             await api.post('/api/v2/world-vault/graph-edges', {
                 source_entity_type: 'character',
@@ -862,6 +868,8 @@ export function WorldRelationshipsPanel({ characters = [], characterEdges = [], 
             onRefresh?.();
         } catch (err) {
             toast.error(err?.message || 'Failed to add relationship');
+        } finally {
+            setAddingRel(false);
         }
     };
 

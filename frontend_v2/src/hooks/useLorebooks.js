@@ -26,7 +26,7 @@ const LOREBOOK_ENTRIES_KEY = (lorebookId) => buildQueryKey(QUERY_KEYS.LOREBOOKS,
 // `['world_vault','chats',id,'system-prompt']` preview (and its token count)
 // stale exactly like a lorebook delete does. The container delete already
 // invalidated CHATS; the five entry mutations did not.
-function invalidateEntryReaders(queryClient, lorebookId) {
+export function invalidateEntryReaders(queryClient, lorebookId) {
     queryClient.invalidateQueries({ queryKey: LOREBOOK_ENTRIES_KEY(lorebookId) });
     queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
     invalidateVaultAggregates(queryClient);

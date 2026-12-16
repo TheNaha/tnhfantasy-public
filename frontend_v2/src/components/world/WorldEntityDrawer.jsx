@@ -4,22 +4,9 @@ import toast from 'react-hot-toast';
 import { api } from '../../api';
 import { resolveCalendar, tickOfPhase } from '../../utils/worldClock';
 import { QueryClientContext } from '@tanstack/react-query';
-import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
-import { invalidateVaultAggregates } from '../../hooks/useWorldVaultResource';
-
-function notifyVaultChanged(queryClient) {
-    // F-6 (audit): same cross-reader invalidation as WorldHubPanels — drawer
-    // writes (character/location/lore edits) must reach chat/story readers.
-    if (!queryClient) return;
-    invalidateVaultAggregates(queryClient);
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOREBOOKS) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.LOCATIONS) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.PERSONAS) });
-    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.SCENARIOS) });
-}
+import { notifyVaultChanged } from '../../hooks/useWorldVaultResource';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
+import { useConfirmation } from '../../store/confirmationStore';
 
 
 /**
@@ -41,9 +28,14 @@ export default function WorldEntityDrawer({
     onSaved,
 }) {
     const queryClient = useContext(QueryClientContext);
+    const { confirm } = useConfirmation();
     const [draft, setDraft] = useState({});
     const [saving, setSaving] = useState(false);
     const [deleting, setDeleting] = useState(false);
+
+    // FK-11: Escape closes the drawer like every other overlay (ModalOverlay
+    // pattern); it previously had none.
+    useEscapeKey(onClose, Boolean(editor));
 
     const cal = resolveCalendar(world);
     const locations = dashboard?.locations || [];
@@ -229,7 +221,12 @@ export default function WorldEntityDrawer({
 
     const handleDelete = async () => {
         if (isNew || deleting) return;
-        const confirmed = window.confirm(`Delete "${entity.name || 'this item'}"? This cannot be undone.`);
+        const confirmed = await confirm({
+            title: 'Delete?',
+            message: `Delete "${entity.name || 'this item'}"? This cannot be undone.`,
+            confirmText: 'Delete',
+            isDangerous: true,
+        });
         if (!confirmed) return;
         setDeleting(true);
         try {

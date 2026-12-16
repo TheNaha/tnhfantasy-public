@@ -53,22 +53,28 @@ export const useStoryTimeline = (storyId) => useQuery({
     enabled: !!storyId,
 });
 
+/**
+ * Every timeline write (rewind, time-jump, transfer, promote, fork, merge)
+ * rewrites what chats and stories render — transcripts, clocks, system
+ * prompts. Prefix forms (no id segment): `buildQueryKey(CHATS)` reaches every
+ * chat/timeline key; a bare `QUERY_KEYS.CHATS` string matches nothing (keys
+ * start with 'world_vault'). Raw `api.post` callers (the timeline graph,
+ * merge modal) must call this after a successful write or open readers stay
+ * on pre-write data for the full staleTime.
+ */
+export const invalidateTimelineReaders = (queryClient) => {
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES) });
+    invalidateVaultAggregates(queryClient);
+};
+
 export const useRewindTimeline = () => {
     const queryClient = useQueryClient();
     return useMutation({
         mutationFn: ({ timelineId, commitId }) =>
             api.post(`/api/v2/timelines/${timelineId}/rewind`, { commit_id: commitId }),
-        onSuccess: () => {
-            // Prefix forms (no id segment): `buildQueryKey(CHATS)` reaches
-            // every chat/timeline key; an `undefined` segment or a bare
-            // `QUERY_KEYS.CHATS` string matches nothing (keys start with
-            // 'world_vault'), which is what these used to do — the rewind
-            // never refreshed the transcript or the other spine instance.
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES) });
-            invalidateVaultAggregates(queryClient);
-        },
+        onSuccess: () => invalidateTimelineReaders(queryClient),
     });
 };
 
@@ -83,12 +89,7 @@ export const useTimeJump = () => {
                 location_label: locationLabel,
                 summary,
             }),
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS) });
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.STORIES) });
-            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES) });
-            invalidateVaultAggregates(queryClient);
-        },
+        onSuccess: () => invalidateTimelineReaders(queryClient),
     });
 };
 

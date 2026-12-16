@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { buildQueryKey, QUERY_KEYS } from '../../constants/queryKeys';
 import {
     Check,
     ChevronDown,
@@ -323,7 +324,9 @@ export default function WorldArtStudioModal({ isOpen, onClose, world, dashboard,
                 items: batchItems,
             });
             queryClient.invalidateQueries({ queryKey: ['jobs'] });
-            queryClient.invalidateQueries({ queryKey: ['worlds', world.id] });
+            // Real dashboard key is ['world_vault','worlds',id,'dashboard',tl];
+            // the bare ['worlds', id] matched nothing (FK-2).
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.WORLDS, world.id) });
             toast.success(`Queued ${res?.queued_count || batchItems.length} ${preset.label} illustration jobs`);
             onQueued?.(res);
             onClose?.();

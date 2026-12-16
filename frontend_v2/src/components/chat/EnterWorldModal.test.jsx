@@ -30,9 +30,11 @@ const WORLDS_RESULT = { data: WORLDS_DATA, isLoading: false };
 const DASHBOARD_RESULT = { data: DASHBOARD_DATA, isLoading: false };
 const PERSONAS_RESULT = { data: [] };
 
+const mockUseWorldDashboard = vi.hoisted(() => vi.fn(() => ({ data: null, isLoading: false })));
+
 vi.mock('../../hooks/useWorlds', () => ({
     useWorlds: () => WORLDS_RESULT,
-    useWorldDashboard: () => DASHBOARD_RESULT,
+    useWorldDashboard: (...args) => mockUseWorldDashboard(...args),
 }));
 
 vi.mock('../../hooks/usePersonas', () => ({
@@ -64,7 +66,17 @@ function renderModal() {
 describe('EnterWorldModal custom start', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mockUseWorldDashboard.mockReturnValue(DASHBOARD_RESULT);
         mockPost.mockResolvedValue({ id: 'chat-2', timeline_id: 'tl-2' });
+    });
+
+    it('asks the dashboard hook for the latest timeline, not an options object (FK-1)', async () => {
+        renderModal();
+        await screen.findByRole('button', { name: /Aedros/i });
+        expect(mockUseWorldDashboard).toHaveBeenCalled();
+        for (const call of mockUseWorldDashboard.mock.calls) {
+            expect(call[1]).toBe('latest');
+        }
     });
 
     it('creates a chat carrying the location id, not just its name', async () => {

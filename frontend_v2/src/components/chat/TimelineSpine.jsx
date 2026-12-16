@@ -38,6 +38,22 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
     const [jumpSummary, setJumpSummary] = useState('');
     const [hasOlderMore, setHasOlderMore] = useState(true);
 
+    // Owner-scoped local state: callers reuse this component across chats/
+    // stories (no key=), so "earlier" pages/selection from the previous owner
+    // must not leak into the next owner's spine (FK-8).
+    const [prevOwner, setPrevOwner] = useState(`${kind}:${ownerId ?? ''}`);
+    const ownerKey = `${kind}:${ownerId ?? ''}`;
+    if (prevOwner !== ownerKey) {
+        setPrevOwner(ownerKey);
+        setSelected(null);
+        setEarlier([]);
+        setJumpOpen(false);
+        setJumpDay('');
+        setJumpPhase('');
+        setJumpSummary('');
+        setHasOlderMore(true);
+    }
+
     if (!ownerId) return null;
     if (query.isLoading) {
         return (
