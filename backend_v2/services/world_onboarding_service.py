@@ -209,15 +209,17 @@ def _detect_presence_kind(
     if verdict == "entity":
         return "entity"
     if verdict == "place":
-        if has_world_marker and person_hits < 2:
+        if has_world_marker and person_hits < 2 and pronoun_hits < 5:
             return "place"
         if not has_world_marker and (pronoun_hits >= 3 or personality.strip()):
+            return "person"
+        if "world overview" in combined and pronoun_hits >= 3:
             return "person"
         return "place"
     if verdict == "person":
         return "person"
 
-    if has_world_marker and person_hits < 2:
+    if has_world_marker and person_hits < 2 and pronoun_hits < 5:
         return "place"
     if (
         len(description or "") >= 2000
@@ -2040,7 +2042,7 @@ def _infer_persona_from_card(
 ) -> Dict[str, Any]:
     """Infer a suggested User Persona (`{{user}}`) and skillset from the card's opening."""
     combined = "\n".join(filter(None, [suggested_persona, scenario_text, first_mes, description[:600]]))
-    role_title = "Protagonist / Companion"
+    role_title = "Traveler"
     role_desc = (suggested_persona or "").strip()
 
     role_patterns = [
@@ -4811,11 +4813,35 @@ def commit_world_blueprint(
             return resolved
 
         raw_pk = str(char_bp.get("presence_kind") or "").strip().lower()
-        effective_pk = raw_pk if raw_pk in ("person", "entity", "place") else None
+        effective_pk = raw_pk if raw_pk in Character.PRESENCE_KINDS else None
         effective_summary = str(char_bp.get("summary") or "").strip()[:300] or _clean_card_summary(
             cname, str(char_bp.get("description") or ""), str(char_bp.get("personality") or "")
         )
-        effective_schedule = _resolve_schedule(char_bp.get("schedule"))
+        raw_desc_low = f"{cname}\n{char_bp.get('description') or ''}".lower()
+        is_user_bound_interface = effective_pk in ("entity", "interface", "object") and any(
+            m in raw_desc_low
+            for m in (
+                "only be seen and used by",
+                "always visible to",
+                "command line",
+                "floating interface",
+                "bound to {{user}}",
+            )
+        )
+        effective_tier = str(char_bp.get("cast_tier") or "").strip().lower()
+        if effective_tier not in Character.CAST_TIERS:
+            effective_tier = "main"
+        effective_scope = str(char_bp.get("binding_scope") or "").strip().lower()
+        if effective_scope not in Character.BINDING_SCOPES:
+            effective_scope = "user" if is_user_bound_interface else ("location" if effective_tier == "role" else "world")
+        effective_role_fn = str(char_bp.get("role_function") or "").strip()[:240] or (
+            effective_summary[:240] if (is_user_bound_interface or effective_tier == "role") else None
+        )
+        effective_schedule = (
+            []
+            if (effective_pk in ("place", "setting") or is_user_bound_interface)
+            else _resolve_schedule(char_bp.get("schedule"))
+        )
 
         if character:
             character.name = cname
@@ -4826,7 +4852,13 @@ def commit_world_blueprint(
             character.summary = effective_summary or character.summary
             if effective_pk is not None:
                 character.presence_kind = effective_pk
-            if effective_schedule:
+            character.cast_tier = effective_tier
+            character.binding_scope = effective_scope
+            if effective_role_fn:
+                character.role_function = effective_role_fn
+            if effective_pk in ("place", "setting") or is_user_bound_interface:
+                character.schedule = []
+            elif effective_schedule:
                 character.schedule = effective_schedule
             if char_bp.get("alternate_greetings") is not None:
                 character.alternate_greetings = list(char_bp.get("alternate_greetings") or [])
@@ -4872,6 +4904,9 @@ def commit_world_blueprint(
                 default_time=char_bp.get("default_time") or None,
                 summary=effective_summary or None,
                 presence_kind=effective_pk,
+                cast_tier=effective_tier,
+                binding_scope=effective_scope,
+                role_function=effective_role_fn,
                 schedule=effective_schedule,
                 lorebook_ids=[created_lorebook_id] if created_lorebook_id else [],
                 embedded_lorebook_id=created_lorebook_id,
@@ -4930,10 +4965,36 @@ def commit_world_blueprint(
         if not npc_name or npc_name.lower() in characters_by_name:
             continue
         npc_pk = str(npc_bp.get("presence_kind") or "person").strip().lower()
-        if npc_pk not in ("person", "entity", "place"):
+        if npc_pk not in Character.PRESENCE_KINDS:
             npc_pk = "person"
         npc_role = str(npc_bp.get("role") or f"Inhabitant of {world.name}.").strip()
         npc_loc = next(iter(locations_by_name.values()), None)
+        _role_job_markers = (
+            "merchant",
+            "guard",
+            "sergeant",
+            "clerk",
+            "receptionist",
+            "shopkeeper",
+            "bartender",
+            "innkeeper",
+            "smuggler",
+            "blacksmith",
+            "mailman",
+            "vendor",
+            "stallholder",
+            "official",
+            "healer",
+            "appraiser",
+            "broker",
+            "dealer",
+            "warden",
+        )
+        _npc_blob = f"{npc_name} {npc_role}".lower()
+        npc_tier = str(npc_bp.get("cast_tier") or "").strip().lower()
+        if npc_tier not in Character.CAST_TIERS:
+            npc_tier = "role" if any(m in _npc_blob for m in _role_job_markers) else "main"
+        npc_scope = "location" if npc_tier == "role" else "world"
         npc_schedule = (
             _resolve_schedule(
                 _build_character_schedule(
@@ -4944,7 +5005,7 @@ def commit_world_blueprint(
                     None,
                 )
             )
-            if npc_pk != "place" and locations_by_name
+            if npc_pk not in ("place", "setting") and npc_tier != "role" and locations_by_name
             else []
         )
         npc_char = Character(
@@ -4952,6 +5013,9 @@ def commit_world_blueprint(
             description=npc_role,
             summary=npc_role[:240],
             presence_kind=npc_pk,
+            cast_tier=npc_tier,
+            binding_scope=npc_scope,
+            role_function=npc_role[:240] if npc_tier == "role" else None,
             schedule=npc_schedule,
             default_location=npc_loc.name if npc_loc else None,
             world_id=world.id,

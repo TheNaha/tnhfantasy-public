@@ -854,10 +854,14 @@ async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> 
             await _append_swipe_alternative(job_data, session, content, msg_metadata, metadata)
             return
 
-        # Normal path: insert NEW CHAR message
+        # Normal path: insert NEW CHAR (or unified Narrative Beat) message
+        is_narrative_beat = metadata.get("entry_mode") == "narrative_beat"
+        if is_narrative_beat:
+            msg_metadata = dict(msg_metadata or {})
+            msg_metadata["entry_mode"] = "narrative_beat"
         msg = Message(
             role=MessageRole.CHAR,
-            kind=MessageKind.CHAR,
+            kind=MessageKind.NARRATOR if is_narrative_beat else MessageKind.CHAR,
             content=content,
             chat_id=chat_id,
             # The thread the question was asked on, carried on the job
@@ -866,7 +870,7 @@ async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> 
             # without it interleaves into the original thread and the fork the
             # user is reading never advances.
             branch_id=metadata.get("branch_id"),
-            character_id=metadata.get("character_id"),
+            character_id=None if is_narrative_beat else metadata.get("character_id"),
             tool_calls=tool_calls,
             message_metadata=msg_metadata,
         )

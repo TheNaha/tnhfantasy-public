@@ -48,7 +48,6 @@ from services.decision_schema import (
     DirectorDecisionResult,
     allowed_updater_fields,
 )
-from services.llm_config import resolve_llm_target
 from services.memory_extraction import create_memories_from_extraction
 
 logger = get_logger("updater_service")
@@ -766,7 +765,24 @@ def build_state_updater_prompt(
         schema_lines.append(
             '  "story_time": "updated time-of-day or date if changed, else null",\n'
             '  "clock_day_delta": "integer days elapsed (0 if same day, 1 if next day, etc.)",\n'
+            '  "clock_minutes_delta": "integer minutes elapsed during this beat (e.g. 5, 15, 45; 0 if instant)",\n'
             '  "chronology_event": "1 concise sentence logging any canon timeline milestone or time transition, else null"'
+        )
+    elif "clock_minutes_delta" in allowed:
+        schema_lines.append(
+            '  "clock_minutes_delta": "integer minutes elapsed during this beat (e.g. 3, 10, 30; 0 if instant)"'
+        )
+    if "scene_extras" in allowed:
+        schema_lines.append(
+            '  "scene_extras": [{"name": "ephemeral bystander/extra in THIS scene only", "role": "e.g. Startled Merchant / Mailman", "vibe": "short impression"}]'
+        )
+    if "consequence_threads" in allowed:
+        schema_lines.append(
+            '  "consequence_threads": [{"id": "short_snake_id", "summary": "1 sentence consequence or rumor created/evolved", "scope": "local|faction|world", "location": "where it happened", "witnesses": ["names"], "status": "active|escalating|resolved"}]'
+        )
+    if "lens_state" in allowed:
+        schema_lines.append(
+            '  "lens_state": {"interface_sandbox": {"active_effects": ["optional active command/mechanic states"]}, "ttrpg_mechanics": {"threat_level": "calm|tense|danger", "last_check": "optional"}, "dating_affinity": {"vibe_note": "optional"}}'
         )
     if "story_location" in allowed:
         schema_lines.append('  "story_location": "updated location name if changed, else null"')
@@ -1103,7 +1119,7 @@ async def enqueue_state_updater_if_needed(
         character_id=character_id,
         workspace="chat",
         source="state_updater",
-        model=resolve_llm_target("state_updater", session).model_id,
+        model=None,
         session=session,
         # Sampling travels in `samplers`, not as loose kwargs. `build_llm_workflow`
         # has a closed keyword-only signature with no `temperature` /
@@ -1121,7 +1137,6 @@ async def enqueue_state_updater_if_needed(
         samplers={
             **samplers,
             "temperature": 0.2,
-            "max_output_tokens": 600,
         },
         background=True,
         response_format=STATE_UPDATER_SCHEMA,
@@ -1447,6 +1462,11 @@ def _apply_updater_result(
         day_delta = int(deltas.get("clock_day_delta") or 0)
     except (TypeError, ValueError, OverflowError):
         day_delta = 0
+    try:
+        minutes_delta = int(deltas.get("clock_minutes_delta") or 0)
+    except (TypeError, ValueError, OverflowError):
+        minutes_delta = 0
+    minutes_delta = max(0, min(minutes_delta, 720))
     if day_delta > 0:
         cur_day += day_delta
     _new_day = max(1, cur_day)
@@ -1467,6 +1487,18 @@ def _apply_updater_result(
         )
         clock["tick"] = _new_tick
         clock["time_of_day"] = _new_phase
+        if chat.story_time != _new_phase:
+            chat.story_time = _new_phase
+            world_updates["time"] = _new_phase
+    elif minutes_delta > 0 and day_delta == 0 and "story_time" not in applied_fields:
+        from services.timeline_service import advance_ticks as _advance_ticks
+
+        base_tick = _prior_tick if _prior_tick_valid else 0
+        _new_day, _new_tick = _advance_ticks(_clock_world, day=_prior_day, tick=base_tick, minutes=minutes_delta)
+        _new_phase = _phase_at_tick(_clock_cal, _new_tick)
+        clock["tick"] = _new_tick
+        clock["time_of_day"] = _new_phase
+        applied_fields.append("clock_minutes_delta")
         if chat.story_time != _new_phase:
             chat.story_time = _new_phase
             world_updates["time"] = _new_phase
@@ -1901,8 +1933,17 @@ def _apply_updater_result(
             applied_fields.append("discovered_npcs")
 
     # 5b. Canonical living-world deltas (npc_whereabouts, npc_schedule_overrides,
-    # location_states, world_flags) merged through the single TimelineState module.
-    _lw_delta_keys = ("npc_whereabouts", "npc_schedule_overrides", "location_states", "world_flags")
+    # location_states, world_flags, consequence_threads, scene_extras, lens_state)
+    # merged through the single TimelineState module.
+    _lw_delta_keys = (
+        "npc_whereabouts",
+        "npc_schedule_overrides",
+        "location_states",
+        "world_flags",
+        "consequence_threads",
+        "scene_extras",
+        "lens_state",
+    )
     _lw_deltas = {k: deltas[k] for k in _lw_delta_keys if k in deltas and deltas[k]}
     if _lw_deltas:
         from services.timeline_state import merge_state_deltas
@@ -2321,12 +2362,11 @@ async def enqueue_story_state_updater_if_needed(
         character_id=primary_char.id if primary_char else None,
         workspace="story",
         source="state_updater",
-        model=resolve_llm_target("state_updater", session).model_id,
+        model=None,
         session=session,
         samplers={
             **samplers,
             "temperature": 0.2,
-            "max_output_tokens": 600,
         },
         background=True,
         response_format=STATE_UPDATER_SCHEMA,
@@ -2671,8 +2711,17 @@ def _apply_story_updater_result(
                 applied_fields.append("new_lore")
 
     # 5b. Canonical living-world deltas (npc_whereabouts, npc_schedule_overrides,
-    # location_states, world_flags) merged through the single TimelineState module.
-    _lw_delta_keys = ("npc_whereabouts", "npc_schedule_overrides", "location_states", "world_flags")
+    # location_states, world_flags, consequence_threads, scene_extras, lens_state)
+    # merged through the single TimelineState module.
+    _lw_delta_keys = (
+        "npc_whereabouts",
+        "npc_schedule_overrides",
+        "location_states",
+        "world_flags",
+        "consequence_threads",
+        "scene_extras",
+        "lens_state",
+    )
     _lw_deltas = {k: deltas[k] for k in _lw_delta_keys if k in deltas and deltas[k]}
     if _lw_deltas:
         from services.timeline_state import merge_state_deltas

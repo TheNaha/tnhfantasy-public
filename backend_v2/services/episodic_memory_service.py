@@ -50,8 +50,7 @@ async def compress_chat_episodes_if_needed(
         select(Message)
         .where(
             Message.chat_id == chat_id,
-            Message.deleted_at.is_(None),
-            Message.role.in_([MessageRole.USER, MessageRole.ASSISTANT]),
+            Message.role.in_([MessageRole.USER, MessageRole.CHAR]),
         )
         .order_by(Message.created_at.asc())
     )

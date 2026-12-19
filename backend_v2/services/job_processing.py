@@ -1071,6 +1071,26 @@ async def _finalize_llm_job(
             )
             return
 
+        if job_type == "chat_reply" and not (assistant_content or "").strip() and not assistant_output.get("tool_calls"):
+            logger.warning(
+                "chat_reply_empty_content",
+                job_id=job_id,
+                chat_id=entity_id,
+                provider_id=provider_id,
+            )
+            if load_balancer and provider_id:
+                await load_balancer.report_failure(provider_id)
+                await load_balancer.release_job(provider_id)
+            from core.entities import JobStatus
+
+            await job_service.update_job(
+                job_id,
+                status=JobStatus.FAILED,
+                error="LLM provider returned an empty reply (try regenerating or lowering temperature).",
+                provider_id=provider_id,
+            )
+            return
+
         event_type_str = job_type
         if job_type == "chat_reply":
             event_extra = {

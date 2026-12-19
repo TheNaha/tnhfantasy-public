@@ -408,7 +408,181 @@ def merge_state_deltas(
                 merged_flags.append(rec)
         snap["world_flags"] = merged_flags[-25:]
 
+    # 5. consequence_threads — structured causal consequences/rumors with scope & witnesses
+    raw_threads = deltas.get("consequence_threads")
+    if isinstance(raw_threads, list) and raw_threads:
+        merged_threads = normalize_consequence_threads(snap)
+        by_id = {t["id"].lower(): i for i, t in enumerate(merged_threads)}
+        by_sum = {t["summary"].lower(): i for i, t in enumerate(merged_threads)}
+        for item in raw_threads:
+            if isinstance(item, str) and item.strip():
+                summary = item.strip()[:220]
+                tid = _slugify_thread_id(summary)
+                rec = {
+                    "id": tid,
+                    "summary": summary,
+                    "scope": "local",
+                    "location": str((snap.get("world_clock") or {}).get("location") or "").strip(),
+                    "witnesses": [],
+                    "status": "active",
+                    "updated_day": eff_day,
+                    "updated_phase": eff_phase or "",
+                }
+            elif isinstance(item, dict):
+                summary = str(item.get("summary") or item.get("title") or "").strip()[:220]
+                if not summary:
+                    continue
+                tid = str(item.get("id") or _slugify_thread_id(summary)).strip()[:64]
+                scope = str(item.get("scope") or "local").strip().lower()
+                if scope not in ("local", "faction", "world"):
+                    scope = "local"
+                status = str(item.get("status") or "active").strip().lower()
+                if status not in ("active", "escalating", "resolved"):
+                    status = "active"
+                raw_wit = item.get("witnesses") or []
+                witnesses = [str(w).strip()[:60] for w in raw_wit if str(w).strip()][:8] if isinstance(raw_wit, list) else []
+                rec = {
+                    "id": tid,
+                    "summary": summary,
+                    "scope": scope,
+                    "location": str(item.get("location") or (snap.get("world_clock") or {}).get("location") or "").strip()[:80],
+                    "witnesses": witnesses,
+                    "status": status,
+                    "updated_day": item.get("updated_day") if isinstance(item.get("updated_day"), int) else eff_day,
+                    "updated_phase": str(item.get("updated_phase") or eff_phase or "").strip()[:40],
+                }
+            else:
+                continue
+            idx = by_id.get(rec["id"].lower())
+            if idx is None:
+                idx = by_sum.get(rec["summary"].lower())
+            if idx is not None:
+                merged_threads[idx] = rec
+            else:
+                by_id[rec["id"].lower()] = len(merged_threads)
+                by_sum[rec["summary"].lower()] = len(merged_threads)
+                merged_threads.append(rec)
+        snap["consequence_threads"] = merged_threads[-20:]
+
+    # 6. scene_extras — Tier 0 ephemeral scene passersby / one-off extras
+    raw_extras = deltas.get("scene_extras")
+    if isinstance(raw_extras, list) and raw_extras:
+        merged_extras = normalize_scene_extras(snap)
+        by_name = {e["name"].lower(): i for i, e in enumerate(merged_extras)}
+        for item in raw_extras:
+            if isinstance(item, str) and item.strip():
+                nm = item.strip()[:60]
+                rec = {"name": nm, "role": "Passerby", "vibe": ""}
+            elif isinstance(item, dict):
+                nm = str(item.get("name") or "").strip()[:60]
+                if not nm:
+                    continue
+                if item.get("departed") or item.get("exited"):
+                    if nm.lower() in by_name:
+                        merged_extras[by_name[nm.lower()]] = None
+                    continue
+                rec = {
+                    "name": nm,
+                    "role": str(item.get("role") or "Extra").strip()[:80],
+                    "vibe": str(item.get("vibe") or item.get("impression") or "").strip()[:120],
+                }
+            else:
+                continue
+            if nm.lower() in by_name and merged_extras[by_name[nm.lower()]] is not None:
+                merged_extras[by_name[nm.lower()]] = rec
+            else:
+                by_name[nm.lower()] = len(merged_extras)
+                merged_extras.append(rec)
+        snap["scene_extras"] = [e for e in merged_extras if e is not None][-10:]
+
+    # 7. lens_state — per-world Simulation Lens state (dating_affinity, ttrpg_mechanics, interface_sandbox)
+    raw_lens = deltas.get("lens_state")
+    if isinstance(raw_lens, dict) and raw_lens:
+        cur_lens = copy.deepcopy(snap.get("lens_state")) if isinstance(snap.get("lens_state"), dict) else {}
+        for lens_key in ("dating_affinity", "ttrpg_mechanics", "interface_sandbox"):
+            val = raw_lens.get(lens_key)
+            if isinstance(val, dict) and val:
+                existing_sub = dict(cur_lens.get(lens_key) or {}) if isinstance(cur_lens.get(lens_key), dict) else {}
+                existing_sub.update(val)
+                cur_lens[lens_key] = existing_sub
+        snap["lens_state"] = cur_lens
+
     return snap
+
+
+def _slugify_thread_id(text: str) -> str:
+    import re
+
+    slug = re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")
+    return (slug[:48] or "thread")
+
+
+def normalize_consequence_threads(state_snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Return normalized active/escalating/resolved consequence threads from a snapshot."""
+    if not isinstance(state_snapshot, dict):
+        return []
+    raw = state_snapshot.get("consequence_threads")
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        summary = str(item.get("summary") or "").strip()[:220]
+        if not summary:
+            continue
+        tid = str(item.get("id") or _slugify_thread_id(summary)).strip()[:64]
+        if tid.lower() in seen:
+            continue
+        seen.add(tid.lower())
+        scope = str(item.get("scope") or "local").strip().lower()
+        if scope not in ("local", "faction", "world"):
+            scope = "local"
+        status = str(item.get("status") or "active").strip().lower()
+        if status not in ("active", "escalating", "resolved"):
+            status = "active"
+        raw_wit = item.get("witnesses") or []
+        witnesses = [str(w).strip()[:60] for w in raw_wit if str(w).strip()][:8] if isinstance(raw_wit, list) else []
+        out.append(
+            {
+                "id": tid,
+                "summary": summary,
+                "scope": scope,
+                "location": str(item.get("location") or "").strip()[:80],
+                "witnesses": witnesses,
+                "status": status,
+                "updated_day": item.get("updated_day") if isinstance(item.get("updated_day"), int) else 1,
+                "updated_phase": str(item.get("updated_phase") or "").strip()[:40],
+            }
+        )
+    return out
+
+
+def normalize_scene_extras(state_snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Return normalized Tier 0 ephemeral scene extras from a snapshot."""
+    if not isinstance(state_snapshot, dict):
+        return []
+    raw = state_snapshot.get("scene_extras")
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        nm = str(item.get("name") or "").strip()[:60]
+        if not nm or nm.lower() in seen:
+            continue
+        seen.add(nm.lower())
+        out.append(
+            {
+                "name": nm,
+                "role": str(item.get("role") or "Extra").strip()[:80],
+                "vibe": str(item.get("vibe") or "").strip()[:120],
+            }
+        )
+    return out
 
 
 # ── World Hub Active Timeline Overlay ───────────────────────────────────────
@@ -507,5 +681,9 @@ def resolve_world_overlay(
         "characters": char_overlays,
         "locations": loc_overlays,
         "world_flags": world_flags,
+        "consequence_threads": normalize_consequence_threads(snap),
+        "scene_extras": normalize_scene_extras(snap),
+        "lens_state": snap.get("lens_state") if isinstance(snap.get("lens_state"), dict) else {},
+        "user_bound_interfaces": presence.get("user_bound_interfaces") or [],
         "chronology_log": chronology[-15:],
     }

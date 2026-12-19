@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import math
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -29,6 +30,34 @@ logger = get_logger("rag_spaces_service")
 # In-memory live progress tracker for background index rebuilds (keyed by space_id)
 _REBUILD_PROGRESS: dict[str, dict[str, Any]] = {}
 _REBUILD_LOCK = threading.Lock()
+
+# Query-path timeout and circuit breaker so a slow/down remote embedding provider
+# cannot stall chat routes (e.g. GET /system-prompt, POST /narrative-beat) for 60s.
+QUERY_EMBED_TIMEOUT_SECONDS = 4.0
+_PRIMARY_COOLDOWN_SECONDS = 60.0
+_SPACE_COOLDOWN_UNTIL: dict[str, float] = {}
+_SPACE_COOLDOWN_LOCK = threading.Lock()
+
+
+def _is_space_in_cooldown(space_id: str) -> bool:
+    with _SPACE_COOLDOWN_LOCK:
+        until = _SPACE_COOLDOWN_UNTIL.get(space_id)
+        if until is None:
+            return False
+        if time.monotonic() >= until:
+            _SPACE_COOLDOWN_UNTIL.pop(space_id, None)
+            return False
+        return True
+
+
+def _mark_space_failed(space_id: str) -> None:
+    with _SPACE_COOLDOWN_LOCK:
+        _SPACE_COOLDOWN_UNTIL[space_id] = time.monotonic() + _PRIMARY_COOLDOWN_SECONDS
+
+
+def _clear_space_cooldown(space_id: str) -> None:
+    with _SPACE_COOLDOWN_LOCK:
+        _SPACE_COOLDOWN_UNTIL.pop(space_id, None)
 
 
 def _content_hash(text: str) -> str:
@@ -76,20 +105,36 @@ def _embed_query_with_fallback(
         primary, fallback = get_active_and_fallback_spaces(session)
 
     if primary is not None and primary.vector_count > 0:
-        try:
-            vecs = emb_svc.embed_for_space(session, primary, [query])
-            if vecs and vecs[0]:
-                return primary, vecs[0], False
-        except Exception as exc:
-            logger.warning(
-                "primary_embedding_space_failed_falling_back",
-                space_id=primary.id,
-                error=str(exc),
-            )
+        if _is_space_in_cooldown(primary.id):
+            logger.debug("primary_embedding_space_in_cooldown_skipping", space_id=primary.id)
+        else:
+            try:
+                vecs = emb_svc.embed_for_space(
+                    session,
+                    primary,
+                    [query],
+                    timeout=QUERY_EMBED_TIMEOUT_SECONDS,
+                )
+                if vecs and vecs[0]:
+                    _clear_space_cooldown(primary.id)
+                    return primary, vecs[0], False
+            except Exception as exc:
+                _mark_space_failed(primary.id)
+                logger.warning(
+                    "primary_embedding_space_failed_falling_back",
+                    space_id=primary.id,
+                    cooldown_seconds=_PRIMARY_COOLDOWN_SECONDS,
+                    error=str(exc),
+                )
 
     if fallback is not None and fallback.vector_count > 0:
         try:
-            vecs = emb_svc.embed_for_space(session, fallback, [query])
+            vecs = emb_svc.embed_for_space(
+                session,
+                fallback,
+                [query],
+                timeout=QUERY_EMBED_TIMEOUT_SECONDS,
+            )
             if vecs and vecs[0]:
                 return fallback, vecs[0], True
         except Exception as exc:

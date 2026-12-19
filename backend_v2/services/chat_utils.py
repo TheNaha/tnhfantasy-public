@@ -541,3 +541,132 @@ def resolve_scenario_defaults(session: Session, entity) -> tuple[str | None, str
         (scenario.default_checkpoint or "").strip() or None,
         (scenario.default_voice_profile or "").strip() or None,
     )
+
+
+# ---------------------------------------------------------------------------
+# Living World v2 helpers: Persona placeholder guard, entity helpers & lenses
+# ---------------------------------------------------------------------------
+
+PLACEHOLDER_PERSONA_NAMES: frozenset[str] = frozenset(
+    {
+        "protagonist / companion",
+        "protagonist/companion",
+        "protagonist",
+        "companion",
+        "{{user}}",
+        "<user>",
+        "user",
+        "player",
+        "unnamed",
+    }
+)
+
+
+def is_placeholder_persona_name(value: str | None) -> bool:
+    """True when `value` is empty or a generic onboarding placeholder that must not leak into prose."""
+    cleaned = str(value or "").strip().lower()
+    if not cleaned:
+        return True
+    return cleaned in PLACEHOLDER_PERSONA_NAMES
+
+
+def sanitize_persona_name(value: str | None, fallback: str = "Traveler") -> str:
+    """Return a clean user persona name, replacing generic placeholders like 'Protagonist / Companion'."""
+    cleaned = str(value or "").strip()
+    if not cleaned or cleaned.lower() in PLACEHOLDER_PERSONA_NAMES:
+        return fallback
+    return cleaned
+
+
+def is_setting_presence(presence_kind: str | None) -> bool:
+    return (presence_kind or "").strip().lower() in ("place", "setting")
+
+
+def is_interface_or_object_presence(presence_kind: str | None) -> bool:
+    return (presence_kind or "").strip().lower() in ("entity", "interface", "object")
+
+
+def effective_cast_tier(character) -> str:
+    """Return 'role' for Tier 1 one-job NPCs, or 'main' for Tier 2 full cast."""
+    raw = str(getattr(character, "cast_tier", None) or "").strip().lower()
+    if raw == "role":
+        return "role"
+    return "main"
+
+
+def effective_binding_scope(character) -> str:
+    """Return 'user' | 'location' | 'world' for where an entity is bound."""
+    raw = str(getattr(character, "binding_scope", None) or "").strip().lower()
+    if raw in ("user", "location", "world"):
+        return raw
+    if effective_cast_tier(character) == "role":
+        return "location"
+    return "world"
+
+
+def infer_world_simulation_lenses(world, characters: list | None = None) -> list[str]:
+    """Return the World's active Simulation Lenses, auto-inferring sensible defaults when unset."""
+    explicit = getattr(world, "simulation_lenses", None)
+    valid = {"dating_affinity", "ttrpg_mechanics", "interface_sandbox"}
+    if isinstance(explicit, list) and explicit:
+        cleaned = [str(x).strip().lower() for x in explicit if str(x).strip().lower() in valid]
+        if cleaned:
+            return cleaned
+
+    chars = list(characters or [])
+    lenses: list[str] = []
+
+    has_interface = any(is_interface_or_object_presence(getattr(c, "presence_kind", None)) for c in chars)
+    if has_interface:
+        lenses.append("interface_sandbox")
+
+    blob_parts = [str(getattr(world, "name", "") or ""), str(getattr(world, "description", "") or "")]
+    for c in chars[:10]:
+        blob_parts.append(str(getattr(c, "name", "") or ""))
+        blob_parts.append(str(getattr(c, "description", "") or "")[:400])
+        blob_parts.append(" ".join(str(t) for t in (getattr(c, "tags", None) or [])))
+    blob = "\n".join(blob_parts).lower()
+
+    ttrpg_markers = (
+        "rank",
+        "guild",
+        "dungeon",
+        "magic",
+        "sword",
+        "quest",
+        "isekai",
+        "combat",
+        "monster",
+        "knight",
+        "adventurer",
+        "skill",
+        "system",
+        "fantasy",
+    )
+    dating_markers = (
+        "romance",
+        "girlfriend",
+        "boyfriend",
+        "love",
+        "flirty",
+        "tsundere",
+        "yandere",
+        "crush",
+        "roommate",
+        "neighbor",
+        "school",
+        "college",
+        "bully",
+        "dating",
+        "wholesome",
+        "cute",
+        "companion",
+    )
+
+    if any(m in blob for m in ttrpg_markers):
+        lenses.append("ttrpg_mechanics")
+    if any(m in blob for m in dating_markers) or not lenses:
+        if "dating_affinity" not in lenses:
+            lenses.append("dating_affinity")
+
+    return lenses

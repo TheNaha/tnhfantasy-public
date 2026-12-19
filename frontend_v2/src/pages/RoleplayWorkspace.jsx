@@ -392,7 +392,7 @@ export default function RoleplayWorkspace() {
                                                     </h3>
                                                     <p className="truncate text-2xs text-slate-300/80">
                                                         {cal.era_name ? `${cal.era_name} · ` : ''}{cal.hours_per_day}h days · {cal.phases.length} phases
-                                                        {typeof memberCounts.get(w.id) === 'number' && ` · ${memberCounts.get(w.id)} sessions`}
+                                                        {typeof memberCounts.get(w.id) === 'number' && ` · ${memberCounts.get(w.id)} ${memberCounts.get(w.id) === 1 ? 'session' : 'sessions'}`}
                                                     </p>
                                                 </div>
                                             </div>
@@ -567,10 +567,10 @@ export default function RoleplayWorkspace() {
                         </div>
                     )}
                 </section>
-                {/* Gated on `!anyError` as well as on the flag: the wizard is the
-                    "you have nothing yet" flow, so showing it over a failed fetch
-                    tells a returning user their work does not exist. */}
-                {showOnboarding && !anyError && (
+                {/* Gated on `!anyError` AND having no Worlds yet:
+                    returning users who already have worlds must never be hijacked
+                    by a first-run tour. */}
+                {showOnboarding && !anyError && !isLoading && worlds.length === 0 && (
                     <OnboardingWizard
                         onClose={() => {
                             markSetupComplete();

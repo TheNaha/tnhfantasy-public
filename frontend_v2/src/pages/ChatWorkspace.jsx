@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { AnimatePresence, motion } from 'framer-motion';
 import clsx from 'clsx';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { MessageSquare, Activity, Settings, ImageIcon, X, GitBranch, Volume2, CloudRain, PanelLeft, Type, Eye, EyeOff, RotateCcw } from 'lucide-react';
+import { MessageSquare, Activity, Settings, ImageIcon, X, GitBranch, Volume2, CloudRain, PanelLeft, Type, Eye, EyeOff, RotateCcw, Compass, Flame, Clock } from 'lucide-react';
 import { settingsApi, TTS_ENABLE_PAYLOAD } from '../api/settingsApi';
 import useSettingsStore, { useUpdateSettings } from '../store/settingsStore';
 import SceneGallery from '../components/SceneGallery';
@@ -21,8 +21,10 @@ import ChatInputContainer from '../components/chat/ChatInputContainer';
 import ChatContextPanel from '../components/chat/ChatContextPanel';
 import TimelineSpine from '../components/chat/TimelineSpine';
 import MessageTimeline from '../components/chat/MessageTimeline';
-import CharacterAffinityHUD from '../components/chat/CharacterAffinityHUD';
-import DiscoveredNpcsCard from '../components/chat/DiscoveredNpcsCard';
+import WorldLedgerDrawer from '../components/chat/WorldLedgerDrawer';
+import InterfaceStageCard from '../components/chat/InterfaceStageCard';
+import MacroText from '../components/common/MacroText';
+import { buildMacroCtx } from '../utils/macroTokens';
 import EmptyState from '../components/EmptyState';
 import { QueryErrorState } from '../components/common/QueryState';
 import StageModeView from '../components/chat/StageModeView';
@@ -167,6 +169,29 @@ function ChatWorkspaceLayout() {
     const liveWeather = snap.weather || null;
     const liveMood = snap.character_mood || null;
     const discoveredNpcs = Array.isArray(snap.discovered_npcs) ? snap.discovered_npcs : [];
+    const sceneExtras = Array.isArray(snap.scene_extras) ? snap.scene_extras : [];
+    const consequenceThreads = Array.isArray(snap.consequence_threads)
+        ? snap.consequence_threads.filter((t) => t?.status !== 'resolved')
+        : [];
+    const isInterfacePrimary = ['entity', 'interface', 'object'].includes(linkedCharacter?.presence_kind);
+    const [portraitFailed, setPortraitFailed] = useState(false);
+    useEffect(() => { setPortraitFailed(false); }, [linkedCharacter?.id, linkedCharacter?.avatar_path]);
+    const refreshRunData = useCallback(() => {
+        if (activeChatId) {
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, activeChatId) });
+            queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, activeChatId) });
+        }
+        if (context?.activeChat?.world_id) {
+            queryClient.invalidateQueries({
+                queryKey: buildQueryKey(QUERY_KEYS.WORLDS, context.activeChat.world_id, 'dashboard'),
+            });
+            queryClient.invalidateQueries({
+                queryKey: buildQueryKey(QUERY_KEYS.WORLDS, context.activeChat.world_id, 'timelines'),
+            });
+        }
+        queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
+        invalidateVaultAggregates(queryClient);
+    }, [activeChatId, context?.activeChat?.world_id, queryClient]);
     const phaseLower = String(livePhaseLabel || '').toLowerCase();
     const phaseTintClass = phaseLower.includes('night')
         ? 'from-indigo-950/80 via-[#0B0E14]/70 to-[#0B0E14]/92'
@@ -318,32 +343,50 @@ function ChatWorkspaceLayout() {
                                         <PanelLeft size={12} /> Chats
                                     </button>
                                 )}
-                                {linkedCharacter?.avatar_path && (
+                                {(linkedCharacter?.avatar_path || isInterfacePrimary) && (
                                     <button
                                         type="button"
                                         onClick={togglePortraitCollapsed}
                                         className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 hover:text-white transition-colors"
-                                        title={portraitCollapsed ? 'Show character portrait stage' : 'Hide character portrait stage'}
+                                        title={portraitCollapsed ? 'Show stage card' : 'Hide stage card'}
                                     >
                                         {portraitCollapsed ? <Eye size={12} /> : <EyeOff size={12} />}
-                                        {portraitCollapsed ? 'Show Portrait' : 'Portrait'}
+                                        {portraitCollapsed ? 'Show Stage' : (isInterfacePrimary ? 'Console' : 'Portrait')}
                                     </button>
                                 )}
                                 {liveWeather && (
-                                    <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-gray-300 truncate max-w-[260px]">
+                                    <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-gray-300 truncate max-w-[200px]">
                                         <CloudRain size={11} className="text-sky-400 shrink-0" />
                                         <span className="truncate">{liveWeather}</span>
                                     </span>
                                 )}
-                                {discoveredNpcs.length > 0 && (
+                                {consequenceThreads.length > 0 && (
                                     <button
                                         type="button"
-                                        onClick={() => openContextTab('scene')}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/35 text-amber-200 text-2xs font-semibold hover:bg-amber-500/30 transition-colors"
+                                        onClick={() => { setInspectorTab('ledger'); setTimelineVisible(false); setContextCollapsed(false); }}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-500/15 border border-orange-400/30 text-orange-200 text-2xs font-semibold hover:bg-orange-500/25 transition-colors"
+                                        title="View active consequences & rumors in World Ledger"
                                     >
-                                        ✦ {discoveredNpcs.length} New NPC{discoveredNpcs.length === 1 ? '' : 's'}
+                                        <Flame size={11} /> {consequenceThreads.length} Thread{consequenceThreads.length === 1 ? '' : 's'}
                                     </button>
                                 )}
+                                {(discoveredNpcs.length + sceneExtras.length) > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setInspectorTab('ledger'); setTimelineVisible(false); setContextCollapsed(false); }}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/35 text-amber-200 text-2xs font-semibold hover:bg-amber-500/30 transition-colors"
+                                    >
+                                        ✦ {discoveredNpcs.length + sceneExtras.length} Nearby Extra{(discoveredNpcs.length + sceneExtras.length) === 1 ? '' : 's'}
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => { setInspectorTab('ledger'); setTimelineVisible(false); setContextCollapsed(false); }}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/25 text-cyan-200 text-2xs font-medium transition-colors"
+                                    title="Open World Ledger & World Pulse controls"
+                                >
+                                    <Clock size={11} /> Ledger &amp; Pulse
+                                </button>
                             </div>
                             <div className="relative shrink-0">
                                 <button
@@ -417,9 +460,44 @@ function ChatWorkspaceLayout() {
                         </div>
                     )}
 
-                    <div className="relative z-10">
-                        {activeChatId && <CharacterAffinityHUD />}
-                    </div>
+                    {/* Clean Diegetic Status Line (replaces truncated CharacterAffinityHUD pill soup) */}
+                    {activeChatId && (liveMood || snap.relationship_status || context?.activeChat?.world_role) && (
+                        <div className="relative z-10 px-4 py-1.5 bg-gray-950/35 backdrop-blur-sm border-b border-white/[0.06] flex items-center gap-3 text-xs text-gray-300 overflow-x-auto custom-scrollbar">
+                            {context?.activeChat?.world_role && (
+                                <span className="shrink-0 text-sky-200/90 font-medium">
+                                    Role: <span className="text-white">{context.activeChat.world_role}</span>
+                                </span>
+                            )}
+                            {liveMood && (
+                                <span className="shrink-0 text-cyan-200/90">
+                                    {linkedCharacter?.name || 'Scene'}:{' '}
+                                    <span className="text-gray-200">
+                                        <MacroText
+                                            text={liveMood}
+                                            ctx={buildMacroCtx({
+                                                char: linkedCharacter?.name || '',
+                                                user: context?.activeChat?.persona_name || 'Traveler',
+                                            })}
+                                        />
+                                    </span>
+                                </span>
+                            )}
+                            {snap.relationship_status && (
+                                <span className="shrink-0 text-pink-200/90">
+                                    Dynamic:{' '}
+                                    <span className="text-gray-200">
+                                        <MacroText
+                                            text={snap.relationship_status}
+                                            ctx={buildMacroCtx({
+                                                char: linkedCharacter?.name || '',
+                                                user: context?.activeChat?.persona_name || 'Traveler',
+                                            })}
+                                        />
+                                    </span>
+                                </span>
+                            )}
+                        </div>
+                    )}
 
                     <AnimatePresence>
                         {!ttsEnabled && !ttsBannerDismissed && (
@@ -452,36 +530,49 @@ function ChatWorkspaceLayout() {
                         )}
                     </AnimatePresence>
 
-                    {/* Visual Novel Stage Body: Resizable Character Portrait + Frosted-Glass Dialogue Stream */}
+                    {/* Adaptive Visual Novel Stage Body: Portrait OR Interface Console + Frosted-Glass Dialogue Stream */}
                     <div className="relative z-10 flex-1 flex min-h-0 overflow-hidden">
-                        {activeChatId && linkedCharacter?.avatar_path && !portraitCollapsed && (
+                        {activeChatId && !portraitCollapsed && (isInterfacePrimary || (linkedCharacter?.avatar_path && !portraitFailed)) && (
                             <>
                                 <aside
                                     style={{ width: `${portraitWidth}px` }}
                                     className="hidden lg:flex flex-col justify-end shrink-0 p-4 pr-2 select-none"
                                 >
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowCharacterDetails(true)}
-                                        className="group relative w-full h-[68vh] max-h-[580px] rounded-3xl overflow-hidden border border-white/15 bg-gray-950/40 backdrop-blur-md shadow-2xl text-left transition-transform hover:scale-[1.01]"
-                                        title={`Inspect ${linkedCharacter.name}`}
-                                    >
-                                        <img
-                                            src={getAvatarUrl(linkedCharacter.id)}
-                                            alt={linkedCharacter.name}
-                                            className="w-full h-full object-cover object-top"
+                                    {isInterfacePrimary ? (
+                                        <InterfaceStageCard
+                                            entity={linkedCharacter}
+                                            lensState={snap.lens_state || {}}
+                                            onInspect={() => setShowCharacterDetails(true)}
+                                            onInsertCommand={(cmd) => {
+                                                setMessage((prev) => (prev ? `${prev.trimEnd()} ${cmd}` : `${cmd} `));
+                                                setTimeout(() => textareaRef.current?.focus(), 0);
+                                            }}
                                         />
-                                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-gray-950 via-gray-950/75 to-transparent p-4 pt-12">
-                                            <div className="text-base font-bold text-white drop-shadow truncate">
-                                                {linkedCharacter.name}
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowCharacterDetails(true)}
+                                            className="group relative w-full h-[68vh] max-h-[580px] rounded-3xl overflow-hidden border border-white/15 bg-gray-950/40 backdrop-blur-md shadow-2xl text-left transition-transform hover:scale-[1.01]"
+                                            title={`Inspect ${linkedCharacter.name}`}
+                                        >
+                                            <img
+                                                src={getAvatarUrl(linkedCharacter.id)}
+                                                alt={linkedCharacter.name}
+                                                onError={() => setPortraitFailed(true)}
+                                                className="w-full h-full object-cover object-top"
+                                            />
+                                            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-gray-950 via-gray-950/75 to-transparent p-4 pt-12">
+                                                <div className="text-base font-bold text-white drop-shadow truncate">
+                                                    {linkedCharacter.name}
+                                                </div>
+                                                {liveMood && (
+                                                    <p className="text-2xs text-cyan-200/90 line-clamp-2 mt-0.5 leading-snug">
+                                                        {liveMood}
+                                                    </p>
+                                                )}
                                             </div>
-                                            {liveMood && (
-                                                <p className="text-2xs text-cyan-200/90 line-clamp-2 mt-0.5 leading-snug">
-                                                    {liveMood}
-                                                </p>
-                                            )}
-                                        </div>
-                                    </button>
+                                        </button>
+                                    )}
                                 </aside>
                                 <div
                                     role="separator"
@@ -543,6 +634,7 @@ function ChatWorkspaceLayout() {
                         <ChatInputContainer
                             {...context}
                             onOpenFullSettings={() => openContextTab('generation')}
+                            onNarrativeBeatCreated={refreshRunData}
                         />
                     </div>
                 </div>
@@ -550,50 +642,31 @@ function ChatWorkspaceLayout() {
                 <InspectorShell
                     open={!contextCollapsed || timelineVisible || mobileTab === 'context'}
                     onClose={() => { setMobileTab('chat'); setTimelineVisible(false); setContextCollapsed(true); }}
-                    title="Context & Settings"
+                    title="World Ledger & GM"
                     width={inspectorWidth}
                     onWidthChange={updateInspectorWidth}
                     tabs={[
-                        { id: 'state', label: 'State', icon: Settings },
+                        { id: 'ledger', label: 'Ledger', icon: Compass },
                         { id: 'timeline', label: 'Timeline', icon: GitBranch },
+                        { id: 'state', label: 'GM & AI', icon: Settings },
                     ]}
-                    activeTab={timelineVisible ? 'timeline' : inspectorTab}
+                    activeTab={timelineVisible ? 'timeline' : (inspectorTab === 'state' ? 'state' : 'ledger')}
                     onTabChange={(id) => { setInspectorTab(id); setTimelineVisible(id === 'timeline'); }}
                 >
                     {{
+                        ledger: activeChatId ? (
+                            <WorldLedgerDrawer
+                                activeChat={context?.activeChat}
+                                activeWorld={activeWorldObj}
+                                linkedCharacter={linkedCharacter}
+                                onRefreshRun={refreshRunData}
+                                onUpdateChat={context?.handleChatUpdate}
+                            />
+                        ) : (
+                            <div className="p-6 text-center text-gray-500 text-sm">Select a World Run to view its Ledger.</div>
+                        ),
                         state: activeChatId ? (
                             <div className="space-y-3">
-                                {discoveredNpcs.length > 0 && (
-                                    <div className="px-4 pt-3">
-                                        <DiscoveredNpcsCard
-                                            worldId={context?.activeChat?.world_id}
-                                            chatId={activeChatId}
-                                            discoveredNpcs={discoveredNpcs}
-                                            onPromoted={() => {
-                                                // Real keys are buildQueryKey(...) ones;
-                                                // the bare spellings matched no query,
-                                                // so the NPC card kept offering Promote
-                                                // (audit F-1).
-                                                queryClient.invalidateQueries({
-                                                    queryKey: buildQueryKey(QUERY_KEYS.CHATS, activeChatId),
-                                                });
-                                                queryClient.invalidateQueries({
-                                                    queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS),
-                                                });
-                                                if (context?.activeChat?.world_id) {
-                                                    queryClient.invalidateQueries({
-                                                        queryKey: buildQueryKey(
-                                                            QUERY_KEYS.WORLDS,
-                                                            context.activeChat.world_id,
-                                                            'dashboard',
-                                                        ),
-                                                    });
-                                                }
-                                                invalidateVaultAggregates(queryClient);
-                                            }}
-                                        />
-                                    </div>
-                                )}
                                 <ChatContextPanel
                                     activeChatId={activeChatId}
                                     activeTab={contextPanelTab}

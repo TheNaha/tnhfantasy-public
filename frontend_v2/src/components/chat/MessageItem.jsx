@@ -78,23 +78,90 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
 
     if (isNarrator && !editing) {
         const rawNarration = (msg.content || '').trim();
-        const isShortBeat = rawNarration.length <= 320 && !rawNarration.includes('\n\n');
+        const entryMode = meta.entry_mode || null;
+        if (entryMode === 'narrative_steer') {
+            return (
+                <div className="w-full max-w-2xl mx-auto my-1.5 flex items-center justify-center">
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-500/10 border border-purple-400/25 text-xs text-purple-200/85 italic">
+                        <Sparkles size={11} className="text-purple-300 shrink-0" />
+                        <span>{rawNarration}</span>
+                    </div>
+                </div>
+            );
+        }
+        if (entryMode === 'world_pulse') {
+            return (
+                <div className="w-full max-w-2xl mx-auto my-3 group/message">
+                    <div className="flex items-center gap-3 mb-1.5 select-none">
+                        <div className="flex-1 h-px bg-gradient-to-r from-transparent via-cyan-400/35 to-transparent" />
+                        <span className="inline-flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-[0.18em] text-cyan-300/90">
+                            <Clock size={11} /> Meanwhile · World Pulse
+                            {meta.minutes_elapsed > 0 ? ` (+${meta.minutes_elapsed}m)` : ''}
+                        </span>
+                        <div className="flex-1 h-px bg-gradient-to-r from-cyan-400/35 via-transparent to-transparent" />
+                    </div>
+                    <div className="rounded-2xl bg-gradient-to-br from-cyan-950/35 via-slate-900/60 to-indigo-950/35 backdrop-blur-md border border-cyan-400/25 px-5 py-3.5 text-cyan-50/90 shadow-lg text-sm leading-relaxed">
+                        {meta.formatted_clock && (
+                            <div className="text-2xs font-medium text-cyan-300/80 mb-1">
+                                {meta.formatted_clock}
+                            </div>
+                        )}
+                        <TavernMessage content={rawNarration} macroCtx={macroCtx} variant="narrator" fontSize={fontSize} />
+                    </div>
+                    <div className="flex items-center justify-center gap-1 mt-1 opacity-0 group-hover/message:opacity-100 transition-opacity">
+                        {onRollback && (
+                            <button
+                                type="button"
+                                onClick={() => onRollback(msg.id)}
+                                className="p-1 rounded-md text-gray-500 hover:text-cyan-300 hover:bg-white/5"
+                                title="Rewind timeline to this pulse"
+                            >
+                                <Undo2 size={11} />
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => onDelete?.(msg.id)}
+                            className="p-1 rounded-md text-gray-500 hover:text-red-400 hover:bg-white/5"
+                            title="Delete chronicle"
+                        >
+                            <Trash2 size={11} />
+                        </button>
+                    </div>
+                </div>
+            );
+        }
+        const isNarrativeBeat = entryMode === 'narrative_beat';
+        const isShortBeat = !isNarrativeBeat && rawNarration.length <= 320 && !rawNarration.includes('\n\n');
         return (
             <div className="w-full max-w-2xl mx-auto my-2.5 group/message">
                 <div className="flex items-center gap-3 mb-1.5 select-none">
                     <div className="flex-1 h-px bg-gradient-to-r from-transparent via-amber-400/35 to-transparent" />
                     <span className="text-2xs font-semibold uppercase tracking-[0.2em] text-amber-300/80">
-                        ✦ Scene
+                        {isNarrativeBeat ? '✦ Narrative Mode' : '✦ Scene'}
                     </span>
-                    <div className="flex-1 h-px bg-gradient-to-r from-transparent via-amber-400/35 to-transparent" />
+                    <div className="flex-1 h-px bg-gradient-to-r from-amber-400/35 via-transparent to-transparent" />
                 </div>
                 <div className={clsx(
-                    "rounded-2xl bg-amber-950/25 backdrop-blur-md border border-amber-400/20 px-5 sm:px-6 py-4 text-amber-100/90 shadow-lg",
+                    "rounded-2xl backdrop-blur-md px-5 sm:px-6 py-4 shadow-lg",
+                    isNarrativeBeat
+                        ? "bg-[#13111C]/75 border border-purple-400/25 text-gray-100 font-serif leading-relaxed"
+                        : "bg-amber-950/25 border border-amber-400/20 text-amber-100/90",
                     isShortBeat ? "text-center italic" : "text-left"
                 )}>
                     <TavernMessage content={rawNarration} macroCtx={macroCtx} variant="narrator" fontSize={fontSize} />
                 </div>
                 <div className="flex items-center justify-center gap-1 mt-1 opacity-0 group-hover/message:opacity-100 transition-opacity">
+                    {onRollback && (
+                        <button
+                            type="button"
+                            onClick={() => onRollback(msg.id)}
+                            className="p-1 rounded-md text-gray-500 hover:text-cyan-300 hover:bg-white/5"
+                            title="Rewind timeline here"
+                        >
+                            <Undo2 size={11} />
+                        </button>
+                    )}
                     <button
                         type="button"
                         onClick={() => { setDraft(msg.content); setEditing(true); }}
