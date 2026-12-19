@@ -53,6 +53,7 @@ class WorldCreate(BaseModel):
     # Per-world calendar labels ({"day_noun", "phases", "era_name"}); omitted →
     # the entity default vocabulary. Arbitrary labels only, no date engine.
     calendar: dict | None = None
+    simulation_lenses: list[str] | None = None
 
 
 class WorldUpdate(BaseModel):
@@ -62,6 +63,7 @@ class WorldUpdate(BaseModel):
     cover_image_path: str | None = None
     map_image_path: str | None = None
     art_prompts: dict | None = None
+    simulation_lenses: list[str] | None = None
 
     @model_validator(mode="after")
     def _reject_null_required(self):
@@ -69,6 +71,22 @@ class WorldUpdate(BaseModel):
         # `commit()` as an IntegrityError (500).
         reject_explicit_null(self, ("name",))
         return self
+
+
+def _validate_simulation_lenses(lenses: list[str] | None) -> list[str] | None:
+    if lenses is None:
+        return None
+    valid = set(World.SIMULATION_LENSES)
+    cleaned: list[str] = []
+    for item in lenses:
+        val = str(item or "").strip().lower()
+        if val not in valid:
+            raise ValidationError(
+                f"simulation_lenses entries must be one of {list(World.SIMULATION_LENSES)}, got {item!r}"
+            )
+        if val not in cleaned:
+            cleaned.append(val)
+    return cleaned
 
 
 def _validate_tick_phases(calendar: dict | None) -> None:
@@ -198,10 +216,12 @@ def create_world(
     that own them.
     """
     _validate_tick_phases(world_in.calendar)
+    lenses = _validate_simulation_lenses(world_in.simulation_lenses)
     world = World(
         name=world_in.name,
         description=world_in.description,
         **({"calendar": world_in.calendar} if world_in.calendar else {}),
+        **({"simulation_lenses": lenses} if lenses is not None else {}),
     )
     return persist_new(session, world)
 
@@ -220,6 +240,8 @@ def update_world(
     is what let the old index and the FKs disagree.
     """
     _validate_tick_phases(update_data.calendar)
+    if update_data.simulation_lenses is not None:
+        update_data.simulation_lenses = _validate_simulation_lenses(update_data.simulation_lenses)
     world = get_or_404(world_repo.get(world_id), "World", world_id)
     return apply_update(session, world, update_data)
 
@@ -394,13 +416,23 @@ def get_world_dashboard(
 
     char_overlays = overlay.get("characters") or {}
     loc_overlays = overlay.get("locations") or {}
+    from services.chat_utils import (
+        effective_binding_scope,
+        effective_cast_tier,
+        infer_world_simulation_lenses,
+    )
+
+    effective_lenses = infer_world_simulation_lenses(world, characters)
 
     return {
         "world": world,
         "resolved_cover_image_path": resolved_cover,
+        "effective_simulation_lenses": effective_lenses,
         "active_view": active_view,
         "available_timelines": available_timelines,
         "world_flags": overlay.get("world_flags") or [],
+        "consequence_threads": overlay.get("consequence_threads") or [],
+        "scene_extras": overlay.get("scene_extras") or [],
         "chronology_log": overlay.get("chronology_log") or [],
         "characters": [
             {
@@ -408,6 +440,9 @@ def get_world_dashboard(
                 "name": c.name,
                 "avatar_path": c.avatar_path,
                 "presence_kind": getattr(c, "presence_kind", None),
+                "cast_tier": effective_cast_tier(c),
+                "binding_scope": effective_binding_scope(c),
+                "role_function": getattr(c, "role_function", None),
                 "summary": getattr(c, "summary", None),
                 "description": c.description,
                 "personality": c.personality,
@@ -1698,6 +1733,10 @@ class PromoteDiscoveredNpcRequest(BaseModel):
     summary: str | None = None
     default_location: str | None = None
     chat_id: str | None = None
+    cast_tier: str = "role"  # "role" (Tier 1 one-job NPC) | "main" (Tier 2 full cast)
+    presence_kind: str = "person"
+    binding_scope: str | None = None
+    role_function: str | None = None
 
 
 @router.post("/{world_id}/npcs/promote")
@@ -1707,11 +1746,21 @@ def promote_discovered_npc(
     session: Session = Depends(get_session),
     world_repo: WorldRepository = Depends(get_world_repo),
 ):
-    """Promote an emergent NPC discovered during roleplay into a full World Cast Character."""
+    """Promote an emergent Extra or discovered NPC into a Tier 1 Role NPC or Tier 2 Main Cast Character."""
     world = get_or_404(world_repo.get(world_id), "World", world_id)
     clean_name = (payload.name or "").strip()
     if not clean_name:
         raise ValidationError("NPC name is required")
+
+    target_tier = (payload.cast_tier or "role").strip().lower()
+    if target_tier not in Character.CAST_TIERS:
+        raise ValidationError(f"cast_tier must be one of {list(Character.CAST_TIERS)}")
+    target_kind = (payload.presence_kind or "person").strip().lower()
+    if target_kind not in Character.PRESENCE_KINDS:
+        raise ValidationError(f"presence_kind must be one of {list(Character.PRESENCE_KINDS)}")
+    target_scope = (payload.binding_scope or ("location" if target_tier == "role" else "world")).strip().lower()
+    if target_scope not in Character.BINDING_SCOPES:
+        raise ValidationError(f"binding_scope must be one of {list(Character.BINDING_SCOPES)}")
 
     existing = session.exec(
         select(Character).where(
@@ -1727,7 +1776,10 @@ def promote_discovered_npc(
             name=clean_name[:80],
             summary=summary_text[:300],
             description=summary_text,
-            presence_kind="person",
+            presence_kind=target_kind,
+            cast_tier=target_tier,
+            binding_scope=target_scope,
+            role_function=((payload.role_function or payload.summary or "").strip()[:240] or None),
             default_location=(payload.default_location or "").strip() or None,
             world_id=world_id,
             lorebook_ids=[lb.id for lb in lorebooks],
@@ -1736,21 +1788,37 @@ def promote_discovered_npc(
         )
         session.add(existing)
         session.flush()
+    else:
+        # Allow upgrading an existing Role NPC to Main Cast (or updating its role_function).
+        if target_tier == "main" and getattr(existing, "cast_tier", None) == "role":
+            existing.cast_tier = "main"
+            existing.binding_scope = "world"
+        if payload.role_function:
+            existing.role_function = payload.role_function.strip()[:240]
+        existing.updated_at = now
+        session.add(existing)
+        session.flush()
 
-    # Remove from chat's discovered_npcs list if chat_id was supplied
+    # Remove from chat's discovered_npcs and scene_extras lists if chat_id was supplied
     if payload.chat_id:
         chat = session.get(Chat, payload.chat_id)
         if chat and isinstance(chat.state_snapshot, dict):
             from services.updater_service import snapshot_copy
 
             snap = snapshot_copy(chat.state_snapshot)
-            disc = snap.get("discovered_npcs")
-            if isinstance(disc, list):
-                snap["discovered_npcs"] = [
-                    d
-                    for d in disc
-                    if not (isinstance(d, dict) and str(d.get("name") or "").strip().lower() == clean_name.lower())
-                ]
+            changed = False
+            for list_key in ("discovered_npcs", "scene_extras"):
+                items = snap.get(list_key)
+                if isinstance(items, list):
+                    filtered = [
+                        d
+                        for d in items
+                        if not (isinstance(d, dict) and str(d.get("name") or "").strip().lower() == clean_name.lower())
+                    ]
+                    if len(filtered) != len(items):
+                        snap[list_key] = filtered
+                        changed = True
+            if changed:
                 chat.state_snapshot = snap
                 chat.updated_at = now
                 session.add(chat)
@@ -1762,6 +1830,10 @@ def promote_discovered_npc(
         "character": {
             "id": existing.id,
             "name": existing.name,
+            "cast_tier": existing.cast_tier or "main",
+            "presence_kind": existing.presence_kind or "person",
+            "binding_scope": existing.binding_scope or "world",
+            "role_function": existing.role_function,
             "summary": existing.summary,
             "default_location": existing.default_location,
             "world_id": existing.world_id,

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
     PanelLeftOpen, PanelLeftClose, PanelRightOpen, MessageSquare, Sparkles,
     Loader2, Download, FileJson, BookOpen, GitBranch, Search,
-    X, UserPlus, Tv, MoreHorizontal
+    X, UserPlus, Tv, MoreHorizontal, Globe2
 } from 'lucide-react';
 import clsx from 'clsx';
 import { getAvatarUrl } from '../../hooks/useWorldVault';
@@ -41,7 +41,9 @@ export default function ChatWorkspaceHeader({
     const [searchQuery, setSearchQuery] = useState('');
     const [searchOpen, setSearchOpen] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
+    const [failedAvatars, setFailedAvatars] = useState({});
     const navigate = useNavigate();
+    const markAvatarFailed = (id) => setFailedAvatars((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
 
     const handleSearchToggle = () => {
         if (searchOpen) {
@@ -85,9 +87,9 @@ export default function ChatWorkspaceHeader({
                         )}
                         title={linkedCharacter ? `${linkedCharacter.name} (Primary Character — Click to target)` : 'Primary Character'}
                     >
-                        {linkedCharacter?.avatar_path
-                            ? <img src={getAvatarUrl(linkedCharacter.id)} alt="" className="w-full h-full object-cover" />
-                            : <MessageSquare className="text-blue-400" size={15} />
+                        {linkedCharacter?.avatar_path && !failedAvatars[linkedCharacter.id]
+                            ? <img src={getAvatarUrl(linkedCharacter.id)} alt="" onError={() => markAvatarFailed(linkedCharacter.id)} className="w-full h-full object-cover" />
+                            : <span className="text-xs font-bold text-cyan-300">{linkedCharacter?.name ? linkedCharacter.name.charAt(0).toUpperCase() : <MessageSquare className="text-blue-400" size={15} />}</span>
                         }
                     </button>
 
@@ -109,10 +111,10 @@ export default function ChatWorkspaceHeader({
                                 )}
                                 title={`${companion.name} (Companion — Click to target)`}
                             >
-                                {companion.avatar_path ? (
-                                    <img src={getAvatarUrl(companion.id)} alt={companion.name} className="w-full h-full object-cover" />
+                                {companion.avatar_path && !failedAvatars[companion.id] ? (
+                                    <img src={getAvatarUrl(companion.id)} alt="" onError={() => markAvatarFailed(companion.id)} className="w-full h-full object-cover" />
                                 ) : (
-                                    <span className="text-3xs font-bold text-gray-300">{companion.name.charAt(0)}</span>
+                                    <span className="text-2xs font-bold text-gray-200">{companion.name.charAt(0).toUpperCase()}</span>
                                 )}
                             </button>
                         );
@@ -132,6 +134,16 @@ export default function ChatWorkspaceHeader({
                 </div>
                 <div className="min-w-0 flex-1">
                     <h2 className="font-semibold text-gray-100 flex items-center gap-2 text-sm sm:text-base">
+                        {activeChat?.world_id && (
+                            <button
+                                type="button"
+                                onClick={() => navigate(`/worlds/${activeChat.world_id}`)}
+                                className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-400/25 text-2xs font-medium text-emerald-200 transition-colors shrink-0"
+                                title="Open World Portal"
+                            >
+                                <Globe2 size={11} /> World
+                            </button>
+                        )}
                         <span className="truncate">{activeChat?.name || 'Roleplay Session'}</span>
                         <button
                             type="button"

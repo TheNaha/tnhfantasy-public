@@ -1225,6 +1225,16 @@ class Character(SQLModel, table=True):
     # card wears (a location-as-character world bible). Validated below;
     # None on a legacy row reads as "person".
     presence_kind: str | None = Field(default=None, index=True)
+    # 2-axis cast tier: "main" (Tier 2 full recurring cast, default when None)
+    # or "role" (Tier 1 lightweight location-pinned one-job NPC).
+    # Tier 0 transient extras stay ephemeral in Timeline state_snapshot["scene_extras"].
+    cast_tier: str | None = Field(default=None, index=True)
+    # Where this entity is bound: "world" (default — roams or belongs to world),
+    # "user" (follows {{user}} everywhere, e.g. Command Line interface / artifact),
+    # "location" (pinned to default_location, e.g. guild clerk / shopkeeper / terminal).
+    binding_scope: str | None = Field(default=None, index=True)
+    # Concise 1-line functional job or interface rule (Tier 1 role NPCs & interfaces).
+    role_function: str | None = Field(default=None, sa_column=Column(Text))
     # The World this character belongs to. See `World` for why membership is a
     # column here and not an id array on the world.
     world_id: str = Field(foreign_key="worlds.id", index=True)
@@ -1327,7 +1337,9 @@ class Character(SQLModel, table=True):
 
     #: The only presence vocabularies the tick/context consumers understand.
 
-    PRESENCE_KINDS: ClassVar[tuple[str, ...]] = ("person", "entity", "place")
+    PRESENCE_KINDS: ClassVar[tuple[str, ...]] = ("person", "entity", "interface", "object", "place", "setting")
+    CAST_TIERS: ClassVar[tuple[str, ...]] = ("main", "role")
+    BINDING_SCOPES: ClassVar[tuple[str, ...]] = ("world", "user", "location")
 
     @classmethod
     def _validate_presence_kind(cls, value: str | None) -> str | None:
@@ -1347,6 +1359,28 @@ class Character(SQLModel, table=True):
             return self._validate_presence_kind(value)
         except ValueError as exc:
             raise ValidationError(str(exc), field="presence_kind") from exc
+
+    @validates("cast_tier")
+    def _check_cast_tier(self, _key, value):
+        if value is None:
+            return None
+        if not isinstance(value, str) or value not in self.CAST_TIERS:
+            raise ValidationError(
+                f"cast_tier must be one of {list(self.CAST_TIERS)}, got {value!r}",
+                field="cast_tier",
+            )
+        return value
+
+    @validates("binding_scope")
+    def _check_binding_scope(self, _key, value):
+        if value is None:
+            return None
+        if not isinstance(value, str) or value not in self.BINDING_SCOPES:
+            raise ValidationError(
+                f"binding_scope must be one of {list(self.BINDING_SCOPES)}, got {value!r}",
+                field="binding_scope",
+            )
+        return value
 
     # Deliberately NOT "delete-orphan": deleting a character must not destroy
     # the albums curated around it. `scrub_entity_references()` nulls
@@ -1398,6 +1432,11 @@ class Chat(SQLModel, table=True):
     # its Character.scenario free-text and system_prompt_override instead.
     scenario_id: str | None = Field(foreign_key="scenarios.id", default=None, index=True)
     persona_name: str | None = Field(default=None)  # Used for {{user}} substitutions
+    # Optional per-world Role / Identity layer layered on top of the user's Global Persona
+    # (e.g., "The Unranked Anomaly" in Aedros, "New Neighbor" in Bau Bau Lane).
+    world_role: str | None = Field(default=None, sa_column=Column(Text))
+    # Unified World Run play mode: "live" (dialogue chat) or "narrative" (story prose / timeskip).
+    play_mode: str = Field(default="live")
     additional_character_ids: list[str] = Field(default=[], sa_column=Column(JSONColumn))
     story_time: str | None = Field(default=None)
     story_location: str | None = Field(default=None)
@@ -2143,6 +2182,14 @@ class World(SQLModel, table=True):
         },
         sa_column=Column(JSONColumn),
     )
+    # Active per-world Simulation Lenses (auto-inferred from card when empty, toggleable anytime):
+    # "dating_affinity" | "ttrpg_mechanics" | "interface_sandbox"
+    SIMULATION_LENSES: ClassVar[tuple[str, ...]] = (
+        "dating_affinity",
+        "ttrpg_mechanics",
+        "interface_sandbox",
+    )
+    simulation_lenses: list[str] = Field(default=[], sa_column=Column(JSONColumn))
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 

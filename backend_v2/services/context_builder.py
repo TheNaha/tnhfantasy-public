@@ -23,6 +23,8 @@ from core.entities import (
 )
 from sqlmodel import Session, select
 
+from services.chat_utils import sanitize_persona_name
+
 logger = logging.getLogger("context_builder")
 
 DEFAULT_MAX_TOKENS = 4096
@@ -673,6 +675,8 @@ def build_system_prompt_sections(
     lorebook_ids: list[str] = None,
     persona_name: str | None = None,
     persona_description: str | None = None,
+    world_role: str | None = None,
+    world_id: str | None = None,
     story_time: str | None = None,
     story_location: str | None = None,
     location_id: str | None = None,
@@ -851,31 +855,53 @@ def build_system_prompt_sections(
             }
         )
 
-    # User persona description — tells the LLM who the user's character is
-    if persona_description and persona_description.strip():
-        user_label = persona_name or "User"
+    # User persona description + optional per-World Role / Identity layer
+    if (persona_description and persona_description.strip()) or (world_role and world_role.strip()):
+        from services.chat_utils import sanitize_persona_name as _sanitize_persona
+
+        user_label = _sanitize_persona(persona_name, fallback="User") if persona_name else "User"
+        persona_parts: list[str] = [f"[About {user_label}]"]
+        if persona_description and persona_description.strip():
+            persona_parts.append(persona_description.strip())
+        if world_role and world_role.strip():
+            persona_parts.append(f"Role in this world: {world_role.strip()}")
         sections.append(
             {
                 "key": "persona",
                 "label": f"User persona — {user_label}",
-                "content": f"[About {user_label}]\n{persona_description.strip()}",
+                "content": "\n".join(persona_parts),
                 "source": "persona",
             }
         )
 
     if include_roleplay_default:
         from config import get_system_prompt_blocks
+        from services.chat_utils import is_interface_or_object_presence
 
-        roleplay_default = (get_system_prompt_blocks() or {}).get("roleplay_default", "")
-        if roleplay_default:
+        blocks = get_system_prompt_blocks() or {}
+        primary_is_interface = character is not None and is_interface_or_object_presence(
+            getattr(character, "presence_kind", None)
+        )
+        if primary_is_interface and blocks.get("interface_actor"):
             sections.append(
                 {
-                    "key": "roleplay_default",
-                    "label": "Roleplay instructions (global)",
-                    "content": roleplay_default,
+                    "key": "interface_actor",
+                    "label": "Non-living interface / artifact instructions",
+                    "content": blocks["interface_actor"],
                     "source": "config",
                 }
             )
+        else:
+            roleplay_default = blocks.get("roleplay_default", "")
+            if roleplay_default:
+                sections.append(
+                    {
+                        "key": "roleplay_default",
+                        "label": "Roleplay instructions (global)",
+                        "content": roleplay_default,
+                        "source": "config",
+                    }
+                )
 
     # The one embedding for this turn, shared by the lorebook retrieval and
     # the character-memory retrieval.
@@ -1034,42 +1060,92 @@ def build_system_prompt_sections(
             }
         )
 
-    # Living World NPC Presence: inject characters scheduled at the current
-    # location for the active world clock tick/phase.
+    # Living World 2-Axis Presence: Main Cast, Tier 1 Role Fixtures,
+    # User-Bound Interfaces (e.g. Command Line), and Tier 0 Transient Scene Extras.
     _active_loc_id = location_id or (location_ids[0] if isinstance(location_ids, list) and location_ids else None)
-    if session is not None and _active_loc_id:
+    _resolved_world_id = world_id
+    if session is not None and (_active_loc_id or _resolved_world_id):
         try:
-            _loc_row = session.get(Location, _active_loc_id)
-            if _loc_row is not None and _loc_row.world_id:
-                from services.living_world_service import resolve_present_characters
+            _loc_row = session.get(Location, _active_loc_id) if _active_loc_id else None
+            _eff_wid = (_loc_row.world_id if _loc_row is not None else None) or _resolved_world_id
+            if _eff_wid:
+                from services.living_world_service import resolve_world_presence
 
                 _wc = (
                     state_snapshot.get("world_clock")
                     if isinstance(state_snapshot, dict) and isinstance(state_snapshot.get("world_clock"), dict)
                     else {}
                 )
-                _present = resolve_present_characters(
+                _world_pres = resolve_world_presence(
                     session,
-                    _loc_row.world_id,
-                    _loc_row.id,
+                    _eff_wid,
                     tick=_wc.get("tick") if isinstance(_wc.get("tick"), int) else None,
                     phase=_wc.get("time_of_day") or story_time,
                     state_snapshot=state_snapshot if isinstance(state_snapshot, dict) else None,
                 )
-                if _present:
-                    _phase_lbl = _wc.get("time_of_day") or story_time or "Now"
+                _phase_lbl = _wc.get("time_of_day") or story_time or "Now"
+                _present = (
+                    _world_pres.get("by_location", {}).get(_loc_row.id, [])
+                    if _loc_row is not None
+                    else []
+                )
+                _main_here = [p for p in _present if p.get("cast_tier") != "role"]
+                _role_here = [p for p in _present if p.get("cast_tier") == "role"]
+                _bound_ifaces = _world_pres.get("user_bound_interfaces") or []
+
+                _pres_blocks: list[str] = []
+                if _loc_row is not None and _main_here:
                     _lines = [
                         f"- {p['name']}: {p['activity']}" if p.get("activity") else f"- {p['name']}"
-                        for p in _present[:10]
+                        for p in _main_here[:8]
                     ]
+                    _pres_blocks.append(f"[Present at {_loc_row.name} ({_phase_lbl})]\n" + "\n".join(_lines))
+                if _loc_row is not None and _role_here:
+                    _rlines = [
+                        f"- {p['name']} ({p.get('role_function') or p.get('activity') or 'Local fixture'})"
+                        for p in _role_here[:6]
+                    ]
+                    _pres_blocks.append(f"[Local Role Fixtures at {_loc_row.name}]\n" + "\n".join(_rlines))
+                if _bound_ifaces:
+                    _ilines = [
+                        f"- {p['name']} (non-living interface bound to {{{{user}}}}): {p.get('role_function') or p.get('activity') or ''}"
+                        for p in _bound_ifaces[:4]
+                    ]
+                    _pres_blocks.append("[Bound Interfaces / Active Mechanics]\n" + "\n".join(_ilines))
+
+                if _pres_blocks:
                     sections.append(
                         {
                             "key": "world_presence",
-                            "label": f"Present at {_loc_row.name} ({_phase_lbl})",
-                            "content": f"[Present at {_loc_row.name} ({_phase_lbl})]\n" + "\n".join(_lines),
+                            "label": f"Living World Presence ({_phase_lbl})",
+                            "content": "\n\n".join(_pres_blocks),
                             "source": "living_world",
                         }
                     )
+
+                # Active Simulation Lenses guidance for this World
+                from core.entities import World as _WorldEntity
+                from services.chat_utils import infer_world_simulation_lenses
+
+                _w_row = session.get(_WorldEntity, _eff_wid)
+                if _w_row is not None and not _w_row.is_shared_bucket:
+                    _lenses = infer_world_simulation_lenses(_w_row, characters or ([character] if character else []))
+                    if _lenses:
+                        _lens_desc = {
+                            "dating_affinity": "Dating/Affinity: honor emotional subtext, trust, vulnerability, and relationship shifts organically.",
+                            "ttrpg_mechanics": "TTRPG Mechanics: honor danger, ranks, skills, resource costs, and grounded consequences.",
+                            "interface_sandbox": "Interface/Sandbox: honor bound system/artifact rules, commands, and observable world-state changes.",
+                        }
+                        _lens_lines = [f"- {_lens_desc[l]}" for l in _lenses if l in _lens_desc]
+                        if _lens_lines:
+                            sections.append(
+                                {
+                                    "key": "simulation_lenses",
+                                    "label": "Active World Simulation Lenses",
+                                    "content": "[Active World Lenses]\n" + "\n".join(_lens_lines),
+                                    "source": "living_world",
+                                }
+                            )
         except Exception as _pres_exc:
             logger.debug("living_world_presence_prompt_skipped: %s", str(_pres_exc))
 
@@ -1121,7 +1197,9 @@ def build_system_prompt_sections(
         # via the canonical TimelineState helpers (handles both legacy string and dict shapes).
         from services.timeline_state import (
             extract_whereabouts_map,
+            normalize_consequence_threads,
             normalize_location_states,
+            normalize_scene_extras,
             normalize_world_flags,
         )
 
@@ -1152,6 +1230,29 @@ def build_system_prompt_sections(
             flag_lines = [f.get("summary") or f.get("key") for f in world_flags[-5:] if f.get("summary") or f.get("key")]
             if flag_lines:
                 snap_lines.append("Active World Consequences: " + " ; ".join(flag_lines))
+
+        threads = [t for t in normalize_consequence_threads(state_snapshot) if t.get("status") != "resolved"]
+        if threads:
+            thread_lines = [
+                f"[{t['scope']}/{t['status']}] {t['summary']}"
+                + (f" (witnesses: {', '.join(t['witnesses'][:3])})" if t.get("witnesses") else "")
+                for t in threads[-6:]
+            ]
+            snap_lines.append("Active Consequence Threads & Rumors: " + " | ".join(thread_lines))
+
+        extras = normalize_scene_extras(state_snapshot)
+        if extras:
+            extra_lines = [
+                f"{e['name']} ({e['role']})" + (f" — {e['vibe']}" if e.get("vibe") else "")
+                for e in extras[:6]
+            ]
+            snap_lines.append("Transient Scene Extras (ephemeral to this scene): " + ", ".join(extra_lines))
+
+        lens_state = state_snapshot.get("lens_state")
+        if isinstance(lens_state, dict) and lens_state:
+            iface_state = lens_state.get("interface_sandbox")
+            if isinstance(iface_state, dict) and iface_state:
+                snap_lines.append(f"Active Interface State: {iface_state}")
         if state_snapshot.get("emotional_tone"):
             snap_lines.append(f"Emotional Tone: {state_snapshot['emotional_tone']}")
         if state_snapshot.get("scene_tension") is not None:
@@ -1727,6 +1828,8 @@ def build_chat_context_with_sections(
     max_context_tokens: int | None = None,
     persona_name: str | None = None,
     persona_description: str | None = None,
+    world_role: str | None = None,
+    world_id: str | None = None,
     story_time: str | None = None,
     story_location: str | None = None,
     location_id: str | None = None,
@@ -1810,6 +1913,8 @@ def build_chat_context_with_sections(
         lorebook_ids=lorebook_ids,
         persona_name=persona_name,
         persona_description=persona_description,
+        world_role=world_role,
+        world_id=world_id,
         story_time=story_time,
         story_location=story_location,
         location_id=location_id,
@@ -2225,8 +2330,10 @@ def chat_context_kwargs(chat, *, characters=None, session=None, **overrides) -> 
         "story_character_ids": _chat_story_character_ids(chat),
         "location_ids": location_ids or None,
         "lorebook_ids": merged_lorebook_ids if (merged_lorebook_ids or explicit_lorebooks is not None) else None,
-        "persona_name": persona_name,
+        "persona_name": sanitize_persona_name(persona_name) if persona_name else None,
         "persona_description": persona_description,
+        "world_role": getattr(chat, "world_role", None),
+        "world_id": world.id if world is not None else getattr(chat, "world_id", None),
         "story_time": getattr(chat, "story_time", None),
         "story_location": getattr(chat, "story_location", None),
         "location_id": chat_location_id,
@@ -2390,8 +2497,9 @@ def story_context_kwargs(
     kwargs: dict[str, Any] = {
         "lorebook_ids": (lorebook_ids if (lorebook_ids or explicit_lorebooks is not None) else None),
         "location_ids": location_ids or None,
-        "persona_name": persona_name,
+        "persona_name": sanitize_persona_name(persona_name) if persona_name else None,
         "persona_description": persona_description,
+        "world_id": world.id if world is not None else getattr(story, "world_id", None),
         "story_genre": story.genre,
         "story_memory": story.memory,
         "story_pov": story.pov,

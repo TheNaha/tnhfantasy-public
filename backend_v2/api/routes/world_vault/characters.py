@@ -129,8 +129,14 @@ class CharacterCreateRequest(BaseModel):
     lora: str | None = None
     default_time: str | None = None
     default_location: str | None = None
-    # person|entity|place — see `Character.presence_kind`.
+    # person|entity|interface|object|place|setting — see `Character.presence_kind`.
     presence_kind: str | None = None
+    # main|role — Tier 2 main cast vs Tier 1 location-pinned one-job NPC.
+    cast_tier: str | None = None
+    # world|user|location — where this entity is bound (e.g. user-bound interface).
+    binding_scope: str | None = None
+    # Short 1-line functional job or interface rule.
+    role_function: str | None = None
     summary: str | None = None
     schedule: list[dict] | None = None
     lorebook_ids: list[str] = Field(default_factory=list)
@@ -174,10 +180,13 @@ class CharacterUpdateRequest(BaseModel):
     lora: str | None = None
     default_time: str | None = None
     default_location: str | None = None
-    # person|entity|place — how this card exists in the living world (see
+    # person|entity|interface|object|place|setting — how this card exists in the living world (see
     # `Character.presence_kind`). Explicit null detaches back to the legacy
     # default ("person"); an unknown value is a 422 via the entity validator.
     presence_kind: str | None = None
+    cast_tier: str | None = None
+    binding_scope: str | None = None
+    role_function: str | None = None
     summary: str | None = None
     schedule: list[dict] | None = None
     # Same three fields `CharacterCreateRequest` accepts. Without them a
@@ -213,10 +222,44 @@ class CharacterUpdateRequest(BaseModel):
         return self
 
 
+def _resolve_avatar_file(avatar_path: str | None) -> str | None:
+    """Resolve a character avatar path stored either under `character_avatar_dir`
+    (uploaded / card-imported avatars) or `output_dir` (World Art Studio generated
+    avatars stored as relative paths like `default_user/roleplay/...`).
+    """
+    if not avatar_path or not isinstance(avatar_path, str):
+        return None
+    raw = avatar_path.strip()
+    if not raw:
+        return None
+
+    # 1. Direct upload / card-imported path inside character_avatar_dir
+    if os.path.exists(raw):
+        try:
+            return resolve_path_within(
+                app_config.settings.character_avatar_dir,
+                raw,
+                field="avatar_path",
+            )
+        except ValidationError:
+            pass
+
+    # 2. World Art Studio generated image inside output_dir (relative or absolute)
+    output_dir = getattr(app_config.settings, "output_dir", None)
+    if output_dir:
+        candidate = raw if os.path.isabs(raw) else os.path.join(output_dir, raw.lstrip("/"))
+        if os.path.exists(candidate):
+            try:
+                return resolve_path_within(output_dir, candidate, field="avatar_path")
+            except ValidationError:
+                pass
+    return None
+
+
 def _character_to_dict(character: Character) -> dict:
     """Serialize a Character with the computed has_avatar field."""
     d = character.model_dump()
-    d["has_avatar"] = character.avatar_path is not None and os.path.exists(character.avatar_path)
+    d["has_avatar"] = _resolve_avatar_file(character.avatar_path) is not None
     return d
 
 
@@ -1658,20 +1701,12 @@ def get_avatar(
     character_repo: CharacterRepository = Depends(get_character_repo),
 ):
     character = character_repo.get(character_id)
-    if not character or not character.avatar_path or not os.path.exists(character.avatar_path):
+    if not character:
         raise NotFoundError("Avatar", character_id)
 
-    # Defence in depth: the column is only ever written by the upload/clone
-    # paths, but a stale row could name any path. Prove containment at serve
-    # time as well.
-    try:
-        path = resolve_path_within(
-            app_config.settings.character_avatar_dir,
-            character.avatar_path,
-            field="avatar_path",
-        )
-    except ValidationError:
-        raise NotFoundError("Avatar", character_id) from None
+    path = _resolve_avatar_file(character.avatar_path)
+    if not path:
+        raise NotFoundError("Avatar", character_id)
 
     media_type = "video/webp" if path.lower().endswith(".webp") else None
     response = FileResponse(path, media_type=media_type)

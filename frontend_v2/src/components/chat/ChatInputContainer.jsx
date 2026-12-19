@@ -2,9 +2,11 @@ import React, { useState, useCallback, useEffect } from 'react';
 import {
     X, ImageIcon, Loader2, Paperclip, Palette, Wand2,
     BookOpen, Ghost, Sparkles, Send, Square, Dices,
-    Shield, Target
+    Shield, Target, MessageSquare, Clock
 } from 'lucide-react';
 import clsx from 'clsx';
+import toast from 'react-hot-toast';
+import { api } from '../../api';
 import CommandPalette from './CommandPalette';
 import StreamingInput from './StreamingInput';
 import TokenMeter from './TokenMeter';
@@ -26,6 +28,7 @@ export default function ChatInputContainer({
     turnDirective, setTurnDirective,
     handleChatUpdate,
     onOpenFullSettings,
+    onNarrativeBeatCreated,
 }) {
     const handleSelectMention = useCallback((item, startIndex, endIndex) => {
         const textBefore = message.slice(0, startIndex);
@@ -50,6 +53,64 @@ export default function ChatInputContainer({
     const [fateSkill, setFateSkill] = useState('Persuasion');
     const [showSteerBar, setShowSteerBar] = useState(false);
     const [steerDraft, setSteerDraft] = useState('');
+    const [playMode, setPlayMode] = useState(activeChat?.play_mode === 'narrative' ? 'narrative' : 'live');
+    const [narrativeSkipMins, setNarrativeSkipMins] = useState(0);
+    const [submittingNarrative, setSubmittingNarrative] = useState(false);
+
+    useEffect(() => {
+        if (activeChat?.play_mode === 'narrative' || activeChat?.play_mode === 'live') {
+            setPlayMode(activeChat.play_mode);
+        }
+    }, [activeChat?.id, activeChat?.play_mode]);
+
+    const handleSwitchPlayMode = useCallback((nextMode) => {
+        setPlayMode(nextMode);
+        if (activeChat?.id && handleChatUpdate) {
+            handleChatUpdate({ play_mode: nextMode });
+        }
+    }, [activeChat?.id, handleChatUpdate]);
+
+    const handleSendNarrativeBeat = useCallback(async () => {
+        if (!activeChatId || submittingNarrative) return;
+        const rawDraft = message || '';
+        const promptText = rawDraft.trim();
+        const skipMins = narrativeSkipMins;
+        setSubmittingNarrative(true);
+        setMessage('');
+        setNarrativeSkipMins(0);
+        try {
+            await api.post(`/api/v2/chats/${activeChatId}/narrative-beat`, {
+                prompt: promptText,
+                minutes_advance: skipMins,
+                run_pulse: skipMins > 0,
+            });
+            toast.success(skipMins > 0 ? 'Advancing timeline in Narrative Mode...' : 'Writing Narrative Beat...');
+            onNarrativeBeatCreated?.();
+        } catch (err) {
+            if (rawDraft) setMessage(rawDraft);
+            setNarrativeSkipMins(skipMins);
+            toast.error(err?.message || 'Failed to advance narrative beat');
+        } finally {
+            setSubmittingNarrative(false);
+        }
+    }, [activeChatId, submittingNarrative, message, narrativeSkipMins, setMessage, onNarrativeBeatCreated]);
+
+    const handleComposerSubmit = useCallback(() => {
+        if (playMode === 'narrative') {
+            handleSendNarrativeBeat();
+        } else {
+            handleSendMessage();
+        }
+    }, [playMode, handleSendNarrativeBeat, handleSendMessage]);
+
+    const handleComposerKeyDown = useCallback((e) => {
+        if (playMode === 'narrative' && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
+            e.preventDefault();
+            handleSendNarrativeBeat();
+            return;
+        }
+        handleKeyDown?.(e);
+    }, [playMode, handleSendNarrativeBeat, handleKeyDown]);
     const [composerHeight, setComposerHeight] = useState(() => {
         try {
             const raw = localStorage.getItem('tnh_chat_composer_h');
@@ -266,6 +327,70 @@ export default function ChatInputContainer({
                     </div>
                 )}
 
+                {/* Unified World Run Mode Bar: Live (Dialogue) ↔ Narrative (Prose / Timeskip) */}
+                {activeChatId && (
+                    <div className="mb-1.5 flex items-center justify-between gap-2 flex-wrap">
+                        <div className="inline-flex items-center rounded-xl bg-gray-900/80 border border-white/10 p-0.5 text-2xs">
+                            <button
+                                type="button"
+                                data-testid="play-mode-live"
+                                onClick={() => handleSwitchPlayMode('live')}
+                                className={clsx(
+                                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-all',
+                                    playMode === 'live'
+                                        ? 'bg-cyan-500/20 text-cyan-100 border border-cyan-400/35'
+                                        : 'text-gray-400 hover:text-gray-200 border border-transparent'
+                                )}
+                                title="Live Mode — direct in-character dialogue and actions"
+                            >
+                                <MessageSquare size={11} />
+                                <span>Live</span>
+                            </button>
+                            <button
+                                type="button"
+                                data-testid="play-mode-narrative"
+                                onClick={() => handleSwitchPlayMode('narrative')}
+                                className={clsx(
+                                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-all',
+                                    playMode === 'narrative'
+                                        ? 'bg-purple-500/25 text-purple-100 border border-purple-400/40'
+                                        : 'text-gray-400 hover:text-gray-200 border border-transparent'
+                                )}
+                                title="Narrative Mode — advance the same timeline with prose, timeskips, or background chronicles"
+                            >
+                                <BookOpen size={11} />
+                                <span>Narrative</span>
+                            </button>
+                        </div>
+
+                        {playMode === 'narrative' && (
+                            <div className="flex items-center gap-1 text-2xs">
+                                <Clock size={11} className="text-purple-300 shrink-0" />
+                                {[
+                                    { mins: 0, label: 'No skip' },
+                                    { mins: 30, label: '+30m' },
+                                    { mins: 120, label: '+2h' },
+                                    { mins: 240, label: '+4h Pulse' },
+                                ].map(({ mins, label }) => (
+                                    <button
+                                        key={mins}
+                                        type="button"
+                                        onClick={() => setNarrativeSkipMins(mins)}
+                                        className={clsx(
+                                            'px-2 py-0.5 rounded-lg border transition-colors',
+                                            narrativeSkipMins === mins
+                                                ? 'bg-purple-500/25 border-purple-400/45 text-purple-100 font-semibold'
+                                                : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'
+                                        )}
+                                    >
+                                        {label}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
+
                 {/* Docked Reply-As selector (in-flow above composer so it never overlaps the last message's buttons) */}
                 {activeChat?.additional_character_ids?.length > 0 && (
                     <div className="mb-1.5 flex items-center justify-end">
@@ -317,9 +442,19 @@ export default function ChatInputContainer({
                         textareaRef={textareaRef}
                         value={message}
                         onChange={handleTextChange}
-                        onKeyDown={handleKeyDown}
-                        placeholder={isGeneratingReply ? 'AI is generating a reply...' : (activeCommand ? activeCommand.argPlaceholder : (activeChatId ? 'Type a message...' : 'Select a chat to start...'))}
-                        disabled={isGeneratingReply || sendMessageMutation.isPending || !activeChatId}
+                        onKeyDown={handleComposerKeyDown}
+                        placeholder={
+                            isGeneratingReply || submittingNarrative
+                                ? 'AI is generating a reply...'
+                                : activeCommand
+                                    ? activeCommand.argPlaceholder
+                                    : activeChatId
+                                        ? (playMode === 'narrative'
+                                            ? 'Direct the next narrative beat or leave blank to advance the scene...'
+                                            : 'Type a message...')
+                                        : 'Select a chat to start...'
+                        }
+                        disabled={isGeneratingReply || sendMessageMutation.isPending || submittingNarrative || !activeChatId}
                         activeCommand={activeCommand}
                         onClearCommand={() => { setActiveCommand(null); setMessage(activeCommand.cmd + ' ' + message); }}
                         composerHeight={composerHeight}
@@ -749,19 +884,23 @@ export default function ChatInputContainer({
                                 </button>
                             ) : (
                                 <button
-                                    onClick={handleSendMessage}
-                                    disabled={!canSend}
-                                    aria-label="Send message"
+                                    onClick={handleComposerSubmit}
+                                    disabled={playMode === 'narrative' ? submittingNarrative : !canSend}
+                                    aria-label={playMode === 'narrative' ? 'Advance narrative beat' : 'Send message'}
                                     className={clsx(
                                         "p-1.5 sm:p-2 transition-all rounded-xl",
-                                        canSend
-                                            ? "bg-blue-600 text-white shadow-[0_0_12px_rgba(37,99,235,0.4)] hover:bg-blue-500 hover:scale-105"
-                                            : "bg-gray-800 text-gray-500 cursor-not-allowed"
+                                        playMode === 'narrative'
+                                            ? "bg-purple-600 text-white shadow-[0_0_12px_rgba(147,51,234,0.4)] hover:bg-purple-500 hover:scale-105"
+                                            : canSend
+                                                ? "bg-blue-600 text-white shadow-[0_0_12px_rgba(37,99,235,0.4)] hover:bg-blue-500 hover:scale-105"
+                                                : "bg-gray-800 text-gray-500 cursor-not-allowed"
                                     )}
                                 >
-                                    {sendMessageMutation.isPending
+                                    {(sendMessageMutation.isPending || submittingNarrative)
                                         ? <Loader2 size={16} className="animate-spin" />
-                                        : <Send size={16} className={canSend ? "translate-x-0.5 -translate-y-0.5" : ""} />
+                                        : playMode === 'narrative'
+                                            ? <BookOpen size={16} />
+                                            : <Send size={16} className={canSend ? "translate-x-0.5 -translate-y-0.5" : ""} />
                                     }
                                 </button>
                             )}

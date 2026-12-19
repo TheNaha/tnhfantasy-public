@@ -2074,6 +2074,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Add avatar_path column to personas table for World Art Studio persona portraits.",
             apply_fn=_migration_136_persona_avatar_path,
         ),
+        MigrationStep(
+            version="137_living_world_v2_entities_and_runs",
+            description="Add 2-axis cast_tier/binding_scope/role_function on characters, simulation_lenses on worlds, world_role/play_mode on chats, repair legacy place schedules, and seed World Pulse & updated Living World v2 builtin prompts.",
+            apply_fn=_migration_137_living_world_v2_entities_and_runs,
+        ),
     ]
 
 
@@ -7571,3 +7576,147 @@ def _migration_136_persona_avatar_path(conn) -> bool:
         return False
     conn.execute(text("ALTER TABLE personas ADD COLUMN avatar_path VARCHAR"))
     return True
+
+
+def _migration_137_living_world_v2_entities_and_runs(conn) -> bool:
+    """Add Living World v2 schema fields, clean stale place schedules, and update builtin prompts."""
+    inspector = inspect(conn)
+    tables = set(inspector.get_table_names())
+    is_pg = conn.dialect.name == "postgresql"
+    json_type = "JSONB" if is_pg else "JSON"
+    applied = False
+
+    if "characters" in tables:
+        cols = _get_table_columns(conn, "characters")
+        if "cast_tier" not in cols:
+            conn.execute(text("ALTER TABLE characters ADD COLUMN cast_tier VARCHAR"))
+            applied = True
+        if "binding_scope" not in cols:
+            conn.execute(text("ALTER TABLE characters ADD COLUMN binding_scope VARCHAR"))
+            applied = True
+        if "role_function" not in cols:
+            conn.execute(text("ALTER TABLE characters ADD COLUMN role_function TEXT"))
+            applied = True
+        # Non-destructive cohesion cleanup: world/place cards must never commute on a daily schedule.
+        if "presence_kind" in cols and "schedule" in cols:
+            empty_arr = "'[]'::jsonb" if is_pg else "'[]'"
+            conn.execute(
+                text(
+                    f"UPDATE characters SET schedule = {empty_arr} "
+                    "WHERE presence_kind IN ('place', 'setting')"
+                )
+            )
+            conn.execute(
+                text(
+                    f"UPDATE characters SET binding_scope = 'user', schedule = {empty_arr} "
+                    "WHERE presence_kind IN ('entity', 'interface', 'object') "
+                    "AND (LOWER(COALESCE(name, '')) LIKE '%command line%' "
+                    "OR LOWER(COALESCE(description, '')) LIKE '%only be seen and used by%' "
+                    "OR LOWER(COALESCE(description, '')) LIKE '%always visible to%')"
+                )
+            )
+
+    if "worlds" in tables:
+        cols = _get_table_columns(conn, "worlds")
+        if "simulation_lenses" not in cols:
+            conn.execute(text(f"ALTER TABLE worlds ADD COLUMN simulation_lenses {json_type} DEFAULT '[]'"))
+            applied = True
+
+    if "chats" in tables:
+        cols = _get_table_columns(conn, "chats")
+        if "world_role" not in cols:
+            conn.execute(text("ALTER TABLE chats ADD COLUMN world_role TEXT"))
+            applied = True
+        if "play_mode" not in cols:
+            conn.execute(text("ALTER TABLE chats ADD COLUMN play_mode VARCHAR DEFAULT 'live'"))
+            applied = True
+        conn.execute(text("UPDATE chats SET play_mode = 'live' WHERE play_mode IS NULL"))
+
+    if "agent_profiles" in tables:
+        now_utc = datetime.now(timezone.utc)
+        # Seed the off-path World Pulse agent for off-screen causal evolution on Travel / Rest / Timeskip.
+        pulse_exists = conn.execute(
+            text("SELECT 1 FROM agent_profiles WHERE id = :id OR slug = :slug"),
+            {"id": "builtin-world-pulse", "slug": "world_pulse"},
+        ).first()
+        if not pulse_exists:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO agent_profiles
+                        (id, slug, name, agent_type, description, system_prompt_template,
+                         model_target, is_builtin, enabled, created_at, updated_at)
+                    VALUES
+                        (:id, :slug, :name, :agent_type, :description, :system_prompt_template,
+                         :model_target, :is_builtin, :enabled, :created_at, :updated_at)
+                    """
+                ),
+                {
+                    "id": "builtin-world-pulse",
+                    "slug": "world_pulse",
+                    "name": "World Pulse (Off-Screen Sim)",
+                    "agent_type": "utility",
+                    "description": "Advances off-screen world threads, rumors, and NPC agendas when time crosses a phase boundary, travel occurs, or a narrative timeskip runs.",
+                    "system_prompt_template": (
+                        "You are the World Pulse simulator for a persistent living world. "
+                        "Given the elapsed time, updated NPC locations, and active Consequence Threads, "
+                        "advance at most 1-2 off-screen developments grounded strictly in established facts "
+                        "and return a brief diegetic 'Meanwhile...' chronicle plus structured thread updates in JSON. "
+                        "Never speak or act for the player persona, and never invent out-of-genre coincidences."
+                    ),
+                    "model_target": "util",
+                    "is_builtin": True,
+                    "enabled": True,
+                    "created_at": now_utc,
+                    "updated_at": now_utc,
+                },
+            )
+            applied = True
+
+        # Refresh builtin Narrator and Statekeeper templates so they understand Tier 0 Extras,
+        # Tier 1 Role NPCs, Non-Living Interfaces, World Ledger Consequence Threads, and Lenses.
+        conn.execute(
+            text(
+                """
+                UPDATE agent_profiles
+                SET system_prompt_template = :tpl, updated_at = :now
+                WHERE id = 'builtin-narrator' AND is_builtin = :is_true
+                """
+            ),
+            {
+                "tpl": (
+                    "You are the narrator of a persistent living world unfolding now, in present tense. "
+                    "Carry place, atmosphere, weather, the world's calendar, non-living interfaces/artifacts, "
+                    "location-pinned Role NPCs (clerks, guards, shopkeepers), and transient scene extras "
+                    "(passersby, crowds) that appear naturally and exit when the scene moves on. "
+                    "Honor active Consequence Threads and off-screen rumors without resolving them cheaply. "
+                    "Never speak, think, or decide for {{user}}; end on a playable beat."
+                ),
+                "now": now_utc,
+                "is_true": True if is_pg else 1,
+            },
+        )
+        conn.execute(
+            text(
+                """
+                UPDATE agent_profiles
+                SET system_prompt_template = :tpl, updated_at = :now
+                WHERE id = 'builtin-updater' AND is_builtin = :is_true
+                """
+            ),
+            {
+                "tpl": (
+                    "You are the World Ledger Statekeeper maintaining a unified living timeline (Live & Narrative). "
+                    "Extract ONLY grounded factual deltas shown in this beat as strict JSON for the fired gates: "
+                    "time elapsed (clock_minutes_delta / story_time), location shifts, ephemeral scene_extras "
+                    "(transient passersby who vanish when the scene ends), named recurring discovered_npcs, "
+                    "structured consequence threads (consequence_threads with summary/scope/witnesses/status), "
+                    "active Simulation Lens deltas (dating_affinity, ttrpg_mechanics, interface_sandbox), "
+                    "and durable character/world facts. Never invent changes the beat did not show."
+                ),
+                "now": now_utc,
+                "is_true": True if is_pg else 1,
+            },
+        )
+
+    return applied

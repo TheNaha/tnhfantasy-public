@@ -122,3 +122,39 @@ def test_the_lorebook_search_accepts_a_precomputed_vector():
     for name in ("q_vec", "q_vec_computed"):
         assert name in lorebook, f"search_lorebook_entries lacks {name}"
         assert name in memories, f"search_memories lacks {name}"
+
+
+def test_remote_query_embedding_uses_short_timeout_and_cooldown():
+    """A failing primary remote space fails fast and cools down to fallback."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from services import rag_spaces_service as rss
+
+    primary = SimpleNamespace(id="remote-bad", vector_count=10, backend="openai_compatible")
+    fallback = SimpleNamespace(id="local-ok", vector_count=10, backend="local_sentence_transformers")
+    seen = []
+
+    class _FakeEmb:
+        def embed_for_space(self, _session, space, _texts, *, timeout=None):
+            seen.append((space.id, timeout))
+            if space.id == "remote-bad":
+                raise TimeoutError("timed out")
+            return [[0.1, 0.2]]
+
+    rss._clear_space_cooldown("remote-bad")
+    with (
+        patch.object(rss, "get_active_and_fallback_spaces", return_value=(primary, fallback)),
+        patch.object(rss, "get_embedding_service", return_value=_FakeEmb()),
+    ):
+        used1, vec1, fell_back1 = rss._embed_query_with_fallback(MagicMock(), "hello")
+        used2, vec2, fell_back2 = rss._embed_query_with_fallback(MagicMock(), "world")
+
+    rss._clear_space_cooldown("remote-bad")
+    assert (used1.id, vec1, fell_back1) == ("local-ok", [0.1, 0.2], True)
+    assert (used2.id, vec2, fell_back2) == ("local-ok", [0.1, 0.2], True)
+    assert seen == [
+        ("remote-bad", rss.QUERY_EMBED_TIMEOUT_SECONDS),
+        ("local-ok", rss.QUERY_EMBED_TIMEOUT_SECONDS),
+        ("local-ok", rss.QUERY_EMBED_TIMEOUT_SECONDS),
+    ]

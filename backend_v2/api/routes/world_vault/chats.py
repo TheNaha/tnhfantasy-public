@@ -180,22 +180,27 @@ def _chat_context_prep_sync(
     return chat, past_messages, characters
 
 
-def _model_for_kind(kind: str, override: str | None, session, chat=None) -> str:
-    """Resolve the model for a job kind, honouring a per-chat pin.
+def _model_for_kind(kind: str, override: str | None, session, chat=None) -> str | None:
+    """Resolve an explicit model pin for a job kind, or `None` for role-target resolution.
 
-    The pin carries the chat's provider and ordered fallbacks; an explicit
-    `override` (agent model target) still wins.
+    Returning `None` when neither an explicit `override` nor a per-chat pin is
+    present lets `build_llm_workflow` resolve the full `ResolvedLLMTarget`
+    (preserving `provider_id`, fallbacks, and provider-level token caps).
     """
-    from services.llm_config import resolve_llm_target
+    if override:
+        return override
+    if chat is not None and getattr(chat, "llm_model", None):
+        return chat.llm_model
+    return None
 
-    pin = None
-    if chat is not None and not override and getattr(chat, "llm_model", None):
-        pin = {
-            "model_id": chat.llm_model,
-            "provider_id": getattr(chat, "llm_provider_id", None),
-            "fallbacks": getattr(chat, "llm_fallback_targets", None) or [],
-        }
-    return resolve_llm_target(kind, session, override=None if pin else override, pin=pin).model_id
+
+def _trim_word_boundary(text: str, limit: int = 100) -> str:
+    """Trim text to at most `limit` chars without slicing mid-word."""
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    cut = cleaned[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—")
+    return f"{cut}…" if cut else cleaned[:limit]
 
 
 def _validate_autonomy_level(value: str | None) -> str | None:
@@ -241,6 +246,8 @@ class UpdateChatRequest(BaseModel):
     additional_character_ids: list[str] | None = None
     persona_name: str | None = None
     persona_description: str | None = None
+    world_role: str | None = None
+    play_mode: str | None = None
     story_time: str | None = None
     story_location: str | None = None
     location_id: str | None = None
@@ -335,6 +342,8 @@ class CreateChatRequest(BaseModel):
     additional_character_ids: list[str] = []
     chat_type: str = "chat"
     persona_name: str | None = None
+    world_role: str | None = None
+    play_mode: str = "live"
     override_greeting: str | None = None
     story_time: str | None = None
     story_location: str | None = None
@@ -1038,6 +1047,10 @@ def create_chat(
     initial_snapshot = snapshot_copy(inherited_snapshot) if inherited_snapshot else {}
     if isinstance(req.state_snapshot, dict) and req.state_snapshot:
         initial_snapshot.update(snapshot_copy(req.state_snapshot))
+    from services.chat_utils import sanitize_persona_name as _sanitize_persona
+
+    _raw_persona_name = req.persona_name or (persona.name if persona else None)
+    _clean_persona_name = _sanitize_persona(_raw_persona_name) if _raw_persona_name else None
     if (
         character
         or scenario
@@ -1053,7 +1066,7 @@ def create_chat(
             character=character,
             scenario=scenario,
             persona=persona,
-            persona_name=req.persona_name or (persona.name if persona else None),
+            persona_name=_clean_persona_name,
             story_location=story_location,
             story_time=story_time,
             override_greeting=req.override_greeting,
@@ -1063,13 +1076,16 @@ def create_chat(
             start_tick=resolved_start_tick,
         )
 
+    _clean_play_mode = req.play_mode if req.play_mode in ("live", "narrative") else "live"
     chat = Chat(
         name=req.name,
         character_id=effective_character_id,
         additional_character_ids=list(effective_additional_ids),
         chat_type=req.chat_type,
-        persona_name=req.persona_name or (persona.name if persona else None),
+        persona_name=_clean_persona_name,
         persona_description=persona.description if persona and persona.description else None,
+        world_role=(req.world_role or "").strip() or None,
+        play_mode=_clean_play_mode,
         story_time=story_time,
         story_location=story_location,
         location_id=location_id,
@@ -1391,6 +1407,13 @@ def update_chat(
         if promoted_primary:
             update_fields["character_id"] = promoted_primary
             update_fields["additional_character_ids"] = list(dict.fromkeys(promoted_roster))
+    if "play_mode" in update_fields and update_fields["play_mode"] not in ("live", "narrative"):
+        raise ValidationError("play_mode must be 'live' or 'narrative'")
+    if "persona_name" in update_fields and update_fields["persona_name"] is not None:
+        from services.chat_utils import is_placeholder_persona_name
+
+        if is_placeholder_persona_name(update_fields["persona_name"]):
+            update_fields["persona_name"] = "Traveler"
     # Validate location_id if provided
     if "location_id" in update_fields and update_fields["location_id"] is not None:
         location = location_repo.get(update_fields["location_id"])
@@ -3134,6 +3157,7 @@ async def impersonate(
             character_id=chat.character_id,
             model=_model_for_kind("suggest_reply", None, session, chat=chat),
             samplers=sampler_overrides(chat),
+            session=session,
             pin_provider_id=chat.llm_provider_id,
             pin_fallbacks=chat.llm_fallback_targets,
             type_="suggest_reply",
@@ -3315,6 +3339,7 @@ async def suggest_reply(
             character_id=chat.character_id,
             model=_model_for_kind("suggest_reply", None, session, chat=chat),
             samplers=sampler_overrides(chat),
+            session=session,
             pin_provider_id=chat.llm_provider_id,
             pin_fallbacks=chat.llm_fallback_targets,
             type_="suggest_reply",
@@ -3461,6 +3486,7 @@ def _scene_job_prep_sync(
         character_id=chat.character_id,
         model=_model_for_kind("chat_reply", None, session, chat=chat),
         samplers=sampler_overrides(chat),
+        session=session,
         pin_provider_id=chat.llm_provider_id,
         pin_fallbacks=chat.llm_fallback_targets,
         type_="chat_reply",
@@ -4093,3 +4119,147 @@ def get_chat_director_traces(
         }
         for r in rows
     ]
+
+
+class NarrativeBeatRequest(BaseModel):
+    prompt: str = ""
+    minutes_advance: int = Field(default=0, ge=0, le=10080)
+    target_phase: str | None = None
+    run_pulse: bool = False
+
+
+@router.post("/{chat_id}/narrative-beat")
+async def create_narrative_beat(
+    chat_id: str,
+    req: NarrativeBeatRequest,
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+    message_repo: MessageRepository = Depends(get_message_repo),
+):
+    """Advance the SAME World Run timeline in Narrative Mode (literary prose / timeskip / chronicle).
+
+    Optionally advances the world clock and runs a World Pulse first, persists any
+    user narrative steering note, and enqueues an async `chat_reply` job rendered
+    as a `narrative_beat` on the exact same timeline spine as Live dialogue turns.
+    """
+    chat = chat_repo.get(chat_id)
+    if not chat:
+        raise NotFoundError("Chat", chat_id)
+
+    pulse_result: dict | None = None
+    if req.minutes_advance > 0 or (req.target_phase and req.target_phase.strip()) or req.run_pulse:
+        from services import timeline_service as _ts
+        from services.living_world_service import run_world_pulse
+
+        tl = _ts.timeline_for_chat(session, chat)
+        if tl is not None:
+            pulse_result = await run_world_pulse(
+                session,
+                tl,
+                minutes_elapsed=req.minutes_advance if req.minutes_advance > 0 else (30 if req.run_pulse else 0),
+                target_phase=req.target_phase,
+                reason=(_trim_word_boundary(req.prompt, 100) or "Narrative timeskip"),
+                use_llm=True,
+            )
+            session.refresh(chat)
+
+    steer_text = (req.prompt or "").strip()
+    steer_msg_id: str | None = None
+    if steer_text:
+        steer_msg = Message(
+            chat_id=chat_id,
+            branch_id=chat.active_branch_id,
+            role=MessageRole.USER,
+            kind=MessageKind.NARRATOR,
+            content=steer_text,
+            message_metadata={"entry_mode": "narrative_steer"},
+        )
+        session.add(steer_msg)
+        session.commit()
+        session.refresh(steer_msg)
+        steer_msg_id = steer_msg.id
+
+    # Mark run as narrative mode so UI remembers the user's mode
+    if getattr(chat, "play_mode", "live") != "narrative":
+        chat.play_mode = "narrative"
+        chat.updated_at = datetime.now(timezone.utc)
+        session.add(chat)
+        session.commit()
+        session.refresh(chat)
+
+    max_tokens = _resolve_context_tokens(chat, session=session, kind="chat_reply")
+    history = message_repo.list_by_chat(
+        chat_id,
+        limit=history_row_limit(max_tokens),
+        newest_first=True,
+        branch_id=chat.active_branch_id,
+    )
+    import config as app_config
+
+    prompt_blocks = app_config.get_system_prompt_blocks() or {}
+    narrative_instruction = str(prompt_blocks.get("narrative_beat") or "").strip() or (
+        "Write the next stretch of this living timeline in rich narrative prose (Narrative Mode). "
+        "Advance events, atmosphere, off-screen ripples, and character reactions on the SAME timeline "
+        "that the Live dialogue shares. Honor the current clock, location, active Consequence Threads, "
+        "and present cast (Main Cast, Role NPCs, and scene extras). Never invent choices for {{user}}; "
+        "end on a playable threshold."
+    )
+    _snap = chat.state_snapshot if isinstance(chat.state_snapshot, dict) else {}
+    _wc = _snap.get("world_clock") if isinstance(_snap.get("world_clock"), dict) else {}
+    _clock_day = _wc.get("day") or 1
+    _clock_phase = _wc.get("time_of_day") or chat.story_time or ""
+    _clock_loc = chat.story_location or _wc.get("location") or ""
+    _clock_tick = _wc.get("tick")
+    _clock_hhmm = ""
+    if isinstance(_clock_tick, int) and not isinstance(_clock_tick, bool) and _clock_tick >= 0:
+        _clock_hhmm = f"{(_clock_tick // 60) % 24:02d}:{_clock_tick % 60:02d}"
+    _clock_anchor = " · ".join(p for p in (f"Day {_clock_day}", _clock_hhmm, _clock_phase, _clock_loc) if p)
+    if _clock_anchor:
+        narrative_instruction = (
+            f"{narrative_instruction}\n\n"
+            f"[Authoritative Current World Clock — DO NOT contradict this time of day, lighting, or location]\n"
+            f"Now: {_clock_anchor}."
+        )
+    if steer_text:
+        narrative_instruction = f"{narrative_instruction}\n\n[Author Direction for this Narrative Beat]\n{steer_text}"
+
+    context_trace: dict[str, Any] = {}
+    _sys_prompt, context_messages, _sections = await asyncio.to_thread(
+        build_context,
+        session,
+        "chat",
+        chat,
+        history,
+        trace_out=context_trace,
+        include_roleplay_default=False,
+        user_directive=narrative_instruction,
+    )
+
+    workflow, metadata = build_chat_llm_workflow(
+        messages=context_messages,
+        chat_id=chat_id,
+        character_id=chat.character_id,
+        model=_model_for_kind("chat_reply", None, session, chat=chat),
+        samplers=sampler_overrides(chat),
+        session=session,
+        pin_provider_id=chat.llm_provider_id,
+        pin_fallbacks=chat.llm_fallback_targets,
+        extra_metadata={
+            "branch_id": chat.active_branch_id,
+            "entry_mode": "narrative_beat",
+            "speaker_override": "narrator",
+            "skip_director_triage": True,
+        },
+    )
+    if context_trace:
+        metadata["context_trace"] = context_trace
+
+    job = await submit_llm_job(session, workflow, metadata)
+    await asyncio.to_thread(session.commit)
+    return {
+        "job_id": job.id,
+        "chat_id": chat_id,
+        "steer_message_id": steer_msg_id,
+        "entry_mode": "narrative_beat",
+        "pulse": pulse_result,
+    }

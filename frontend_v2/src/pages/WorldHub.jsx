@@ -65,6 +65,9 @@ export default function WorldHub() {
     const [activeTab, setActiveTab] = useState(initialTab);
     const [viewTimelineId, setViewTimelineId] = useState('latest');
     const [enterMode, setEnterMode] = useState(null); // null | 'chat' | 'story'
+    const [showWorldStudio, setShowWorldStudio] = useState(false);
+    const [failedAvatars, setFailedAvatars] = useState({});
+    const [togglingLens, setTogglingLens] = useState(null);
     const [showArtStudio, setShowArtStudio] = useState(false);
     const [artStudioFocusKey, setArtStudioFocusKey] = useState(null);
     const [lightbox, setLightbox] = useState({ items: [], index: null });
@@ -99,6 +102,41 @@ export default function WorldHub() {
     const characterEdges = dashboard?.character_edges || [];
     const characters = dashboard?.characters || [];
     const lorebooks = dashboard?.lorebooks || [];
+    const effectiveLenses = dashboard?.effective_simulation_lenses || world?.simulation_lenses || ['dating_affinity'];
+    const mainCast = characters.filter(
+        (c) => !['place', 'setting', 'entity', 'interface', 'object'].includes(c.presence_kind) && c.cast_tier !== 'role'
+    );
+    const roleFixtures = characters.filter(
+        (c) => !['place', 'setting', 'entity', 'interface', 'object'].includes(c.presence_kind) && c.cast_tier === 'role'
+    );
+    const worldInterfaces = characters.filter(
+        (c) => ['entity', 'interface', 'object', 'place', 'setting'].includes(c.presence_kind)
+    );
+
+    const handleToggleLens = async (lensId) => {
+        if (!worldId || togglingLens) return;
+        setTogglingLens(lensId);
+        try {
+            const next = new Set(effectiveLenses);
+            if (next.has(lensId)) {
+                if (next.size <= 1) {
+                    toast('Keep at least one active lens');
+                    setTogglingLens(null);
+                    return;
+                }
+                next.delete(lensId);
+            } else {
+                next.add(lensId);
+            }
+            await api.put(`/api/v2/worlds/${worldId}`, { simulation_lenses: Array.from(next) });
+            toast.success('Updated world simulation lenses');
+            refetch();
+        } catch (err) {
+            toast.error(err?.message || 'Failed to update lenses');
+        } finally {
+            setTogglingLens(null);
+        }
+    };
 
     const handleFullRerollWorld = async () => {
         if (!worldId || rerolling) return;
@@ -234,39 +272,50 @@ export default function WorldHub() {
                             <ArrowLeft size={14} /> All Worlds
                         </button>
                         <div className="flex items-center gap-2 flex-wrap">
-                            <button
-                                type="button"
-                                onClick={() => setActiveEditor({ kind: 'world', entity: world })}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/75 backdrop-blur border border-white/15 text-xs font-semibold text-gray-200 hover:text-white hover:border-cyan-400/50 transition-colors"
-                            >
-                                <Pencil size={13} /> Edit World
-                            </button>
+                            {activeView?.chat_id && (
+                                <button
+                                    type="button"
+                                    onClick={() => navigate(`/chat/${activeView.chat_id}`)}
+                                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 text-xs font-bold shadow-[0_0_20px_rgba(34,211,238,0.3)] transition-all"
+                                >
+                                    <MessageSquare size={13} /> Continue Living
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 onClick={() => setEnterMode('chat')}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold transition-colors"
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 backdrop-blur border border-white/20 text-white text-xs font-semibold transition-colors"
                             >
-                                <MessageSquare size={13} /> Enter World
+                                <Plus size={13} /> New Run
                             </button>
                             <button
                                 type="button"
-                                onClick={() => setEnterMode('story')}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-500/90 hover:bg-indigo-400 text-white text-xs font-semibold transition-colors"
+                                onClick={() => setShowWorldStudio((v) => !v)}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl backdrop-blur border text-xs font-semibold transition-colors ${
+                                    showWorldStudio
+                                        ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-100'
+                                        : 'bg-gray-950/75 border-white/15 text-gray-200 hover:text-white hover:border-cyan-400/40'
+                                }`}
                             >
-                                <BookOpen size={13} /> Story Mode
+                                <Sparkles size={13} /> World Studio
                             </button>
                         </div>
                     </div>
 
                     <div className="space-y-2">
-                        <div className="flex items-center gap-2 text-xs text-cyan-300/90">
+                        <div className="flex items-center gap-2 text-xs text-cyan-300/90 flex-wrap">
                             <Globe2 size={14} />
                             <span>
                                 {cal.era_name ? `${cal.era_name} · ` : ''}
                                 {cal.hours_per_day}h days · {cal.phases.length} phases
                             </span>
                             <span className="text-white/25">•</span>
-                            <span>{characters.length} cast · {locations.length} locations · {(timelinesData?.timelines || []).length} timelines</span>
+                            <span>
+                                {mainCast.length} cast
+                                {roleFixtures.length > 0 ? ` · ${roleFixtures.length} fixtures` : ''}
+                                {worldInterfaces.length > 0 ? ` · ${worldInterfaces.length} rules/interfaces` : ''}
+                                {' · '}{locations.length} {locations.length === 1 ? 'location' : 'locations'} · {(timelinesData?.timelines || []).length} {(timelinesData?.timelines || []).length === 1 ? 'run' : 'runs'}
+                            </span>
                         </div>
                         <h1 className="text-2xl md:text-3xl font-bold text-white drop-shadow">{world.name}</h1>
                         {world.description && (
@@ -274,51 +323,91 @@ export default function WorldHub() {
                                 <MacroText text={world.description} ctx={buildMacroCtx({})} />
                             </p>
                         )}
+                        {/* Active Simulation Lenses Toggle Pills */}
+                        <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                            <span className="text-2xs uppercase tracking-wider text-gray-400 mr-1">Lenses:</span>
+                            {[
+                                { id: 'dating_affinity', label: 'Dating & Affinity' },
+                                { id: 'ttrpg_mechanics', label: 'TTRPG & Skills' },
+                                { id: 'interface_sandbox', label: 'Interface / Sandbox' },
+                            ].map((l) => {
+                                const on = effectiveLenses.includes(l.id);
+                                return (
+                                    <button
+                                        key={l.id}
+                                        type="button"
+                                        disabled={togglingLens === l.id}
+                                        onClick={() => handleToggleLens(l.id)}
+                                        className={`px-2.5 py-0.5 rounded-full text-2xs font-medium border transition-colors ${
+                                            on
+                                                ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-100'
+                                                : 'bg-black/40 border-white/10 text-gray-400 hover:text-gray-200'
+                                        }`}
+                                        title="Click to toggle this simulation lens for this world"
+                                    >
+                                        {on ? '● ' : '○ '}{l.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
                     </div>
                 </div>
             </div>
 
-            {/* World Studio Bar + Active Timeline Overlay Bar + Tab Navigation */}
+            {/* Collapsible World Studio Drawer + Active Timeline Overlay Bar + Tab Navigation */}
             <div className="max-w-7xl mx-auto px-6 pt-5 space-y-3">
-                {/* Dedicated World Studio Toolbar */}
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-500/20 bg-gradient-to-r from-gray-900/90 via-indigo-950/40 to-gray-900/90 px-4 py-2.5">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-gray-200">
-                        <Sparkles size={14} className="text-cyan-400" />
-                        <span>World Studio</span>
-                        <span className="text-gray-500 font-normal hidden sm:inline">
-                            · Edit any entity directly or run AI studio passes
-                        </span>
+                {showWorldStudio && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-500/25 bg-gradient-to-r from-gray-900/95 via-indigo-950/50 to-gray-900/95 px-4 py-3">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-gray-200">
+                            <Sparkles size={14} className="text-cyan-400" />
+                            <span>World Studio</span>
+                            <span className="text-gray-400 font-normal hidden sm:inline">
+                                · Authoring, Art Generation &amp; AI Reroll tools
+                            </span>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                                type="button"
+                                onClick={() => setActiveEditor({ kind: 'world', entity: world })}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/80 border border-white/15 text-xs font-semibold text-gray-200 hover:text-white hover:border-cyan-400/50 transition-colors"
+                            >
+                                <Pencil size={13} /> Edit World
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setEnterMode('story')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/35 border border-indigo-400/35 text-xs font-semibold text-indigo-200 transition-colors"
+                            >
+                                <BookOpen size={13} /> Standalone Story
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setShowArtStudio(true)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/80 border border-cyan-400/35 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/20 hover:border-cyan-400/60 transition-colors"
+                                title="Batch generate Cover, Map, Locations, Scenarios & NPC Avatars"
+                            >
+                                <Palette size={13} /> Art Studio
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleRunLoreOverseer}
+                                disabled={runningOverseer || rerolling}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/35 text-xs font-semibold text-purple-200 transition-colors disabled:opacity-50"
+                            >
+                                <Sparkles size={13} /> {runningOverseer ? 'Auditing...' : 'Lore Overseer'}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setShowRerollConfirm(true)}
+                                disabled={rerolling || runningOverseer}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-semibold text-amber-200 transition-colors disabled:opacity-50"
+                            >
+                                <RefreshCw size={13} className={rerolling ? 'animate-spin' : ''} />{' '}
+                                {rerolling ? 'Rerolling World...' : 'Full Reroll World'}
+                            </button>
+                        </div>
                     </div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                            type="button"
-                            onClick={() => setShowArtStudio(true)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/80 border border-cyan-400/35 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/20 hover:border-cyan-400/60 transition-colors"
-                            title="Batch generate Cover, Map, Locations, Scenarios & NPC Avatars with Illustrious / Pony XL / SDXL / Flux presets"
-                        >
-                            <Palette size={13} /> Art Studio
-                        </button>
-                        <button
-                            type="button"
-                            onClick={handleRunLoreOverseer}
-                            disabled={runningOverseer || rerolling}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/35 text-xs font-semibold text-purple-200 transition-colors disabled:opacity-50"
-                            title="Run the Lore Overseer Judge to audit livability, expand thin locations, split collective NPCs, and fill lore gaps"
-                        >
-                            <Sparkles size={13} /> {runningOverseer ? 'Auditing...' : 'Lore Overseer'}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setShowRerollConfirm(true)}
-                            disabled={rerolling || runningOverseer}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-semibold text-amber-200 transition-colors disabled:opacity-50"
-                            title="Full one-click reroll: regenerate World bio, Cast names & dossiers, Persona, Locations, Scenarios, and 30-45 Encyclopedia Lorebook entries + embeddings"
-                        >
-                            <RefreshCw size={13} className={rerolling ? 'animate-spin' : ''} />{' '}
-                            {rerolling ? 'Rerolling World...' : 'Full Reroll World'}
-                        </button>
-                    </div>
-                </div>
+                )}
 
                 {overseerReport && (
                     <div className="rounded-2xl border border-purple-400/35 bg-purple-950/35 px-4 py-3 flex items-start justify-between gap-3 text-xs">
@@ -517,19 +606,36 @@ export default function WorldHub() {
                                         className="rounded-2xl border border-white/10 bg-gray-900/60 overflow-hidden flex flex-col"
                                     >
                                         <div className="relative h-48 bg-gradient-to-br from-slate-800 to-purple-950/60">
-                                            {char.avatar_path ? (
-                                                <img src={`/api/v2/characters/${char.id}/avatar`} alt={char.name} className="w-full h-full object-cover object-top" />
+                                            {char.avatar_path && !failedAvatars[char.id] ? (
+                                                <img
+                                                    src={`/api/v2/characters/${char.id}/avatar`}
+                                                    alt={char.name}
+                                                    onError={() => setFailedAvatars((prev) => ({ ...prev, [char.id]: true }))}
+                                                    className="w-full h-full object-cover object-top"
+                                                />
                                             ) : (
                                                 <div className="w-full h-full flex items-center justify-center text-3xl font-bold text-white/25">
                                                     {char.name.slice(0, 2).toUpperCase()}
                                                 </div>
                                             )}
                                             <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/30 to-transparent" />
-                                            {char.presence_kind && (
-                                                <span className="absolute top-3 left-3 px-2 py-0.5 rounded-full bg-gray-950/75 border border-white/15 text-2xs uppercase tracking-wider text-cyan-300">
-                                                    {char.presence_kind}
-                                                </span>
-                                            )}
+                                            <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                                                {char.presence_kind && (
+                                                    <span className="px-2 py-0.5 rounded-full bg-gray-950/75 border border-white/15 text-2xs uppercase tracking-wider text-cyan-300">
+                                                        {char.presence_kind}
+                                                    </span>
+                                                )}
+                                                {char.cast_tier === 'role' && (
+                                                    <span className="px-2 py-0.5 rounded-full bg-amber-950/80 border border-amber-400/30 text-2xs uppercase tracking-wider text-amber-200">
+                                                        Role NPC
+                                                    </span>
+                                                )}
+                                                {char.binding_scope === 'user' && (
+                                                    <span className="px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-400/35 text-2xs uppercase tracking-wider text-emerald-200">
+                                                        Bound to You
+                                                    </span>
+                                                )}
+                                            </div>
                                             <div className="absolute bottom-3 left-4 right-4">
                                                 <div className="flex items-center gap-2">
                                                     <h3 className="text-base font-bold text-white truncate">{char.name}</h3>
@@ -550,19 +656,35 @@ export default function WorldHub() {
                                         </div>
                                         <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                                             <p className="text-xs text-gray-400 line-clamp-2">
-                                                {char.summary || char.description || 'No description yet.'}
+                                                {char.role_function || char.summary || char.description || 'No description yet.'}
                                             </p>
-                                            <div className="space-y-1.5">
-                                                <div className="text-2xs uppercase tracking-wider text-gray-500 font-semibold">
-                                                    Daily Routine ({(char.schedule || []).length} slots)
+                                            {['place', 'setting'].includes(char.presence_kind) ? (
+                                                <div className="rounded-lg bg-indigo-500/10 border border-indigo-400/20 px-2.5 py-1.5 text-2xs text-indigo-200">
+                                                    World Setting / Narrator Layer — shapes laws &amp; atmosphere (never commutes)
                                                 </div>
-                                                {(char.schedule || []).slice(0, 3).map((slot, i) => (
-                                                    <div key={i} className="text-2xs text-gray-300 flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1 rounded-lg">
-                                                        <span className="text-cyan-300 font-medium shrink-0">{slot.phase}</span>
-                                                        <span className="truncate text-gray-400">{slot.location_name || slot.activity}</span>
+                                            ) : ['entity', 'interface', 'object'].includes(char.presence_kind) ? (
+                                                <div className="rounded-lg bg-emerald-500/10 border border-emerald-400/20 px-2.5 py-1.5 text-2xs text-emerald-200">
+                                                    {char.binding_scope === 'user'
+                                                        ? 'Bound to Your Persona — always accessible across locations'
+                                                        : 'Non-living Entity / Artifact — pinned to its post'}
+                                                </div>
+                                            ) : char.cast_tier === 'role' ? (
+                                                <div className="rounded-lg bg-amber-500/10 border border-amber-400/20 px-2.5 py-1.5 text-2xs text-amber-200">
+                                                    Tier 1 Role Fixture · Pinned to {char.default_location || 'assigned post'}
+                                                </div>
+                                            ) : (
+                                                <div className="space-y-1.5">
+                                                    <div className="text-2xs uppercase tracking-wider text-gray-500 font-semibold">
+                                                        Daily Routine ({(char.schedule || []).length} slots)
                                                     </div>
-                                                ))}
-                                            </div>
+                                                    {(char.schedule || []).slice(0, 3).map((slot, i) => (
+                                                        <div key={i} className="text-2xs text-gray-300 flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1 rounded-lg">
+                                                            <span className="text-cyan-300 font-medium shrink-0">{slot.phase}</span>
+                                                            <span className="truncate text-gray-400">{slot.location_name || slot.activity}</span>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
                                             <div className="flex items-center gap-2 pt-1">
                                                 <button
                                                     type="button"

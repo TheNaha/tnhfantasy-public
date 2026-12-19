@@ -465,7 +465,26 @@ async def update_stage(ctx: dict[str, Any]) -> str | None:
     audit_decision = ctx.get("audit_decision")
     character_id = ctx.get("character_id")
     if audit_decision is None:
-        return None
+        if not (character_id or chat_obj.character_id):
+            return None
+        from services.decision_schema import DirectorDecisionResult
+
+        _fallback_gates = [
+            "gate_world_clock",
+            "gate_location_or_scene",
+            "gate_current_activity",
+            "gate_character_mood",
+            "gate_relationship_dynamic",
+            "gate_inventory_or_items",
+            "gate_lore_discovery",
+            "gate_quests_or_goals",
+            "gate_social_status",
+        ]
+        audit_decision = DirectorDecisionResult(
+            triggered_gates=_fallback_gates,
+            should_run_updater=True,
+            engine_used="fallback_no_audit",
+        )
 
     autonomy_level = getattr(chat_obj, "director_autonomy_level", "balanced") or "balanced"
     _raw_max_turns = getattr(chat_obj, "max_autonomous_turns", None)

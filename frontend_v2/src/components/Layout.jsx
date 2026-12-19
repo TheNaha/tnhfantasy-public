@@ -258,6 +258,7 @@ export default function Layout({ children }) {
     const [showRoleplayTools, setShowRoleplayTools] = useState(false);
     const [showShortcutsModal, setShowShortcutsModal] = useState(false);
     const [showCommandPalette, setShowCommandPalette] = useState(false);
+    const [showPlayToolsMenu, setShowPlayToolsMenu] = useState(false);
     const { data: branding } = useBranding();
     const safeBranding = branding || { appName: 'TNH-Comfy', logoUrl: '/logo.png', faviconUrl: '/favicon.ico' };
     const location = useLocation();
@@ -266,6 +267,9 @@ export default function Layout({ children }) {
     // button itself is gone: see the header markup below.
     const showGeneratorShortcut = location.pathname === '/gallery' || location.pathname === '/';
     const isFullBleed = /^\/(chat|story|characters)/.test(location.pathname);
+    // Play Mode Shell: hides the 240px ComfyUI/Admin sidebar on all living-world
+    // roleplay routes so stepping into a world feels like a game/VN, not a CMS.
+    const isPlayShell = /^\/(roleplay|worlds|chat|story)(\/|$)/.test(location.pathname);
     const mainScrollRef = useRef(null);
 
     // Reset the scroll position on navigation.
@@ -309,6 +313,161 @@ export default function Layout({ children }) {
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
     }, []);
+
+    if (isPlayShell) {
+        const playNavItems = [
+            { to: '/roleplay', label: 'Home', icon: Home },
+            { to: '/worlds', label: 'Worlds', icon: Globe },
+            { to: '/chat', label: 'Play', icon: MessageSquare },
+            { to: '/story', label: 'Stories', icon: BookOpen },
+        ];
+        return (
+            <div className="flex flex-col min-h-screen lg:h-screen bg-[#070A10] text-gray-100 lg:overflow-hidden overflow-x-hidden font-sans selection:bg-cyan-500/30 relative">
+                <a
+                    href="#main-scroll-container"
+                    className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:inline-flex focus:items-center focus:rounded-lg focus:bg-cyan-600 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"
+                >
+                    Skip to main content
+                </a>
+
+                {/* Subtle atmospheric Play Mode Topbar (replaces 240px ComfyUI sidebar) */}
+                <header className="h-12 shrink-0 bg-[#0B0F19]/85 backdrop-blur-xl border-b border-white/[0.07] px-2.5 sm:px-5 flex items-center justify-between gap-1.5 sm:gap-2 z-40">
+                    <div className="flex items-center gap-1.5 sm:gap-4 min-w-0">
+                        <Link
+                            to="/roleplay"
+                            className="no-touch-padding flex items-center gap-2 text-white hover:opacity-90 transition-opacity shrink-0"
+                        >
+                            <img src={safeBranding.logoUrl} alt="" className="w-6 h-6 shrink-0" />
+                            <span className="text-sm font-bold tracking-tight bg-gradient-to-r from-cyan-300 via-sky-200 to-purple-300 bg-clip-text text-transparent hidden sm:inline">
+                                TNHFantasy
+                            </span>
+                        </Link>
+                        <nav className="flex items-center gap-0.5 sm:gap-1 min-w-0 overflow-x-auto" aria-label="Play navigation">
+                            {playNavItems.map(({ to, label, icon: Icon }) => {
+                                const active = location.pathname === to || location.pathname.startsWith(`${to}/`);
+                                return (
+                                    <Link
+                                        key={to}
+                                        to={to}
+                                        aria-current={active ? 'page' : undefined}
+                                        className={clsx(
+                                            'no-touch-padding inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all shrink-0',
+                                            active
+                                                ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-400/30 shadow-[0_0_12px_rgba(34,211,238,0.12)]'
+                                                : 'text-gray-400 hover:text-gray-100 hover:bg-white/5 border border-transparent'
+                                        )}
+                                    >
+                                        <Icon size={14} aria-hidden="true" />
+                                        <span className="hidden xs:inline sm:inline">{label}</span>
+                                    </Link>
+                                );
+                            })}
+                        </nav>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="relative">
+                            <button
+                                type="button"
+                                onClick={() => setShowPlayToolsMenu((v) => !v)}
+                                aria-expanded={showPlayToolsMenu}
+                                className={clsx(
+                                    'no-touch-padding inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors',
+                                    showPlayToolsMenu
+                                        ? 'bg-white/10 border-white/20 text-white'
+                                        : 'bg-white/[0.03] border-white/10 text-gray-300 hover:bg-white/10 hover:text-white'
+                                )}
+                                title="World Architect, Personas, Voices, LLM Studio"
+                            >
+                                <Layers3 size={13} />
+                                <span className="hidden md:inline">Tools</span>
+                                <ChevronDown size={12} className={showPlayToolsMenu ? 'rotate-180 transition-transform' : 'transition-transform'} />
+                            </button>
+                            {showPlayToolsMenu && (
+                                <div
+                                    className="absolute right-0 mt-1.5 w-60 rounded-xl bg-[#0F1422]/98 backdrop-blur-2xl border border-white/15 p-1.5 shadow-2xl z-50 space-y-0.5"
+                                    onMouseLeave={() => setShowPlayToolsMenu(false)}
+                                >
+                                    <div className="px-2.5 py-1 text-2xs font-semibold uppercase tracking-wider text-gray-500">
+                                        World &amp; Roleplay Tools
+                                    </div>
+                                    {EXPERT_TOOLS.map(({ to, icon: Icon, label, color }) => (
+                                        <Link
+                                            key={to}
+                                            to={to}
+                                            onClick={() => setShowPlayToolsMenu(false)}
+                                            className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-gray-200 hover:bg-white/10 transition-colors"
+                                        >
+                                            <Icon size={14} className={color} />
+                                            <span>{label}</span>
+                                        </Link>
+                                    ))}
+                                    <div className="my-1 border-t border-white/10" />
+                                    <Link
+                                        to="/providers"
+                                        onClick={() => setShowPlayToolsMenu(false)}
+                                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-gray-300 hover:bg-white/10 transition-colors"
+                                    >
+                                        <Server size={14} className="text-sky-300" />
+                                        <span>Providers &amp; Workers</span>
+                                    </Link>
+                                    <Link
+                                        to="/settings"
+                                        onClick={() => setShowPlayToolsMenu(false)}
+                                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-gray-300 hover:bg-white/10 transition-colors"
+                                    >
+                                        <Settings2 size={14} className="text-gray-400" />
+                                        <span>Settings</span>
+                                    </Link>
+                                </div>
+                            )}
+                        </div>
+
+                        <Link
+                            to="/gallery"
+                            className="no-touch-padding inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/25 text-purple-200 transition-colors"
+                            title="Switch to Image Generation & ComfyUI Studio"
+                        >
+                            <Images size={13} />
+                            <span className="hidden sm:inline">Studio</span>
+                        </Link>
+
+                        <button
+                            type="button"
+                            onClick={() => setShowCommandPalette(true)}
+                            className="hidden sm:inline-flex p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 transition-colors"
+                            aria-label="Open command palette"
+                            title="Quick search (Cmd/Ctrl+K)"
+                        >
+                            <Command size={15} />
+                        </button>
+                    </div>
+                </header>
+
+                <main
+                    id="main-scroll-container"
+                    ref={mainScrollRef}
+                    tabIndex={-1}
+                    className={clsx(
+                        'flex-1 min-h-0 relative z-10',
+                        isFullBleed
+                            ? 'flex flex-col overflow-hidden'
+                            : 'overflow-y-auto px-3 py-4 sm:px-6 lg:px-10'
+                    )}
+                >
+                    {children}
+                </main>
+
+                <KeyboardShortcutsModal
+                    isOpen={showShortcutsModal}
+                    onClose={() => setShowShortcutsModal(false)}
+                />
+                {showCommandPalette && (
+                    <GlobalCommandPalette onClose={() => setShowCommandPalette(false)} />
+                )}
+            </div>
+        );
+    }
 
     return (
         <div className="flex min-h-screen lg:h-screen bg-[#0B0E14] text-gray-100 lg:overflow-hidden overflow-x-hidden font-sans selection:bg-blue-500/30 relative">

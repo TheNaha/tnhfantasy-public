@@ -28,9 +28,11 @@ const TOP_PAD = 42;
 
 const KIND_STYLES = {
     system: { fill: '#475569', stroke: '#cbd5e1', label: 'Genesis' },
-    chat_turn: { fill: '#0891b2', stroke: '#67e8f9', label: 'Chat Turn' },
+    chat_turn: { fill: '#0891b2', stroke: '#67e8f9', label: 'Live Turn' },
+    narrative_beat: { fill: '#7c3aed', stroke: '#c4b5fd', label: 'Narrative Beat' },
     story_beat: { fill: '#4f46e5', stroke: '#a5b4fc', label: 'Story Beat' },
     travel: { fill: '#059669', stroke: '#6ee7b7', label: 'Travel' },
+    world_pulse: { fill: '#0d9488', stroke: '#5eead4', label: 'World Pulse' },
     world_tick: { fill: '#d97706', stroke: '#fcd34d', label: 'World Tick' },
     time_jump: { fill: '#db2777', stroke: '#f9a8d4', label: 'Time Jump' },
     merge: { fill: '#9333ea', stroke: '#d8b4fe', label: 'Merge' },
@@ -368,7 +370,10 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                                             fill="#94a3b8"
                                             fontSize="9"
                                         >
-                                            {cal.day_noun[0]}{commit.clock_day} {commit.clock_phase || ''}
+                                            {cal.day_noun[0]}{commit.clock_day}{' '}
+                                            {typeof commit.clock_tick === 'number'
+                                                ? `${String(Math.floor(commit.clock_tick / (cal.minutes_per_hour || 60))).padStart(2, '0')}:${String(commit.clock_tick % (cal.minutes_per_hour || 60)).padStart(2, '0')}`
+                                                : (commit.clock_phase || '')}
                                         </text>
                                     )}
                                 </g>

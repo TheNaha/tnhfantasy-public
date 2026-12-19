@@ -27,6 +27,8 @@ import { QueryClientContext } from '@tanstack/react-query';
 import { notifyVaultChanged } from '../../hooks/useWorldVaultResource';
 import { useLorebookEntries, invalidateEntryReaders, LOREBOOK_ENTRIES_KEY } from '../../hooks/useLorebooks';
 import { QueryErrorState } from '../common/QueryState';
+import MacroText from '../common/MacroText';
+import { buildMacroCtx } from '../../utils/macroTokens';
 
 
 /**
@@ -278,7 +280,10 @@ export function WorldScenariosPersonasPanel({
                     <div>
                         <h4 className="font-bold text-sm text-white">{s.name}</h4>
                         <p className="text-xs text-gray-400 line-clamp-2 mt-1">
-                            {s.handoff_summary || s.description || s.opening_message || 'Ready to launch.'}
+                            <MacroText
+                                text={s.handoff_summary || s.description || s.opening_message || 'Ready to launch.'}
+                                ctx={buildMacroCtx({ user: persona?.name || 'Traveler' })}
+                            />
                         </p>
                     </div>
                     <div className="flex flex-wrap gap-1.5 text-2xs">

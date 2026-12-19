@@ -194,7 +194,14 @@ class EmbeddingService:
                     out.append([float(x) for x in vec])
         return out
 
-    def embed_for_space(self, session: Any, space: Any, texts: Sequence[str]) -> list[list[float]]:
+    def embed_for_space(
+        self,
+        session: Any,
+        space: Any,
+        texts: Sequence[str],
+        *,
+        timeout: float | None = None,
+    ) -> list[list[float]]:
         """Generate vectors for an `EmbeddingSpace` (remote OpenAI-compatible or local CPU)."""
         if not texts:
             return []
@@ -206,6 +213,7 @@ class EmbeddingService:
                 provider_id=str(getattr(space, "provider_id", "") or ""),
                 model_name=str(model_name),
                 texts=texts,
+                timeout=timeout if timeout is not None else 60.0,
             )
         return self.generate_embeddings(list(texts), model_name=str(model_name))
 

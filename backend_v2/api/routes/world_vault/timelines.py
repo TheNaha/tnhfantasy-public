@@ -600,6 +600,35 @@ def travel_timeline(
     return _travel()
 
 
+class WorldPulseRequest(BaseModel):
+    minutes_elapsed: int = Field(default=60, ge=0, le=10080)
+    target_phase: str | None = None
+    reason: str = "Time passes"
+    use_llm: bool = True
+
+
+@router.post("/timelines/{timeline_id}/pulse")
+async def pulse_timeline(
+    timeline_id: str,
+    req: WorldPulseRequest,
+    session: Session = Depends(get_session),
+):
+    """Advance time on a World Run and run a World Pulse (NPC schedule shift + off-screen consequence evolution)."""
+    from services.living_world_service import run_world_pulse
+
+    timeline = session.get(Timeline, timeline_id)
+    if not timeline:
+        raise NotFoundError("Timeline", timeline_id)
+    return await run_world_pulse(
+        session,
+        timeline,
+        minutes_elapsed=req.minutes_elapsed,
+        target_phase=req.target_phase,
+        reason=req.reason,
+        use_llm=req.use_llm,
+    )
+
+
 class MergeTimelineRequest(BaseModel):
     source_timeline_id: str
     source_commit_id: str | None = None

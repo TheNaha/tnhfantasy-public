@@ -108,14 +108,47 @@ def resolve_world_presence(
 
     loc_by_id = {loc.id: loc for loc in locations}
     loc_by_name = {loc.name.strip().lower(): loc for loc in locations if loc.name}
+    from services.chat_utils import (
+        effective_binding_scope,
+        effective_cast_tier,
+        is_interface_or_object_presence,
+        is_setting_presence,
+    )
     from services.timeline_state import effective_character_schedule, extract_whereabouts_map
 
     overrides = extract_whereabouts_map(state_snapshot)
 
     by_location: dict[str, list[dict[str, Any]]] = {loc.id: [] for loc in locations}
     roaming: list[dict[str, Any]] = []
+    user_bound_interfaces: list[dict[str, Any]] = []
 
     for char in characters:
+        pk = getattr(char, "presence_kind", None) or "person"
+        tier = effective_cast_tier(char)
+        scope = effective_binding_scope(char)
+        role_fn = getattr(char, "role_function", None)
+
+        # World-bible / setting cards are the Narrator's setting layer, never a person standing in a room.
+        if is_setting_presence(pk):
+            continue
+
+        # User-bound interfaces/objects (e.g., Command Line) follow {{user}} everywhere.
+        if is_interface_or_object_presence(pk) and scope == "user":
+            user_bound_interfaces.append(
+                {
+                    "character_id": char.id,
+                    "name": char.name,
+                    "avatar_path": char.avatar_path,
+                    "presence_kind": pk,
+                    "cast_tier": tier,
+                    "binding_scope": scope,
+                    "role_function": role_fn or getattr(char, "summary", None),
+                    "activity": role_fn or "Bound to your persona",
+                    "source": "user_bound",
+                }
+            )
+            continue
+
         matched_loc: Location | None = None
         activity: str = ""
         source = "default"
@@ -129,8 +162,8 @@ def resolve_world_presence(
                 activity = str(ov.get("activity") or "Present (live scene)").strip()
                 source = "override"
 
-        # 2. Schedule match for the requested tick/phase (with per-timeline routine overrides)
-        if matched_loc is None:
+        # 2. Schedule match for the requested tick/phase (Tier 1 role NPCs stay pinned unless overridden)
+        if matched_loc is None and tier != "role" and scope != "location":
             eff_sched, has_sched_override = effective_character_schedule(
                 char.name or "", getattr(char, "schedule", None), state_snapshot
             )
@@ -142,17 +175,20 @@ def resolve_world_presence(
                     if matched_loc is not None:
                         break
 
-        # 3. Fallback to Character.default_location
+        # 3. Fallback to Character.default_location (primary placement for Tier 1 Role NPCs)
         if matched_loc is None and char.default_location:
             matched_loc = loc_by_name.get(char.default_location.strip().lower())
-            source = "default_location"
+            source = "pinned_role" if tier == "role" else "default_location"
 
         card = {
             "character_id": char.id,
             "name": char.name,
             "avatar_path": char.avatar_path,
-            "presence_kind": getattr(char, "presence_kind", "person") or "person",
-            "activity": activity or f"At {matched_loc.name}" if matched_loc else "Roaming",
+            "presence_kind": pk,
+            "cast_tier": tier,
+            "binding_scope": scope,
+            "role_function": role_fn,
+            "activity": activity or role_fn or (f"At {matched_loc.name}" if matched_loc else "Roaming"),
             "source": source,
             "location_id": matched_loc.id if matched_loc else None,
             "location_name": matched_loc.name if matched_loc else (char.default_location or None),
@@ -168,6 +204,7 @@ def resolve_world_presence(
         "phase": resolved_phase,
         "by_location": by_location,
         "roaming": roaming,
+        "user_bound_interfaces": user_bound_interfaces,
     }
 
 
@@ -413,6 +450,9 @@ def execute_world_travel(
     )
     clock["chronology_log"] = chrono[-50:]
     snap["world_clock"] = clock
+    # Tier 0 transient extras belong to the previous scene and fade automatically on travel.
+    if snap.get("scene_extras"):
+        snap["scene_extras"] = []
 
     if owner_chat is not None:
         owner_chat.location_id = dest.id
@@ -548,3 +588,255 @@ def schedule_auto_world_tick(
         timeout=90.0,
     )
     return True
+
+
+async def run_world_pulse(
+    session: Session,
+    timeline: Timeline,
+    *,
+    minutes_elapsed: int = 60,
+    target_phase: str | None = None,
+    reason: str = "Time passes",
+    use_llm: bool = True,
+) -> dict[str, Any]:
+    """Advance time on a unified World Run and simulate off-screen life ("World Pulse").
+
+    - Advances `world_clock` by `minutes_elapsed` (or jumps to `target_phase`).
+    - Clears ephemeral Tier 0 `scene_extras` when a phase boundary is crossed.
+    - Re-resolves NPC presence along daily schedules at the new tick/phase.
+    - Evolves 1-2 active Consequence Threads (via fast `util` LLM pass when available,
+      falling back deterministically) and emits a diegetic `"Meanwhile..."` chronicle
+      message + sealed `world_pulse` TimelineCommit so the entire pulse is rewindable.
+    """
+    from core.entities import Message, MessageKind, MessageRole
+    from services.timeline_state import merge_state_deltas, normalize_consequence_threads
+
+    world = session.get(World, timeline.world_id)
+    if not world:
+        raise NotFoundError("World", timeline.world_id)
+    cal = timeline_service.resolve_calendar(world)
+
+    owner_chat = session.get(Chat, timeline.chat_id) if timeline.chat_id else None
+    owner_story = session.get(Story, timeline.story_id) if timeline.story_id else None
+    if owner_chat is None and owner_story is None:
+        raise ValidationError("Timeline has no owning Chat or Story")
+
+    if owner_chat is not None:
+        snap = snapshot_copy(owner_chat.state_snapshot)
+    else:
+        snap = snapshot_copy(getattr(owner_story, "state_snapshot", None))
+
+    clock = dict(snap.get("world_clock") or {})
+    cur_day = max(1, int(clock.get("day") or timeline.start_day or 1))
+    prev_phase = str(clock.get("time_of_day") or timeline.start_phase or timeline_service.phase_names(cal)[0])
+    cur_tick = (
+        int(clock["tick"])
+        if isinstance(clock.get("tick"), int)
+        else timeline_service.tick_of_phase(cal, prev_phase)
+    )
+
+    clean_mins = max(0, min(int(minutes_elapsed or 0), 1440 * 7))
+    if target_phase and target_phase.strip():
+        snapped = timeline_service.snap_phase(world, target_phase.strip())
+        target_tick = timeline_service.tick_of_phase(cal, snapped)
+        ticks_per_day = int(cal.get("ticks_per_day") or 1440)
+        if target_tick <= cur_tick:
+            clean_mins = (ticks_per_day - cur_tick) + target_tick
+        else:
+            clean_mins = target_tick - cur_tick
+
+    if clean_mins > 0:
+        new_day, new_tick = timeline_service.advance_ticks(world, day=cur_day, tick=cur_tick, minutes=clean_mins)
+    else:
+        new_day, new_tick = cur_day, cur_tick
+    new_phase = timeline_service.phase_at_tick(cal, new_tick)
+    formatted_clock = timeline_service.format_clock_tick(world, new_day, new_tick)
+    crossed_phase = new_phase != prev_phase or new_day != cur_day
+
+    now = datetime.now(timezone.utc)
+    clock["day"] = new_day
+    clock["tick"] = new_tick
+    clock["time_of_day"] = new_phase
+    cur_loc_name = (
+        (owner_chat.story_location if owner_chat else None)
+        or clock.get("location")
+        or timeline.start_location_label
+        or "Scene"
+    )
+    clock["location"] = cur_loc_name
+    snap["world_clock"] = clock
+
+    # Clear ephemeral Tier 0 scene extras on phase/day crossing
+    if crossed_phase and snap.get("scene_extras"):
+        snap["scene_extras"] = []
+
+    presence = resolve_world_presence(
+        session,
+        timeline.world_id,
+        tick=new_tick,
+        phase=new_phase,
+        state_snapshot=snap,
+    )
+    cur_loc_id = owner_chat.location_id if owner_chat else timeline.start_location_id
+    present_here = presence["by_location"].get(cur_loc_id, []) if cur_loc_id else []
+
+    active_threads = [t for t in normalize_consequence_threads(snap) if t.get("status") != "resolved"]
+    chronicle_text = ""
+    thread_updates: list[dict[str, Any]] = []
+
+    if use_llm and (active_threads or crossed_phase):
+        try:
+            import config as app_config
+            from pydantic import BaseModel, Field as PydField
+            from services.structured_llm import run_structured_json
+
+            class _PulseThreadUpdate(BaseModel):
+                id: str = ""
+                summary: str
+                scope: str = "local"
+                status: str = "active"
+
+            class _PulseResult(BaseModel):
+                meanwhile: str = ""
+                thread_updates: list[_PulseThreadUpdate] = PydField(default_factory=list)
+
+            prompt_blocks = app_config.get_system_prompt_blocks() or {}
+            sys_prompt = str(prompt_blocks.get("world_pulse") or "").strip() or (
+                "You are the World Pulse simulator for a persistent living world. "
+                "Advance at most 1-2 off-screen developments grounded strictly in established facts "
+                "and active Consequence Threads. Return JSON with `meanwhile` (1-2 vivid sentences in "
+                "present tense) and `thread_updates`. Never speak or act for the player."
+            )
+            cast_lines = []
+            for loc_id, cards in (presence.get("by_location") or {}).items():
+                if cards:
+                    loc_label = cards[0].get("location_name") or loc_id
+                    names = ", ".join(f"{c['name']} ({c.get('activity', '')})" for c in cards[:4])
+                    cast_lines.append(f"- {loc_label}: {names}")
+            thread_lines = [
+                f"- [{t['id']}] ({t['scope']}, {t['status']}) {t['summary']}" for t in active_threads[:6]
+            ]
+            user_prompt = (
+                f"World: {world.name}\n"
+                f"Reason: {reason}\n"
+                f"Elapsed: {clean_mins} minutes → {formatted_clock} (was Day {cur_day} {prev_phase})\n"
+                f"Current player location: {cur_loc_name}\n"
+                "Off-screen cast positions:\n" + ("\n".join(cast_lines[:8]) or "(none)") + "\n"
+                "Active consequence threads:\n" + ("\n".join(thread_lines) or "(none)") + "\n"
+                "Return strict JSON matching the schema."
+            )
+            parsed = await run_structured_json(
+                session=session,
+                kind="world_pulse",
+                system_prompt=sys_prompt,
+                user_prompt=user_prompt,
+                schema_model=_PulseResult,
+                timeout=20.0,
+            )
+            if parsed is not None:
+                chronicle_text = (parsed.meanwhile or "").strip()
+                thread_updates = [u.model_dump() for u in (parsed.thread_updates or [])[:3]]
+        except Exception:
+            chronicle_text = ""
+
+    if not chronicle_text:
+        present_names = [c["name"] for c in present_here[:3]]
+        parts = [f"{formatted_clock} — {reason.rstrip('.')}."]
+        if present_names:
+            parts.append(f"At {cur_loc_name}: {', '.join(present_names)}.")
+        if active_threads:
+            parts.append(f"Ripples continue from: {active_threads[0]['summary']}")
+        chronicle_text = " ".join(parts)
+
+    if thread_updates:
+        snap = merge_state_deltas(
+            snap,
+            {"consequence_threads": thread_updates},
+            day=new_day,
+            phase=new_phase,
+        )
+
+    chrono = list(clock.get("chronology_log") or [])
+    chrono.append(
+        {
+            "day": new_day,
+            "tick": new_tick,
+            "time": new_phase,
+            "location": cur_loc_name,
+            "event": chronicle_text[:220],
+            "timestamp": now.isoformat(),
+        }
+    )
+    clock["chronology_log"] = chrono[-50:]
+    snap["world_clock"] = clock
+
+    pulse_message_id: str | None = None
+    if owner_chat is not None:
+        owner_chat.story_time = formatted_clock
+        owner_chat.state_snapshot = snap
+        owner_chat.updated_at = now
+        session.add(owner_chat)
+
+        pulse_msg = Message(
+            chat_id=owner_chat.id,
+            branch_id=owner_chat.active_branch_id,
+            role=MessageRole.SYSTEM,
+            kind=MessageKind.NARRATOR,
+            content=chronicle_text,
+            message_metadata={
+                "entry_mode": "world_pulse",
+                "reason": reason,
+                "minutes_elapsed": clean_mins,
+                "formatted_clock": formatted_clock,
+                "crossed_phase": crossed_phase,
+                "thread_updates": thread_updates,
+            },
+            created_at=now,
+        )
+        session.add(pulse_msg)
+        session.flush()
+        pulse_message_id = pulse_msg.id
+    elif owner_story is not None:
+        owner_story.state_snapshot = snap
+        owner_story.updated_at = now
+        session.add(owner_story)
+
+    commit_snap = (
+        copy.deepcopy(snap)
+        if owner_chat is not None
+        else {"memory": getattr(owner_story, "memory", None), "state_snapshot": copy.deepcopy(snap)}
+    )
+    pulse_commit = timeline_service.append_commit(
+        session,
+        timeline,
+        kind="world_pulse",
+        message_id=pulse_message_id,
+        snapshot_after=commit_snap,
+        clock_day=new_day,
+        clock_phase=new_phase,
+        clock_tick=new_tick,
+        clock_location_id=cur_loc_id,
+        clock_location_label=cur_loc_name,
+        summary=f"World Pulse: {reason} (+{clean_mins}m)"[:160],
+        sealed=True,
+    )
+    session.commit()
+
+    return {
+        "timeline_id": timeline.id,
+        "commit_id": pulse_commit.id,
+        "message_id": pulse_message_id,
+        "chronicle": chronicle_text,
+        "minutes_elapsed": clean_mins,
+        "crossed_phase": crossed_phase,
+        "clock": {
+            "day": new_day,
+            "tick": new_tick,
+            "phase": new_phase,
+            "formatted": formatted_clock,
+        },
+        "present_characters": present_here,
+        "user_bound_interfaces": presence.get("user_bound_interfaces") or [],
+        "thread_updates": thread_updates,
+        "consequence_threads": normalize_consequence_threads(snap),
+    }
