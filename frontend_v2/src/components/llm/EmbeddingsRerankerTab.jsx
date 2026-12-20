@@ -186,7 +186,7 @@ export default function EmbeddingsRerankerTab() {
 
     const spaces = data?.spaces || [];
     const corpus = data?.corpus || { lorebook_entries: 0, character_memories: 0, timeline_episodes: 0, total: 0 };
-    const reranker = data?.reranker || { enabled: true, model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', min_score: -2.0 };
+    const reranker = data?.reranker || { enabled: true, model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', min_score: -5.5 };
     const availableRerankers = data?.available_rerankers || [];
     const providers = data?.providers || [];
     const worlds = data?.worlds || [];

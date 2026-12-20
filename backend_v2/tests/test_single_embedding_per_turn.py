@@ -124,8 +124,8 @@ def test_the_lorebook_search_accepts_a_precomputed_vector():
         assert name in memories, f"search_memories lacks {name}"
 
 
-def test_remote_query_embedding_retries_without_local_fallback():
-    """A failing primary remote space retries with bounds, cools down, and never falls back locally."""
+def test_remote_query_embedding_retries_then_falls_back_locally():
+    """A failing primary remote space retries with bounds, cools down, and falls back to the local standby space."""
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
@@ -160,10 +160,12 @@ def test_remote_query_embedding_retries_without_local_fallback():
         used2, vec2, fell_back2 = rss._embed_query_with_fallback(MagicMock(), "world")
 
     rss._clear_space_cooldown("remote-bad")
-    assert (used1, vec1, fell_back1) == (None, None, False)
-    assert (used2, vec2, fell_back2) == (None, None, False)
+    assert (used1, vec1, fell_back1) == (fallback, [0.1, 0.2], True)
+    assert (used2, vec2, fell_back2) == (fallback, [0.1, 0.2], True)
     assert seen == [
         ("remote-bad", rss.QUERY_EMBED_TIMEOUT_SECONDS, rss.QUERY_EMBED_MAX_RETRIES, rss.QUERY_EMBED_RETRY_BASE_DELAY),
+        ("local-ok", rss.QUERY_EMBED_TIMEOUT_SECONDS, None, None),
+        ("local-ok", rss.QUERY_EMBED_TIMEOUT_SECONDS, None, None),
     ]
 
 

@@ -40,9 +40,9 @@ def reranker_config() -> dict[str, Any]:
         # BK-10: config validation gates the API write path, but a hand-edited
         # config.json can still carry a non-numeric string here; never raise
         # on the retrieval hot path.
-        min_score = float(ai.get("rerankerMinScore", -2.0))
+        min_score = float(ai.get("rerankerMinScore", -5.5))
     except (TypeError, ValueError, OverflowError):
-        min_score = -2.0
+        min_score = -5.5
     return {
         "enabled": bool(ai.get("rerankerEnabled", True)),
         "model": str(ai.get("rerankerModel") or AVAILABLE_CPU_RERANKERS[0]["id"]),
