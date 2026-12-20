@@ -1854,24 +1854,56 @@ async def _handle_location_image(job_data: dict[str, Any], session: Any = None):
 
 
 async def _handle_world_art(job_data: dict[str, Any], session: Any = None):
-    """Attach completed world banner or atlas map art to `World.cover_image_path` / `map_image_path`."""
+    """Attach completed world art to the matching World, Location, or Character."""
     meta = _job_metadata(job_data)
     world_id = meta.get("world_id")
-    art_kind = str(meta.get("art_kind") or "cover").lower()
+    art_kind = str(meta.get("art_kind") or "cover").strip().lower()
     first_path = _first_output_path(job_data)
-    if not world_id or not first_path:
+    if not first_path:
         return
-    from core.entities import World
+    from core.entities import Character, Location, World
 
     async def _write(active_session):
+        now = datetime.now(timezone.utc)
+        if art_kind == "location":
+            location_id = meta.get("location_id")
+            if not location_id:
+                logger.warning("world_art_missing_location_id", job_id=job_data.get("id"))
+                return
+            loc = active_session.get(Location, location_id)
+            if loc is None:
+                return
+            loc.image_path = first_path
+            loc.updated_at = now
+            active_session.add(loc)
+            active_session.commit()
+            return
+        if art_kind == "character":
+            character_id = meta.get("character_id")
+            if not character_id:
+                logger.warning("world_art_missing_character_id", job_id=job_data.get("id"))
+                return
+            ch = active_session.get(Character, character_id)
+            if ch is None:
+                return
+            ch.avatar_path = first_path
+            ch.updated_at = now
+            active_session.add(ch)
+            active_session.commit()
+            return
+        if not world_id:
+            return
         world = active_session.get(World, world_id)
         if world is None:
             return
         if art_kind == "map":
             world.map_image_path = first_path
-        else:
+        elif art_kind == "cover":
             world.cover_image_path = first_path
-        world.updated_at = datetime.now(timezone.utc)
+        else:
+            logger.warning("world_art_unknown_kind", job_id=job_data.get("id"), art_kind=art_kind)
+            return
+        world.updated_at = now
         active_session.add(world)
         active_session.commit()
 

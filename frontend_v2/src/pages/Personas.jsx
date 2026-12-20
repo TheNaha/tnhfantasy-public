@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Plus, Edit3, Trash2, Save, UserRound } from 'lucide-react';
+import { Plus, Edit3, Trash2, Save, UserRound, BookOpen } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
     usePersonas,
@@ -13,11 +13,13 @@ import FormInput from '../components/common/FormInput';
 import { useConfirmation } from '../store/confirmationStore';
 import RoleplayPageShell from '../components/RoleplayPageShell';
 import { QueryErrorState } from '../components/common/QueryState';
+import PersonaJournalModal from '../components/personas/PersonaJournalModal';
 
 export default function Personas() {
     const [editingId, setEditingId] = useState(null);
     const [showCreate, setShowCreate] = useState(false);
     const [formData, setFormData] = useState({});
+    const [journalPersona, setJournalPersona] = useState(null);
 
     // See components/common/QueryState.jsx — a failed fetch used to render
     // "No personas yet" next to a vault that already had one.
@@ -170,6 +172,13 @@ export default function Personas() {
                             </div>
                             <div className="flex items-center gap-2">
                                 <button
+                                    onClick={() => setJournalPersona(persona)}
+                                    className="p-1.5 text-cyan-400 hover:text-cyan-300"
+                                    title={`Journal & cross-world travel for ${persona.name}`}
+                                >
+                                    <BookOpen size={16} />
+                                </button>
+                                <button
                                     onClick={() => edit(persona)}
                                     className="p-1.5 text-blue-400 hover:text-blue-300"
                                     title={`Edit ${persona.name}`}
@@ -187,6 +196,12 @@ export default function Personas() {
                         </motion.div>
                     ))}
                 </div>
+            )}
+            {journalPersona && (
+                <PersonaJournalModal
+                    persona={journalPersona}
+                    onClose={() => setJournalPersona(null)}
+                />
             )}
         </RoleplayPageShell>
     );

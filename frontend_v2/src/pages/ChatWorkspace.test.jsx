@@ -394,7 +394,8 @@ describe('ChatWorkspace page', () => {
         mockMessages.mockReturnValue({ data: [{ id: 'm-1', role: 'user', content: 'Hello' }], isLoading: false });
 
         renderWithProviders(<ChatWorkspace />);
-        const exportBtn = screen.getByTitle('Export chat to Story Sandbox');
+        fireEvent.click(screen.getByLabelText('More chat actions'));
+        const exportBtn = screen.getByText('Open copy in Story Sandbox');
         fireEvent.click(exportBtn);
 
         await waitFor(() => expect(exportFn).toHaveBeenCalledWith('chat-1'));

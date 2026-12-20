@@ -585,8 +585,11 @@ def merge_state_deltas(
                 if not summary:
                     continue
                 tid = str(item.get("id") or _slugify_thread_id(summary)).strip()[:64]
+                _SCOPE_RANK = {"local": 0, "faction": 1, "world": 2}
                 scope = str(item.get("scope") or "local").strip().lower()
-                if scope not in ("local", "faction", "world"):
+                if scope == "district":
+                    scope = "faction"
+                if scope not in _SCOPE_RANK:
                     scope = "local"
                 status = str(item.get("status") or "active").strip().lower()
                 if status not in ("active", "escalating", "resolved"):
@@ -597,6 +600,11 @@ def merge_state_deltas(
                 _prev_idx = by_id.get(tid.lower())
                 if _prev_idx is not None:
                     existing_match = merged_threads[_prev_idx]
+                    # Keep thread scope monotonic so an LLM update never
+                    # downgrades a faction/world thread back to local.
+                    prev_scope = str(existing_match.get("scope") or "local").strip().lower()
+                    if _SCOPE_RANK.get(prev_scope, 0) > _SCOPE_RANK.get(scope, 0):
+                        scope = prev_scope
                 rec = {
                     "id": tid,
                     "summary": summary,
@@ -784,6 +792,8 @@ def normalize_consequence_threads(state_snapshot: dict[str, Any] | None) -> list
             continue
         seen.add(tid.lower())
         scope = str(item.get("scope") or "local").strip().lower()
+        if scope == "district":
+            scope = "faction"
         if scope not in ("local", "faction", "world"):
             scope = "local"
         status = str(item.get("status") or "active").strip().lower()

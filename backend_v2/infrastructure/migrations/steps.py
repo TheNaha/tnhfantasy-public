@@ -2084,6 +2084,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Add timeline_id, commit_seq, and source_kind scoping columns to character_memories, lorebook_entries, and timeline_episodes for lore-safe rewind and branch isolation.",
             apply_fn=_migration_138_commit_scoped_memory_lore_episodes,
         ),
+        MigrationStep(
+            version="139_persona_journal",
+            description="Add JSON journal column on personas for persistent cross-world notes and travel log.",
+            apply_fn=_migration_139_persona_journal,
+        ),
     ]
 
 
@@ -7797,3 +7802,17 @@ def _migration_138_commit_scoped_memory_lore_episodes(conn) -> bool:
             logger.warning("migration_138_lore_backfill_skipped", error=str(exc))
 
     return applied
+
+
+def _migration_139_persona_journal(conn) -> bool:
+    """Add nullable JSON `journal` column to `personas` for cross-world memory & travel."""
+    from sqlalchemy import inspect as sa_inspect, text
+
+    inspector = sa_inspect(conn)
+    if "personas" not in inspector.get_table_names():
+        return False
+    existing_cols = {c["name"] for c in inspector.get_columns("personas")}
+    if "journal" in existing_cols:
+        return False
+    conn.execute(text("ALTER TABLE personas ADD COLUMN journal JSON DEFAULT '[]'"))
+    return True

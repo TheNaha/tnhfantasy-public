@@ -563,6 +563,7 @@ def create_story_branch(story_id: str, data: CreateStoryBranchRequest, session: 
 
 class TravelRequest(BaseModel):
     destination_location_id: str
+    accompany_character_ids: list[str] = Field(default_factory=list)
 
 
 @router.post("/timelines/{timeline_id}/travel")
@@ -592,6 +593,7 @@ def travel_timeline(
             session,
             timeline,
             destination_location_id=req.destination_location_id,
+            accompany_character_ids=req.accompany_character_ids or None,
         )
 
     if idempotency_key and idempotency_key.strip():
@@ -907,6 +909,114 @@ class PromoteToCanonRequest(BaseModel):
     update_character_defaults: bool = True
 
 
+@router.get("/timelines/{timeline_id}/promote-to-canon/preview")
+def preview_promote_timeline_to_canon(
+    timeline_id: str,
+    commit_id: str | None = None,
+    session: Session = Depends(get_session),
+):
+    """Return a structured before/after diff of what `promote-to-canon` would update."""
+    from core.entities import Character, Location, Scenario
+    from services.timeline_state import (
+        extract_whereabouts_map,
+        normalize_location_states,
+    )
+
+    timeline = session.get(Timeline, timeline_id)
+    if not timeline:
+        raise NotFoundError("Timeline", timeline_id)
+    commit = (
+        session.get(TimelineCommit, commit_id)
+        if commit_id
+        else timeline_service.head_commit(session, timeline)
+    )
+    if commit is None or commit.timeline_id != timeline.id:
+        raise NotFoundError("TimelineCommit", commit_id or "head")
+    world = session.get(World, timeline.world_id)
+    if not world:
+        raise NotFoundError("World", timeline.world_id)
+
+    cal = timeline_service.resolve_calendar(world)
+    chat = session.get(Chat, timeline.chat_id) if timeline.chat_id else None
+    story = session.get(Story, timeline.story_id) if timeline.story_id else None
+    snap, _ = timeline_service.snapshot_at(session, commit)
+    lived_state: dict = {}
+    if isinstance(snap, dict):
+        lived_state = copy.deepcopy(snap["state_snapshot"] if isinstance(snap.get("state_snapshot"), dict) else snap)
+    elif chat is not None and isinstance(chat.state_snapshot, dict):
+        lived_state = copy.deepcopy(chat.state_snapshot)
+    elif story is not None and isinstance(story.state_snapshot, dict):
+        lived_state = copy.deepcopy(story.state_snapshot)
+
+    wc = lived_state.get("world_clock") if isinstance(lived_state.get("world_clock"), dict) else {}
+    day = commit.clock_day or (wc.get("day") if isinstance(wc.get("day"), int) else timeline.start_day or 1)
+    tick = commit.clock_tick if commit.clock_tick is not None else (wc.get("tick") if isinstance(wc.get("tick"), int) else timeline.start_tick)
+    phase = commit.clock_phase or wc.get("time_of_day") or timeline.start_phase
+    if tick is not None:
+        phase = timeline_service.phase_at_tick(cal, tick)
+    loc_label = commit.clock_location_label or wc.get("location") or timeline.start_location_label
+
+    primary_scen = session.exec(
+        select(Scenario)
+        .where(Scenario.world_id == world.id, Scenario.scenario_kind == "opening")
+        .order_by(Scenario.is_primary.desc(), Scenario.variant_index.asc())
+        .limit(1)
+    ).first()
+    world_chars = list(session.exec(select(Character).where(Character.world_id == world.id)).all())
+    world_locs = list(session.exec(select(Location).where(Location.world_id == world.id)).all())
+    loc_names = {l.name.strip().lower(): l.name for l in world_locs if l.name}
+    wb_map = extract_whereabouts_map(lived_state)
+    char_diffs = []
+    for ch in world_chars:
+        wb = wb_map.get((ch.name or "").strip().lower())
+        new_loc = str(wb.get("location") or wb.get("station") or "").strip() if wb else ""
+        resolved_loc = loc_names.get(new_loc.lower(), new_loc) if new_loc else (
+            loc_label if (chat and ch.id in ([chat.character_id] + list(chat.additional_character_ids or []))) else ch.default_location
+        )
+        if resolved_loc != ch.default_location or (phase and phase != ch.default_time):
+            char_diffs.append({
+                "id": ch.id,
+                "name": ch.name,
+                "location_before": ch.default_location,
+                "location_after": resolved_loc,
+                "time_before": ch.default_time,
+                "time_after": phase or ch.default_time,
+            })
+    loc_states = normalize_location_states(lived_state)
+    loc_diffs = []
+    for loc_row in world_locs:
+        st = loc_states.get((loc_row.name or "").strip().lower())
+        if st:
+            after_note = (f"{st['status']}: {st['summary']}" if st.get("summary") else st["status"])[:250]
+            if after_note != loc_row.atmosphere:
+                loc_diffs.append({
+                    "id": loc_row.id,
+                    "name": loc_row.name,
+                    "atmosphere_before": loc_row.atmosphere,
+                    "atmosphere_after": after_note,
+                })
+    return {
+        "world_id": world.id,
+        "timeline_id": timeline.id,
+        "commit_id": commit.id,
+        "commit_seq": commit.seq,
+        "clock_after": {
+            "day": day,
+            "tick": tick,
+            "phase": phase,
+            "label": timeline_service.format_clock_tick(world, day, tick) if tick is not None else f"{cal['day_noun']} {day}",
+        },
+        "scenario": {
+            "id": primary_scen.id if primary_scen else None,
+            "name": primary_scen.name if primary_scen else None,
+            "day_before": primary_scen.start_day if primary_scen else None,
+            "phase_before": primary_scen.start_phase if primary_scen else None,
+        } if primary_scen else None,
+        "character_changes": char_diffs,
+        "location_changes": loc_diffs,
+    }
+
+
 @router.post("/timelines/{timeline_id}/promote-to-canon")
 def promote_timeline_to_canon(
     timeline_id: str,
@@ -1150,7 +1260,14 @@ def open_story_on_timeline(
         _seed_lines.append(f"Mood: {lived_state['character_mood']}")
     _seed_threads = [t for t in (lived_state.get("consequence_threads") or []) if isinstance(t, dict) and t.get("status") != "resolved"]
     if _seed_threads:
-        _seed_lines.append("Active threads: " + " · ".join(str(t.get("summary") or "")[:120] for t in _seed_threads[:3]))
+        def _clip_seed(txt: str, limit: int = 120) -> str:
+            s = " ".join(str(txt or "").split())
+            if len(s) <= limit:
+                return s
+            cut = s[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—.")
+            return f"{cut}…" if cut else s[:limit]
+
+        _seed_lines.append("Active threads: " + " · ".join(_clip_seed(t.get("summary") or "", 120) for t in _seed_threads[:3]))
     if chat is not None:
         from core.entities import Message as _Msg
         _recent = list(

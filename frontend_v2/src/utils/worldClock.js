@@ -8,6 +8,7 @@
  */
 
 export const DEFAULT_PHASES = ['Dawn', 'Morning', 'Midday', 'Afternoon', 'Evening', 'Night'];
+export const DEFAULT_PHASE_STARTS = [300, 480, 720, 840, 1080, 1260];
 export const DEFAULT_DAY_NOUN = 'Day';
 
 function posInt(value, fallback, min, max) {
@@ -58,7 +59,7 @@ export function resolveCalendar(worldOrCalendar) {
     if (phases.length === 0) {
         phases = DEFAULT_PHASES.map((name, i) => ({
             name,
-            start_tick: Math.floor((i * ticks_per_day) / DEFAULT_PHASES.length),
+            start_tick: Math.floor((DEFAULT_PHASE_STARTS[i] * ticks_per_day) / 1440),
         }));
     }
     phases.sort((a, b) => a.start_tick - b.start_tick);

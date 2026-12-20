@@ -1,0 +1,142 @@
+"""Missing-art audit and opt-in batch generation for a World.
+
+Extracted from `api/routes/world_vault/worlds.py` so world art orchestration
+stays cohesive and testable without expanding the route module.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlmodel import Session, select
+
+from core.entities import Character, Location, World
+
+_NON_LIVING_KINDS = frozenset({"entity", "interface", "object", "place", "setting"})
+
+
+def compute_missing_art(session: Session, world: World) -> dict[str, Any]:
+    """Return a zero-cost preview of art assets missing for `world`."""
+    locations = list(session.exec(select(Location).where(Location.world_id == world.id)).all())
+    characters = list(session.exec(select(Character).where(Character.world_id == world.id)).all())
+
+    missing_locations = [
+        {"id": loc.id, "name": loc.name}
+        for loc in locations
+        if not (loc.image_path or "").strip()
+    ]
+    missing_characters = [
+        {"id": ch.id, "name": ch.name}
+        for ch in characters
+        if not (getattr(ch, "avatar_path", None) or "").strip()
+        and (getattr(ch, "presence_kind", None) or "").strip().lower() not in _NON_LIVING_KINDS
+    ]
+    cover_missing = not bool((getattr(world, "cover_image_path", None) or "").strip())
+    map_missing = not bool((getattr(world, "map_image_path", None) or "").strip())
+    return {
+        "world_id": world.id,
+        "world_name": world.name,
+        "cover_missing": cover_missing,
+        "map_missing": map_missing,
+        "missing_locations": missing_locations,
+        "missing_characters": missing_characters,
+        "counts": {
+            "cover": 1 if cover_missing else 0,
+            "map": 1 if map_missing else 0,
+            "locations": len(missing_locations),
+            "characters": len(missing_characters),
+            "total": (
+                (1 if cover_missing else 0)
+                + (1 if map_missing else 0)
+                + len(missing_locations)
+                + len(missing_characters)
+            ),
+        },
+    }
+
+
+async def queue_missing_art(
+    session: Session,
+    world: World,
+    *,
+    include_cover: bool = True,
+    include_map: bool = False,
+    include_locations: bool = True,
+    include_characters: bool = True,
+    max_jobs: int = 12,
+) -> dict[str, Any]:
+    """Queue image-generation jobs for missing art assets, capped by `max_jobs`."""
+    from config import resolve_default_checkpoint
+    from services.image_submission import submit_image_job
+
+    preview = compute_missing_art(session, world)
+    checkpoint = resolve_default_checkpoint()
+    cap = max(1, min(int(max_jobs or 12), 25))
+    queued: list[dict[str, str]] = []
+
+    async def _enqueue(prompt: str, prefix: str, art_kind: str, extra: dict[str, Any]) -> None:
+        if len(queued) >= cap:
+            return
+        job = await submit_image_job(
+            session,
+            prompt=prompt,
+            checkpoint=checkpoint,
+            filename_prefix=prefix,
+            source="world_art",
+            workspace="world",
+            extra_metadata={"world_id": world.id, "art_kind": art_kind, **extra},
+        )
+        queued.append({"job_id": job.id, "art_kind": art_kind, **extra})
+
+    world_desc = (world.description or world.name or "").strip()[:260]
+    if include_cover and preview["cover_missing"]:
+        await _enqueue(
+            f"Wide establishing landscape of {world.name}, {world_desc}, atmospheric lighting, painterly detail, no text",
+            "WorldCover",
+            "cover",
+            {"label": f"{world.name} (cover)"},
+        )
+    if include_map and preview["map_missing"]:
+        await _enqueue(
+            f"Illustrated fantasy cartography map of {world.name}, {world_desc}, crisp landmarks, parchment texture, no modern text",
+            "WorldMap",
+            "map",
+            {"label": f"{world.name} (map)"},
+        )
+    if include_locations:
+        for loc_info in preview["missing_locations"]:
+            if len(queued) >= cap:
+                break
+            loc = session.get(Location, loc_info["id"])
+            if loc is None:
+                continue
+            desc = (loc.description or loc.atmosphere or world_desc).strip()[:240]
+            await _enqueue(
+                f"Atmospheric environment illustration of {loc.name} in {world.name}, {desc}, cinematic lighting, no text",
+                "LocationScene",
+                "location",
+                {"location_id": loc.id, "label": loc.name},
+            )
+    if include_characters:
+        for ch_info in preview["missing_characters"]:
+            if len(queued) >= cap:
+                break
+            ch = session.get(Character, ch_info["id"])
+            if ch is None:
+                continue
+            tags = ", ".join(list(ch.visual_tags or [])[:8])
+            desc = (tags or ch.description or ch.name).strip()[:240]
+            await _enqueue(
+                f"Character portrait of {ch.name}, {desc}, expressive lighting, upper body portrait, clean background, no text",
+                "CharacterPortrait",
+                "character",
+                {"character_id": ch.id, "label": ch.name},
+            )
+
+    return {
+        **preview,
+        "dry_run": False,
+        "queued_count": len(queued),
+        "capped_at": cap,
+        "jobs": queued,
+    }

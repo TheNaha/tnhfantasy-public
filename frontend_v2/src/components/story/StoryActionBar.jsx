@@ -204,7 +204,7 @@ export default React.memo(function StoryActionBar({
                                         : "text-gray-400 hover:text-gray-200"
                                 )}
                             >
-                                Beat
+                                Write
                             </button>
                             <button
                                 type="button"
@@ -215,10 +215,10 @@ export default React.memo(function StoryActionBar({
                                         ? "bg-amber-500/25 text-amber-200"
                                         : "text-gray-400 hover:text-gray-200"
                                 )}
-                                title="Steer the AI before continuing"
+                                title="Guide the AI before continuing"
                             >
                                 <Target size={10} />
-                                <span>Steer</span>
+                                <span>Direct</span>
                                 {aiDirective?.trim() && (
                                     <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
                                 )}
@@ -245,7 +245,7 @@ export default React.memo(function StoryActionBar({
                                     )}
                                     title={r === 'user' ? "Add as user input (>)" : r === 'director' ? "Add as director guidance note" : "Add as narrator prose"}
                                 >
-                                    {r}
+                                    {r === 'user' ? 'You' : r === 'director' ? 'Note' : 'Narrator'}
                                 </button>
                             ))}
                         </div>

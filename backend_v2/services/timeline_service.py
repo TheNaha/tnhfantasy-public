@@ -36,6 +36,7 @@ DEFAULT_START_PHASE = "Evening"
 DEFAULT_START_LOCATION_LABEL = "Starting Scene"
 GENESIS_SUMMARY = "Timeline begins"
 DEFAULT_CALENDAR_PHASES = ["Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"]
+DEFAULT_CALENDAR_PHASE_STARTS = [300, 480, 720, 840, 1080, 1260]  # 05:00, 08:00, 12:00, 14:00, 18:00, 21:00
 DEFAULT_DAY_NOUN = "Day"
 
 
@@ -123,9 +124,9 @@ def resolve_calendar(world) -> dict:
             phases.append({"name": name, "start_tick": start})
 
     if not phases:
-        count = len(DEFAULT_CALENDAR_PHASES)
         phases = [
-            {"name": name, "start_tick": (i * ticks_per_day) // count} for i, name in enumerate(DEFAULT_CALENDAR_PHASES)
+            {"name": name, "start_tick": (start * ticks_per_day) // 1440}
+            for name, start in zip(DEFAULT_CALENDAR_PHASES, DEFAULT_CALENDAR_PHASE_STARTS)
         ]
 
     phases.sort(key=lambda band: band["start_tick"])
@@ -666,6 +667,12 @@ def sync_timeline_owners(session: Session, commit: TimelineCommit) -> None:
     timeline = session.get(Timeline, commit.timeline_id)
     if timeline is None or not (timeline.chat_id and timeline.story_id):
         return
+    # Never mirror a non-HEAD commit onto the live chat/story owners: a late
+    # post-turn updater sealing an older commit would otherwise roll back the
+    # live clock and wipe consequence_threads written by newer pulses/beats.
+    live_head = head_commit(session, timeline)
+    if live_head is not None and live_head.id != commit.id and (commit.seq or 0) < (live_head.seq or 0):
+        return
     snap = commit.snapshot_after
     if not isinstance(snap, dict):
         return
@@ -673,20 +680,40 @@ def sync_timeline_owners(session: Session, commit: TimelineCommit) -> None:
     if not isinstance(lived, dict) or not lived:
         return
     now = datetime.now(timezone.utc)
+    wc = lived.get("world_clock") if isinstance(lived.get("world_clock"), dict) else {}
+    cand_day = wc.get("day") if isinstance(wc.get("day"), int) else None
+    cand_tick = wc.get("tick") if isinstance(wc.get("tick"), int) else None
+
+    def _merge_forward(existing_snap: dict | None, incoming: dict) -> dict:
+        out = _copy.deepcopy(incoming)
+        if not isinstance(existing_snap, dict):
+            return out
+        ewc = existing_snap.get("world_clock") if isinstance(existing_snap.get("world_clock"), dict) else {}
+        e_day = ewc.get("day") if isinstance(ewc.get("day"), int) else 0
+        e_tick = ewc.get("tick") if isinstance(ewc.get("tick"), int) else 0
+        if cand_day is not None and (cand_day, cand_tick or 0) < (e_day, e_tick):
+            out["world_clock"] = _copy.deepcopy(ewc)
+        if not out.get("consequence_threads") and existing_snap.get("consequence_threads"):
+            out["consequence_threads"] = _copy.deepcopy(existing_snap["consequence_threads"])
+        if not out.get("world_flags") and existing_snap.get("world_flags"):
+            out["world_flags"] = _copy.deepcopy(existing_snap["world_flags"])
+        return out
+
     chat = session.get(Chat, timeline.chat_id)
     if chat is not None:
-        chat.state_snapshot = _copy.deepcopy(lived)
+        chat.state_snapshot = _merge_forward(chat.state_snapshot, lived)
         if commit.clock_location_id:
             chat.location_id = commit.clock_location_id
         if commit.clock_location_label:
             chat.story_location = commit.clock_location_label
-        if commit.clock_phase:
-            chat.story_time = commit.clock_phase
+        eff_phase = (chat.state_snapshot.get("world_clock") or {}).get("time_of_day") or commit.clock_phase
+        if eff_phase:
+            chat.story_time = eff_phase
         chat.updated_at = now
         session.add(chat)
     story = session.get(Story, timeline.story_id)
     if story is not None:
-        story.state_snapshot = _copy.deepcopy(lived)
+        story.state_snapshot = _merge_forward(story.state_snapshot, lived)
         story.updated_at = now
         session.add(story)
     session.flush()

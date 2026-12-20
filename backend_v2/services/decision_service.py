@@ -268,6 +268,10 @@ class DecisionService:
         try:
             import asyncio
 
+            # Cap local CPU Laya wait so a slow/stalled fallback cannot block
+            # post-turn audit/overseer pipelines for 150s and let stale snapshots
+            # collide with newer pulses.
+            eff_timeout = min(float(timeout), 30.0)
             res = await asyncio.wait_for(
                 asyncio.to_thread(
                     runner.evaluate,
@@ -275,7 +279,7 @@ class DecisionService:
                     questions=questions,
                     model_id=model_id,
                 ),
-                timeout=timeout,
+                timeout=eff_timeout,
             )
             return parse_director_result(
                 res.get("answers") or {},
@@ -788,6 +792,22 @@ class DecisionService:
                             state_snapshot=state_snapshot,
                         )
                     else:
+                        if kind == "local_laya" and stage == "audit":
+                            # Post-turn audit is best-effort; skip slow local CPU
+                            # Laya inference so turns do not stall waiting on a
+                            # fallback when no remote/modal/beam worker responded.
+                            logger.info("director_local_laya_skipped_for_audit", model_id=model_id)
+                            attempts.append(
+                                {
+                                    "kind": kind,
+                                    "provider_id": provider_id,
+                                    "model_id": model_id,
+                                    "ok": False,
+                                    "latency_ms": 0.0,
+                                    "error": "skipped for post-turn audit",
+                                }
+                            )
+                            continue
                         tier = {
                             "remote_laya": self._try_remote_agent,
                             "modal_laya": self._try_modal_laya,

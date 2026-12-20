@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { Check, Copy, Terminal } from 'lucide-react';
 import MacroText from '../common/MacroText';
+import { copyToClipboard } from '../../utils/clipboard';
 
 const IMAGE_RE = /!\[([^\]]*)\]\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/g;
 const FENCED_CODE_RE = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
@@ -9,10 +10,11 @@ const FENCED_CODE_RE = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
 function TerminalCodeBlock({ lang, code }) {
     const [copied, setCopied] = useState(false);
     const handleCopy = () => {
-        navigator.clipboard?.writeText(code).then(() => {
+        copyToClipboard(code).then((ok) => {
+            if (!ok) return;
             setCopied(true);
             setTimeout(() => setCopied(false), 1500);
-        }).catch(() => {});
+        });
     };
     return (
         <div
@@ -274,7 +276,10 @@ const TavernMessage = memo(function TavernMessage({
     }
 
     return (
-        <div className={clsx('flex flex-col gap-4 break-words', sizeCls)}>
+        <div
+            className={clsx('flex flex-col gap-4 break-words', sizeCls)}
+            style={!isUser ? { fontFamily: 'var(--world-prose-font, inherit)' } : undefined}
+        >
             {blocks.map((block, bIdx) => {
                 if (block.type === 'image') {
                     return <InlineCardImage key={`img-${bIdx}`} src={block.src} alt={block.alt} />;

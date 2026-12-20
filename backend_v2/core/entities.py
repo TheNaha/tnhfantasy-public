@@ -1747,6 +1747,11 @@ class Persona(SQLModel, table=True):
     # Home world (soft scope): offered everywhere with a badge, never gated —
     # a persona is the user, and crossovers should not fight the user.
     world_id: str = Field(foreign_key="worlds.id", index=True)
+    # Persistent cross-world journal entries (list of {id, world_id, world_name, chat_id, note, created_at})
+    journal: list[dict[str, Any]] = Field(
+        default_factory=list,
+        sa_column=Column(MutableList.as_mutable(JSON), default=list),
+    )
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 

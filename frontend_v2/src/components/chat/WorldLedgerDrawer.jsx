@@ -88,6 +88,7 @@ export default function WorldLedgerDrawer({
     const [togglingLens, setTogglingLens] = useState(null);
     const [handingOff, setHandingOff] = useState(false);
     const [lastCheck, setLastCheck] = useState(null);
+    const [excludedCompanions, setExcludedCompanions] = useState(() => new Set());
 
     const worldId = activeChat?.world_id || activeWorld?.id || null;
     const timelineId = activeChat?.timeline_id || null;
@@ -368,11 +369,56 @@ export default function WorldLedgerDrawer({
                             }
                         }
                         if (exits.length === 0) return null;
+                        const sceneCompanions = [];
+                        if (linkedCharacter?.id && !['entity', 'interface', 'object', 'place', 'setting'].includes(String(linkedCharacter.presence_kind || '').toLowerCase())) {
+                            sceneCompanions.push({ id: linkedCharacter.id, name: linkedCharacter.name });
+                        }
+                        const extraIds = Array.isArray(activeChat?.additional_character_ids) ? activeChat.additional_character_ids : [];
+                        const worldChars = Array.isArray(dashboard?.characters) ? dashboard.characters : [];
+                        for (const eid of extraIds) {
+                            if (sceneCompanions.some((c) => c.id === eid)) continue;
+                            const found = worldChars.find((c) => c.id === eid);
+                            if (found && !['entity', 'interface', 'object', 'place', 'setting'].includes(String(found.presence_kind || '').toLowerCase())) {
+                                sceneCompanions.push({ id: found.id, name: found.name });
+                            }
+                        }
+                        const accompanyIds = sceneCompanions
+                            .filter((c) => !excludedCompanions.has(c.id))
+                            .map((c) => c.id);
                         return (
-                            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2">
+                            <div className="pt-3.5 border-t border-white/[0.07] space-y-2">
                                 <span className="text-2xs font-semibold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
                                     <Compass size={12} /> Connected Places ({exits.length})
                                 </span>
+                                {sceneCompanions.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-2xs text-gray-500">Bring along:</span>
+                                        {sceneCompanions.map((comp) => {
+                                            const on = !excludedCompanions.has(comp.id);
+                                            return (
+                                                <button
+                                                    key={comp.id}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setExcludedCompanions((prev) => {
+                                                            const next = new Set(prev);
+                                                            if (next.has(comp.id)) next.delete(comp.id);
+                                                            else next.add(comp.id);
+                                                            return next;
+                                                        });
+                                                    }}
+                                                    className={`px-2 py-0.5 rounded-full text-2xs border transition-colors ${
+                                                        on
+                                                            ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                                                            : 'bg-white/[0.03] border-white/10 text-gray-500 line-through'
+                                                    }`}
+                                                >
+                                                    {comp.name}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
                                 <div className="space-y-1.5">
                                     {exits.slice(0, 6).map((ex) => (
                                         <button
@@ -382,10 +428,14 @@ export default function WorldLedgerDrawer({
                                             onClick={async () => {
                                                 setPulsing(true);
                                                 try {
-                                                    await api.post(`/api/v2/timelines/${timelineId}/travel`, {
+                                                    const res = await api.post(`/api/v2/timelines/${timelineId}/travel`, {
                                                         destination_location_id: ex.id,
+                                                        accompany_character_ids: accompanyIds,
                                                     });
-                                                    toast.success(`Traveled to ${ex.name} (+${ex.mins}m)`);
+                                                    const brought = Array.isArray(res?.accompanied_characters) && res.accompanied_characters.length > 0
+                                                        ? ` with ${res.accompanied_characters.map((c) => c.name).join(', ')}`
+                                                        : '';
+                                                    toast.success(`Traveled to ${ex.name}${brought} (+${ex.mins}m)`);
                                                     refetchDashboard?.();
                                                     onRefreshRun?.();
                                                 } catch (err) {
@@ -420,6 +470,8 @@ export default function WorldLedgerDrawer({
                             const locLabel = locNames[locId] || '';
                             for (const row of rows || []) {
                                 if (row.cast_tier === 'role') continue;
+                                const pk = String(row.presence_kind || '').trim().toLowerCase();
+                                if (['entity', 'interface', 'object', 'place', 'setting'].includes(pk)) continue;
                                 const rLocName = row.location_name || locLabel;
                                 const rLoc = rLocName.trim().toLowerCase();
                                 const rid = row.character_id || row.id;
@@ -429,9 +481,9 @@ export default function WorldLedgerDrawer({
                         }
                         if (elsewhere.length === 0) return null;
                         return (
-                            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2">
+                            <div className="pt-3.5 border-t border-white/[0.07] space-y-2">
                                 <span className="text-2xs font-semibold uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
-                                    <Users size={12} /> Elsewhere Right Now ({elsewhere.length})
+                                    <Users size={12} /> Elsewhere ({elsewhere.length})
                                 </span>
                                 <div className="space-y-1">
                                     {elsewhere.slice(0, 5).map((npc) => (
@@ -504,13 +556,13 @@ export default function WorldLedgerDrawer({
                             title="Merge duplicate run memories and refresh semantic embeddings"
                         >
                             {consolidating ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
-                            {consolidating ? 'Consolidating memories…' : 'Consolidate Memories (Lorekeeper)'}
+                            {consolidating ? 'Consolidating…' : 'Tidy Memories (GM Tool)'}
                         </button>
                     )}
 
                     {/* Faction Standing & Heat */}
                     {Array.isArray(snap.factions) && snap.factions.length > 0 && (
-                        <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2">
+                        <div className="pt-3.5 border-t border-white/[0.07] space-y-2">
                             <span className="text-2xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
                                 <Shield size={12} /> Factions &amp; Standing ({snap.factions.length})
                             </span>
@@ -536,10 +588,10 @@ export default function WorldLedgerDrawer({
                     )}
 
                     {/* Active Consequence Threads & Rumors */}
-                    <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2">
+                    <div className="pt-3.5 border-t border-white/[0.07] space-y-2">
                         <div className="flex items-center justify-between">
                             <span className="text-2xs font-semibold uppercase tracking-wider text-gray-300 flex items-center gap-1.5">
-                                <Flame size={12} className="text-orange-400" /> Consequences &amp; Rumors ({activeThreads.length})
+                                <Flame size={12} className="text-orange-400" /> Active Threads ({activeThreads.length})
                             </span>
                         </div>
                         {activeThreads.length > 0 ? (
@@ -547,15 +599,16 @@ export default function WorldLedgerDrawer({
                                 {activeThreads.map((t) => {
                                     const dl = formatDeadlineBadge(t, clock.day || 1, clock.tick, cal.ticks_per_day);
                                     return (
-                                        <div key={t.id} className="rounded-lg bg-black/35 border border-white/10 p-2 space-y-1">
+                                        <div key={t.id} className="rounded-xl bg-white/[0.035] hover:bg-white/[0.05] p-2.5 space-y-1 transition-colors">
                                             <div className="flex items-center gap-1.5 flex-wrap">
                                                 <span className={clsx(
-                                                    'text-3xs px-1.5 py-0.5 rounded uppercase font-semibold whitespace-nowrap shrink-0',
+                                                    'text-3xs px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1',
                                                     t.status === 'escalating'
-                                                        ? 'bg-red-500/20 text-red-200 border border-red-400/30'
-                                                        : 'bg-amber-500/15 text-amber-200 border border-amber-400/25'
+                                                        ? 'bg-rose-500/15 text-rose-200'
+                                                        : 'bg-amber-500/12 text-amber-200'
                                                 )}>
-                                                    {t.scope} · {t.status}
+                                                    <span className={clsx('w-1.5 h-1.5 rounded-full', t.status === 'escalating' ? 'bg-rose-400' : 'bg-amber-400')} />
+                                                    {t.status ? t.status.charAt(0).toUpperCase() + t.status.slice(1) : 'Active'} · {t.scope ? t.scope.charAt(0).toUpperCase() + t.scope.slice(1) : 'Local'}
                                                 </span>
                                                 {dl && (
                                                     <span
@@ -593,7 +646,7 @@ export default function WorldLedgerDrawer({
 
                     {/* Local Tier 1 Role NPCs */}
                     {roleFixturesHere.length > 0 && (
-                        <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2">
+                        <div className="pt-3.5 border-t border-white/[0.07] space-y-2">
                             <div className="text-2xs font-semibold uppercase tracking-wider text-gray-300 flex items-center gap-1.5">
                                 <Users size={12} className="text-sky-400" /> Local Role Fixtures ({roleFixturesHere.length})
                             </div>
@@ -625,7 +678,7 @@ export default function WorldLedgerDrawer({
 
             {subTab === 'persona' && (
                 <div className="space-y-4">
-                    <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2.5">
+                    <div className="pt-3.5 border-t border-white/[0.07] space-y-2.5">
                         <div className="text-2xs font-semibold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
                             <User size={12} /> Living As
                         </div>
@@ -744,7 +797,7 @@ export default function WorldLedgerDrawer({
                     )}
 
                     {/* Inventory / Possessions */}
-                    <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2">
+                    <div className="pt-3.5 border-t border-white/[0.07] space-y-2">
                         <div className="text-2xs font-semibold uppercase tracking-wider text-gray-300 flex items-center gap-1.5">
                             <Briefcase size={12} className="text-amber-300" /> Possessions ({inventory.length})
                         </div>
@@ -760,7 +813,7 @@ export default function WorldLedgerDrawer({
                                 ))}
                             </div>
                         ) : (
-                            <p className="text-xs text-gray-500">No tracked items yet.</p>
+                            <p className="text-xs text-gray-500">Empty pack — items picked up during play appear here.</p>
                         )}
                     </div>
                 </div>

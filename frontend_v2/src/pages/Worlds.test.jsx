@@ -305,12 +305,12 @@ describe('Worlds page', () => {
                     hours_per_day: 24,
                     minutes_per_hour: 60,
                     phases: [
-                        { name: 'Dawn', start_tick: 0 },
-                        { name: 'Morning', start_tick: 240 },
-                        { name: 'Midday', start_tick: 480 },
-                        { name: 'Afternoon', start_tick: 720 },
-                        { name: 'Evening', start_tick: 960 },
-                        { name: 'Night', start_tick: 1200 },
+                        { name: 'Dawn', start_tick: 300 },
+                        { name: 'Morning', start_tick: 480 },
+                        { name: 'Midday', start_tick: 720 },
+                        { name: 'Afternoon', start_tick: 840 },
+                        { name: 'Evening', start_tick: 1080 },
+                        { name: 'Night', start_tick: 1260 },
                     ],
                 },
             });

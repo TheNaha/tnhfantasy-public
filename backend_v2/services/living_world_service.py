@@ -183,6 +183,7 @@ def resolve_world_presence(
             matched_loc = loc_by_name.get(char.default_location.strip().lower())
             source = "pinned_role" if tier == "role" else "default_location"
 
+        _is_non_living = pk in ("entity", "interface", "object", "place", "setting")
         card = {
             "character_id": char.id,
             "name": char.name,
@@ -191,7 +192,11 @@ def resolve_world_presence(
             "cast_tier": tier,
             "binding_scope": scope,
             "role_function": role_fn,
-            "activity": activity or role_fn or (f"At {matched_loc.name}" if matched_loc else "Roaming"),
+            "activity": (
+                activity
+                or role_fn
+                or (f"At {matched_loc.name}" if matched_loc else ("Stationary" if _is_non_living else "Roaming"))
+            ),
             "source": source,
             "location_id": matched_loc.id if matched_loc else None,
             "location_name": matched_loc.name if matched_loc else (char.default_location or None),
@@ -338,6 +343,7 @@ def execute_world_travel(
     timeline: Timeline,
     *,
     destination_location_id: str,
+    accompany_character_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Travel along the location graph, advancing the timeline's world_clock & commits.
 
@@ -436,6 +442,33 @@ def execute_world_travel(
     formatted_clock = timeline_service.format_clock_tick(world, new_day, new_tick)
 
     now = datetime.now(timezone.utc)
+    accompanied_characters: list[dict[str, str]] = []
+    if accompany_character_ids:
+        wb = dict(snap.get("npc_whereabouts") or {}) if isinstance(snap.get("npc_whereabouts"), dict) else {}
+        seen_accompany: set[str] = set()
+        for cid in accompany_character_ids:
+            if not cid or cid in seen_accompany:
+                continue
+            seen_accompany.add(cid)
+            comp = session.get(Character, cid)
+            if comp is None or (comp.world_id and comp.world_id != timeline.world_id):
+                continue
+            _pk = (getattr(comp, "presence_kind", None) or "").strip().lower()
+            if _pk in ("entity", "interface", "object", "place", "setting"):
+                continue
+            wb[comp.name] = {
+                "location": dest.name,
+                "activity": f"Traveling to {dest.name}",
+                "day": new_day,
+                "tick": new_tick,
+            }
+            accompanied_characters.append({"id": comp.id, "name": comp.name})
+        if accompanied_characters:
+            snap["npc_whereabouts"] = wb
+
+    companion_suffix = (
+        f" with {', '.join(c['name'] for c in accompanied_characters)}" if accompanied_characters else ""
+    )
     clock["day"] = new_day
     clock["tick"] = new_tick
     clock["time_of_day"] = new_phase
@@ -447,7 +480,7 @@ def execute_world_travel(
             "tick": new_tick,
             "time": new_phase,
             "location": dest.name,
-            "event": f"Traveled to {dest.name} ({travel_ticks} ticks).",
+            "event": f"Traveled to {dest.name}{companion_suffix} ({travel_ticks} ticks).",
             "timestamp": now.isoformat(),
         }
     )
@@ -541,6 +574,7 @@ def execute_world_travel(
             "formatted": formatted_clock,
         },
         "present_characters": present,
+        "accompanied_characters": accompanied_characters,
         "crossed_tick_phase": crossed_tick_phase,
         "auto_tick_scheduled": auto_tick_scheduled,
     }
@@ -691,7 +725,12 @@ async def run_world_pulse(
     for t in active_threads:
         dl = thread_deadline_status(t, current_day=new_day, current_tick=new_tick, ticks_per_day=tpd)
         if dl and dl["overdue"] and t.get("status") == "active":
-            overdue_updates.append({**t, "status": "escalating"})
+            next_scope = (
+                "faction"
+                if t.get("scope") == "local"
+                else ("world" if t.get("scope") == "faction" else t.get("scope", "local"))
+            )
+            overdue_updates.append({**t, "status": "escalating", "scope": next_scope})
     if overdue_updates:
         snap = merge_state_deltas(
             snap,
@@ -768,13 +807,37 @@ async def run_world_pulse(
             chronicle_text = ""
 
     if not chronicle_text:
-        present_names = [c["name"] for c in present_here[:3]]
+        present_names = [
+            c["name"]
+            for c in present_here
+            if str(c.get("presence_kind") or "").strip().lower()
+            not in ("entity", "interface", "object", "place", "setting")
+        ][:3]
         clean_reason = reason.rstrip(".… ").strip()
         parts = [f"{formatted_clock} — {clean_reason}."]
         if present_names:
             parts.append(f"At {cur_loc_name}: {', '.join(present_names)}.")
-        if active_threads:
-            parts.append(f"Ripples continue from: {active_threads[0]['summary']}")
+        # Never broadcast private witness-scoped secrets into narrator chat history,
+        # and avoid copy-pasting the exact same unchanged summary on every pulse.
+        public_threads = [
+            t for t in active_threads
+            if t.get("scope") == "world" or not (t.get("witnesses") or [])
+        ]
+        recent_pulse_texts = ""
+        if owner_chat is not None:
+            _recent_pms = session.exec(
+                select(Message)
+                .where(Message.chat_id == owner_chat.id, Message.kind == MessageKind.NARRATOR)
+                .order_by(Message.created_at.desc())
+                .limit(10)
+            ).all()
+            recent_pulse_texts = "\n".join(str(pm.content or "") for pm in _recent_pms)
+        if overdue_updates:
+            pub_overdue = [t for t in overdue_updates if t.get("scope") == "world" or not (t.get("witnesses") or [])]
+            if pub_overdue:
+                parts.append(f"Escalated: {pub_overdue[0]['summary']}")
+        elif public_threads and public_threads[0]["summary"] not in recent_pulse_texts:
+            parts.append(f"Ripples continue from: {public_threads[0]['summary']}")
         chronicle_text = " ".join(parts)
 
     if thread_updates:
@@ -832,9 +895,19 @@ async def run_world_pulse(
     rumor_spreads: list[str] = []
     if crossed_phase or clean_mins >= 30:
         cur_threads = list(normalize_consequence_threads(snap))
+        def _clip_words(val: str, limit: int = 72) -> str:
+            txt = " ".join(str(val or "").split())
+            if len(txt) <= limit:
+                return txt
+            cut = txt[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—.")
+            return f"{cut}…" if cut else txt[:limit]
+
         by_loc_names: dict[str, list[str]] = {}
         for _loc_id, _occ_list in (presence.get("by_location") or {}).items():
             for _occ in _occ_list or []:
+                _pk = str(_occ.get("presence_kind") or "").strip().lower()
+                if _pk in ("entity", "interface", "object", "place", "setting"):
+                    continue
                 _lname = str(_occ.get("location_name") or "").strip().lower()
                 _cname = str(_occ.get("name") or "").strip()
                 if _lname and _cname:
@@ -849,12 +922,16 @@ async def run_world_pulse(
                 continue
             wits = list(th.get("witnesses") or [])
             wits_low = {str(w).strip().lower() for w in wits}
-            # If anyone present knows (or it's a public/local rumor), nearby NPCs hear it
+            summary_low = str(th.get("summary") or "").lower()
+            # Skip non-living entities (filtered above) and skip NPCs already named as
+            # the subject of the rumor (no "Orin heard about 'Orin...'").
             for npc_nm in here_npcs:
-                if npc_nm.lower() not in wits_low and len(wits) < 8:
+                if npc_nm.lower() in wits_low or npc_nm.lower() in summary_low:
+                    continue
+                if len(wits) < 8:
                     wits.append(npc_nm)
                     wits_low.add(npc_nm.lower())
-                    rumor_spreads.append(f"{npc_nm} heard about '{th['summary'][:48]}'")
+                    rumor_spreads.append(f"{npc_nm} heard about '{_clip_words(th['summary'], 72)}'")
                     _threads_dirty = True
                     if not crossed_phase:
                         break
@@ -987,7 +1064,11 @@ def apply_automatic_phase_pulse(
         dl = thread_deadline_status(t, current_day=next_day, current_tick=next_tick, ticks_per_day=tpd)
         if dl and dl["overdue"] and t.get("status") != "escalating":
             escalated.append(t)
-            overdue_updates.append({**t, "status": "escalating"})
+            next_scope = (
+                "faction" if t.get("scope") == "local"
+                else ("world" if t.get("scope") == "faction" else t.get("scope", "local"))
+            )
+            overdue_updates.append({**t, "status": "escalating", "scope": next_scope})
 
     updated_snap = snapshot_copy(snapshot)
     if overdue_updates:

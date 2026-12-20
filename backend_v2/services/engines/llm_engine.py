@@ -516,6 +516,7 @@ class OpenAICompatLLMEngine(InProcessEngine):
         base_url: Optional[str] = None,
         default_rp_model: Optional[str] = None,
         default_util_model: Optional[str] = None,
+        reasoning_effort: Optional[str] = None,
         **kwargs: Any,
     ):
         super().__init__(provider_id)
@@ -526,6 +527,8 @@ class OpenAICompatLLMEngine(InProcessEngine):
         self.default_model = default_model
         self.default_rp_model = default_rp_model
         self.default_util_model = default_util_model
+        raw_effort = str(reasoning_effort or "").strip().lower()
+        self.reasoning_effort = raw_effort if raw_effort in ("none", "low", "medium", "high") else None
         self._http: Optional[httpx.AsyncClient] = None
 
     def get_http_client(self) -> httpx.AsyncClient:
@@ -678,6 +681,9 @@ class OpenAICompatLLMEngine(InProcessEngine):
                 payload[param] = workflow[param]
         if workflow.get("max_output_tokens") is not None:
             payload["max_tokens"] = workflow["max_output_tokens"]
+        effort = str(workflow.get("reasoning_effort") or self.reasoning_effort or "").strip().lower()
+        if effort in ("none", "low", "medium", "high"):
+            payload["reasoning_effort"] = effort
 
         # `stream_options` lets OpenAI-compatible endpoints that support
         # `include_usage` report usage; endpoints that ignore unknown keys keep

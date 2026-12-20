@@ -26,8 +26,10 @@ export default function ChatInputContainer({
     handleSendMessage, canSend,
     isGeneratingReply, handleCancelStreaming,
     turnDirective, setTurnDirective,
+    pendingFateRoll, setPendingFateRoll,
     handleChatUpdate,
     onOpenFullSettings,
+    maxWidthCls = 'max-w-4xl',
     onNarrativeBeatCreated,
 }) {
     const handleSelectMention = useCallback((item, startIndex, endIndex) => {
@@ -95,6 +97,23 @@ export default function ChatInputContainer({
         }
     }, [activeChatId, submittingNarrative, message, narrativeSkipMins, setMessage, onNarrativeBeatCreated]);
 
+    const [lensActionChips, setLensActionChips] = useState([]);
+    const [showLensChips, setShowLensChips] = useState(false);
+
+    const handleToggleLensChips = useCallback(async () => {
+        if (!activeChatId) return;
+        const next = !showLensChips;
+        setShowLensChips(next);
+        if (next) {
+            try {
+                const res = await api.get(`/api/v2/chats/${activeChatId}/suggested-actions`);
+                setLensActionChips(Array.isArray(res?.chips) ? res.chips : []);
+            } catch {
+                setLensActionChips([]);
+            }
+        }
+    }, [activeChatId, showLensChips]);
+
     const handleComposerSubmit = useCallback(() => {
         if (playMode === 'narrative') {
             handleSendNarrativeBeat();
@@ -161,11 +180,15 @@ export default function ChatInputContainer({
         else if (roll >= fateDifficulty) outcome = 'Success!';
         else outcome = 'Failure';
 
-        const fateText = `*Attempts a [${fateSkill}] check (DC ${fateDifficulty}) — Rolled ${roll} → ${outcome}* `;
-        setMessage((prev) => (prev ? `${prev.trim()}\n${fateText}` : fateText));
+        if (setPendingFateRoll) {
+            setPendingFateRoll({ skill: fateSkill, dc: fateDifficulty, roll, outcome });
+        } else {
+            const fateText = `*Attempts a [${fateSkill}] check (DC ${fateDifficulty}) — Rolled ${roll} → ${outcome}* `;
+            setMessage((prev) => (prev ? `${prev.trim()}\n${fateText}` : fateText));
+        }
         setShowFateMenu(false);
         setTimeout(() => textareaRef.current?.focus(), 10);
-    }, [fateDifficulty, fateSkill, setMessage, textareaRef]);
+    }, [fateDifficulty, fateSkill, setMessage, setPendingFateRoll, textareaRef]);
 
     const handleInsertFateGate = useCallback(() => {
         const gateText = `[Fate Check Gate: Require ${fateSkill} (DC ${fateDifficulty})] `;
@@ -207,7 +230,7 @@ export default function ChatInputContainer({
             >
                 <div className="w-10 h-1 rounded-full bg-white/15 group-hover/resize:bg-cyan-400/70 transition-colors" />
             </div>
-            <div className="max-w-4xl mx-auto">
+            <div className={clsx(maxWidthCls, 'mx-auto transition-[max-width] duration-200')}>
                 {pendingAttachment && (
                     <div className="mb-2 flex items-center gap-2 px-3 py-2 bg-blue-500/10 border border-blue-500/20 rounded-xl text-sm text-blue-300">
                         <ImageIcon size={13} className="shrink-0" />
@@ -327,97 +350,77 @@ export default function ChatInputContainer({
                     </div>
                 )}
 
-                {/* Unified World Run Mode Bar: Live (Dialogue) ↔ Narrative (Prose / Timeskip) */}
-                {activeChatId && (
-                    <div className="mb-1.5 flex items-center justify-between gap-2 flex-wrap">
-                        <div className="inline-flex items-center rounded-xl bg-gray-900/80 border border-white/10 p-0.5 text-2xs">
-                            <button
-                                type="button"
-                                data-testid="play-mode-live"
-                                onClick={() => handleSwitchPlayMode('live')}
-                                className={clsx(
-                                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-all',
-                                    playMode === 'live'
-                                        ? 'bg-cyan-500/20 text-cyan-100 border border-cyan-400/35'
-                                        : 'text-gray-400 hover:text-gray-200 border border-transparent'
-                                )}
-                                title="Live Mode — direct in-character dialogue and actions"
-                            >
-                                <MessageSquare size={11} />
-                                <span>Live</span>
-                            </button>
-                            <button
-                                type="button"
-                                data-testid="play-mode-narrative"
-                                onClick={() => handleSwitchPlayMode('narrative')}
-                                className={clsx(
-                                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-all',
-                                    playMode === 'narrative'
-                                        ? 'bg-purple-500/25 text-purple-100 border border-purple-400/40'
-                                        : 'text-gray-400 hover:text-gray-200 border border-transparent'
-                                )}
-                                title="Narrative Mode — advance the same timeline with prose, timeskips, or background chronicles"
-                            >
-                                <BookOpen size={11} />
-                                <span>Narrative</span>
-                            </button>
-                        </div>
-
-                        {playMode === 'narrative' && (
-                            <div className="flex items-center gap-1 text-2xs">
-                                <Clock size={11} className="text-purple-300 shrink-0" />
-                                {[
-                                    { mins: 0, label: 'No skip' },
-                                    { mins: 30, label: '+30m' },
-                                    { mins: 120, label: '+2h' },
-                                    { mins: 240, label: '+4h Pulse' },
-                                ].map(({ mins, label }) => (
+                {/* Compact active-state status chip (only visible when non-default mode, speaker, time skip, or queued D20 roll is active) */}
+                {activeChatId && (playMode === 'narrative' || targetCharacterId || pendingFateRoll) && (
+                    <div className="mb-1.5 flex items-center justify-between gap-2 text-2xs">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                            {pendingFateRoll && (
+                                <button
+                                    type="button"
+                                    onClick={() => setPendingFateRoll?.(null)}
+                                    data-testid="pending-fate-roll-chip"
+                                    className={clsx(
+                                        'inline-flex items-center gap-1 px-2 py-0.5 rounded-full transition-colors border',
+                                        pendingFateRoll.outcome === 'Critical Failure!'
+                                            ? 'bg-rose-500/20 border-rose-400/40 text-rose-100'
+                                            : pendingFateRoll.outcome === 'Failure'
+                                                ? 'bg-amber-500/20 border-amber-400/40 text-amber-100'
+                                                : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-100'
+                                    )}
+                                    title="Remove queued D20 roll"
+                                >
+                                    <Dices size={10} />
+                                    <span>{pendingFateRoll.skill} d20={pendingFateRoll.roll} vs DC {pendingFateRoll.dc} · {pendingFateRoll.outcome}</span>
+                                    <X size={10} className="opacity-70" />
+                                </button>
+                            )}
+                            {playMode === 'narrative' && (
+                                <button
+                                    type="button"
+                                    onClick={() => handleSwitchPlayMode('live')}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-gray-200 transition-colors"
+                                    title="Switch back to Dialogue mode"
+                                >
+                                    <BookOpen size={10} style={{ color: 'var(--world-accent, #a5b4fc)' }} />
+                                    <span>Prose{narrativeSkipMins > 0 ? ` · +${narrativeSkipMins >= 60 ? `${narrativeSkipMins / 60}h` : `${narrativeSkipMins}m`}` : ''}</span>
+                                    <X size={10} className="opacity-60" />
+                                </button>
+                            )}
+                            {targetCharacterId && (() => {
+                                const c = characters.find((char) => char.id === targetCharacterId);
+                                return c ? (
                                     <button
-                                        key={mins}
                                         type="button"
-                                        onClick={() => setNarrativeSkipMins(mins)}
-                                        className={clsx(
-                                            'px-2 py-0.5 rounded-lg border transition-colors',
-                                            narrativeSkipMins === mins
-                                                ? 'bg-purple-500/25 border-purple-400/45 text-purple-100 font-semibold'
-                                                : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'
-                                        )}
+                                        onClick={() => setTargetCharacterId('')}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-gray-200 transition-colors"
+                                        title="Clear speaker focus"
                                     >
-                                        {label}
+                                        <span>→ {c.name}</span>
+                                        <X size={10} className="opacity-60" />
                                     </button>
-                                ))}
-                            </div>
-                        )}
+                                ) : null;
+                            })()}
+                        </div>
                     </div>
                 )}
 
-                {/* Docked Reply-As selector (in-flow above composer so it never overlaps the last message's buttons) */}
-                {activeChat?.additional_character_ids?.length > 0 && (
-                    <div className="mb-1.5 flex items-center justify-end">
-                        <div className="inline-flex items-center gap-2 bg-gray-900/80 border border-white/10 rounded-lg px-2.5 py-1 shadow-sm">
-                            <span className="text-2xs font-medium text-gray-400 uppercase tracking-wider">Speaker:</span>
-                            <select
-                                value={targetCharacterId}
-                                onChange={(e) => setTargetCharacterId(e.target.value)}
-                                className="bg-transparent text-xs text-blue-300 font-medium focus:outline-none appearance-none cursor-pointer max-w-[220px] truncate"
+                {showLensChips && lensActionChips.length > 0 && (
+                    <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                        {lensActionChips.map((chip, idx) => (
+                            <button
+                                key={`${chip.label}-${idx}`}
+                                type="button"
+                                onClick={() => {
+                                    setMessage(chip.prompt || chip.label);
+                                    setShowLensChips(false);
+                                }}
+                                className="px-2.5 py-1 rounded-full text-2xs bg-white/[0.05] hover:bg-white/[0.12] text-gray-100 transition-colors"
+                                style={{ boxShadow: 'inset 0 0 0 1px var(--world-accent-border, rgba(255,255,255,0.12))' }}
+                                title={chip.prompt}
                             >
-                                <option value="">{(() => {
-                                    const primary = activeChat.character_id ? characters.find(c => c.id === activeChat.character_id) : null;
-                                    if (!primary) return 'Narrator / World';
-                                    if (['entity', 'interface', 'object', 'place', 'setting'].includes(primary.presence_kind)) {
-                                        return `Narrator / World (${primary.name})`;
-                                    }
-                                    return primary.name;
-                                })()}</option>
-                                {activeChat.additional_character_ids.map(id => {
-                                    const c = characters.find(char => char.id === id);
-                                    return c ? <option key={c.id} value={c.id}>{c.name}</option> : null;
-                                })}
-                            </select>
-                            <div className="pointer-events-none text-gray-500">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-                            </div>
-                        </div>
+                                {chip.label}
+                            </button>
+                        ))}
                     </div>
                 )}
 
@@ -479,6 +482,23 @@ export default function ChatInputContainer({
 
                     {/* Right Buttons Group: Quick Instruments (Fate, Steer, Quick Tune, Suggest, Tools) + TokenMeter + Send */}
                     <div className="absolute right-2 sm:right-3 bottom-2.5 sm:bottom-3 flex items-center gap-1">
+                        {/* Quick Action: Lens-Aware Action Chips */}
+                        <button
+                            type="button"
+                            onClick={handleToggleLensChips}
+                            disabled={!activeChatId}
+                            className={clsx(
+                                "hidden sm:inline-flex px-1.5 py-1 text-2xs font-medium transition-all rounded-lg",
+                                showLensChips
+                                    ? "text-cyan-200 bg-cyan-500/20 border border-cyan-400/35"
+                                    : "text-gray-400 hover:text-cyan-300 hover:bg-cyan-500/10 disabled:opacity-40"
+                            )}
+                            title="Toggle lens-aware action suggestions"
+                            aria-label="Action Suggestions"
+                        >
+                            Choices
+                        </button>
+
                         {/* Quick Action: Fate / D20 Check */}
                         <button
                             type="button"
@@ -513,7 +533,8 @@ export default function ChatInputContainer({
                             <Target size={15} />
                         </button>
 
-                        {/* Quick Tune Sliders & Director Mode Popover */}
+                        {/* Quick Tune Sliders & Director Mode Popover (desktop; mobile uses Scene Controls) */}
+                        <div className="hidden sm:flex items-center gap-1">
                         {activeChatId && (
                             <QuickTunePopover
                                 mode="chat"
@@ -550,6 +571,7 @@ export default function ChatInputContainer({
                                 ? <Loader2 size={16} className="animate-spin" />
                                 : <Sparkles size={16} />}
                         </button>
+                        </div>
 
                         {/* Unified Story & Roleplay Tools Menu Trigger */}
                         <button
@@ -585,7 +607,7 @@ export default function ChatInputContainer({
                                     <div className="flex items-center justify-between px-3.5 py-2.5 bg-gray-800/40 border-b border-gray-700/50">
                                         <span className="font-semibold text-gray-300 text-3xs uppercase tracking-wider flex items-center gap-1.5">
                                             <Wand2 size={12} className="text-purple-400" />
-                                            Story & Roleplay Tools
+                                            Scene Controls
                                         </span>
                                         <button
                                             type="button"
@@ -596,6 +618,80 @@ export default function ChatInputContainer({
                                             <X size={13} />
                                         </button>
                                     </div>
+                                    {activeChatId && (
+                                        <div className="px-3.5 py-2.5 space-y-2 border-b border-white/[0.06] bg-white/[0.02]">
+                                            <div className="grid grid-cols-2 gap-1 bg-black/30 rounded-lg p-0.5">
+                                                <button
+                                                    type="button"
+                                                    data-testid="play-mode-live"
+                                                    onClick={() => handleSwitchPlayMode('live')}
+                                                    className={clsx(
+                                                        'inline-flex items-center justify-center gap-1.5 py-1 rounded-md text-2xs font-medium transition-colors',
+                                                        playMode === 'live' ? 'bg-white/15 text-white' : 'text-gray-400 hover:text-gray-200'
+                                                    )}
+                                                >
+                                                    <MessageSquare size={11} /> Dialogue
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    data-testid="play-mode-narrative"
+                                                    onClick={() => handleSwitchPlayMode('narrative')}
+                                                    className={clsx(
+                                                        'inline-flex items-center justify-center gap-1.5 py-1 rounded-md text-2xs font-medium transition-colors',
+                                                        playMode === 'narrative' ? 'bg-white/15 text-white' : 'text-gray-400 hover:text-gray-200'
+                                                    )}
+                                                >
+                                                    <BookOpen size={11} /> Prose
+                                                </button>
+                                            </div>
+                                            {playMode === 'narrative' && (
+                                                <div className="flex items-center gap-1 text-2xs">
+                                                    <Clock size={11} className="text-gray-400 shrink-0" />
+                                                    {[
+                                                        { mins: 0, label: 'Now' },
+                                                        { mins: 30, label: '+30m' },
+                                                        { mins: 120, label: '+2h' },
+                                                        { mins: 240, label: '+4h' },
+                                                    ].map(({ mins, label }) => (
+                                                        <button
+                                                            key={mins}
+                                                            type="button"
+                                                            onClick={() => setNarrativeSkipMins(mins)}
+                                                            className={clsx(
+                                                                'flex-1 py-0.5 rounded-md text-center transition-colors',
+                                                                narrativeSkipMins === mins ? 'bg-white/15 text-white font-semibold' : 'text-gray-400 hover:bg-white/5 hover:text-gray-200'
+                                                            )}
+                                                        >
+                                                            {label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            )}
+                                            {activeChat?.additional_character_ids?.length > 0 && (
+                                                <div className="flex items-center gap-2 pt-0.5">
+                                                    <span className="text-2xs text-gray-400 shrink-0">Speaker</span>
+                                                    <select
+                                                        value={targetCharacterId}
+                                                        onChange={(e) => setTargetCharacterId(e.target.value)}
+                                                        className="flex-1 min-w-0 bg-black/35 border border-white/10 rounded-md px-2 py-1 text-2xs text-gray-200 focus:outline-none"
+                                                    >
+                                                        <option value="">{(() => {
+                                                            const primary = activeChat.character_id ? characters.find(c => c.id === activeChat.character_id) : null;
+                                                            if (!primary) return 'Narrator / World';
+                                                            if (['entity', 'interface', 'object', 'place', 'setting'].includes(primary.presence_kind)) {
+                                                                return `Narrator (${primary.name})`;
+                                                            }
+                                                            return primary.name;
+                                                        })()}</option>
+                                                        {activeChat.additional_character_ids.map(id => {
+                                                            const c = characters.find(char => char.id === id);
+                                                            return c ? <option key={c.id} value={c.id}>{c.name}</option> : null;
+                                                        })}
+                                                    </select>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
 
                                     <div className="p-2 space-y-2.5 max-h-[75vh] overflow-y-auto custom-scrollbar">
                                         {/* Section 1: Visuals & Media */}

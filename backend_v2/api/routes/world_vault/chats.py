@@ -396,6 +396,7 @@ class SendMessageRequest(BaseModel):
     narrate: bool = False
     max_agentic_depth: int | None = None
     target_character_id: str | None = None
+    fate_roll: dict | None = None
     # Which thread to continue. Omitted means the original thread, which is the
     # same `branch_id IS NULL` convention the message read and `create_branch`
     # use. Without this field a forked thread could be read but never continued:
@@ -1164,22 +1165,28 @@ def create_chat(
     session.commit()
     session.refresh(chat)
 
-    # If a character is assigned, inject their first_mes as the opening message
-    if chat.character_id:
-        character = character_repo.get(chat.character_id)
-        if character and (req.override_greeting or character.first_mes):
-            # Apply basic template variable substitution before persisting
-            raw_mes = req.override_greeting or character.first_mes
+    # Inject the opening message: explicit override > scenario opening_message > character first_mes.
+    _scen_opening = None
+    if chat.scenario_id and not req.override_greeting:
+        from core.entities import Scenario as _ScenarioModel
+
+        _scen_row = session.get(_ScenarioModel, chat.scenario_id)
+        if _scen_row and (_scen_row.opening_message or "").strip():
+            _scen_opening = _scen_row.opening_message.strip()
+    if chat.character_id or _scen_opening or req.override_greeting:
+        character = character_repo.get(chat.character_id) if chat.character_id else None
+        raw_mes = req.override_greeting or _scen_opening or (character.first_mes if character else None)
+        if raw_mes:
             first_mes = substitute_tavern_vars(
                 raw_mes,
-                char=character.name or "",
+                char=(character.name if character else "") or "",
                 user=chat.persona_name or "User",
                 persona_description=chat.persona_description or "",
-                original=character.description or "",
+                original=(character.description if character else "") or "",
             )
             opening = Message(
                 chat_id=chat.id,
-                role=MessageRole.CHAR,
+                role=MessageRole.CHAR if character else MessageRole.SYSTEM,
                 content=first_mes,
                 created_at=datetime.now(timezone.utc),
                 updated_at=datetime.now(timezone.utc),
@@ -1685,12 +1692,88 @@ def _add_message_prep_sync(
     ):
         raise ValidationError("Message content must not be blank", field="content")
 
+    # Optional structured Fate / D20 skill check: server-recorded metadata +
+    # automatic consequence_thread seeding & tension bump on failures.
+    msg_meta: dict = {}
+    eff_content = request.content
+    if request.role == MessageRole.USER and isinstance(request.fate_roll, dict):
+        import secrets as _secrets
+
+        _skill = str(request.fate_roll.get("skill") or "Check").strip()[:40] or "Check"
+        try:
+            _dc = max(2, min(30, int(request.fate_roll.get("dc") or 13)))
+        except (TypeError, ValueError):
+            _dc = 13
+        _raw_roll = request.fate_roll.get("roll")
+        if isinstance(_raw_roll, int) and not isinstance(_raw_roll, bool) and 1 <= _raw_roll <= 20:
+            _roll = _raw_roll
+        else:
+            _roll = _secrets.randbelow(20) + 1
+        if _roll == 20:
+            _outcome = "Critical Success!"
+        elif _roll == 1:
+            _outcome = "Critical Failure!"
+        elif _roll >= _dc:
+            _outcome = "Success!"
+        else:
+            _outcome = "Failure"
+        msg_meta["fate_roll"] = {
+            "skill": _skill,
+            "roll": _roll,
+            "dc": _dc,
+            "outcome": _outcome,
+        }
+        _roll_tag = f"[Fate Check: {_skill} d20={_roll} vs DC {_dc} — {_outcome}]"
+        if _roll_tag not in eff_content:
+            eff_content = f"{_roll_tag}\n{eff_content}".strip() if eff_content.strip() else _roll_tag
+
+        if _outcome in ("Failure", "Critical Failure!"):
+            from services.timeline_state import merge_state_deltas
+            from services.updater_service import snapshot_copy
+
+            _snap = snapshot_copy(chat.state_snapshot)
+            _cur_tension = float(_snap.get("scene_tension") or 2.0)
+            _bump = 1.2 if _outcome == "Critical Failure!" else 0.6
+            _snap["scene_tension"] = round(min(5.0, _cur_tension + _bump), 1)
+            _present_chars = _load_characters_ordered(session, chat.character_id, chat.additional_character_ids or [])
+            _wits = [
+                c.name
+                for c in _present_chars
+                if c.name
+                and str(getattr(c, "presence_kind", "") or "").strip().lower()
+                not in ("entity", "interface", "object", "place", "setting")
+            ][:6]
+            _wc = _snap.get("world_clock") if isinstance(_snap.get("world_clock"), dict) else {}
+            _loc_label = chat.story_location or _wc.get("location") or "current scene"
+            _severity = "Critically failed" if _outcome == "Critical Failure!" else "Failed"
+            _snap = merge_state_deltas(
+                _snap,
+                {
+                    "consequence_threads": [
+                        {
+                            "id": f"fate_{_skill.lower().replace(' ', '_')[:20]}_d{_wc.get('day') or 1}_r{_roll}",
+                            "summary": f"{_severity} {_skill} check (d20={_roll} vs DC {_dc}) at {_loc_label} raised stakes and drew unwanted attention.",
+                            "scope": "local",
+                            "location": _loc_label,
+                            "witnesses": _wits,
+                            "status": "escalating" if _outcome == "Critical Failure!" else "active",
+                        }
+                    ]
+                },
+                day=_wc.get("day") if isinstance(_wc.get("day"), int) else None,
+                phase=_wc.get("time_of_day") if isinstance(_wc.get("time_of_day"), str) else None,
+            )
+            chat.state_snapshot = _snap
+            chat.updated_at = datetime.now(timezone.utc)
+            session.add(chat)
+
     message = Message(
         chat_id=chat_id,
         role=request.role,
-        content=request.content,
+        content=eff_content,
         image_path=request.image_path,
         branch_id=effective_branch,
+        message_metadata=msg_meta,
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
     )
@@ -4269,3 +4352,55 @@ async def create_narrative_beat(
         "entry_mode": "narrative_beat",
         "pulse": pulse_result,
     }
+
+
+@router.get("/{chat_id}/suggested-actions")
+def get_suggested_actions(
+    chat_id: str,
+    session: Session = Depends(get_session),
+):
+    """Return zero-LLM lens-aware action/choice chips for the chat composer."""
+    from core.entities import Location, World
+    from services.chat_utils import infer_world_simulation_lenses
+    from services.timeline_state import normalize_consequence_threads
+
+    chat = session.get(Chat, chat_id)
+    if not chat:
+        raise NotFoundError("Chat", chat_id)
+    world = session.get(World, chat.world_id) if chat.world_id else None
+    char = session.get(Character, chat.character_id) if chat.character_id else None
+    world_chars = (
+        list(session.exec(select(Character).where(Character.world_id == world.id)).all())
+        if world is not None
+        else ([char] if char else [])
+    )
+    stored_lenses = list(getattr(world, "simulation_lenses", None) or []) if world else []
+    lenses = stored_lenses or (
+        infer_world_simulation_lenses(world, characters=world_chars) if world else []
+    )
+    snap = chat.state_snapshot if isinstance(chat.state_snapshot, dict) else {}
+    cur_loc = str(chat.story_location or (snap.get("world_clock") or {}).get("location") or "").strip()
+    char_name = char.name if char is not None and (getattr(char, "presence_kind", None) or "").lower() not in ("entity", "interface", "object", "place", "setting") else None
+
+    chips: list[dict[str, str]] = []
+    if "interface_sandbox" in lenses:
+        chips.append({"label": "Inspect interface", "prompt": "*I inspect the active interface carefully, checking its current entries and limits.*", "lens": "interface_sandbox"})
+    if "ttrpg_mechanics" in lenses:
+        chips.append({"label": "Investigate scene", "prompt": f"*I examine {cur_loc or 'my surroundings'} closely for clues, exits, or hidden details.*", "lens": "ttrpg_mechanics"})
+        threads = [t for t in normalize_consequence_threads(snap) if t.get("status") != "resolved"]
+        if threads:
+            chips.append({"label": "Follow lead", "prompt": f"*I look into the matter regarding: {str(threads[-1].get('summary') or '')[:90]}*", "lens": "ttrpg_mechanics"})
+    if "dating_affinity" in lenses and char_name:
+        chips.append({"label": f"Check in on {char_name}", "prompt": f"*I pause and catch {char_name}'s eye gently.* \"How are you holding up?\"", "lens": "dating_affinity"})
+        chips.append({"label": "Share a quiet moment", "prompt": f"*I settle in beside {char_name}, letting the quiet stretch comfortably between us.*", "lens": "dating_affinity"})
+
+    if len(chips) < 4 and cur_loc:
+        chips.append({"label": "Look around", "prompt": f"*I take a slow look around {cur_loc}, taking in the light, sounds, and who is nearby.*", "lens": "general"})
+    if len(chips) < 4 and world is not None:
+        other_loc = session.exec(
+            select(Location).where(Location.world_id == world.id, Location.id != chat.location_id).limit(1)
+        ).first()
+        if other_loc is not None:
+            chips.append({"label": f"Head toward {other_loc.name}", "prompt": f"*I make my way toward {other_loc.name}.*", "lens": "travel"})
+
+    return {"chat_id": chat_id, "lenses": lenses, "chips": chips[:4]}

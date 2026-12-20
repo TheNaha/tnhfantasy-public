@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     BookOpen,
@@ -51,11 +51,65 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
     const [selectedCommit, setSelectedCommit] = useState(null);
     const [selectedLane, setSelectedLane] = useState(null);
     const [mergeConfig, setMergeConfig] = useState(null);
+    const [promotePreview, setPromotePreview] = useState(null);
+    const [activeArc, setActiveArc] = useState('all');
+    const scrollRef = useRef(null);
+
+    const scrollToHead = () => {
+        if (scrollRef.current) {
+            scrollRef.current.scrollTo({ left: scrollRef.current.scrollWidth, behavior: 'smooth' });
+        }
+    };
     const [busyAction, setBusyAction] = useState(null);
 
     const timelines = useMemo(() => data?.timelines || [], [data?.timelines]);
     const edges = data?.edges || [];
     const cal = useMemo(() => resolveCalendar({ calendar: data?.calendar }), [data?.calendar]);
+
+    const daysPerYear = cal.days_per_year || 360;
+    const totalCommitsCount = useMemo(
+        () => timelines.reduce((sum, l) => sum + (l.commits?.length || 0), 0),
+        [timelines]
+    );
+    const arcOptions = useMemo(() => {
+        if (totalCommitsCount <= 12) return [];
+        const bands = new Map();
+        for (const lane of timelines) {
+            for (const c of lane.commits || []) {
+                const d = Number(c.clock_day || 1);
+                const yr = Math.floor((Math.max(1, d) - 1) / daysPerYear) + 1;
+                const dInYear = ((Math.max(1, d) - 1) % daysPerYear) + 1;
+                const q = Math.floor((dInYear - 1) / 90);
+                const startD = q * 90 + 1;
+                const endD = Math.min(daysPerYear, (q + 1) * 90);
+                const key = `y${yr}-q${q}`;
+                if (!bands.has(key)) {
+                    bands.set(key, {
+                        key,
+                        label: `Y${yr} · ${cal.day_noun || 'Day'}s ${startD}–${endD}`,
+                        minDay: (yr - 1) * daysPerYear + startD,
+                        maxDay: (yr - 1) * daysPerYear + endD,
+                        count: 0,
+                    });
+                }
+                bands.get(key).count += 1;
+            }
+        }
+        return Array.from(bands.values()).sort((a, b) => a.minDay - b.minDay);
+    }, [timelines, totalCommitsCount, daysPerYear, cal.day_noun]);
+
+    const visibleTimelines = useMemo(() => {
+        if (activeArc === 'all' || arcOptions.length === 0) return timelines;
+        const band = arcOptions.find((a) => a.key === activeArc);
+        if (!band) return timelines;
+        return timelines.map((lane) => ({
+            ...lane,
+            commits: (lane.commits || []).filter((c) => {
+                const d = Number(c.clock_day || 1);
+                return d >= band.minDay && d <= band.maxDay;
+            }),
+        }));
+    }, [timelines, activeArc, arcOptions]);
 
     // Compute (x, y) coordinates for every commit in left-to-right Git lanes
     const layout = useMemo(() => {
@@ -64,7 +118,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
         const laneById = new Map();
         let maxX = LEFT_PAD + 320;
 
-        timelines.forEach((lane, laneIdx) => {
+        visibleTimelines.forEach((lane, laneIdx) => {
             laneById.set(lane.id, lane);
             const y = TOP_PAD + laneIdx * LANE_HEIGHT;
             // Offset forked lanes so they visually start under their fork parent commit
@@ -81,9 +135,15 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
             });
         });
 
-        const height = Math.max(220, TOP_PAD * 2 + timelines.length * LANE_HEIGHT);
+        const height = Math.max(220, TOP_PAD * 2 + visibleTimelines.length * LANE_HEIGHT);
         return { coords, commitById, laneById, width: maxX, height };
-    }, [timelines]);
+    }, [visibleTimelines]);
+
+    useEffect(() => {
+        if (scrollRef.current && scrollRef.current.scrollWidth > scrollRef.current.clientWidth) {
+            scrollRef.current.scrollLeft = scrollRef.current.scrollWidth;
+        }
+    }, [layout.width]);
 
     const handleRewind = async (lane, commit, mode = 'standard') => {
         if (busyAction) return;
@@ -133,6 +193,19 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
         }
     };
 
+    const handleOpenPromotePreview = async (lane, commit) => {
+        if (busyAction) return;
+        setBusyAction('promote-preview');
+        try {
+            const preview = await api.get(`/api/v2/timelines/${lane.id}/promote-to-canon/preview?commit_id=${encodeURIComponent(commit.id)}`);
+            setPromotePreview({ lane, commit, preview });
+        } catch (err) {
+            toast.error(err?.message || 'Failed to preview canon diff');
+        } finally {
+            setBusyAction(null);
+        }
+    };
+
     const handlePromoteToCanon = async (lane, commit) => {
         if (busyAction) return;
         setBusyAction('promote-canon');
@@ -143,6 +216,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
             toast.success(
                 `Promoted "${lane.name}" (#${commit.seq}) to World Canon${res?.clock?.label ? ` · ${res.clock.label}` : ''}`
             );
+            setPromotePreview(null);
             afterTimelineWrite();
         } catch (err) {
             toast.error(err?.message || 'Failed to promote timeline to canon');
@@ -212,21 +286,105 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                         </span>
                     ))}
                 </div>
-                <span className="text-2xs text-gray-500">Click any commit node to inspect, rewind, fork, or merge</span>
+                <div className="flex items-center gap-2">
+                    <span className="text-2xs text-gray-500">Click any commit node to inspect, rewind, fork, or merge</span>
+                    {layout.width > 900 && (
+                        <button
+                            type="button"
+                            onClick={scrollToHead}
+                            className="px-2 py-0.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-2xs font-medium text-cyan-200 transition-colors"
+                        >
+                            Jump to HEAD →
+                        </button>
+                    )}
+                </div>
             </div>
 
-            {/* Horizontal scrollable Git lane SVG */}
-            <div className="rounded-2xl border border-white/10 bg-gray-950/80 overflow-x-auto custom-scrollbar">
-                <svg width={layout.width} height={layout.height} className="block min-w-full">
-                    {/* Horizontal lane rails & labels */}
-                    {timelines.map((lane, laneIdx) => {
+            {arcOptions.length > 1 && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                        type="button"
+                        onClick={() => setActiveArc('all')}
+                        className={`px-2.5 py-1 rounded-full text-2xs font-medium transition-colors ${
+                            activeArc === 'all'
+                                ? 'bg-white/15 text-white'
+                                : 'bg-white/[0.04] text-gray-400 hover:text-white hover:bg-white/[0.08]'
+                        }`}
+                    >
+                        All ({totalCommitsCount})
+                    </button>
+                    {arcOptions.map((arc) => (
+                        <button
+                            key={arc.key}
+                            type="button"
+                            onClick={() => setActiveArc(arc.key)}
+                            style={activeArc === arc.key ? { backgroundColor: 'var(--world-accent-soft, rgba(34,211,238,0.16))', color: 'var(--world-accent, #cffafe)' } : undefined}
+                            className={`px-2.5 py-1 rounded-full text-2xs font-medium transition-colors ${
+                                activeArc === arc.key
+                                    ? ''
+                                    : 'bg-white/[0.04] text-gray-400 hover:text-white hover:bg-white/[0.08]'
+                            }`}
+                        >
+                            {arc.label} ({arc.count})
+                        </button>
+                    ))}
+                </div>
+            )}
+
+            {/* Pinned lane labels + horizontally scrollable Git lane SVG */}
+            <div className="rounded-2xl border border-white/10 bg-gray-950/80 flex overflow-hidden">
+                <div
+                    className="relative shrink-0 border-r border-white/10 bg-gray-950/95 z-10"
+                    style={{ width: `${LEFT_PAD - 16}px`, height: `${layout.height}px` }}
+                >
+                    {visibleTimelines.map((lane, laneIdx) => {
                         const y = TOP_PAD + laneIdx * LANE_HEIGHT;
                         const isChat = lane.kind === 'chat';
-                        const laneColor = isChat ? '#22d3ee' : '#818cf8';
                         return (
-                            <g key={lane.id}>
+                            <button
+                                key={lane.id}
+                                type="button"
+                                onClick={() => handleOpenOwner(lane)}
+                                style={{ top: `${y - 22}px`, height: '44px' }}
+                                className="absolute left-3 right-3 text-left px-2.5 py-1 rounded-xl bg-gray-900/90 hover:bg-gray-800 border border-white/10 transition-colors flex items-center gap-2 overflow-hidden"
+                                title={`Open ${lane.name}`}
+                            >
+                                {isChat ? (
+                                    <MessageSquare size={13} className="text-cyan-400 shrink-0" />
+                                ) : (
+                                    <BookOpen size={13} className="text-indigo-400 shrink-0" />
+                                )}
+                                <span className="min-w-0 flex-1">
+                                    <span className="block text-xs font-semibold text-gray-100 truncate">{lane.name}</span>
+                                    <span className="block text-2xs text-gray-400 truncate">
+                                        {activeArc !== 'all'
+                                            ? `${(lane.commits || []).length} / ${lane.commit_count} commits`
+                                            : `${lane.commit_count} ${lane.commit_count === 1 ? 'commit' : 'commits'}`}
+                                        {' · '}{lane.kind}
+                                    </span>
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+                <div className="relative flex-1 min-w-0">
+                    <div className="pointer-events-none absolute inset-y-0 left-0 w-8 bg-gradient-to-r from-gray-950/90 to-transparent z-[5]" aria-hidden="true" />
+                    <div ref={scrollRef} className="overflow-x-auto custom-scrollbar pl-2">
+                    <svg
+                        width={Math.max(360, layout.width - (LEFT_PAD - 36))}
+                        height={layout.height}
+                        viewBox={`${LEFT_PAD - 36} 0 ${Math.max(360, layout.width - (LEFT_PAD - 36))} ${layout.height}`}
+                        className="block min-w-full"
+                    >
+                        {/* Horizontal lane rails */}
+                        {visibleTimelines.map((lane, laneIdx) => {
+                            const y = TOP_PAD + laneIdx * LANE_HEIGHT;
+                            const isChat = lane.kind === 'chat';
+                            const laneColor = isChat ? '#22d3ee' : '#818cf8';
+                            return (
                                 <line
-                                    x1={LEFT_PAD - 16}
+                                    key={lane.id}
+                                    x1={LEFT_PAD - 36}
                                     y1={y}
                                     x2={layout.width - 24}
                                     y2={y}
@@ -234,32 +392,11 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                                     strokeOpacity="0.18"
                                     strokeWidth="2"
                                 />
-                                <foreignObject x="12" y={y - 22} width={LEFT_PAD - 34} height="44">
-                                    <button
-                                        type="button"
-                                        onClick={() => handleOpenOwner(lane)}
-                                        className="w-full h-full text-left px-2.5 py-1 rounded-xl bg-gray-900/90 hover:bg-gray-800 border border-white/10 transition-colors flex items-center gap-2 overflow-hidden"
-                                        title={`Open ${lane.name}`}
-                                    >
-                                        {isChat ? (
-                                            <MessageSquare size={13} className="text-cyan-400 shrink-0" />
-                                        ) : (
-                                            <BookOpen size={13} className="text-indigo-400 shrink-0" />
-                                        )}
-                                        <span className="min-w-0 flex-1">
-                                            <span className="block text-xs font-semibold text-gray-100 truncate">{lane.name}</span>
-                                            <span className="block text-2xs text-gray-400 truncate">
-                                                {lane.commit_count} {lane.commit_count === 1 ? 'commit' : 'commits'} · {lane.kind}
-                                            </span>
-                                        </span>
-                                    </button>
-                                </foreignObject>
-                            </g>
-                        );
-                    })}
+                            );
+                        })}
 
                     {/* Intra-lane commit connectors */}
-                    {timelines.map((lane) =>
+                    {visibleTimelines.map((lane) =>
                         (lane.commits || []).slice(1).map((commit, idx) => {
                             const prev = lane.commits[idx];
                             const p1 = layout.coords.get(prev.id);
@@ -304,7 +441,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                     })}
 
                     {/* Commit Nodes */}
-                    {timelines.map((lane) =>
+                    {visibleTimelines.map((lane) =>
                         (lane.commits || []).map((commit) => {
                             const pt = layout.coords.get(commit.id);
                             if (!pt) return null;
@@ -351,16 +488,27 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                                         {commit.seq}
                                     </text>
                                     {commit.is_head && (
-                                        <text
-                                            x={pt.x}
-                                            y={pt.y - 21}
-                                            textAnchor="middle"
-                                            fill="#67e8f9"
-                                            fontSize="9"
-                                            fontWeight="700"
-                                        >
-                                            HEAD
-                                        </text>
+                                        <g>
+                                            <rect
+                                                x={pt.x - 18}
+                                                y={pt.y - 31}
+                                                width={36}
+                                                height={13}
+                                                rx={4}
+                                                fill="#090d16"
+                                                fillOpacity="0.92"
+                                            />
+                                            <text
+                                                x={pt.x}
+                                                y={pt.y - 21}
+                                                textAnchor="middle"
+                                                fill="#67e8f9"
+                                                fontSize="9"
+                                                fontWeight="700"
+                                            >
+                                                HEAD
+                                            </text>
+                                        </g>
                                     )}
                                     {commit.clock_day != null && (
                                         <text
@@ -381,6 +529,8 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                         })
                     )}
                 </svg>
+                    </div>
+                </div>
             </div>
 
             {/* Selected Commit Inspector */}
@@ -481,10 +631,10 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                             </button>
                             <button
                                 type="button"
-                                disabled={busyAction === 'promote-canon'}
-                                onClick={() => handlePromoteToCanon(selectedLane, selectedCommit)}
+                                disabled={busyAction === 'promote-canon' || busyAction === 'promote-preview'}
+                                onClick={() => handleOpenPromotePreview(selectedLane, selectedCommit)}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-yellow-500/20 hover:bg-yellow-500/30 border border-yellow-400/30 text-xs font-semibold text-yellow-200"
-                                title="Promote this commit's lived state (clock, location, cast defaults) into the base World as new canon"
+                                title="Preview and promote this commit's lived state (clock, location, cast defaults) into the base World as new canon"
                             >
                                 <Sparkles size={12} /> Promote to Canon
                             </button>
@@ -518,6 +668,75 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                 sourceCommit={mergeConfig?.commit}
                 onMerged={() => afterTimelineWrite()}
             />
+
+            {promotePreview && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+                    <div className="w-full max-w-lg rounded-2xl border border-yellow-400/25 bg-gray-900 p-5 shadow-2xl space-y-4">
+                        <div className="flex items-center gap-2 text-yellow-200 font-semibold text-sm">
+                            <Sparkles size={15} />
+                            <span>Promote to World Canon — {promotePreview.lane.name} (#{promotePreview.commit.seq})</span>
+                        </div>
+                        <div className="space-y-3 text-xs max-h-72 overflow-y-auto pr-1">
+                            <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3 space-y-1">
+                                <div className="text-2xs uppercase tracking-wider text-gray-400 font-semibold">World Clock</div>
+                                <div className="text-gray-200">
+                                    {promotePreview.preview?.scenario ? (
+                                        <span>
+                                            {cal.day_noun || 'Day'} {promotePreview.preview.scenario.day_before ?? 1} · {promotePreview.preview.scenario.phase_before || '—'}
+                                            <span className="text-yellow-300 mx-1.5">→</span>
+                                        </span>
+                                    ) : null}
+                                    <span className="font-semibold text-white">{promotePreview.preview?.clock_after?.label}</span>
+                                </div>
+                            </div>
+                            {(promotePreview.preview?.character_changes || []).length > 0 && (
+                                <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3 space-y-1.5">
+                                    <div className="text-2xs uppercase tracking-wider text-gray-400 font-semibold">Character Defaults ({promotePreview.preview.character_changes.length})</div>
+                                    {promotePreview.preview.character_changes.map((c) => (
+                                        <div key={c.id} className="text-gray-300 flex flex-col">
+                                            <span className="font-semibold text-white">{c.name}</span>
+                                            <span className="text-2xs text-gray-400">
+                                                {c.location_before || '—'} ({c.time_before || '—'}) <span className="text-yellow-300">→</span> {c.location_after || '—'} ({c.time_after || '—'})
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                            {(promotePreview.preview?.location_changes || []).length > 0 && (
+                                <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3 space-y-1.5">
+                                    <div className="text-2xs uppercase tracking-wider text-gray-400 font-semibold">Location Atmospheres ({promotePreview.preview.location_changes.length})</div>
+                                    {promotePreview.preview.location_changes.map((l) => (
+                                        <div key={l.id} className="text-gray-300">
+                                            <span className="font-semibold text-white">{l.name}</span>
+                                            <div className="text-2xs text-gray-400 line-clamp-2">{l.atmosphere_before || '—'} <span className="text-yellow-300">→</span> {l.atmosphere_after}</div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                            {(promotePreview.preview?.character_changes || []).length === 0 && (promotePreview.preview?.location_changes || []).length === 0 && (
+                                <p className="text-gray-400">Updates the primary scenario start clock/state snapshot with no character or location text diffs.</p>
+                            )}
+                        </div>
+                        <div className="flex items-center justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setPromotePreview(null)}
+                                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-gray-300"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                disabled={busyAction === 'promote-canon'}
+                                onClick={() => handlePromoteToCanon(promotePreview.lane, promotePreview.commit)}
+                                className="px-3.5 py-1.5 rounded-xl bg-yellow-500/80 hover:bg-yellow-400 text-slate-950 text-xs font-bold disabled:opacity-50"
+                            >
+                                {busyAction === 'promote-canon' ? 'Promoting...' : 'Confirm Promote'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

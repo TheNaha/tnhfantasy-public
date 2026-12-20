@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
     PanelLeftOpen, PanelLeftClose, PanelRightOpen, MessageSquare, Sparkles,
     Loader2, Download, FileJson, BookOpen, GitBranch, Search,
-    X, UserPlus, Tv, MoreHorizontal, ArrowLeft, Clock, Flame, Eye, EyeOff, Type, RotateCcw
+    X, UserPlus, Tv, MoreHorizontal, ArrowLeft, Clock, Flame, Eye, EyeOff, Type, RotateCcw, Maximize2, Minimize2
 } from 'lucide-react';
 import clsx from 'clsx';
 import { getAvatarUrl } from '../../hooks/useWorldVault';
@@ -34,6 +34,8 @@ export default function ChatWorkspaceHeader({
     handleChatUpdate,
     onToggleStageMode,
     isStageMode = false,
+    focusMode = false,
+    onToggleFocusMode,
     worlds = [],
     onMentionCharacter,
     onOpenLedger,
@@ -166,7 +168,7 @@ export default function ChatWorkspaceHeader({
                             type="button"
                             onClick={triggerAutoTitle}
                             disabled={isGeneratingTitle}
-                            className="text-2xs bg-blue-500/10 text-blue-300 px-1.5 py-0.5 rounded hover:bg-blue-500/20 transition-colors inline-flex items-center gap-1 disabled:opacity-50 shrink-0"
+                            className="hidden sm:inline-flex text-2xs bg-blue-500/10 text-blue-300 px-1.5 py-0.5 rounded hover:bg-blue-500/20 transition-colors items-center gap-1 disabled:opacity-50 shrink-0"
                             title="Auto-generate title"
                         >
                             {isGeneratingTitle ? <Loader2 size={10} className="animate-spin" /> : <Sparkles size={10} />}
@@ -213,58 +215,38 @@ export default function ChatWorkspaceHeader({
                     <button
                         type="button"
                         onClick={onOpenLedger}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/25 text-cyan-200 text-2xs font-semibold transition-colors shrink-0"
-                        title="Open World Ledger, time controls & consequences"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-gray-100 text-2xs font-medium transition-colors shrink-0"
+                        style={{ boxShadow: 'inset 0 0 0 1px var(--world-accent-border, rgba(255,255,255,0.12))' }}
+                        title="Open World drawer, time controls & active threads"
                     >
-                        <Clock size={12} />
-                        <span className="hidden sm:inline">Ledger</span>
+                        <Clock size={12} style={{ color: 'var(--world-accent, #22d3ee)' }} />
+                        <span className="hidden sm:inline">World</span>
                         {consequenceThreadCount > 0 && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-orange-500/25 border border-orange-400/35 text-orange-200 text-3xs font-bold">
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-200 text-3xs font-semibold">
                                 <Flame size={9} />{consequenceThreadCount}
                             </span>
                         )}
                         {nearbyExtraCount > 0 && (
-                            <span className="hidden xl:inline px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-200 text-3xs font-bold">
+                            <span className="hidden xl:inline px-1.5 py-0.2 rounded-full bg-white/10 text-gray-200 text-3xs font-medium">
                                 +{nearbyExtraCount}
                             </span>
                         )}
                     </button>
                 )}
-                {canToggleStageCard && onTogglePortrait && (
+                {onToggleFocusMode && (
                     <button
                         type="button"
-                        onClick={onTogglePortrait}
-                        className={clsx(
-                            "hidden lg:inline-flex p-1.5 rounded-lg transition-colors shrink-0",
-                            !portraitCollapsed ? "text-cyan-200 bg-white/5" : "text-gray-400 hover:text-white hover:bg-white/5"
-                        )}
-                        title={portraitCollapsed ? 'Show stage card' : `Hide ${isInterfacePrimary ? 'console' : 'portrait'} card`}
-                    >
-                        {portraitCollapsed ? <Eye size={15} /> : <EyeOff size={15} />}
-                    </button>
-                )}
-                {onToggleStageMode && (
-                    <button
-                        type="button"
-                        onClick={onToggleStageMode}
+                        onClick={onToggleFocusMode}
                         className={clsx(
                             "p-1.5 rounded-lg transition-colors shrink-0 hidden sm:flex",
-                            isStageMode ? "text-purple-300 bg-purple-500/20 border border-purple-500/30" : "text-gray-400 hover:text-white hover:bg-white/5"
+                            focusMode ? "text-white bg-white/15" : "text-gray-400 hover:text-white hover:bg-white/5"
                         )}
-                        title={isStageMode ? "Exit Stage Mode" : "Enter Visual Novel Stage Mode"}
+                        title={focusMode ? "Exit Focus Mode (Shift+F)" : "Focus Mode (Shift+F)"}
+                        aria-label={focusMode ? "Exit Focus Mode" : "Enter Focus Mode"}
                     >
-                        <Tv size={15} />
+                        {focusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                     </button>
                 )}
-                <button
-                    type="button"
-                    onClick={handleExportToStory}
-                    disabled={!activeChatId || !messages.length || exportToStoryMutation?.isPending}
-                    className="hidden xl:flex p-1.5 text-indigo-400 hover:text-indigo-200 rounded-lg hover:bg-indigo-500/10 transition-colors disabled:opacity-30 disabled:cursor-not-allowed shrink-0"
-                    title="Export chat to Story Sandbox"
-                >
-                    {exportToStoryMutation?.isPending ? <Loader2 size={15} className="animate-spin" /> : <BookOpen size={15} />}
-                </button>
                 <div className="relative hidden md:block">
                     <button
                         type="button"
@@ -365,6 +347,25 @@ export default function ChatWorkspaceHeader({
                                 >
                                     <GitBranch size={13} /> Branch timeline
                                 </button>
+                                {canToggleStageCard && onTogglePortrait && (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setMenuOpen(false); onTogglePortrait(); }}
+                                        className="w-full px-3 py-2 text-left flex items-center gap-2 text-gray-200 hover:bg-white/5"
+                                    >
+                                        {portraitCollapsed ? <Eye size={13} /> : <EyeOff size={13} />}
+                                        {portraitCollapsed ? 'Show stage card' : `Hide ${isInterfacePrimary ? 'console' : 'portrait'} card`}
+                                    </button>
+                                )}
+                                {onToggleStageMode && (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setMenuOpen(false); onToggleStageMode(); }}
+                                        className="w-full px-3 py-2 text-left flex items-center gap-2 text-purple-200 hover:bg-white/5"
+                                    >
+                                        <Tv size={13} /> {isStageMode ? 'Exit Stage Mode' : 'Visual Novel Stage Mode'}
+                                    </button>
+                                )}
                                 {canGenerateSceneArt && onGenerateSceneArt && (
                                     <button
                                         type="button"

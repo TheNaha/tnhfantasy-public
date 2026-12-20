@@ -1,7 +1,7 @@
 import { memo, useState, useRef, useEffect } from 'react';
 import clsx from 'clsx';
 import {
-    Activity, Check, ChevronLeft, ChevronRight, ChevronDown, Clock, Info, Loader2, MapPin,
+    Activity, Check, ChevronLeft, ChevronRight, ChevronDown, Clock, Dices, Info, Loader2, MapPin,
     MessageSquare, Pencil, Pin, PinOff, RotateCcw, Undo2, Sparkles, Volume2, Trash2, ImageIcon
 } from 'lucide-react';
 import { thumbUrl, assetUrl } from '../../utils/assetUrl';
@@ -15,6 +15,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(msg.content);
     const [showTrace, setShowTrace] = useState(false);
+    const [pulseExpanded, setPulseExpanded] = useState(false);
     const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
     const voiceBtnRef = useRef(null);
     const { confirm } = useConfirmation();
@@ -45,26 +46,26 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
     const altCount = alternates ? alternates.length : 0;
     if (meta.source === 'world_state') {
         return (
-            <div className="flex items-center gap-3 w-full max-w-full self-center my-1.5 select-none">
-                <div className="flex-1 h-px bg-gradient-to-r from-transparent via-gray-600/50 to-transparent" />
-                <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-gray-800/70 border border-gray-700/50 text-xs text-gray-400 tracking-wide whitespace-nowrap">
+            <div className="flex items-center gap-3 w-full max-w-full min-w-0 self-center my-1.5 select-none">
+                <div className="flex-1 min-w-[16px] h-px bg-gradient-to-r from-transparent via-gray-600/50 to-transparent" />
+                <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 max-w-[92%] sm:max-w-full px-3 py-1 rounded-2xl bg-gray-800/70 border border-gray-700/50 text-xs text-gray-400 tracking-wide text-center leading-snug break-words">
                     {meta.location && (
-                        <span className="flex items-center gap-1.5">
-                            <MapPin size={10} className="text-amber-400" />
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <MapPin size={10} className="text-amber-400 shrink-0" />
                             {meta.old_location && <span className="opacity-50">{meta.old_location} →</span>}
-                            <span className="font-medium text-amber-100/90">{meta.location}</span>
+                            <span className="font-medium text-amber-100/90 break-words">{meta.location}</span>
                         </span>
                     )}
                     {meta.location && meta.time && <span className="opacity-40">·</span>}
                     {meta.time && (
-                        <span className="flex items-center gap-1.5">
-                            <Clock size={10} className="text-sky-400" />
+                        <span className="inline-flex items-center gap-1.5">
+                            <Clock size={10} className="text-sky-400 shrink-0" />
                             {meta.old_time && <span className="opacity-50">{meta.old_time} →</span>}
                             <span className="font-medium text-sky-100/90">{meta.time}</span>
                         </span>
                     )}
                 </div>
-                <div className="flex-1 h-px bg-gradient-to-r from-gray-600/50 via-transparent to-transparent" />
+                <div className="flex-1 min-w-[16px] h-px bg-gradient-to-r from-gray-600/50 via-transparent to-transparent" />
             </div>
         );
     }
@@ -81,7 +82,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
         const entryMode = meta.entry_mode || null;
         if (entryMode === 'narrative_steer') {
             return (
-                <div className="w-full max-w-2xl mx-auto my-1.5 flex items-center justify-center">
+                <div className="w-full my-1.5 flex items-center justify-center">
                     <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-500/10 border border-purple-400/25 text-xs text-purple-200/85 italic">
                         <Sparkles size={11} className="text-purple-300 shrink-0" />
                         <span>{rawNarration}</span>
@@ -90,51 +91,96 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
             );
         }
         if (entryMode === 'world_pulse') {
+            const mins = Number(meta.minutes_elapsed || 0);
+            const pulseSpan = mins >= 1440
+                ? `${Math.floor(mins / 1440)}d${mins % 1440 ? ` ${Math.floor((mins % 1440) / 60)}h` : ''}`
+                : mins >= 60
+                    ? `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ''}`
+                    : `${mins}m`;
+            const isMajorPulse =
+                (Array.isArray(meta.thread_updates) && meta.thread_updates.length > 0) ||
+                /Escalated:/i.test(rawNarration || '');
+            const compactClock = (() => {
+                const fc = String(meta.formatted_clock || '');
+                const dayMatch = fc.match(/(\d+)(?:st|nd|rd|th)?\s+([a-z]+)/i);
+                const hhmmMatch = fc.match(/(\d{1,2}:\d{2})/);
+                if (dayMatch) {
+                    const noun = dayMatch[2].charAt(0).toUpperCase() + dayMatch[2].slice(1);
+                    return `${noun} ${dayMatch[1]}${hhmmMatch ? ` · ${hhmmMatch[1]}` : ''}`;
+                }
+                return fc;
+            })();
+            const showBody = isMajorPulse || pulseExpanded;
             return (
-                <div className="w-full max-w-2xl mx-auto my-3 group/message">
-                    <div className="flex items-center gap-3 mb-1.5 select-none">
-                        <div className="flex-1 h-px bg-gradient-to-r from-transparent via-cyan-400/35 to-transparent" />
-                        <span className="inline-flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-[0.18em] text-cyan-300/90">
-                            <Clock size={11} /> Meanwhile · World Pulse
-                            {meta.minutes_elapsed > 0 ? ` (+${meta.minutes_elapsed}m)` : ''}
-                        </span>
-                        <div className="flex-1 h-px bg-gradient-to-r from-cyan-400/35 via-transparent to-transparent" />
-                    </div>
-                    <div className="rounded-2xl bg-gradient-to-br from-cyan-950/35 via-slate-900/60 to-indigo-950/35 backdrop-blur-md border border-cyan-400/25 px-5 py-3.5 text-cyan-50/90 shadow-lg text-sm leading-relaxed">
-                        {meta.formatted_clock && (
-                            <div className="text-2xs font-medium text-cyan-300/80 mb-1">
-                                {meta.formatted_clock}
-                            </div>
-                        )}
-                        <TavernMessage content={rawNarration} macroCtx={macroCtx} variant="narrator" fontSize={fontSize} />
-                    </div>
-                    <div className="flex items-center justify-center gap-1 mt-1 opacity-0 group-hover/message:opacity-100 transition-opacity">
-                        {onRollback && (
-                            <button
-                                type="button"
-                                onClick={() => onRollback(msg.id)}
-                                className="p-1 rounded-md text-gray-500 hover:text-cyan-300 hover:bg-white/5"
-                                title="Rewind timeline to this pulse"
-                            >
-                                <Undo2 size={11} />
-                            </button>
-                        )}
+                <div className="w-full my-1.5 group/message">
+                    <div className="flex items-center gap-3 select-none">
+                        <div className="flex-1 h-px bg-gradient-to-r from-transparent via-white/[0.12] to-transparent" />
                         <button
                             type="button"
-                            onClick={() => onDelete?.(msg.id)}
-                            className="p-1 rounded-md text-gray-500 hover:text-red-400 hover:bg-white/5"
-                            title="Delete chronicle"
+                            onClick={() => setPulseExpanded((v) => !v)}
+                            className={clsx(
+                                'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-2xs transition-colors',
+                                isMajorPulse
+                                    ? 'text-amber-200/90 bg-amber-500/10 hover:bg-amber-500/20'
+                                    : 'text-gray-400/85 hover:text-gray-200 hover:bg-white/[0.04]'
+                            )}
+                            title={showBody ? 'Collapse time marker' : 'Expand world chronicle'}
                         >
-                            <Trash2 size={11} />
+                            <Clock size={10} className="shrink-0 opacity-75" />
+                            <span>
+                                {mins > 0 ? `${pulseSpan} passes` : 'Time passes'}
+                                {compactClock ? ` · ${compactClock}` : ''}
+                                {isMajorPulse ? ' · Shift' : ''}
+                            </span>
+                            <ChevronDown
+                                size={10}
+                                className={clsx('transition-transform opacity-60', showBody && 'rotate-180')}
+                            />
                         </button>
+                        <div className="flex-1 h-px bg-gradient-to-r from-white/[0.12] via-transparent to-transparent" />
                     </div>
+                    {showBody && (
+                        <div className={clsx(
+                            'mt-2 rounded-2xl backdrop-blur-sm px-5 py-3 text-sm leading-relaxed transition-colors',
+                            isMajorPulse
+                                ? 'bg-amber-500/[0.06] text-amber-50/90'
+                                : 'bg-white/[0.03] text-gray-200/90'
+                        )}>
+                            {meta.formatted_clock && (
+                                <div className="text-2xs font-medium text-gray-400 mb-1">
+                                    {meta.formatted_clock}
+                                </div>
+                            )}
+                            <TavernMessage content={rawNarration} macroCtx={macroCtx} variant="narrator" fontSize={fontSize} />
+                            <div className="flex items-center justify-end gap-1 mt-1.5 opacity-0 group-hover/message:opacity-100 transition-opacity">
+                                {onRollback && (
+                                    <button
+                                        type="button"
+                                        onClick={() => onRollback(msg.id)}
+                                        className="p-1 rounded-md text-gray-500 hover:text-white hover:bg-white/5"
+                                        title="Rewind timeline to this pulse"
+                                    >
+                                        <Undo2 size={11} />
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => onDelete?.(msg.id)}
+                                    className="p-1 rounded-md text-gray-500 hover:text-red-400 hover:bg-white/5"
+                                    title="Delete chronicle"
+                                >
+                                    <Trash2 size={11} />
+                                </button>
+                            </div>
+                        </div>
+                    )}
                 </div>
             );
         }
         const isNarrativeBeat = entryMode === 'narrative_beat';
         const isShortBeat = !isNarrativeBeat && rawNarration.length <= 320 && !rawNarration.includes('\n\n');
         return (
-            <div className="w-full max-w-2xl mx-auto my-2.5 group/message">
+            <div className="w-full my-2.5 group/message">
                 <div className="flex items-center gap-3 mb-1.5 select-none">
                     <div className="flex-1 h-px bg-gradient-to-r from-transparent via-amber-400/35 to-transparent" />
                     <span className="text-2xs font-semibold uppercase tracking-[0.2em] text-amber-300/80">
@@ -185,7 +231,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
 
     return (
         <div className={clsx(
-            "flex gap-2.5 sm:gap-3 max-w-[92%] sm:max-w-[86%] group/message",
+            "flex gap-2.5 sm:gap-3 max-w-[94%] sm:max-w-[92%] group/message",
             msg.role === 'user' ? "self-end flex-row-reverse" : "self-start flex-row"
         )}>
             {msg.role !== 'user' && msg.role !== 'system' && (
@@ -356,7 +402,41 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                             </div>
                         ) : msg.role === 'user' ? (
                             <div className="leading-relaxed break-words text-gray-100 rounded-2xl bg-cyan-950/55 backdrop-blur-md border border-cyan-400/20 px-4 py-3 shadow-lg">
-                                <TavernMessage content={msg.content} alignRight macroCtx={macroCtx} variant="user" fontSize={fontSize} />
+                                {meta.fate_roll && (() => {
+                                    const fr = meta.fate_roll;
+                                    const isCritFail = fr.outcome === 'Critical Failure!';
+                                    const isFail = fr.outcome === 'Failure' || isCritFail;
+                                    const isCritWin = fr.outcome === 'Critical Success!';
+                                    const badgeCls = isCritFail
+                                        ? 'bg-rose-500/20 text-rose-200 border-rose-400/35'
+                                        : isFail
+                                            ? 'bg-amber-500/20 text-amber-200 border-amber-400/35'
+                                            : isCritWin
+                                                ? 'bg-emerald-500/25 text-emerald-100 border-emerald-400/40'
+                                                : 'bg-cyan-500/20 text-cyan-100 border-cyan-400/35';
+                                    return (
+                                        <div
+                                            data-testid="fate-roll-card"
+                                            className={clsx(
+                                                'mb-2 inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border text-xs font-medium',
+                                                badgeCls
+                                            )}
+                                        >
+                                            <Dices size={13} className="shrink-0" />
+                                            <span>{fr.skill || 'Check'}</span>
+                                            <span className="font-mono font-bold">d20 = {fr.roll}</span>
+                                            <span className="opacity-70">vs DC {fr.dc}</span>
+                                            <span className="font-semibold">· {fr.outcome}</span>
+                                        </div>
+                                    );
+                                })()}
+                                <TavernMessage
+                                    content={meta.fate_roll ? String(msg.content || '').replace(/^\[Fate Check:[^\]]*\]\s*\n?/, '') : msg.content}
+                                    alignRight
+                                    macroCtx={macroCtx}
+                                    variant="user"
+                                    fontSize={fontSize}
+                                />
                                 {ttsEnabled && meta.audio_path && (
                                     <audio src={assetUrl(meta.audio_path)} controls className="h-8 rounded w-full max-w-xs mt-1" />
                                 )}

@@ -33,6 +33,7 @@ import { notifyVaultChanged } from '../hooks/useWorldVaultResource';
 import { api } from '../api';
 import { assetUrl } from '../utils/assetUrl';
 import { resolveCalendar, tickOfPhase } from '../utils/worldClock';
+import { resolveWorldMood } from '../utils/worldMood';
 import { QueryErrorState } from '../components/common/QueryState';
 import MacroText from '../components/common/MacroText';
 import { buildMacroCtx } from '../utils/macroTokens';
@@ -82,6 +83,39 @@ export default function WorldHub() {
     const [editingScheduleChar, setEditingScheduleChar] = useState(null);
     const [scheduleDraft, setScheduleDraft] = useState([]);
     const [generatingLocId, setGeneratingLocId] = useState(null);
+    const [fillArtPreview, setFillArtPreview] = useState(null);
+    const [fillingArt, setFillingArt] = useState(false);
+
+    const handleOpenFillMissingArt = async () => {
+        try {
+            const preview = await api.post(`/api/v2/worlds/${worldId}/fill-missing-art`, { dry_run: true });
+            setFillArtPreview(preview);
+        } catch (err) {
+            toast.error(err?.message || 'Failed to inspect missing art');
+        }
+    };
+
+    const handleConfirmFillMissingArt = async () => {
+        if (!fillArtPreview || fillingArt) return;
+        setFillingArt(true);
+        try {
+            const res = await api.post(`/api/v2/worlds/${worldId}/fill-missing-art`, {
+                dry_run: false,
+                include_cover: true,
+                include_map: false,
+                include_locations: true,
+                include_characters: true,
+                max_jobs: 12,
+            });
+            toast.success(`Queued ${res?.queued_count ?? 0} art job(s) for ${world?.name || 'world'}`);
+            setFillArtPreview(null);
+            refetch();
+        } catch (err) {
+            toast.error(err?.message || 'Failed to queue missing art');
+        } finally {
+            setFillingArt(false);
+        }
+    };
 
     const queryClient = useQueryClient();
     const { data: dashboard, isLoading, isError, error, refetch } = useWorldDashboard(worldId, viewTimelineId);
@@ -177,17 +211,37 @@ export default function WorldHub() {
     const handleRunLoreOverseer = async () => {
         if (!worldId || runningOverseer) return;
         setRunningOverseer(true);
+        const toastId = toast.loading('Running Lore Overseer audit in background…');
         try {
-            const res = await api.post(`/api/v2/worlds/${worldId}/overseer/audit`, {});
+            const started = await api.post(`/api/v2/worlds/${worldId}/overseer/audit`, { async_mode: true });
+            let res = started;
+            if (started?.audit_job_id && started?.status === 'running') {
+                const maxPolls = 90;
+                for (let i = 0; i < maxPolls; i++) {
+                    await new Promise((r) => setTimeout(r, 2000));
+                    const poll = await api.get(`/api/v2/worlds/${worldId}/overseer/audit/${started.audit_job_id}`);
+                    if (poll?.status === 'completed') {
+                        res = poll.result || {};
+                        break;
+                    }
+                    if (poll?.status === 'failed') {
+                        throw new Error(poll.error || 'Lore Overseer audit failed');
+                    }
+                    if (i === maxPolls - 1) {
+                        throw new Error('Lore Overseer audit is still running — refresh in a moment.');
+                    }
+                }
+            }
             setOverseerReport(res);
             toast.success(
-                `Lore Overseer (${res.score ?? '?'}/10): +${res.locations_added || 0} locations, ${res.locations_expanded || 0} expanded, +${res.lore_added || 0} lore, ${res.cast_fixed || 0} cast fixed`
+                `Lore Overseer (${res.score ?? '?'}/10): +${res.locations_added || 0} locations, ${res.locations_expanded || 0} expanded, +${res.lore_added || 0} lore, ${res.cast_fixed || 0} cast fixed`,
+                { id: toastId }
             );
             setLoreRefreshKey((k) => k + 1);
             notifyVaultChanged(queryClient);
             refetch();
         } catch (err) {
-            toast.error(err?.message || 'Lore Overseer audit failed');
+            toast.error(err?.message || 'Lore Overseer audit failed', { id: toastId });
         } finally {
             setRunningOverseer(false);
         }
@@ -263,11 +317,15 @@ export default function WorldHub() {
         ? assetUrl(dashboard?.resolved_cover_image_path || world.cover_image_path)
         : null;
     const mapSrc = world.map_image_path ? assetUrl(world.map_image_path) : null;
+    const worldMood = resolveWorldMood(world);
 
     return (
-        <div className="min-h-full pb-12">
+        <div className="min-h-full pb-12" style={worldMood.cssVars}>
             {/* Illustrated World Hero Banner */}
-            <div className="relative min-h-[16rem] md:h-72 w-full overflow-hidden border-b border-white/10 bg-gradient-to-br from-slate-900 via-indigo-950/80 to-cyan-950/70">
+            <div
+                className="relative min-h-[16rem] md:h-72 w-full overflow-hidden border-b border-white/[0.08]"
+                style={{ background: `linear-gradient(135deg, #0b0e14 0%, rgba(${worldMood.accentRgb}, 0.22) 55%, #0b0e14 100%)` }}
+            >
                 {coverSrc ? (
                     <img src={coverSrc} alt={world.name} className="absolute inset-0 w-full h-full object-cover object-[50%_24%]" />
                 ) : (
@@ -289,7 +347,11 @@ export default function WorldHub() {
                                 <button
                                     type="button"
                                     onClick={() => navigate(`/chat/${activeView.chat_id}`)}
-                                    className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 text-xs font-bold shadow-[0_0_20px_rgba(34,211,238,0.3)] transition-all"
+                                    style={{
+                                        backgroundColor: 'var(--world-accent)',
+                                        boxShadow: '0 0 22px var(--world-accent-soft)',
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-xl hover:brightness-110 text-slate-950 text-xs font-bold transition-all"
                                 >
                                     <MessageSquare size={13} /> Continue Living
                                 </button>
@@ -300,6 +362,14 @@ export default function WorldHub() {
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/65 hover:bg-gray-900/80 backdrop-blur border border-white/20 text-white text-xs font-semibold transition-colors"
                             >
                                 <Plus size={13} /> New Run
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleOpenFillMissingArt}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/75 hover:bg-purple-500/20 backdrop-blur border border-white/15 hover:border-purple-400/40 text-xs font-semibold text-gray-200 hover:text-purple-100 transition-colors"
+                                title="Preview and queue missing cover, location, and portrait art"
+                            >
+                                <ImageIcon size={13} /> <span className="hidden sm:inline">Fill Missing Art</span>
                             </button>
                             <button
                                 type="button"
@@ -517,7 +587,12 @@ export default function WorldHub() {
                             <button
                                 type="button"
                                 onClick={() => navigate(`/chat?chatId=${encodeURIComponent(activeView.chat_id)}`)}
-                                className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/35 text-xs font-semibold text-cyan-200 transition-colors"
+                                style={{
+                                    backgroundColor: 'var(--world-accent-soft)',
+                                    borderColor: 'var(--world-accent-border)',
+                                    color: 'var(--world-accent)',
+                                }}
+                                className="px-2.5 py-1 rounded-lg hover:brightness-110 border text-xs font-semibold transition-all"
                             >
                                 Resume Chat
                             </button>
@@ -551,7 +626,102 @@ export default function WorldHub() {
                     </div>
                 )}
 
-                <div className="flex items-center gap-2 border-b border-white/10 pb-3 overflow-x-auto snap-x snap-mandatory -mx-4 px-4 sm:mx-0 sm:px-0">
+                {/* Live Cast Strip ("Right now in this world") */}
+                {(() => {
+                    const byLoc = presence?.by_location || {};
+                    const locNamesById = Object.fromEntries(locations.map((l) => [l.id, l.name]));
+                    const livePeople = [];
+                    const seenIds = new Set();
+                    for (const [lid, rows] of Object.entries(byLoc)) {
+                        for (const row of rows || []) {
+                            const pk = String(row.presence_kind || '').trim().toLowerCase();
+                            if (['entity', 'interface', 'object', 'place', 'setting'].includes(pk)) continue;
+                            const id = row.character_id || row.id;
+                            if (!id || seenIds.has(id)) continue;
+                            seenIds.add(id);
+                            livePeople.push({ ...row, _id: id, _loc: row.location_name || locNamesById[lid] || '' });
+                        }
+                    }
+                    if (livePeople.length === 0) return null;
+                    return (
+                        <div className="space-y-2">
+                            <div className="text-2xs font-medium uppercase tracking-wider text-gray-400 flex items-center gap-1.5 px-1">
+                                <Users size={11} style={{ color: 'var(--world-accent)' }} /> Right Now in {world.name}
+                            </div>
+                            <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1 custom-scrollbar">
+                                {livePeople.slice(0, 8).map((person) => (
+                                    <button
+                                        key={person._id}
+                                        type="button"
+                                        onClick={() => {
+                                            if (activeView?.chat_id) {
+                                                navigate(`/chat/${activeView.chat_id}`);
+                                            } else {
+                                                setEnterMode('chat');
+                                            }
+                                        }}
+                                        title={activeView?.chat_id ? `Jump into live scene with ${person.name}` : `Start a run in ${world.name}`}
+                                        className="shrink-0 min-w-[230px] flex-1 max-w-[340px] rounded-2xl bg-white/[0.03] hover:bg-white/[0.07] px-3.5 py-2.5 transition-colors flex items-start gap-2.5 text-left cursor-pointer"
+                                    >
+                                        <div
+                                            className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-xs font-bold text-white overflow-hidden mt-0.5"
+                                            style={{ backgroundColor: `rgba(${worldMood.accentRgb}, 0.22)` }}
+                                        >
+                                            {(person.name || '?').charAt(0).toUpperCase()}
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                            <div className="text-xs font-semibold text-gray-100 truncate">{person.name}</div>
+                                            <div className="text-2xs text-gray-400 truncate flex items-center gap-1">
+                                                <MapPin size={9} style={{ color: 'var(--world-accent)' }} />
+                                                {person._loc || 'Around'}
+                                            </div>
+                                            {person.activity && (
+                                                <div className="text-3xs text-gray-500 line-clamp-2 leading-snug mt-0.5">{person.activity}</div>
+                                            )}
+                                        </div>
+                                    </button>
+                                ))}
+                            </div>
+                            {/* "What's Happening" live feed */}
+                            {(() => {
+                                const feedThreads = (dashboard?.consequence_threads || [])
+                                    .filter((t) => t && t.status !== 'resolved' && t.summary)
+                                    .slice(-3)
+                                    .reverse();
+                                if (feedThreads.length === 0) return null;
+                                return (
+                                    <div className="space-y-1.5 pt-2">
+                                        <div className="text-2xs font-medium uppercase tracking-wider text-gray-400 flex items-center gap-1.5 px-1">
+                                            <Clock size={11} style={{ color: 'var(--world-accent)' }} /> What&apos;s Happening
+                                        </div>
+                                        <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                                            {feedThreads.map((t, i) => (
+                                                <div
+                                                    key={t.id || i}
+                                                    className="rounded-xl bg-white/[0.03] px-3.5 py-2.5 text-xs text-gray-200 leading-snug space-y-1"
+                                                >
+                                                    <div className="flex items-center gap-1.5 text-3xs uppercase tracking-wider text-gray-400">
+                                                        <span
+                                                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                                                            style={{
+                                                                backgroundColor: t.status === 'escalating' ? '#fb7185' : 'var(--world-accent)',
+                                                            }}
+                                                        />
+                                                        <span>{t.status === 'escalating' ? 'Escalating' : 'Active'}</span>
+                                                        {t.location ? <span className="truncate">· {t.location}</span> : null}
+                                                    </div>
+                                                    <p className="text-gray-200/90 line-clamp-2">{t.summary}</p>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                );
+                            })()}
+                        </div>
+                    );
+                })()}
+
+                <div className="flex items-center gap-2 border-b border-white/[0.08] pb-3 overflow-x-auto snap-x snap-mandatory -mx-4 px-4 sm:mx-0 sm:px-0">
                     {TABS.map(({ id, label, icon: Icon }) => {
                         const active = activeTab === id;
                         return (
@@ -559,10 +729,11 @@ export default function WorldHub() {
                                 key={id}
                                 type="button"
                                 onClick={() => setActiveTab(id)}
+                                style={active ? { backgroundColor: 'var(--world-accent-soft)', color: 'var(--world-accent)', boxShadow: 'inset 0 0 0 1px var(--world-accent-border)' } : undefined}
                                 className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-colors shrink-0 ${
                                     active
-                                        ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
-                                        : 'text-gray-400 hover:text-white hover:bg-white/5 border border-transparent'
+                                        ? ''
+                                        : 'text-gray-400 hover:text-white hover:bg-white/5'
                                 }`}
                             >
                                 <Icon size={15} />
@@ -777,15 +948,35 @@ export default function WorldHub() {
 
                         {editingScheduleChar && (
                             <div className="rounded-2xl border border-cyan-500/30 bg-gray-900/95 p-5 space-y-4">
-                                <div className="flex items-center justify-between">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
                                     <h3 className="text-sm font-bold text-white">Daily Schedule — {editingScheduleChar.name}</h3>
-                                    <button
-                                        type="button"
-                                        onClick={() => setScheduleDraft((prev) => [...prev, { phase: cal.phases[0]?.name || 'Morning', location_name: locations[0]?.name || '', activity: '' }])}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 text-cyan-200 text-xs font-medium"
-                                    >
-                                        <Plus size={12} /> Add Slot
-                                    </button>
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                const byPhase = new Map(scheduleDraft.map((s) => [s.phase, s]));
+                                                const filled = (cal.phases || []).map((p) => (
+                                                    byPhase.get(p.name) || {
+                                                        phase: p.name,
+                                                        location_name: locations[0]?.name || '',
+                                                        activity: '',
+                                                    }
+                                                ));
+                                                setScheduleDraft(filled);
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-gray-200 text-xs font-medium"
+                                            title="Populate one slot for every calendar phase"
+                                        >
+                                            <Clock size={12} /> Fill All Phases
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setScheduleDraft((prev) => [...prev, { phase: cal.phases[0]?.name || 'Morning', location_name: locations[0]?.name || '', activity: '' }])}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 text-cyan-200 text-xs font-medium"
+                                        >
+                                            <Plus size={12} /> Add Slot
+                                        </button>
+                                    </div>
                                 </div>
                                 <div className="space-y-2">
                                     {scheduleDraft.map((slot, idx) => (
@@ -999,6 +1190,60 @@ export default function WorldHub() {
                     setShowArtStudio(true);
                 }}
             />
+
+            {fillArtPreview && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+                    <div className="w-full max-w-md rounded-2xl border border-white/15 bg-gray-900 p-5 shadow-2xl space-y-4">
+                        <div className="flex items-center gap-2 text-purple-300 font-semibold text-sm">
+                            <ImageIcon size={16} />
+                            <span>Fill Missing Art — {world.name}</span>
+                        </div>
+                        <div className="space-y-2 text-xs text-gray-300">
+                            <div className="grid grid-cols-3 gap-2 text-center">
+                                <div className="rounded-lg bg-white/[0.04] border border-white/10 p-2">
+                                    <div className="text-lg font-bold text-white">{fillArtPreview.counts?.cover ?? 0}</div>
+                                    <div className="text-2xs text-gray-400">Cover</div>
+                                </div>
+                                <div className="rounded-lg bg-white/[0.04] border border-white/10 p-2">
+                                    <div className="text-lg font-bold text-white">{fillArtPreview.counts?.locations ?? 0}</div>
+                                    <div className="text-2xs text-gray-400">Locations</div>
+                                </div>
+                                <div className="rounded-lg bg-white/[0.04] border border-white/10 p-2">
+                                    <div className="text-lg font-bold text-white">{fillArtPreview.counts?.characters ?? 0}</div>
+                                    <div className="text-2xs text-gray-400">Portraits</div>
+                                </div>
+                            </div>
+                            {(fillArtPreview.counts?.total ?? 0) === 0 ? (
+                                <p className="text-emerald-300">All cover, location, and living character art is already present!</p>
+                            ) : (
+                                <p className="text-gray-400">
+                                    Queue up to <strong className="text-white">{Math.min(12, fillArtPreview.counts?.total ?? 0)}</strong> image generation job(s) using your active image worker.
+                                    {(fillArtPreview.counts?.total ?? 0) > 12 ? ` (${fillArtPreview.counts.total} total missing; capped at 12 per click.)` : ''}
+                                </p>
+                            )}
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                            <button
+                                type="button"
+                                onClick={() => setFillArtPreview(null)}
+                                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-gray-300"
+                            >
+                                Cancel
+                            </button>
+                            {(fillArtPreview.counts?.total ?? 0) > 0 && (
+                                <button
+                                    type="button"
+                                    disabled={fillingArt}
+                                    onClick={handleConfirmFillMissingArt}
+                                    className="px-3.5 py-1.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-white text-xs font-semibold disabled:opacity-50"
+                                >
+                                    {fillingArt ? 'Queuing...' : `Queue ${Math.min(12, fillArtPreview.counts.total)} Job(s)`}
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

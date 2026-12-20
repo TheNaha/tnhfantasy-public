@@ -614,6 +614,7 @@ def get_engine(provider_id: Any, provider: Optional[Any] = None) -> Optional[InP
                 default_model=default_model,
                 default_rp_model=config.get("default_rp_model") or config.get("rp_model"),
                 default_util_model=config.get("default_util_model") or config.get("util_model"),
+                reasoning_effort=config.get("reasoning_effort"),
             )
             return _store_engine(provider_id, engine)
 

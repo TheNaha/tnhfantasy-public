@@ -1260,6 +1260,12 @@ def build_system_prompt_sections(
         inv = state_snapshot.get("inventory")
         if isinstance(inv, list) and inv:
             snap_lines.append(f"Held Items / Inventory: {', '.join(str(x) for x in inv)}")
+        cw_journal = state_snapshot.get("cross_world_journal")
+        if isinstance(cw_journal, list) and cw_journal:
+            snap_lines.append(
+                "Player Cross-World Journal (prior worlds visited by this persona): "
+                + " | ".join(str(x)[:160] for x in cw_journal[-3:] if x)
+            )
         if state_snapshot.get("scene_summary"):
             snap_lines.append(f"Scene Summary: {state_snapshot['scene_summary']}")
         # Off-screen whereabouts, live location conditions, and active world consequences
@@ -1318,12 +1324,43 @@ def build_system_prompt_sections(
 
         threads = [t for t in normalize_consequence_threads(state_snapshot) if t.get("status") != "resolved"]
         if threads:
-            thread_lines = [
-                f"[{t['scope']}/{t['status']}] {t['summary']}"
-                + (f" (witnesses: {', '.join(t['witnesses'][:3])})" if t.get("witnesses") else "")
-                for t in threads[-6:]
-            ]
-            snap_lines.append("Active Consequence Threads & Rumors: " + " | ".join(thread_lines))
+            active_cast_names = {
+                str(n).strip().lower()
+                for n in (
+                    ([character.name] if character is not None and getattr(character, "name", None) else [])
+                    + [getattr(c, "name", None) for c in (characters or []) if getattr(c, "name", None)]
+                )
+                if n
+            }
+            known_lines: list[str] = []
+            secret_lines: list[str] = []
+            for t in threads[-6:]:
+                witnesses = [str(w).strip() for w in (t.get("witnesses") or []) if str(w).strip()]
+                witness_lc = {w.lower() for w in witnesses}
+                base = f"[{t['scope']}/{t['status']}] {t['summary']}" + (
+                    f" (witnesses: {', '.join(witnesses[:3])})" if witnesses else ""
+                )
+                is_public = t.get("scope") == "world" or not witness_lc
+                is_witnessed = bool(active_cast_names and (active_cast_names & witness_lc))
+                if is_public or is_witnessed or not active_cast_names:
+                    known_lines.append(base)
+                else:
+                    secret_lines.append(base)
+            if known_lines:
+                snap_lines.append("Active Consequence Threads & Rumors (known/public): " + " | ".join(known_lines))
+            if secret_lines:
+                snap_lines.append(
+                    "Unwitnessed Off-Screen Secrets (DO NOT let present characters know these unless directly told or discovered): "
+                    + " | ".join(secret_lines)
+                )
+
+        # Narrative POV & present-witness guard: prevents newly arrived NPCs
+        # from referencing whispered/pre-arrival secrets and stops 3rd->1st POV drift.
+        snap_lines.append(
+            "POV & Knowledge Contract: Maintain the same grammatical point of view (e.g. 3rd-person vs 1st-person) "
+            "as the preceding assistant turns. Characters who enter mid-scene or were absent when a line was whispered "
+            "do NOT know what was said or shown before their arrival unless it is spoken aloud in their presence."
+        )
 
         factions = normalize_factions(state_snapshot)
         if factions:

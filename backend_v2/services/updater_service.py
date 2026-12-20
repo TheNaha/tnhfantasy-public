@@ -327,8 +327,53 @@ def _infer_activity_from_text(*texts: Optional[str]) -> Optional[str]:
             continue
         action_match = re.search(r"\*([^*]{8,95})\*", t)
         if action_match:
-            return action_match.group(1).strip()[:85]
+            candidate = action_match.group(1).strip()
+            # Never copy quoted dialogue lines into current_activity.
+            if any(q in candidate for q in ('"', "“", "”")):
+                continue
+            return candidate[:85]
     return None
+
+
+def _infer_default_user_skills(*texts: Optional[str]) -> List[str]:
+    combined = "\n".join(filter(None, texts)).lower()
+    cozy_cues = (
+        "cozy",
+        "slice of life",
+        "slice-of-life",
+        "romance",
+        "cafe",
+        "café",
+        "conservatory",
+        "tea ",
+        "bakery",
+        "college",
+        "high school",
+        "apartment",
+        "campus",
+        "rainy attic",
+        "botanical",
+    )
+    action_cues = (
+        "combat",
+        "dungeon",
+        "sword",
+        "magic",
+        "quest",
+        "monster",
+        "battle",
+        "conspiracy",
+        "detective",
+        "mystery",
+        "ward",
+        "frontier",
+        "war",
+        "empire",
+        "assassin",
+    )
+    if any(c in combined for c in cozy_cues) and not any(c in combined for c in action_cues):
+        return ["Observation", "Conversation"]
+    return ["Situational Awareness", "Resolve"]
 
 
 def _infer_location_from_text(*texts: Optional[str]) -> Optional[str]:
@@ -566,7 +611,7 @@ def seed_initial_state_snapshot(
 
     if not isinstance(snap.get("user_skills"), list) or not snap.get("user_skills"):
         u_skills = _extract_skills_from_text(effective_persona_desc or scenario_text)
-        snap["user_skills"] = u_skills or ["Situational Awareness", "Resolve"]
+        snap["user_skills"] = u_skills or _infer_default_user_skills(prose)
 
     # 7. Inventory
     if not isinstance(snap.get("inventory"), list):
@@ -784,7 +829,7 @@ def build_state_updater_prompt(
         )
     if "consequence_threads" in allowed:
         schema_lines.append(
-            '  "consequence_threads": [{"id": "short_snake_id", "summary": "1 sentence consequence or rumor created/evolved", "scope": "local|faction|world", "location": "where it happened", "witnesses": ["names"], "status": "active|escalating|resolved", "due_day": "optional integer day if time-limited", "due_tick": "optional integer minute-tick of day when deadline expires", "deadline_label": "optional short label e.g. Lien doubles at 15:00"}]'
+            '  "consequence_threads": [{"id": "short_snake_id", "summary": "1 sentence consequence or rumor created/evolved (ALWAYS emit one when a secret is shared, a roll fails, an authority spots evidence, or a confrontation erupts)", "scope": "local|faction|world", "location": "where it happened", "witnesses": ["ONLY names physically present when this happened"], "status": "active|escalating|resolved", "due_day": "optional integer day if time-limited", "due_tick": "optional integer minute-tick of day when deadline expires", "deadline_label": "optional short label e.g. Lien doubles at 15:00"}]'
         )
     if "factions" in allowed:
         schema_lines.append(
@@ -1522,6 +1567,13 @@ def _apply_updater_result(
         day_delta = int(deltas.get("clock_day_delta") or 0)
     except (TypeError, ValueError, OverflowError):
         day_delta = 0
+    # Clamp single-turn LLM day jumps so a hallucinated number (e.g. +218 days
+    # from a 2-hour scene) can never warp a long-horizon timeline.
+    if day_delta > 7:
+        logger.warning("state_updater_clamped_day_delta", chat_id=chat_id, raw_day_delta=day_delta, clamped_to=7)
+        day_delta = 7
+    elif day_delta < 0:
+        day_delta = 0
     try:
         minutes_delta = int(deltas.get("clock_minutes_delta") or 0)
     except (TypeError, ValueError, OverflowError):
@@ -1529,7 +1581,37 @@ def _apply_updater_result(
     minutes_delta = max(0, min(minutes_delta, 720))
     if day_delta > 0:
         cur_day += day_delta
-    _new_day = max(1, cur_day)
+    _new_day = max(_prior_day, max(1, cur_day))
+    # Never let a late/stale Statekeeper write regress the clock behind the
+    # timeline's current HEAD commit (e.g. after concurrent pulses or travel).
+    if getattr(chat, "timeline_id", None):
+        from core.entities import Timeline as _TlModel
+        from services import timeline_service as _tl_svc
+
+        _live_tl = session.get(_TlModel, chat.timeline_id)
+        if _live_tl is not None:
+            _live_head = _tl_svc.head_commit(session, _live_tl)
+            if _live_head is not None and isinstance(_live_head.clock_day, int) and _live_head.clock_day > _new_day:
+                logger.warning(
+                    "state_updater_prevented_clock_regression",
+                    chat_id=chat_id,
+                    candidate_day=_new_day,
+                    head_day=_live_head.clock_day,
+                )
+                _new_day = _live_head.clock_day
+                _prior_day = max(_prior_day, _live_head.clock_day)
+                if isinstance(_live_head.clock_tick, int):
+                    _prior_tick = _live_head.clock_tick
+                    _prior_tick_valid = 0 <= _prior_tick < _clock_cal["ticks_per_day"]
+                # Preserve threads/flags written by newer pulses/beats when this
+                # late updater finishes behind HEAD.
+                _hs = _live_head.snapshot_after if isinstance(_live_head.snapshot_after, dict) else {}
+                _h_lived = _hs["state_snapshot"] if isinstance(_hs.get("state_snapshot"), dict) else _hs
+                if isinstance(_h_lived, dict):
+                    if not snapshot.get("consequence_threads") and _h_lived.get("consequence_threads"):
+                        snapshot["consequence_threads"] = copy.deepcopy(_h_lived["consequence_threads"])
+                    if not snapshot.get("world_flags") and _h_lived.get("world_flags"):
+                        snapshot["world_flags"] = copy.deepcopy(_h_lived["world_flags"])
     _delta_tick = deltas.get("clock_tick")
     if (
         isinstance(_delta_tick, int)
