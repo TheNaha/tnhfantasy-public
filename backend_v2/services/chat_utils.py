@@ -753,6 +753,13 @@ def infer_world_simulation_lenses(world, characters: list | None = None) -> list
         "adventurer",
         "skill",
         "fantasy",
+        "survival",
+        "expedition",
+        "collapse",
+        "tether",
+        "hazard",
+        "salvage",
+        "pilgrimage",
     )
     dating_markers = (
         "romance",

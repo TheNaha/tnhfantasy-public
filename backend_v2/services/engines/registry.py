@@ -477,6 +477,14 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
                 "min": -2.0,
                 "max": 2.0,
             },
+            {
+                "key": "reasoning_effort",
+                "label": "Reasoning / Thinking Effort",
+                "type": "select",
+                "required": False,
+                "options": ["", "none", "low", "medium", "high"],
+                "help_text": "Controls reasoning effort for OpenAI-compatible thinking models (blank = provider default).",
+            },
         ],
         "aliases": {
             "credentials": {
@@ -567,6 +575,14 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
                 "min": -2.0,
                 "max": 2.0,
             },
+            {
+                "key": "reasoning_effort",
+                "label": "Reasoning / Thinking Effort",
+                "type": "select",
+                "required": False,
+                "options": ["", "none", "low", "medium", "high"],
+                "help_text": "Controls reasoning effort for OpenAI-compatible thinking models (blank = provider default).",
+            },
         ],
         "aliases": {
             "credentials": {
@@ -648,6 +664,14 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
                 "min": -2.0,
                 "max": 2.0,
             },
+            {
+                "key": "reasoning_effort",
+                "label": "Reasoning / Thinking Effort",
+                "type": "select",
+                "required": False,
+                "options": ["", "none", "low", "medium", "high"],
+                "help_text": "Controls reasoning effort for OpenAI-compatible thinking models (blank = provider default).",
+            },
         ],
         "aliases": {
             "credentials": {},
@@ -725,6 +749,14 @@ ENGINE_SPECS: Dict[str, Dict[str, Any]] = {
                 "step": 0.05,
                 "min": -2.0,
                 "max": 2.0,
+            },
+            {
+                "key": "reasoning_effort",
+                "label": "Reasoning / Thinking Effort",
+                "type": "select",
+                "required": False,
+                "options": ["", "none", "low", "medium", "high"],
+                "help_text": "Controls reasoning effort for OpenAI-compatible thinking models (blank = provider default).",
             },
         ],
         "aliases": {

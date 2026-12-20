@@ -321,7 +321,10 @@ export default function Layout({ children }) {
             { to: '/chat', label: 'Play', icon: MessageSquare },
         ];
         return (
-            <div className="flex flex-col min-h-screen lg:h-screen bg-[#070A10] text-gray-100 lg:overflow-hidden overflow-x-hidden font-sans selection:bg-cyan-500/30 relative">
+            <div className={clsx(
+                'flex flex-col bg-[#070A10] text-gray-100 overflow-x-hidden font-sans selection:bg-cyan-500/30 relative',
+                isFullBleed ? 'h-[100dvh] overflow-hidden' : 'min-h-screen lg:h-screen lg:overflow-hidden'
+            )}>
                 <a
                     href="#main-scroll-container"
                     className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:inline-flex focus:items-center focus:rounded-lg focus:bg-cyan-600 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -26,6 +26,8 @@ import WorldLedgerDrawer from '../components/chat/WorldLedgerDrawer';
 import InterfaceStageCard from '../components/chat/InterfaceStageCard';
 import MacroText from '../components/common/MacroText';
 import { buildMacroCtx } from '../utils/macroTokens';
+import { resolveWorldMood } from '../utils/worldMood';
+import PlayShell from '../components/workspace/PlayShell';
 import EmptyState from '../components/EmptyState';
 import { QueryErrorState } from '../components/common/QueryState';
 import StageModeView from '../components/chat/StageModeView';
@@ -281,6 +283,21 @@ function ChatWorkspaceLayout() {
     const [inspectorWidth, setInspectorWidth] = useState(() => readLsNum('tnh_chat_inspector_w', 360, 280, 580));
     const [chatWidth, setChatWidth] = useState(() => readLsStr('tnh_chat_col_width', 'standard', ['compact', 'standard', 'wide']));
     const [chatFontSize, setChatFontSize] = useState(() => readLsStr('tnh_chat_font_size', 'md', ['sm', 'md', 'lg']));
+    const [focusMode, setFocusMode] = useState(false);
+
+    useEffect(() => {
+        const onKey = (e) => {
+            if (!e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || e.key.toLowerCase() !== 'f') return;
+            const tag = (document.activeElement?.tagName || '').toLowerCase();
+            if (tag === 'input' || tag === 'textarea' || document.activeElement?.isContentEditable) return;
+            e.preventDefault();
+            setFocusMode((v) => !v);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, []);
+
+    const worldMood = useMemo(() => resolveWorldMood(activeWorldObj), [activeWorldObj]);
 
     const updateSidebarWidth = useCallback((w) => {
         setSidebarWidth(w);
@@ -341,46 +358,57 @@ function ChatWorkspaceLayout() {
     }, [portraitWidth]);
 
     const chatColumnMaxWidthCls = chatWidth === 'compact'
-        ? 'max-w-2xl'
+        ? 'max-w-3xl'
         : chatWidth === 'wide'
-            ? 'max-w-5xl'
-            : 'max-w-3xl';
+            ? 'max-w-none'
+            : 'max-w-4xl';
 
     return (
         <motion.div 
             className="h-full flex flex-col bg-[#0B0E14] overflow-hidden font-sans"
+            style={worldMood.cssVars}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
         >
             <div className="flex flex-1 flex-row min-h-0 overflow-hidden">
-                <ChatSidebar
-                    {...context}
-                    sidebarWidth={sidebarWidth}
-                    onSidebarWidthChange={updateSidebarWidth}
-                />
+                {!focusMode && (
+                    <ChatSidebar
+                        {...context}
+                        sidebarWidth={sidebarWidth}
+                        onSidebarWidthChange={updateSidebarWidth}
+                    />
+                )}
                 
-                <div className={clsx("flex-col min-w-0 bg-[#0B0E14] relative flex-1 lg:flex-auto overflow-hidden", mobileTab === 'chat' ? "flex" : "hidden lg:flex")}>
-                    {/* Full-bleed Visual Novel Stage Backdrop (Location -> World Cover -> Ambient) */}
-                    <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
-                        {activeBackdropUrl ? (
-                            <img
-                                src={activeBackdropUrl}
-                                alt=""
-                                className="w-full h-full object-cover opacity-35 scale-105 blur-[3px] transition-all duration-700"
-                            />
-                        ) : (
-                            <div className="w-full h-full bg-[radial-gradient(circle_at_20%_20%,rgba(34,211,238,0.16),transparent_50%),radial-gradient(circle_at_80%_75%,rgba(168,85,247,0.16),transparent_50%)]" />
-                        )}
-                        <div className={clsx("absolute inset-0 bg-gradient-to-b", phaseTintClass)} />
-                    </div>
+                <PlayShell
+                    mood={worldMood}
+                    backdropUrl={activeBackdropUrl}
+                    tintClass={phaseTintClass}
+                    className={clsx("min-w-0 flex-1 lg:flex-auto", mobileTab === 'chat' ? "flex" : "hidden lg:flex")}
+                >
 
+                    {focusMode ? (
+                        <div className="relative z-20 flex items-center justify-end px-4 pt-3 pb-1">
+                            <button
+                                type="button"
+                                onClick={() => setFocusMode(false)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md border border-white/10 text-2xs font-medium text-gray-300 hover:text-white transition-colors"
+                                title="Exit Focus Mode (Shift+F)"
+                                aria-label="Exit Focus Mode"
+                            >
+                                <span>Exit Focus</span>
+                                <span className="text-3xs text-gray-500">⇧F</span>
+                            </button>
+                        </div>
+                    ) : (
                     <div className="relative z-20">
                         <ChatWorkspaceHeader
                             {...context}
                             onSearchChange={(q) => setMessageSearch(q)}
                             isStageMode={isStageMode}
                             onToggleStageMode={() => setIsStageMode(v => !v)}
+                            focusMode={focusMode}
+                            onToggleFocusMode={() => setFocusMode(v => !v)}
                             onMentionCharacter={handleMentionCharacter}
                             onOpenLedger={() => { setInspectorTab('ledger'); setTimelineVisible(false); setContextCollapsed(false); }}
                             consequenceThreadCount={consequenceThreads.length}
@@ -399,6 +427,7 @@ function ChatWorkspaceLayout() {
                             onGenerateSceneArt={handleGenerateSceneArt}
                         />
                     </div>
+                    )}
 
                     <AnimatePresence>
                         {!ttsEnabled && !ttsBannerDismissed && (
@@ -433,7 +462,7 @@ function ChatWorkspaceLayout() {
 
                     {/* Adaptive Visual Novel Stage Body: Portrait (living) | Interface Console (system) | Scene Card (narrator) + Dialogue Stream */}
                     <div className="relative z-10 flex-1 flex min-h-0 overflow-hidden">
-                        {activeChatId && !portraitCollapsed && (isInterfacePrimary || isNarratorPrimary || (linkedCharacter?.avatar_path && !portraitFailed)) && (
+                        {!focusMode && activeChatId && !portraitCollapsed && (isInterfacePrimary || isNarratorPrimary || (linkedCharacter?.avatar_path && !portraitFailed)) && (
                             <>
                                 <aside
                                     style={{ width: `${portraitWidth}px` }}
@@ -621,20 +650,21 @@ function ChatWorkspaceLayout() {
                     <div className="relative z-10">
                         <ChatInputContainer
                             {...context}
+                            maxWidthCls={chatColumnMaxWidthCls}
                             onOpenFullSettings={() => openContextTab('generation')}
                             onNarrativeBeatCreated={refreshRunData}
                         />
                     </div>
-                </div>
+                </PlayShell>
                 
                 <InspectorShell
-                    open={!contextCollapsed || timelineVisible || mobileTab === 'context'}
+                    open={!focusMode && (!contextCollapsed || timelineVisible || mobileTab === 'context')}
                     onClose={() => { setMobileTab('chat'); setTimelineVisible(false); setContextCollapsed(true); }}
-                    title="World Ledger & GM"
+                    title="World"
                     width={inspectorWidth}
                     onWidthChange={updateInspectorWidth}
                     tabs={[
-                        { id: 'ledger', label: 'Ledger', icon: Compass },
+                        { id: 'ledger', label: 'World', icon: Compass },
                         { id: 'timeline', label: 'Timeline', icon: GitBranch },
                         { id: 'state', label: 'GM & AI', icon: Settings },
                     ]}

@@ -18,7 +18,7 @@ import re
 import pytest
 
 from tests.repo_paths import repo_root
-from services.timeline_service import DEFAULT_CALENDAR_PHASES, DEFAULT_DAY_NOUN
+from services.timeline_service import DEFAULT_CALENDAR_PHASE_STARTS, DEFAULT_CALENDAR_PHASES, DEFAULT_DAY_NOUN
 
 
 def _worldclock_source() -> str:
@@ -55,10 +55,20 @@ def _js_pos_int_bounds(source: str) -> dict[str, tuple[int, int, int]]:
     return bounds
 
 
+def _js_default_phase_starts(source: str) -> list[int]:
+    match = re.search(r"DEFAULT_PHASE_STARTS\s*=\s*\[(.*?)\]", source, re.DOTALL)
+    assert match, "DEFAULT_PHASE_STARTS literal not found in worldClock.js"
+    return [int(x.strip()) for x in match.group(1).split(",") if x.strip()]
+
+
 class TestCalendarParity:
     def test_default_phases_match(self):
         source = _worldclock_source()
         assert _js_default_phases(source) == list(DEFAULT_CALENDAR_PHASES)
+
+    def test_default_phase_starts_match(self):
+        source = _worldclock_source()
+        assert _js_default_phase_starts(source) == list(DEFAULT_CALENDAR_PHASE_STARTS)
 
     def test_default_day_noun_matches(self):
         source = _worldclock_source()

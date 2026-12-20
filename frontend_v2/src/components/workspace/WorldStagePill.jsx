@@ -287,7 +287,13 @@ export default function WorldStagePill({
             >
                 <span className="inline-flex items-center gap-1 shrink-0">
                     <PhaseIcon phase={displayPhase} size={12} />
-                    <span className="truncate max-w-[115px]">{formattedClock}</span>
+                    <span className="truncate max-w-[140px]">
+                        {(() => {
+                            const m = String(formattedClock || '').match(/(\d{1,2}:\d{2})/);
+                            const hhmm = m ? ` · ${m[1]}` : '';
+                            return `${cal.day_noun} ${curDay}${hhmm}`;
+                        })()}
+                    </span>
                 </span>
                 {curLocation && (
                     <>

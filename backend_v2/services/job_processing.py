@@ -503,21 +503,34 @@ async def finalize_persisted_job_outputs(
                 logger.error(
                     "job_finalize_failed", job_id=job_id, provider_id=provider_id, error=str(exc), exc_info=True
                 )
+                _eff_kind = str(
+                    (event_extra.get("type") if isinstance(locals().get("event_extra"), dict) else None)
+                    or locals().get("finalize_task_type")
+                    or ""
+                )
+                _is_text_job = _eff_kind in {
+                    "llm",
+                    "chat_reply",
+                    "narrator",
+                    "story_continue",
+                    "story_state_updater",
+                    "state_updater",
+                    "impersonation",
+                    "suggest",
+                    "memory_extraction",
+                    "world_architect",
+                }
+                _err_msg = (
+                    "The provider finished, but the generated text could not be saved "
+                    "(empty or invalid completion); see the server log (job_finalize_failed) for the cause."
+                    if _is_text_job
+                    else "The provider finished, but the result could not be saved. "
+                    "The image may still be on disk; see the server log "
+                    "(job_finalize_failed) for the cause."
+                )
                 await active_job_service.mark_failed(
                     job_id,
-                    # `error` is user-visible: it comes back from
-                    # `GET /api/jobs/{id}` and is embedded in the diagnostics
-                    # block. `str(exc)` put a SQLAlchemy or httpx traceback —
-                    # possibly a connection URL — in front of a browser, in the
-                    # same way it did in `worker_ws`. `error_type` is the stable
-                    # code the diagnostics view groups by, and it is already
-                    # being set, so nothing is lost by keeping the prose generic
-                    # here. The cause is in the log line above.
-                    error=(
-                        "The provider finished, but the result could not be saved. "
-                        "The image may still be on disk; see the server log "
-                        "(job_finalize_failed) for the cause."
-                    ),
+                    error=_err_msg,
                     error_type=FAILURE_FINALIZATION,
                     provider_id=provider_id,
                 )
@@ -1108,6 +1121,58 @@ async def _finalize_llm_job(
             )
             return
 
+        if job_type == "story_continue" and not (assistant_content or "").strip() and not assistant_output.get("tool_calls"):
+            _meta = dict(job.metadata_ or {})
+            if not _meta.get("empty_retry_attempted"):
+                logger.warning(
+                    "story_continue_empty_retrying",
+                    job_id=job_id,
+                    story_id=_meta.get("story_id"),
+                    provider_id=provider_id,
+                )
+                retry_wf = dict(job.workflow or {})
+                cur_max = int(retry_wf.get("max_output_tokens") or 0)
+                retry_wf["max_output_tokens"] = max(cur_max * 2, 2048)
+                retry_wf["reasoning_effort"] = "none"
+                _meta["empty_retry_attempted"] = True
+                _meta["retry_of_empty_job_id"] = job_id
+                try:
+                    from services.job_queue import queue_manager
+
+                    retry_job = await job_service.create_job(
+                        task_type="llm",
+                        workflow=retry_wf,
+                        metadata=_meta,
+                    )
+                    await queue_manager.enqueue(retry_job.id, task_type="llm")
+                    await job_service.update_job(
+                        job_id,
+                        status=JobStatus.FAILED,
+                        error=f"Provider returned empty prose; automatically retried as job {retry_job.id[:8]}.",
+                        provider_id=provider_id,
+                    )
+                except Exception as retry_exc:
+                    logger.warning("story_continue_empty_retry_failed", job_id=job_id, error=str(retry_exc))
+                    await job_service.update_job(
+                        job_id,
+                        status=JobStatus.FAILED,
+                        error="Story provider returned empty prose (try retrying or lowering reasoning effort).",
+                        provider_id=provider_id,
+                    )
+                if load_balancer and provider_id:
+                    await load_balancer.release_job(provider_id)
+                return
+            await job_service.update_job(
+                job_id,
+                status=JobStatus.FAILED,
+                error="Story provider returned empty prose after automatic retry (try lowering reasoning effort or switching model).",
+                provider_id=provider_id,
+            )
+            if load_balancer and provider_id:
+                await load_balancer.report_failure(provider_id)
+                await load_balancer.release_job(provider_id)
+            return
+
         if job_type == "chat_reply" and not (assistant_content or "").strip() and not assistant_output.get("tool_calls"):
             logger.warning(
                 "chat_reply_empty_content",
@@ -1274,15 +1339,16 @@ async def _finalize_llm_job(
         try:
             _story_id = job.metadata_.get("story_id") if job.metadata_ else None
             _chapter_id = (job.metadata_.get("chapter_id") if job.metadata_ else None) or final_result.get("chapter_id")
+            _beat_text = (event_extra.get("content") or "").strip()
             _session = getattr(job_service, "session", None)
-            if _story_id and _session is not None:
+            if _story_id and _beat_text and _session is not None:
                 from services.updater_service import enqueue_story_state_updater_if_needed
 
                 await enqueue_story_state_updater_if_needed(
                     _session,
                     story_id=_story_id,
                     chapter_id=_chapter_id,
-                    beat_content=event_extra.get("content") or "",
+                    beat_content=_beat_text,
                     job_service=job_service,
                 )
         except Exception as _story_upd_exc:

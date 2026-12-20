@@ -90,20 +90,38 @@ def _validate_simulation_lenses(lenses: list[str] | None) -> list[str] | None:
 
 
 def _validate_tick_phases(calendar: dict | None) -> None:
-    """Every `calendar.tick_phases` entry must be one of the calendar's phases."""
+    """Validate `calendar.phases` entries (normalizing `start_minute` -> `start_tick`) and `calendar.tick_phases`."""
     if not isinstance(calendar, dict):
         return
+    phases = calendar.get("phases")
+    if isinstance(phases, (list, tuple)) and phases:
+        normalized_phases: list = []
+        for entry in phases:
+            if isinstance(entry, dict):
+                name = str(entry.get("name") or "").strip()
+                if not name:
+                    raise ValidationError("calendar.phases dict entries must include a non-empty 'name'")
+                if entry.get("start_tick") is None:
+                    if entry.get("start_minute") is not None:
+                        entry = {**entry, "start_tick": int(entry["start_minute"])}
+                        entry.pop("start_minute", None)
+                    else:
+                        raise ValidationError(
+                            f"calendar.phases entry {entry!r} must include 'start_tick' (integer tick of day)"
+                        )
+                normalized_phases.append(entry)
+            else:
+                normalized_phases.append(entry)
+        calendar["phases"] = normalized_phases
     raw = calendar.get("tick_phases")
     if raw is None:
         return
-    phases = calendar.get("phases")
     if not isinstance(phases, (list, tuple)) or not phases:
         phases = ["Dawn", "Morning", "Midday", "Afternoon", "Evening", "Night"]
+    else:
+        phases = calendar["phases"]
     if not isinstance(raw, (list, tuple)):
         raise ValidationError("calendar.tick_phases must be a list of phase labels")
-    # Canonical `phases` entries are band dicts ({name, start_tick}); compare
-    # names so a stored band-dict calendar validates against string labels
-    # (and vice versa) instead of dict-vs-string equality.
     phase_names = [
         entry["name"] if isinstance(entry, dict) and isinstance(entry.get("name"), str) else entry for entry in phases
     ]
@@ -1017,6 +1035,41 @@ async def generate_world_art(
     return {"job_id": job.id, "world_id": world.id, "art_kind": art_kind, "prompt": prompt_text}
 
 
+class FillMissingArtRequest(BaseModel):
+    dry_run: bool = True
+    include_cover: bool = True
+    include_map: bool = False
+    include_locations: bool = True
+    include_characters: bool = True
+    max_jobs: int = Field(default=12, ge=1, le=25)
+
+
+@router.post("/{world_id}/fill-missing-art")
+async def fill_missing_world_art(
+    world_id: str,
+    req: FillMissingArtRequest | None = None,
+    session: Session = Depends(get_session),
+):
+    """Preview (dry_run=true) or queue image generation jobs for a world's missing art assets."""
+    from services.world_art_service import compute_missing_art, queue_missing_art
+
+    world = session.get(World, world_id)
+    if not world:
+        raise NotFoundError("World", world_id)
+    data = req or FillMissingArtRequest()
+    if data.dry_run:
+        return {**compute_missing_art(session, world), "dry_run": True}
+    return await queue_missing_art(
+        session,
+        world,
+        include_cover=data.include_cover,
+        include_map=data.include_map,
+        include_locations=data.include_locations,
+        include_characters=data.include_characters,
+        max_jobs=data.max_jobs,
+    )
+
+
 @router.get("/{world_id}/presence")
 def get_world_presence(
     world_id: str,
@@ -1761,17 +1814,79 @@ async def consolidate_world_memories(
     }
 
 
+_OVERSEER_AUDIT_JOBS: dict[str, dict] = {}
+_OVERSEER_AUDIT_TASKS: set = set()
+
+
+class OverseerAuditRequest(BaseModel):
+    async_mode: bool = False
+
+
 @router.post("/{world_id}/overseer/audit")
 async def run_world_lore_overseer(
     world_id: str,
+    req: OverseerAuditRequest | None = None,
     session: Session = Depends(get_session),
     world_repo: WorldRepository = Depends(get_world_repo),
 ):
-    """Run the Lore Overseer (World Judge) agent on an existing World to audit livability and fill concrete gaps."""
+    """Run the Lore Overseer (World Judge) agent on an existing World to audit livability and fill concrete gaps.
+
+    When `async_mode: true` is passed, queues the audit in a tracked background
+    task and returns `{audit_job_id, status: "running"}` immediately so clients
+    can poll `GET /api/v2/worlds/{world_id}/overseer/audit/{audit_job_id}` without
+    hitting reverse-proxy request timeouts.
+    """
+    import asyncio
+    import uuid as _uuid
+
     get_or_404(world_repo.get(world_id), "World", world_id)
     from services.world_architect import run_overseer_on_world
 
-    return await run_overseer_on_world(session, world_id)
+    if not (req and req.async_mode):
+        return await run_overseer_on_world(session, world_id)
+
+    job_id = str(_uuid.uuid4())
+    _OVERSEER_AUDIT_JOBS[job_id] = {
+        "audit_job_id": job_id,
+        "world_id": world_id,
+        "status": "running",
+        "result": None,
+        "error": None,
+    }
+    # Bound in-memory history
+    if len(_OVERSEER_AUDIT_JOBS) > 50:
+        for old_k in list(_OVERSEER_AUDIT_JOBS.keys())[:-50]:
+            _OVERSEER_AUDIT_JOBS.pop(old_k, None)
+
+    async def _run_bg() -> None:
+        from infrastructure.deps import get_session_context
+
+        try:
+            async with get_session_context() as bg_session:
+                res = await run_overseer_on_world(bg_session, world_id)
+            _OVERSEER_AUDIT_JOBS[job_id]["status"] = "completed"
+            _OVERSEER_AUDIT_JOBS[job_id]["result"] = res
+        except Exception as exc:
+            logger.warning("overseer_audit_bg_failed", world_id=world_id, job_id=job_id, error=str(exc))
+            _OVERSEER_AUDIT_JOBS[job_id]["status"] = "failed"
+            _OVERSEER_AUDIT_JOBS[job_id]["error"] = str(exc)[:300]
+
+    task = asyncio.create_task(_run_bg())
+    _OVERSEER_AUDIT_TASKS.add(task)
+    task.add_done_callback(_OVERSEER_AUDIT_TASKS.discard)
+    return _OVERSEER_AUDIT_JOBS[job_id]
+
+
+@router.get("/{world_id}/overseer/audit/{audit_job_id}")
+def get_world_lore_overseer_status(
+    world_id: str,
+    audit_job_id: str,
+):
+    """Poll status of a background Lore Overseer audit."""
+    rec = _OVERSEER_AUDIT_JOBS.get(audit_job_id)
+    if not rec or rec.get("world_id") != world_id:
+        raise NotFoundError("OverseerAuditJob", audit_job_id)
+    return rec
 
 
 @router.post("/{world_id}/reroll")

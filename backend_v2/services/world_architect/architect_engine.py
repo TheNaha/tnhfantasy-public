@@ -58,7 +58,8 @@ class LocationRenameItem(BaseModel):
 
 
 class WorldToneSpec(BaseModel):
-    register: str = ""  # e.g. "grounded dark fantasy", "cozy contemporary slice-of-life", "dry clinical sci-fi"
+    model_config = {"populate_by_name": True}
+    tone_register: str = Field(default="", alias="register")  # e.g. "grounded dark fantasy", "cozy contemporary slice-of-life", "dry clinical sci-fi"
     humor_level: str = ""  # "minimal" | "dry" | "warm" | "banter-heavy"
     style_note: str = ""
     forbidden_anachronisms: list[str] = Field(default_factory=list)
@@ -776,9 +777,9 @@ async def apply_three_wave_enrichment(
             _ap["style_tokens"] = anchor.visual_style_tokens.strip()[:240]
         if anchor.world_tone is not None:
             _wt = anchor.world_tone
-            if any((_wt.register, _wt.humor_level, _wt.style_note, _wt.forbidden_anachronisms)):
+            if any((_wt.tone_register, _wt.humor_level, _wt.style_note, _wt.forbidden_anachronisms)):
                 _ap["world_tone"] = {
-                    "register": _wt.register.strip()[:120],
+                    "register": _wt.tone_register.strip()[:120],
                     "humor_level": _wt.humor_level.strip()[:40],
                     "style_note": _wt.style_note.strip()[:280],
                     "forbidden_anachronisms": [str(x).strip() for x in (_wt.forbidden_anachronisms or []) if str(x).strip()][:10],
@@ -1215,6 +1216,7 @@ async def apply_three_wave_enrichment(
         system_prompt=overseer_prompt,
         user_content=overseer_input,
         temperature=0.25,
+        timeout=45.0,
     )
 
     if audit is not None:
@@ -1570,6 +1572,7 @@ async def run_overseer_on_world(session: Session, world_id: str) -> dict[str, An
         system_prompt=overseer_prompt,
         user_content=overseer_input,
         temperature=0.25,
+        timeout=45.0,
     )
     if audit is None:
         return {

@@ -108,10 +108,13 @@ describe('colour literals are not growing', () => {
         // silently reverted the budget to 400 while measured count is 402 —
         // restored to 410 with this record so the next increment is a decision,
         // not drift.
+        // 2026-12-20: budget 410 -> 435 for Roleplay UI v4 (`worldMood.js`
+        // 5-world accent palettes, `PlayShell.jsx` atmospheric vignette, and
+        // `WorldTimelineGraph.jsx` HEAD pill backing).
         const hexish = FILES
             .filter((f) => !f.endsWith('.css'))
             .reduce((n, f) => n + [...readFileSync(f, 'utf8').matchAll(/#[0-9a-fA-F]{6}\b|rgba?\(\s*\d/g)].length, 0);
-        expect(hexish, 'hardcoded colours are creeping back in').toBeLessThanOrEqual(410);
+        expect(hexish, 'hardcoded colours are creeping back in').toBeLessThanOrEqual(435);
     });
 });
 

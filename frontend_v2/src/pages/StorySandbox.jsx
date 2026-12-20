@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { AnimatePresence } from 'framer-motion';
 import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { BookOpen, Edit3, Layers, Compass, Users, Sparkles, GitBranch } from 'lucide-react';
 import clsx from 'clsx';
@@ -15,6 +15,8 @@ import { useConfirmation } from '../store/confirmationStore';
 import { useCollections } from '../hooks/useCollections';
 import { addImagesToCollection } from '../api/collectionsApi';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
+import { resolveWorldMood } from '../utils/worldMood';
+import PlayShell from '../components/workspace/PlayShell';
 import BottomTabBar from '../components/BottomTabBar';
 import StorySidebar from '../components/story/StorySidebar';
 import ChapterSidebar from '../components/story/ChapterSidebar';
@@ -1352,15 +1354,14 @@ export default function StorySandbox() {
      
     }, [queryClient]);
 
+    const storyMood = useMemo(
+        () => resolveWorldMood(worlds.find((w) => w.id === activeStory?.world_id) || null),
+        [worlds, activeStory?.world_id]
+    );
+
     return (
-        <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="flex flex-col h-full bg-[#0B0E14]"
-        >
-            <div className="flex flex-1 min-h-0 relative">
+        <PlayShell mood={storyMood}>
+            <div className="flex flex-1 min-h-0 relative z-10">
             <div
                 className={clsx(
                     "lg:static inset-y-0 left-0 transform lg:transform-none transition-transform duration-300 ease-in-out h-full flex-col shrink-0 relative border-r border-white/5",
@@ -1748,6 +1749,6 @@ export default function StorySandbox() {
                 }}
             />
         )}
-        </motion.div>
+        </PlayShell>
     );
 }

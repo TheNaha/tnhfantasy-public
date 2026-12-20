@@ -2744,13 +2744,44 @@ def _append_story_commit(
         timeline = _ts.timeline_for_story(session, story)
         if timeline is None:
             return
-        _prev_snap, _prev_src = _ts.snapshot_at(session, _ts.head_commit(session, timeline))
-        _prev_state: dict = {}
-        if isinstance(getattr(story, "state_snapshot", None), dict) and story.state_snapshot:
-            _prev_state = copy.deepcopy(story.state_snapshot)
-        elif isinstance(_prev_snap, dict) and isinstance(_prev_snap.get("state_snapshot"), dict):
-            _prev_state = copy.deepcopy(_prev_snap["state_snapshot"])
+        _head_c = _ts.head_commit(session, timeline)
+        _prev_snap, _prev_src = _ts.snapshot_at(session, _head_c)
+        _head_state = (
+            copy.deepcopy(_prev_snap["state_snapshot"])
+            if isinstance(_prev_snap, dict) and isinstance(_prev_snap.get("state_snapshot"), dict)
+            else (copy.deepcopy(_prev_snap) if isinstance(_prev_snap, dict) else {})
+        )
+        _story_state = (
+            copy.deepcopy(story.state_snapshot)
+            if isinstance(getattr(story, "state_snapshot", None), dict) and story.state_snapshot
+            else {}
+        )
+        # Prefer whichever snapshot has the further-along clock so a stale
+        # story.state_snapshot never rolls a shared timeline backward (e.g.
+        # Bell 65 -> Bell 1 after pulses).
+        def _clk_key(s: dict) -> tuple[int, int]:
+            c = s.get("world_clock") if isinstance(s.get("world_clock"), dict) else {}
+            d = c.get("day") if isinstance(c.get("day"), int) else 0
+            t = c.get("tick") if isinstance(c.get("tick"), int) else 0
+            return (d, t)
+
+        if _head_state and (not _story_state or _clk_key(_head_state) > _clk_key(_story_state)):
+            _prev_state = _head_state
+        else:
+            _prev_state = _story_state or _head_state
+            if _head_state:
+                if not _prev_state.get("consequence_threads") and _head_state.get("consequence_threads"):
+                    _prev_state["consequence_threads"] = copy.deepcopy(_head_state["consequence_threads"])
+                if not _prev_state.get("world_flags") and _head_state.get("world_flags"):
+                    _prev_state["world_flags"] = copy.deepcopy(_head_state["world_flags"])
         _wc = dict(_prev_state.get("world_clock") or {}) if isinstance(_prev_state.get("world_clock"), dict) else {}
+        if _head_c is not None and isinstance(_head_c.clock_day, int):
+            _hc_key = (_head_c.clock_day, _head_c.clock_tick if isinstance(_head_c.clock_tick, int) else 0)
+            if _hc_key > _clk_key(_prev_state):
+                _wc["day"] = _hc_key[0]
+                _wc["tick"] = _hc_key[1]
+                if _head_c.clock_phase:
+                    _wc["time_of_day"] = _head_c.clock_phase
         _story_world = session.get(World, timeline.world_id) if timeline.world_id else None
         _new_day, _new_tick, _new_phase = _ts.advance_clock_ticks(
             _story_world,
@@ -3952,6 +3983,7 @@ def start_chat_from_story(
 
     return {
         "chat_id": chat.id,
+        "timeline_id": chat.timeline_id,
         "name": chat.name,
     }
 

@@ -287,6 +287,7 @@ export function ChatWorkspaceProvider({ children }) {
     const [activeCommand, setActiveCommand] = useState(null);
     const [targetCharacterId, setTargetCharacterId] = useState('');
     const [turnDirective, setTurnDirective] = useState('');
+    const [pendingFateRoll, setPendingFateRoll] = useState(null);
 
     const previousChatIdRef = useRef(activeChatId);
     useEffect(() => {
@@ -685,11 +686,13 @@ export function ChatWorkspaceProvider({ children }) {
                     generator_checkpoint: generatorCheckpoint || null,
                     no_reply: noReply,
                     directive: turnDirective || undefined,
+                    fate_roll: pendingFateRoll || undefined,
                     branch_id: activeBranch || undefined,
                 }
                 });
             setMessage('');
             setTurnDirective('');
+            setPendingFateRoll(null);
             setPendingAttachment(null);
             setActiveCommand(null);
             // Send-after-rewind auto-fork: the server minted a fork chat and
@@ -719,7 +722,7 @@ export function ChatWorkspaceProvider({ children }) {
         } finally {
             sendingRef.current = false;
         }
-    }, [message, pendingAttachment, activeChatId, selectedLorebooks, agenticMode, narrateMode, sendMessageMutation, queryClient, generatorCheckpoint, updateChatMutation, suggestReplyMutation, activeCommand, targetCharacterId, isGeneratingReply, turnDirective, armStallTimer, characters, location.state?.characterId, selectChat, activeBranch]);
+    }, [message, pendingAttachment, activeChatId, selectedLorebooks, agenticMode, narrateMode, sendMessageMutation, queryClient, generatorCheckpoint, updateChatMutation, suggestReplyMutation, activeCommand, targetCharacterId, isGeneratingReply, turnDirective, pendingFateRoll, armStallTimer, characters, location.state?.characterId, selectChat, activeBranch]);
 
     const handleSuggestClick = useCallback(async () => {
         if (!activeChatId) return;
@@ -1531,6 +1534,8 @@ export function ChatWorkspaceProvider({ children }) {
         triggerAutoTitle,
         turnDirective,
         setTurnDirective,
+        pendingFateRoll,
+        setPendingFateRoll,
         updateChatMutation,
         urlChatId,
         voices,
@@ -1596,7 +1601,7 @@ export function ChatWorkspaceProvider({ children }) {
         selectChat, swipeMessageMutation, systemPromptData, targetCharacterId,
         textareaRef, timelineVisible, inspectorTab, setInspectorTab,
         contextPanelTab, setContextPanelTab, openContextTab, titlePollCancelledRef,
-        triggerAutoTitle, turnDirective, setTurnDirective, updateChatMutation, urlChatId, voices, worlds
+        triggerAutoTitle, turnDirective, setTurnDirective, pendingFateRoll, setPendingFateRoll, updateChatMutation, urlChatId, voices, worlds
     ]);
 
     return (

@@ -1079,11 +1079,11 @@ def test_seed_infers_phase_from_greeting_not_evening_default(session):
     snap = seed_initial_state_snapshot(character=char, session=session)
     clock = snap["world_clock"]
     assert clock["time_of_day"] == "Dawn"
-    assert clock["tick"] == 0
+    assert clock["tick"] == 300
 
     plain = seed_initial_state_snapshot(character=Character(name="Pip", first_mes="Hello, traveler."), session=session)
     assert plain["world_clock"]["time_of_day"].endswith("Dawn")
-    assert plain["world_clock"]["tick"] == 0
+    assert plain["world_clock"]["tick"] == 300
 
 
 def test_bound_commit_seals_even_when_newer_turn_appended(session, world: World):
