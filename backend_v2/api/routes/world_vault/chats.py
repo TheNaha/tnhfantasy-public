@@ -2889,6 +2889,18 @@ def _rollback_prep_sync(session: Session, chat_repo: ChatRepository, chat_id: st
     if not anchor or anchor.chat_id != chat_id:
         raise NotFoundError("Message", message_id)
 
+    # Clear TimelineCommit.message_id references before deleting messages so
+    # PostgreSQL's timeline_commits_message_id_fkey never fails rollback.
+    from core.entities import TimelineCommit as _TCModel
+    from sqlalchemy import update as _sql_update
+
+    _rb_ids = select(Message.id).where(
+        Message.chat_id == chat_id,
+        Message.created_at >= anchor.created_at,
+        *_branch_scope(anchor),
+    )
+    session.execute(_sql_update(_TCModel).where(_TCModel.message_id.in_(_rb_ids)).values(message_id=None))
+
     # Delete at the SQL level — never loads the full chat history into Python.
     result = session.execute(
         delete(Message).where(
@@ -3101,9 +3113,18 @@ def _regenerate_prep_sync(
     # Delete trailing messages at the SQL level. Cut by (created_at, id) so
     # batch-inserted rows sharing the anchor's timestamp (image batches) are
     # deleted deterministically instead of surviving into the context tail.
-    from sqlalchemy import tuple_
+    # Clear TimelineCommit.message_id pointers first so regenerate after
+    # world pulses / travel never raises a ForeignKeyViolation (500).
+    from core.entities import TimelineCommit as _TCModel
+    from sqlalchemy import tuple_, update as _sql_update
 
     anchor_key = (anchor.created_at, anchor.id)
+    _del_ids = select(Message.id).where(
+        Message.chat_id == chat_id,
+        tuple_(Message.created_at, Message.id) > anchor_key,
+        *_branch_scope(anchor),
+    )
+    session.execute(_sql_update(_TCModel).where(_TCModel.message_id.in_(_del_ids)).values(message_id=None))
     delete_result = session.execute(
         delete(Message).where(
             Message.chat_id == chat_id,

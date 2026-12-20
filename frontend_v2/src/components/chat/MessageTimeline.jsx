@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import clsx from 'clsx';
-import { Loader2, Wand2, ImageIcon, MessageSquare } from 'lucide-react';
+import { Loader2, Wand2, ImageIcon, MessageSquare, Clock, ChevronDown } from 'lucide-react';
 import MessageItem from './MessageItem';
 import TavernMessage from './TavernMessage';
 import DirectorReasoningHUD from './DirectorReasoningHUD';
@@ -15,7 +15,8 @@ export default function MessageTimeline({ fontSize = 'md' }) {
         characters = [], targetCharacterId, voices,
         handleEditMessage, handleDeleteMessage, handleRegenerate, handleRollback,
         handlePinMessage, handleSwipe, handleGenerateSwipe, handleAvatarClick,
-        handleGenerateTTS, handleMessageIllustrate, illustrateMutation, hasMoreMessages, loadOlderMessages,
+        handleGenerateTTS, handleMessageIllustrate, illustrateMutation,
+        togglePulseGroup, setMessage, handleSendMessage, hasMoreMessages, loadOlderMessages,
         messagesEndRef
     } = context;
 
@@ -39,7 +40,49 @@ export default function MessageTimeline({ fontSize = 'md' }) {
     // that previously ran for every virtualised row on every render.
     const lastMessageKey = messages.length ? messages[messages.length - 1].id : null;
 
+    const handleContinueMessage = () => {
+        setMessage?.('Continue seamlessly from the exact point where your previous response stopped. Do not repeat prior sentences.');
+        setTimeout(() => handleSendMessage?.(), 0);
+    };
+
     const renderRow = (item) => {
+        if (item.pulseGroup) {
+            const pg = item.pulseGroup;
+            const days = Math.floor((pg.totalMinutes || 0) / 1440);
+            const spanLabel = days >= 360
+                ? `${Math.round((days / 360) * 10) / 10}y`
+                : days >= 14
+                    ? `${Math.round(days / 7)} weeks`
+                    : days >= 1
+                        ? `${days}d`
+                        : `${pg.count} pulses`;
+            const compactLabel = (fc) => {
+                const s = String(fc || '');
+                const m = s.match(/(\d+)(?:st|nd|rd|th)?\s+([a-z]+)/i);
+                return m ? `${m[2].charAt(0).toUpperCase() + m[2].slice(1)} ${m[1]}` : '';
+            };
+            const cStart = compactLabel(pg.startClock);
+            const cEnd = compactLabel(pg.endClock);
+            return (
+                <div className="w-full my-1.5 flex items-center gap-3 select-none" data-testid="collapsed-pulse-group">
+                    <div className="flex-1 h-px bg-gradient-to-r from-transparent via-white/[0.14] to-transparent" />
+                    <button
+                        type="button"
+                        onClick={() => togglePulseGroup?.(pg.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.09] text-2xs text-gray-300 hover:text-white transition-colors"
+                    >
+                        <Clock size={10} className="shrink-0 opacity-75" />
+                        <span>
+                            {pg.expanded
+                                ? `Collapse ${pg.count} time markers`
+                                : `${spanLabel} pass (${pg.count} markers)${cStart && cEnd ? ` · ${cStart} → ${cEnd}` : ''}`}
+                        </span>
+                        <ChevronDown size={10} className={clsx('transition-transform opacity-70', pg.expanded && 'rotate-180')} />
+                    </button>
+                    <div className="flex-1 h-px bg-gradient-to-r from-white/[0.14] via-transparent to-transparent" />
+                </div>
+            );
+        }
         if (item.item) {
             const msg = item.item;
             const speaker = resolveSpeaker(msg);
@@ -52,6 +95,7 @@ export default function MessageTimeline({ fontSize = 'md' }) {
                     onEdit={handleEditMessage}
                     onDelete={handleDeleteMessage}
                     onRegenerate={handleRegenerate}
+                    onContinue={msg.id === lastMessageKey ? handleContinueMessage : undefined}
                     onRollback={handleRollback}
                     onPin={handlePinMessage}
                     onSwipe={handleSwipe}

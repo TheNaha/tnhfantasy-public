@@ -650,36 +650,69 @@ export default function WorldHub() {
                             </div>
                             <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1 custom-scrollbar">
                                 {livePeople.slice(0, 8).map((person) => (
-                                    <button
+                                    <div
                                         key={person._id}
-                                        type="button"
-                                        onClick={() => {
-                                            if (activeView?.chat_id) {
-                                                navigate(`/chat/${activeView.chat_id}`);
-                                            } else {
-                                                setEnterMode('chat');
-                                            }
-                                        }}
-                                        title={activeView?.chat_id ? `Jump into live scene with ${person.name}` : `Start a run in ${world.name}`}
-                                        className="shrink-0 min-w-[230px] flex-1 max-w-[340px] rounded-2xl bg-white/[0.03] hover:bg-white/[0.07] px-3.5 py-2.5 transition-colors flex items-start gap-2.5 text-left cursor-pointer"
+                                        className="shrink-0 min-w-[230px] flex-1 max-w-[340px] rounded-2xl bg-white/[0.03] hover:bg-white/[0.06] px-3.5 py-2.5 transition-colors flex flex-col justify-between gap-2"
                                     >
-                                        <div
-                                            className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-xs font-bold text-white overflow-hidden mt-0.5"
-                                            style={{ backgroundColor: `rgba(${worldMood.accentRgb}, 0.22)` }}
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                if (activeView?.chat_id) {
+                                                    navigate(`/chat/${activeView.chat_id}`);
+                                                } else {
+                                                    setEnterMode('chat');
+                                                }
+                                            }}
+                                            title={activeView?.chat_id ? `Open live run with ${person.name}` : `Start a run in ${world.name}`}
+                                            className="flex items-start gap-2.5 text-left cursor-pointer"
                                         >
-                                            {(person.name || '?').charAt(0).toUpperCase()}
-                                        </div>
-                                        <div className="min-w-0 flex-1">
-                                            <div className="text-xs font-semibold text-gray-100 truncate">{person.name}</div>
-                                            <div className="text-2xs text-gray-400 truncate flex items-center gap-1">
-                                                <MapPin size={9} style={{ color: 'var(--world-accent)' }} />
-                                                {person._loc || 'Around'}
+                                            <div
+                                                className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-xs font-bold text-white overflow-hidden mt-0.5"
+                                                style={{ backgroundColor: `rgba(${worldMood.accentRgb}, 0.22)` }}
+                                            >
+                                                {person.avatar_path && !failedAvatars[person._id] ? (
+                                                    <img
+                                                        src={assetUrl(person.avatar_path)}
+                                                        alt={person.name}
+                                                        className="w-full h-full object-cover object-top"
+                                                        onError={() => setFailedAvatars((prev) => ({ ...prev, [person._id]: true }))}
+                                                    />
+                                                ) : (
+                                                    (person.name || '?').charAt(0).toUpperCase()
+                                                )}
                                             </div>
-                                            {person.activity && (
-                                                <div className="text-3xs text-gray-500 line-clamp-2 leading-snug mt-0.5">{person.activity}</div>
-                                            )}
-                                        </div>
-                                    </button>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="text-xs font-semibold text-gray-100 truncate">{person.name}</div>
+                                                <div className="text-2xs text-gray-400 truncate flex items-center gap-1">
+                                                    <MapPin size={9} style={{ color: 'var(--world-accent)' }} />
+                                                    {person._loc || 'Around'}
+                                                </div>
+                                                {person.activity && (
+                                                    <div className="text-3xs text-gray-500 line-clamp-2 leading-snug mt-0.5">{person.activity}</div>
+                                                )}
+                                            </div>
+                                        </button>
+                                        {activeView?.timeline_id && activeView?.chat_id && person.location_id && (
+                                            <button
+                                                type="button"
+                                                onClick={async () => {
+                                                    try {
+                                                        await api.post(`/api/v2/timelines/${activeView.timeline_id}/travel`, {
+                                                            destination_location_id: person.location_id,
+                                                            accompany_character_ids: [],
+                                                        });
+                                                        toast.success(`Traveled to ${person._loc || person.name}`);
+                                                        navigate(`/chat/${activeView.chat_id}`);
+                                                    } catch (err) {
+                                                        toast.error(err?.message || 'Failed to travel');
+                                                    }
+                                                }}
+                                                className="self-end inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-3xs font-medium text-gray-200 transition-colors"
+                                            >
+                                                <MapPin size={9} style={{ color: 'var(--world-accent)' }} /> Meet Here
+                                            </button>
+                                        )}
+                                    </div>
                                 ))}
                             </div>
                             {/* "What's Happening" live feed */}

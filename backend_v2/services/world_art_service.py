@@ -74,12 +74,19 @@ async def queue_missing_art(
     cap = max(1, min(int(max_jobs or 12), 25))
     queued: list[dict[str, str]] = []
 
-    async def _enqueue(prompt: str, prefix: str, art_kind: str, extra: dict[str, Any]) -> None:
+    async def _enqueue(
+        prompt: str,
+        prefix: str,
+        art_kind: str,
+        extra: dict[str, Any],
+        negative_prompt: str | None = None,
+    ) -> None:
         if len(queued) >= cap:
             return
         job = await submit_image_job(
             session,
             prompt=prompt,
+            negative_prompt=negative_prompt,
             checkpoint=checkpoint,
             filename_prefix=prefix,
             source="world_art",
@@ -88,20 +95,27 @@ async def queue_missing_art(
         )
         queued.append({"job_id": job.id, "art_kind": art_kind, **extra})
 
+    _scene_neg = "text, watermark, logo, ui frame, border, signature, low quality, blurry"
+    _portrait_neg = (
+        "multi-panel, split screen, comic grid, collage, character sheet, turnaround, "
+        "multiple views, multiple characters, text, watermark, signature, deformed, extra limbs, cropped face"
+    )
     world_desc = (world.description or world.name or "").strip()[:260]
     if include_cover and preview["cover_missing"]:
         await _enqueue(
-            f"Wide establishing landscape of {world.name}, {world_desc}, atmospheric lighting, painterly detail, no text",
+            f"Wide establishing landscape of {world.name}, {world_desc}, atmospheric lighting, painterly detail",
             "WorldCover",
             "cover",
             {"label": f"{world.name} (cover)"},
+            negative_prompt=_scene_neg,
         )
     if include_map and preview["map_missing"]:
         await _enqueue(
-            f"Illustrated fantasy cartography map of {world.name}, {world_desc}, crisp landmarks, parchment texture, no modern text",
+            f"Illustrated fantasy cartography map of {world.name}, {world_desc}, crisp landmarks, parchment texture",
             "WorldMap",
             "map",
             {"label": f"{world.name} (map)"},
+            negative_prompt="modern text, photo, ui, watermark, blurry",
         )
     if include_locations:
         for loc_info in preview["missing_locations"]:
@@ -112,10 +126,11 @@ async def queue_missing_art(
                 continue
             desc = (loc.description or loc.atmosphere or world_desc).strip()[:240]
             await _enqueue(
-                f"Atmospheric environment illustration of {loc.name} in {world.name}, {desc}, cinematic lighting, no text",
+                f"Atmospheric environment illustration of {loc.name} in {world.name}, {desc}, cinematic lighting",
                 "LocationScene",
                 "location",
                 {"location_id": loc.id, "label": loc.name},
+                negative_prompt=_scene_neg,
             )
     if include_characters:
         for ch_info in preview["missing_characters"]:
@@ -127,10 +142,11 @@ async def queue_missing_art(
             tags = ", ".join(list(ch.visual_tags or [])[:8])
             desc = (tags or ch.description or ch.name).strip()[:240]
             await _enqueue(
-                f"Character portrait of {ch.name}, {desc}, expressive lighting, upper body portrait, clean background, no text",
+                f"Single solo character portrait of {ch.name}, {desc}, centered head and shoulders, expressive lighting, clean dark background, painterly illustration",
                 "CharacterPortrait",
                 "character",
                 {"character_id": ch.id, "label": ch.name},
+                negative_prompt=_portrait_neg,
             )
 
     return {

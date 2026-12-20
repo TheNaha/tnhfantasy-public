@@ -288,6 +288,10 @@ export function ChatWorkspaceProvider({ children }) {
     const [targetCharacterId, setTargetCharacterId] = useState('');
     const [turnDirective, setTurnDirective] = useState('');
     const [pendingFateRoll, setPendingFateRoll] = useState(null);
+    const [expandedPulseGroups, setExpandedPulseGroups] = useState(() => ({}));
+    const togglePulseGroup = useCallback((groupId) => {
+        setExpandedPulseGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
+    }, []);
 
     const previousChatIdRef = useRef(activeChatId);
     useEffect(() => {
@@ -460,17 +464,65 @@ export function ChatWorkspaceProvider({ children }) {
         [collectionsMap]
     );
 
-    const listItems = useMemo(
-        () => [
-            // Index from the map callback, not messages.indexOf(msg): the
-            // latter is a linear scan per element, so building this list was
-            // O(n^2) — ~125k comparisons at the 500-message cap — and it is
-            // recomputed on every streamed token.
-            ...timelineMessages,
-            ...activeStreams,
-        ],
-        [timelineMessages, activeStreams]
-    );
+    const listItems = useMemo(() => {
+        const isRoutinePulse = (entry) => {
+            const m = entry?.item;
+            if (!m) return false;
+            const meta = m.message_metadata || {};
+            if (m.kind !== 'narrator' && meta.source !== 'narrator') return false;
+            if (meta.entry_mode !== 'world_pulse') return false;
+            if (Array.isArray(meta.thread_updates) && meta.thread_updates.length > 0) return false;
+            if (/Escalated:/i.test(m.content || '')) return false;
+            return true;
+        };
+        const grouped = [];
+        let run = [];
+        const flushRun = () => {
+            if (run.length === 0) return;
+            if (run.length === 1) {
+                grouped.push(run[0]);
+            } else {
+                const gid = `pulse-group-${run[0].item.id}`;
+                if (expandedPulseGroups[gid]) {
+                    grouped.push({
+                        _key: `${gid}-header`,
+                        pulseGroup: { id: gid, count: run.length, items: run, expanded: true },
+                    });
+                    for (const entry of run) grouped.push(entry);
+                } else {
+                    const totalMinutes = run.reduce(
+                        (sum, e) => sum + Number(e.item.message_metadata?.minutes_elapsed || 0),
+                        0
+                    );
+                    const firstClock = String(run[0].item.message_metadata?.formatted_clock || '');
+                    const lastClock = String(run[run.length - 1].item.message_metadata?.formatted_clock || '');
+                    grouped.push({
+                        _key: gid,
+                        pulseGroup: {
+                            id: gid,
+                            count: run.length,
+                            items: run,
+                            totalMinutes,
+                            startClock: firstClock,
+                            endClock: lastClock,
+                            expanded: false,
+                        },
+                    });
+                }
+            }
+            run = [];
+        };
+        for (const entry of timelineMessages) {
+            if (isRoutinePulse(entry)) {
+                run.push(entry);
+            } else {
+                flushRun();
+                grouped.push(entry);
+            }
+        }
+        flushRun();
+        return [...grouped, ...activeStreams];
+    }, [timelineMessages, activeStreams, expandedPulseGroups]);
 
     const rowVirtualizer = useVirtualizer({
         count: listItems.length,
@@ -1536,6 +1588,8 @@ export function ChatWorkspaceProvider({ children }) {
         setTurnDirective,
         pendingFateRoll,
         setPendingFateRoll,
+        expandedPulseGroups,
+        togglePulseGroup,
         updateChatMutation,
         urlChatId,
         voices,
@@ -1601,7 +1655,7 @@ export function ChatWorkspaceProvider({ children }) {
         selectChat, swipeMessageMutation, systemPromptData, targetCharacterId,
         textareaRef, timelineVisible, inspectorTab, setInspectorTab,
         contextPanelTab, setContextPanelTab, openContextTab, titlePollCancelledRef,
-        triggerAutoTitle, turnDirective, setTurnDirective, pendingFateRoll, setPendingFateRoll, updateChatMutation, urlChatId, voices, worlds
+        triggerAutoTitle, turnDirective, setTurnDirective, pendingFateRoll, setPendingFateRoll, expandedPulseGroups, togglePulseGroup, updateChatMutation, urlChatId, voices, worlds
     ]);
 
     return (

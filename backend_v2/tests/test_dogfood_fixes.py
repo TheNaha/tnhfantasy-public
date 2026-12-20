@@ -565,3 +565,101 @@ def test_send_message_fate_roll_failure_seeds_thread_and_bumps_tension(session, 
     assert len(threads) == 1
     assert "Corva" in threads[0]["witnesses"]
     assert "Bell" not in threads[0]["witnesses"]
+
+
+# ---------------------------------------------------------------------------
+# Round 6 dogfood regression tests (Jade Cloud Pavilion [DOGFOOD-6])
+# ---------------------------------------------------------------------------
+
+
+def test_rollback_clears_timeline_commit_message_id_fk(session, client):
+    from datetime import datetime, timedelta, timezone
+    from core.entities import Character, Chat, Message, MessageRole, TimelineCommit, World
+    from services.timeline_service import create_timeline
+
+    world = World(name="Rollback FK World", description="test")
+    session.add(world)
+    session.flush()
+    ch = Character(world_id=world.id, name="Shen", description="Master", presence_kind="person")
+    session.add(ch)
+    session.flush()
+    chat = Chat(name="Run", world_id=world.id, character_id=ch.id)
+    session.add(chat)
+    session.flush()
+    tl = create_timeline(session, world_id=world.id, kind="chat", chat_id=chat.id, name="Run")
+    t0 = datetime.now(timezone.utc)
+    m1 = Message(chat_id=chat.id, role=MessageRole.USER, content="Hello", created_at=t0, updated_at=t0)
+    m2 = Message(chat_id=chat.id, role=MessageRole.CHAR, content="Reply", created_at=t0 + timedelta(seconds=5), updated_at=t0 + timedelta(seconds=5))
+    session.add_all([m1, m2])
+    session.flush()
+    commit = TimelineCommit(
+        timeline_id=tl.id,
+        seq=2,
+        kind="chat_turn",
+        message_id=m2.id,
+        summary="turn 1",
+    )
+    session.add(commit)
+    session.commit()
+
+    resp = client.post(f"/api/v2/chats/{chat.id}/rollback", json={"message_id": m2.id})
+    assert resp.status_code == 200
+    session.expire_all()
+    assert session.get(Message, m2.id) is None
+    assert session.get(TimelineCommit, commit.id).message_id is None
+
+
+def test_travel_persona_to_world_snaps_custom_calendar_phase(session, client):
+    from core.entities import Character, Persona, World
+
+    world = World(
+        name="Custom Cal Target",
+        description="Gothic city",
+        calendar={
+            "day_noun": "Bell",
+            "phases": [
+                {"name": "Low Tide", "start_tick": 300},
+                {"name": "Vespers", "start_tick": 1080},
+            ],
+        },
+    )
+    persona = Persona(name="Wei Song", description="Traveler")
+    session.add_all([world, persona])
+    session.flush()
+    session.add(Character(world_id=world.id, name="Corva", description="Smith", presence_kind="person"))
+    session.commit()
+
+    resp = client.post(
+        f"/api/v2/personas/{persona.id}/travel-to-world",
+        json={"world_id": world.id, "travel_note": "Crossing the mist"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["world_id"] == world.id
+
+
+async def test_queue_missing_art_passes_negative_prompt(session, monkeypatch):
+    from types import SimpleNamespace
+    from core.entities import Character, Location, World
+    from services import image_submission
+    from services.world_art_service import queue_missing_art
+
+    captured = []
+
+    async def _fake_submit(sess, **kwargs):
+        captured.append(kwargs)
+        return SimpleNamespace(id=f"job-{len(captured)}")
+
+    monkeypatch.setattr(image_submission, "submit_image_job", _fake_submit)
+    world = World(name="Art Neg World", description="Wuxia peaks")
+    session.add(world)
+    session.flush()
+    session.add(Location(world_id=world.id, name="Courtyard"))
+    session.add(Character(world_id=world.id, name="Shen", description="One-armed master", presence_kind="person"))
+    session.commit()
+
+    await queue_missing_art(session, world, include_cover=True, include_map=True, include_locations=True, include_characters=True)
+    by_kind = {c["extra_metadata"]["art_kind"]: c for c in captured}
+    assert "multi-panel" in (by_kind["character"].get("negative_prompt") or "")
+    assert "split screen" in (by_kind["character"].get("negative_prompt") or "")
+    assert by_kind["cover"].get("negative_prompt")

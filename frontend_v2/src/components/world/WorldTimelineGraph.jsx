@@ -84,9 +84,11 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                 const endD = Math.min(daysPerYear, (q + 1) * 90);
                 const key = `y${yr}-q${q}`;
                 if (!bands.has(key)) {
+                    const rawNoun = cal.day_noun || 'Day';
+                    const pluralNoun = /(?:ch|sh|s|x|z)$/i.test(rawNoun) ? `${rawNoun}es` : `${rawNoun}s`;
                     bands.set(key, {
                         key,
-                        label: `Y${yr} · ${cal.day_noun || 'Day'}s ${startD}–${endD}`,
+                        label: `Y${yr} · ${pluralNoun} ${startD}–${endD}`,
                         minDay: (yr - 1) * daysPerYear + startD,
                         maxDay: (yr - 1) * daysPerYear + endD,
                         count: 0,
