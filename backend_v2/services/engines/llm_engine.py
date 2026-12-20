@@ -711,6 +711,7 @@ class OpenAICompatLLMEngine(InProcessEngine):
         full_content = ""
         tool_calls: List[Dict[str, Any]] = []
         finish_reason: Optional[str] = None
+        reasoning_chars = 0
         usage = None
 
         try:
@@ -778,6 +779,9 @@ class OpenAICompatLLMEngine(InProcessEngine):
                     if not isinstance(delta, dict):
                         continue
                     content = delta.get("content")
+                    reasoning_chunk = delta.get("reasoning_content") or delta.get("reasoning")
+                    if isinstance(reasoning_chunk, str) and reasoning_chunk:
+                        reasoning_chars += len(reasoning_chunk)
                     delta_tool_calls = delta.get("tool_calls")
                     if first_choice.get("finish_reason"):
                         finish_reason = first_choice["finish_reason"]
@@ -810,6 +814,17 @@ class OpenAICompatLLMEngine(InProcessEngine):
                                     tool_calls[index]["function"]["name"] = tc["function"]["name"]
                                 if tc["function"].get("arguments"):
                                     tool_calls[index]["function"]["arguments"] += tc["function"]["arguments"]
+
+            if not (full_content or "").strip() and not tool_calls:
+                logger.warning(
+                    "llm_empty_stream_diagnostics",
+                    provider_id=self.provider_id,
+                    job_id=job_id,
+                    model=model,
+                    finish_reason=finish_reason,
+                    reasoning_chars=reasoning_chars,
+                    usage=usage,
+                )
 
             yield LLMResult(
                 job_id=job_id,
@@ -1987,6 +2002,7 @@ class GoogleLLMEngine(InProcessEngine):
         full_content = ""
         tool_calls: List[Dict[str, Any]] = []
         finish_reason: Optional[str] = None
+        reasoning_chars = 0
         usage = None
         try:
             async with self.get_http_client().stream(
@@ -2071,6 +2087,17 @@ class GoogleLLMEngine(InProcessEngine):
                                     },
                                 }
                             )
+            if not (full_content or "").strip() and not tool_calls:
+                logger.warning(
+                    "llm_empty_stream_diagnostics",
+                    provider_id=self.provider_id,
+                    job_id=job_id,
+                    model=model,
+                    finish_reason=finish_reason,
+                    reasoning_chars=reasoning_chars,
+                    usage=usage,
+                )
+
             yield LLMResult(
                 job_id=job_id,
                 content=full_content,

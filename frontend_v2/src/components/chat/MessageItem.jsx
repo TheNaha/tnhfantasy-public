@@ -11,7 +11,7 @@ import MacroText from '../common/MacroText';
 import ContextTracePanel from './ContextTracePanel';
 import { useConfirmation } from '../../store/confirmationStore';
 
-const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat, canRegenerate, onEdit, onDelete, onRegenerate, onRollback, onPin, onSwipe, onGenerateSwipe, onAvatarClick, onGenerateTTS, onIllustrate, illustratePending = false, ttsEnabled = false, voices = [], chatTtsVoiceId, characterVoiceId, fontSize = 'md' }) {
+const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat, canRegenerate, onEdit, onDelete, onRegenerate, onContinue, onRollback, onPin, onSwipe, onGenerateSwipe, onAvatarClick, onGenerateTTS, onIllustrate, illustratePending = false, ttsEnabled = false, voices = [], chatTtsVoiceId, characterVoiceId, fontSize = 'md' }) {
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(msg.content);
     const [showTrace, setShowTrace] = useState(false);
@@ -371,6 +371,22 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                                             <span className="opacity-75">· {outcome}</span>
                                         </div>
                                     );
+                                })()}
+                                {(() => {
+                                    const trimmed = String(msg.content || '').trimEnd();
+                                    const looksTruncated =
+                                        meta.finish_reason === 'length' ||
+                                        (trimmed.length > 200 && (/\n\n\*$/.test(trimmed) || /(?:—|-|,|:|;)$/.test(trimmed)));
+                                    return canRegenerate && onContinue && looksTruncated && (msg.role === 'char' || msg.role === 'assistant') ? (
+                                        <button
+                                            type="button"
+                                            data-testid="continue-truncated-btn"
+                                            onClick={() => onContinue(msg)}
+                                            className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-2xs font-medium text-gray-200 transition-colors"
+                                        >
+                                            <Sparkles size={11} /> Continue reply
+                                        </button>
+                                    ) : null;
                                 })()}
                                 {showTrace && <ContextTracePanel trace={meta.context_trace} meta={meta} msg={msg} />}
                                 {msg.image_path && (

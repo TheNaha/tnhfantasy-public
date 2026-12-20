@@ -1121,21 +1121,43 @@ async def _finalize_llm_job(
             )
             return
 
-        if job_type == "story_continue" and not (assistant_content or "").strip() and not assistant_output.get("tool_calls"):
+        if job_type in ("story_continue", "chat_reply") and not (assistant_content or "").strip() and not assistant_output.get("tool_calls"):
             _meta = dict(job.metadata_ or {})
             if not _meta.get("empty_retry_attempted"):
-                logger.warning(
-                    "story_continue_empty_retrying",
-                    job_id=job_id,
-                    story_id=_meta.get("story_id"),
-                    provider_id=provider_id,
-                )
                 retry_wf = dict(job.workflow or {})
-                cur_max = int(retry_wf.get("max_output_tokens") or 0)
-                retry_wf["max_output_tokens"] = max(cur_max * 2, 2048)
-                retry_wf["reasoning_effort"] = "none"
+                # Never mutate/cap max_output_tokens on retry: preserve the
+                # provider's configured output limit and instead rotate to the
+                # next configured fallback target (e.g. omniroute tokenharbor)
+                # when a provider hits capacity and returns an empty completion.
+                _fallbacks = list(
+                    retry_wf.get("_llm_fallback_targets")
+                    or _meta.get("llm_fallback_targets")
+                    or []
+                )
+                _cur_idx = int(_meta.get("llm_target_index") or 0)
+                _next_target = None
+                for _cand in _fallbacks:
+                    if not isinstance(_cand, dict):
+                        continue
+                    _cp = _cand.get("provider_id")
+                    _cm = _cand.get("model_id")
+                    if _cp and _cm and (_cp != provider_id or _cm != retry_wf.get("model")):
+                        _next_target = (_cp, _cm)
+                        break
+                if _next_target:
+                    _meta["preferred_provider_id"] = _next_target[0]
+                    retry_wf["model"] = _next_target[1]
+                    _meta["llm_model"] = _next_target[1]
+                    _meta["llm_target_index"] = _cur_idx + 1
                 _meta["empty_retry_attempted"] = True
                 _meta["retry_of_empty_job_id"] = job_id
+                logger.warning(
+                    "llm_empty_completion_retrying",
+                    job_id=job_id,
+                    job_type=job_type,
+                    provider_id=provider_id,
+                    next_target=_next_target,
+                )
                 try:
                     from services.job_queue import queue_manager
 
@@ -1148,47 +1170,27 @@ async def _finalize_llm_job(
                     await job_service.update_job(
                         job_id,
                         status=JobStatus.FAILED,
-                        error=f"Provider returned empty prose; automatically retried as job {retry_job.id[:8]}.",
+                        error=f"Provider returned empty reply; automatically retried on fallback as job {retry_job.id[:8]}.",
                         provider_id=provider_id,
                     )
                 except Exception as retry_exc:
-                    logger.warning("story_continue_empty_retry_failed", job_id=job_id, error=str(retry_exc))
+                    logger.warning("llm_empty_retry_failed", job_id=job_id, error=str(retry_exc))
                     await job_service.update_job(
                         job_id,
                         status=JobStatus.FAILED,
-                        error="Story provider returned empty prose (try retrying or lowering reasoning effort).",
+                        error="LLM provider returned an empty reply (try regenerating or switching provider).",
                         provider_id=provider_id,
                     )
                 if load_balancer and provider_id:
                     await load_balancer.release_job(provider_id)
                 return
-            await job_service.update_job(
-                job_id,
-                status=JobStatus.FAILED,
-                error="Story provider returned empty prose after automatic retry (try lowering reasoning effort or switching model).",
-                provider_id=provider_id,
-            )
             if load_balancer and provider_id:
                 await load_balancer.report_failure(provider_id)
                 await load_balancer.release_job(provider_id)
-            return
-
-        if job_type == "chat_reply" and not (assistant_content or "").strip() and not assistant_output.get("tool_calls"):
-            logger.warning(
-                "chat_reply_empty_content",
-                job_id=job_id,
-                chat_id=entity_id,
-                provider_id=provider_id,
-            )
-            if load_balancer and provider_id:
-                await load_balancer.report_failure(provider_id)
-                await load_balancer.release_job(provider_id)
-            from core.entities import JobStatus
-
             await job_service.update_job(
                 job_id,
                 status=JobStatus.FAILED,
-                error="LLM provider returned an empty reply (try regenerating or lowering temperature).",
+                error="LLM provider returned an empty reply after automatic fallback retry (try regenerating or switching provider).",
                 provider_id=provider_id,
             )
             return

@@ -1133,7 +1133,11 @@ def build_system_prompt_sections(
                         f"- {p['name']}: {p['activity']}" if p.get("activity") else f"- {p['name']}"
                         for p in _main_here[:8]
                     ]
-                    _pres_blocks.append(f"[Present at {_loc_row.name} ({_phase_lbl})]\n" + "\n".join(_lines))
+                    _pres_blocks.append(
+                        f"[Present at {_loc_row.name} ({_phase_lbl})]\n"
+                        + "\n".join(_lines)
+                        + "\nOff-Screen Continuity: When greeting or acknowledging the player, naturally reflect what each character was just doing above."
+                    )
                 if _loc_row is not None and _role_here:
                     _rlines = [
                         f"- {p['name']} ({p.get('role_function') or p.get('activity') or 'Local fixture'})"
@@ -1359,7 +1363,9 @@ def build_system_prompt_sections(
         snap_lines.append(
             "POV & Knowledge Contract: Maintain the same grammatical point of view (e.g. 3rd-person vs 1st-person) "
             "as the preceding assistant turns. Characters who enter mid-scene or were absent when a line was whispered "
-            "do NOT know what was said or shown before their arrival unless it is spoken aloud in their presence."
+            "do NOT know what was said or shown before their arrival unless it is spoken aloud in their presence. "
+            "Physical Continuity: Strictly honor permanent traits, injuries, disabilities, or inanimate object status "
+            "stated in character cards (e.g. one-armed, blind, relic — never contradict them)."
         )
 
         factions = normalize_factions(state_snapshot)

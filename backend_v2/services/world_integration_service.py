@@ -796,6 +796,16 @@ async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> 
         msg_metadata = {"agentic": bool(tool_calls)}
         if "orchestrator_depth" in metadata:
             msg_metadata["orchestrator_depth"] = metadata["orchestrator_depth"]
+        # Record provider & finish_reason so the UI can show which provider/fallback
+        # answered and surface a 1-click Continue button on truncated replies.
+        _outputs = job_data.get("outputs") or []
+        if _outputs and isinstance(_outputs[0], dict):
+            if _outputs[0].get("finish_reason"):
+                msg_metadata["finish_reason"] = _outputs[0]["finish_reason"]
+            if _outputs[0].get("provider_id"):
+                msg_metadata["provider_id"] = _outputs[0]["provider_id"]
+        if not msg_metadata.get("provider_id") and metadata.get("preferred_provider_id"):
+            msg_metadata["provider_id"] = metadata["preferred_provider_id"]
         if job_id:
             # The link that makes a dropped JOB_COMPLETED recoverable:
             # find_unpersisted_chat_replies() looks for COMPLETED chat_reply

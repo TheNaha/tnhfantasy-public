@@ -214,7 +214,7 @@ def travel_persona_to_world(
     from datetime import datetime, timezone
     from sqlmodel import select
     from core.entities import Character, Chat
-    from services.timeline_service import create_timeline
+    from services.timeline_service import create_timeline, snap_phase, resolve_calendar, tick_of_phase
     from services.updater_service import seed_initial_state_snapshot
 
     persona = get_or_404(persona_repo.get(persona_id), "Persona", persona_id)
@@ -235,6 +235,15 @@ def travel_persona_to_world(
         persona_name=persona.name,
         persona_description=persona.description,
     )
+    # Snap clock phase onto target world's custom calendar so crossing into
+    # worlds with custom phases (e.g. Low Tide..Floodwatch) never raises 400.
+    _cal = resolve_calendar(target_world)
+    _wc = dict(snap.get("world_clock") or {}) if isinstance(snap.get("world_clock"), dict) else {}
+    _eff_phase = snap_phase(target_world, _wc.get("time_of_day"))
+    if _eff_phase:
+        _wc["time_of_day"] = _eff_phase
+        _wc["tick"] = tick_of_phase(_cal, _eff_phase)
+        snap["world_clock"] = _wc
     if recent_notes:
         snap["cross_world_journal"] = recent_notes
     now = datetime.now(timezone.utc)
@@ -246,6 +255,7 @@ def travel_persona_to_world(
         persona_name=persona.name,
         persona_description=persona.description,
         world_role=payload.travel_note.strip() if payload.travel_note else "Traveler from another world",
+        story_time=_eff_phase or None,
         state_snapshot=snap,
         created_at=now,
         updated_at=now,
@@ -258,6 +268,7 @@ def travel_persona_to_world(
         kind="chat",
         chat_id=chat.id,
         name=chat.name,
+        start_phase=_eff_phase or None,
         initial_snapshot=snap,
     )
     chat.timeline_id = tl.id
