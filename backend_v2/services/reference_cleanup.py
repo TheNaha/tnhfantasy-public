@@ -246,9 +246,21 @@ def scrub_entity_references(session: Session, kind: str, entity_id: str) -> None
                 .where(_Timeline.id.in_(_tl_ids))
                 .values(head_commit_id=None, forked_from_commit_id=None)
             )
+            from core.entities import (
+                CharacterMemory as _CharMem,
+                LorebookEntry as _LoreEntry,
+                TimelineEpisode as _TimelineEpisode,
+            )
+
             session.exec(delete(_TimelineCommit).where(_TimelineCommit.timeline_id.in_(_tl_ids)))
+            session.exec(delete(_TimelineEpisode).where(_TimelineEpisode.timeline_id.in_(_tl_ids)))
+            session.exec(delete(_CharMem).where(_CharMem.timeline_id.in_(_tl_ids)))
+            session.exec(delete(_LoreEntry).where(_LoreEntry.timeline_id.in_(_tl_ids)))
             session.exec(delete(_Timeline).where(_Timeline.id.in_(_tl_ids)))
             session.flush()
+        from core.entities import TimelineEpisode as _ChatEp
+
+        session.exec(delete(_ChatEp).where(_ChatEp.chat_id == entity_id))
         session.exec(delete(Message).where(Message.chat_id == entity_id))
         session.flush()
         # Provenance: a story exported FROM this chat points at it. The link
@@ -285,7 +297,16 @@ def scrub_entity_references(session: Session, kind: str, entity_id: str) -> None
                 .where(_Timeline2.id.in_(_stl_ids))
                 .values(head_commit_id=None, forked_from_commit_id=None)
             )
+            from core.entities import (
+                CharacterMemory as _CharMem2,
+                LorebookEntry as _LoreEntry2,
+                TimelineEpisode as _TimelineEpisode2,
+            )
+
             session.exec(delete(_TimelineCommit2).where(_TimelineCommit2.timeline_id.in_(_stl_ids)))
+            session.exec(delete(_TimelineEpisode2).where(_TimelineEpisode2.timeline_id.in_(_stl_ids)))
+            session.exec(delete(_CharMem2).where(_CharMem2.timeline_id.in_(_stl_ids)))
+            session.exec(delete(_LoreEntry2).where(_LoreEntry2.timeline_id.in_(_stl_ids)))
             session.exec(delete(_Timeline2).where(_Timeline2.id.in_(_stl_ids)))
             session.flush()
         chapter_ids = list(session.exec(select(StoryChapter.id).where(StoryChapter.story_id == entity_id)).all())

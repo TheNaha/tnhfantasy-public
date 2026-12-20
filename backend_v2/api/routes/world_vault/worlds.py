@@ -1000,23 +1000,20 @@ async def generate_world_art(
                 "cinematic fantasy environment art, atmospheric lighting, painterly detail, no text"
             )
     prompt_text = (req.prompt if req and req.prompt else default_prompt).strip()
-    width = req.width if req else 1280
-    height = req.height if req else 720
 
-    from api.deps import get_job_service
-    from services.comfy_workflows import build_t2i_workflow
-    from services.job_queue import queue_manager
+    from config import resolve_default_checkpoint
+    from services.image_submission import submit_image_job
 
-    job_service = get_job_service(session)
-    workflow = build_t2i_workflow(prompt=prompt_text, width=width, height=height)
-    metadata = {
-        "source": "world_art",
-        "world_id": world.id,
-        "art_kind": art_kind,
-        "prompt": prompt_text,
-    }
-    job = await job_service.create_job(task_type="image", workflow=workflow, metadata=metadata)
-    await queue_manager.enqueue(job.id, task_type="image")
+    checkpoint = resolve_default_checkpoint()
+    job = await submit_image_job(
+        session,
+        prompt=prompt_text,
+        checkpoint=checkpoint,
+        filename_prefix="WorldMap" if art_kind == "map" else "WorldCover",
+        source="world_art",
+        workspace="world",
+        extra_metadata={"world_id": world.id, "art_kind": art_kind},
+    )
     return {"job_id": job.id, "world_id": world.id, "art_kind": art_kind, "prompt": prompt_text}
 
 

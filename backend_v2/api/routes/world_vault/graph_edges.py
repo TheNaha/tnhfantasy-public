@@ -29,6 +29,7 @@ class WorldEdgeCreate(BaseModel):
     target_entity_id: str = Field(min_length=1, max_length=64)
     relation_type: str = Field(min_length=1, max_length=64)
     label: str | None = Field(default=None, max_length=255)
+    edge_metadata: dict | None = None
 
 
 class WorldEdgeRead(BaseModel):
@@ -41,6 +42,7 @@ class WorldEdgeRead(BaseModel):
     target_entity_id: str
     relation_type: str
     label: str | None = None
+    edge_metadata: dict = Field(default_factory=dict)
     created_at: str | None = None
     updated_at: str | None = None
 
@@ -54,6 +56,7 @@ def _edge_to_read(edge: WorldEdge) -> WorldEdgeRead:
         target_entity_id=edge.target_entity_id,
         relation_type=edge.relation_type,
         label=edge.label,
+        edge_metadata=dict(edge.edge_metadata or {}),
         created_at=edge.created_at.isoformat() if edge.created_at else None,
         updated_at=edge.updated_at.isoformat() if edge.updated_at else None,
     )
@@ -136,6 +139,7 @@ def create_graph_edge(
         target_entity_id=payload.target_entity_id,
         relation_type=payload.relation_type,
         label=payload.label,
+        edge_metadata=dict(payload.edge_metadata or {}),
     )
     session.add(edge)
     session.commit()

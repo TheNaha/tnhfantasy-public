@@ -189,7 +189,7 @@ GATE_FIELD_MAP: Dict[str, tuple] = {
         "lens_state",
     ),
     # Legacy coarse gates expand to their fine-grained equivalents.
-    "gate_world_state": ("story_location", "story_time", "clock_day_delta", "chronology_event", "weather"),
+    "gate_world_state": ("story_location", "story_time", "clock_day_delta", "chronology_event", "weather", "factions"),
     "gate_character_state": (
         "character_mood",
         "character_outfit",

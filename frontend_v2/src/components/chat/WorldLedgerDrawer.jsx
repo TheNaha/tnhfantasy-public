@@ -456,18 +456,21 @@ export default function WorldLedgerDrawer({
                             </span>
                             <div className="space-y-1.5">
                                 {relationships.slice(0, 6).map((rel, idx) => {
-                                    const name = rel?.name || rel?.target || rel?.character || `NPC ${idx + 1}`;
-                                    const stage = rel?.stage || rel?.status || null;
+                                    const name = rel?.target_name || rel?.name || rel?.target || rel?.character || `NPC ${idx + 1}`;
+                                    const stage = rel?.status || rel?.stage || null;
                                     const aff = typeof rel?.affinity === 'number' ? rel.affinity : (typeof rel?.affection === 'number' ? rel.affection : null);
                                     const reason = rel?.last_shift_reason || rel?.reason || rel?.impression || null;
                                     return (
-                                        <div key={idx} className="rounded-lg bg-black/35 border border-pink-400/15 px-2.5 py-1.5 space-y-0.5">
+                                        <div key={idx} className="rounded-lg bg-black/35 border border-pink-400/15 px-2.5 py-2 space-y-1">
                                             <div className="flex items-center justify-between gap-2 text-xs">
                                                 <span className="font-semibold text-pink-100 truncate">{name}</span>
-                                                <span className="text-2xs text-pink-300 shrink-0">
-                                                    {stage ? stage : ''}{aff != null ? `${stage ? ' · ' : ''}${aff}%` : ''}
-                                                </span>
+                                                {aff != null && (
+                                                    <span className="text-2xs font-mono font-semibold text-pink-200 px-1.5 py-0.5 rounded-full bg-pink-500/20 border border-pink-400/30 shrink-0">
+                                                        {aff}%
+                                                    </span>
+                                                )}
                                             </div>
+                                            {stage && <div className="text-2xs text-pink-200/85 leading-snug">{stage}</div>}
                                             {reason && <p className="text-2xs text-gray-400 leading-snug">{reason}</p>}
                                         </div>
                                     );
@@ -665,7 +668,9 @@ export default function WorldLedgerDrawer({
                             {boundInterfaces.map((bi) => (
                                 <div key={bi.id} className="rounded-lg bg-black/40 border border-emerald-400/20 px-2.5 py-2">
                                     <div className="text-xs font-semibold text-emerald-200">{bi.name}</div>
-                                    <div className="text-2xs text-gray-400 mt-0.5">{bi.role_function || bi.summary}</div>
+                                    <div className="text-2xs text-gray-400 mt-0.5">
+                                        <MacroText text={bi.role_function || bi.summary || ''} ctx={macroCtx} />
+                                    </div>
                                 </div>
                             ))}
                         </div>

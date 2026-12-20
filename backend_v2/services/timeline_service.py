@@ -548,9 +548,19 @@ def append_commit(
         _clock_phase = phase_at_tick(resolve_calendar(_world), _clock_tick)
     elif _clock_phase is not None:
         _clock_tick = tick_of_phase(resolve_calendar(_world), _clock_phase)
+    from sqlalchemy import func
+
+    max_seq = int(
+        session.exec(
+            select(func.coalesce(func.max(TimelineCommit.seq), 0)).where(
+                TimelineCommit.timeline_id == timeline.id
+            )
+        ).one()
+        or 0
+    )
     commit = TimelineCommit(
         timeline_id=timeline.id,
-        seq=(head.seq + 1) if head else 1,
+        seq=max_seq + 1,
         parent_commit_ids=(list(parent_commit_ids) if parent_commit_ids is not None else ([head.id] if head else [])),
         kind=kind,
         message_id=message_id,
