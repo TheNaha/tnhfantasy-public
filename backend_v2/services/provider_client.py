@@ -130,16 +130,19 @@ class _ImageReducer:
         self._current_progress: float = 0.0
         self._current_overall: int = 0
         self._current_message: str | None = None
+        self._last_status: JobStatus | None = None
+        self._last_persist_at: float = 0.0
         self._latest_preview: str | None = None
         self._last_preview_persist_at: float = 0.0
         self._last_preview_progress: float = 0.0
 
     async def _persist_progress(self, **fields) -> None:
-        """Write progress, throttled to ~20Hz for non-terminal frames.
+        """Write progress, throttled to ~5Hz for non-terminal frames.
 
-        Progress/node frames can arrive many times per second on large
-        graphs; each persist is a DB write + event emit on the consume loop.
-        Terminal-adjacent writes (status changes, previews) always flush.
+        Progress/node frames arrive rapidly on fast GPUs (e.g. A100); each
+        persist is a synchronous DB write + event emit on the consumer loop
+        that stalls `ws.recv()`. Only real status transitions and preview
+        payloads force an immediate flush.
         """
         if "progress" in fields:
             self._current_progress = float(fields["progress"])
@@ -156,10 +159,18 @@ class _ImageReducer:
         event_extra = fields.pop("event_extra", None) or (
             {"preview": self._latest_preview} if (self._latest_preview and allow_preview) else None
         )
-        force = "status" in fields or event_extra is not None
+        incoming_status = fields.get("status")
+        status_changed = incoming_status is not None and incoming_status != self._last_status
+        force = status_changed or event_extra is not None
         now = time.monotonic()
-        if not force and now - getattr(self, "_last_persist_at", 0.0) < 0.05:
+        if not force and now - self._last_persist_at < 0.2:
             return
+        if incoming_status is not None and not status_changed:
+            # Avoid redundant `job_status_changed` logs on repeated GENERATING ticks;
+            # `update_job` still selects JOB_PROGRESS because `progress` is in updates.
+            fields.pop("status", None)
+        elif status_changed:
+            self._last_status = incoming_status
         self._last_persist_at = now
         await self.job_service.update_job(self.job_id, event_extra=event_extra, **fields)
 

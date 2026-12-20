@@ -395,13 +395,20 @@ export default function ChatInputContainer({
                 {activeChat?.additional_character_ids?.length > 0 && (
                     <div className="mb-1.5 flex items-center justify-end">
                         <div className="inline-flex items-center gap-2 bg-gray-900/80 border border-white/10 rounded-lg px-2.5 py-1 shadow-sm">
-                            <span className="text-2xs font-medium text-gray-400 uppercase tracking-wider">Reply as:</span>
+                            <span className="text-2xs font-medium text-gray-400 uppercase tracking-wider">Speaker:</span>
                             <select
                                 value={targetCharacterId}
                                 onChange={(e) => setTargetCharacterId(e.target.value)}
                                 className="bg-transparent text-xs text-blue-300 font-medium focus:outline-none appearance-none cursor-pointer max-w-[220px] truncate"
                             >
-                                <option value="">{activeChat.character_id ? characters.find(c => c.id === activeChat.character_id)?.name || 'Default' : 'Default'}</option>
+                                <option value="">{(() => {
+                                    const primary = activeChat.character_id ? characters.find(c => c.id === activeChat.character_id) : null;
+                                    if (!primary) return 'Narrator / World';
+                                    if (['entity', 'interface', 'object', 'place', 'setting'].includes(primary.presence_kind)) {
+                                        return `Narrator / World (${primary.name})`;
+                                    }
+                                    return primary.name;
+                                })()}</option>
                                 {activeChat.additional_character_ids.map(id => {
                                     const c = characters.find(char => char.id === id);
                                     return c ? <option key={c.id} value={c.id}>{c.name}</option> : null;

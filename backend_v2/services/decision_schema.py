@@ -183,6 +183,7 @@ GATE_FIELD_MAP: Dict[str, tuple] = {
         "new_lore",
         "world_flags",
         "consequence_threads",
+        "factions",
         "quests_and_goals",
         "social_status",
         "lens_state",

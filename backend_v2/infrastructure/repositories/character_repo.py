@@ -12,17 +12,23 @@ class CharacterRepository:
     def __init__(self, session: Session):
         self.session = session
 
-    def list(self) -> list[Character]:
-        return self.session.exec(select(Character).order_by(Character.sort_order, Character.name)).all()
+    def list(self, world_id: str | None = None) -> list[Character]:
+        stmt = select(Character)
+        if world_id:
+            stmt = stmt.where(Character.world_id == world_id)
+        return self.session.exec(stmt.order_by(Character.sort_order, Character.name)).all()
 
-    def list_page(self, limit: int, offset: int) -> list[Character]:
+    def list_page(self, limit: int, offset: int, world_id: str | None = None) -> list[Character]:
         """One page, ordered the same way `list()` is.
 
         The ordering lives here rather than at the route: a route that wrote its
         own `select(...).order_by(...)` would silently bypass any filter or
         ordering this repository grew later. `paginate` only applies the page.
         """
-        stmt = select(Character).order_by(Character.sort_order, Character.name)
+        stmt = select(Character)
+        if world_id:
+            stmt = stmt.where(Character.world_id == world_id)
+        stmt = stmt.order_by(Character.sort_order, Character.name)
         return paginate(self.session, stmt, limit, offset)
 
     def get(self, character_id: str) -> Character | None:

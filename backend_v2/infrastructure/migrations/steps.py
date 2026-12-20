@@ -2079,6 +2079,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Add 2-axis cast_tier/binding_scope/role_function on characters, simulation_lenses on worlds, world_role/play_mode on chats, repair legacy place schedules, and seed World Pulse & updated Living World v2 builtin prompts.",
             apply_fn=_migration_137_living_world_v2_entities_and_runs,
         ),
+        MigrationStep(
+            version="138_commit_scoped_memory_lore_episodes",
+            description="Add timeline_id, commit_seq, and source_kind scoping columns to character_memories, lorebook_entries, and timeline_episodes for lore-safe rewind and branch isolation.",
+            apply_fn=_migration_138_commit_scoped_memory_lore_episodes,
+        ),
     ]
 
 
@@ -7718,5 +7723,77 @@ def _migration_137_living_world_v2_entities_and_runs(conn) -> bool:
                 "is_true": True if is_pg else 1,
             },
         )
+
+    return applied
+
+
+def _migration_138_commit_scoped_memory_lore_episodes(conn) -> bool:
+    """Add nullable timeline_id / commit_seq / source_kind columns for rewind-safe RAG.
+
+    Legacy and Canon (Day 0) rows retain NULL timeline_id so existing worlds
+    remain fully readable; new runtime writes stamp (timeline_id, commit_seq).
+    """
+    inspector = inspect(conn)
+    table_names = set(inspector.get_table_names())
+    applied = False
+
+    def _add_col_and_index(table: str, col: str, ddl_type: str, idx_name: str) -> None:
+        nonlocal applied
+        if table not in table_names:
+            return
+        cols = {c["name"] for c in inspector.get_columns(table)}
+        if col not in cols:
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl_type} DEFAULT NULL"))
+            logger.info("migration_column_added", table=table, column=col)
+            applied = True
+        try:
+            existing_idxs = {ix["name"] for ix in inspector.get_indexes(table)}
+            if idx_name not in existing_idxs:
+                conn.execute(text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table} ({col})"))
+                applied = True
+        except Exception as exc:
+            logger.warning("migration_index_skipped", table=table, index=idx_name, error=str(exc))
+
+    _add_col_and_index("character_memories", "timeline_id", "VARCHAR", "idx_character_memory_timeline")
+    _add_col_and_index("character_memories", "commit_seq", "INTEGER", "idx_character_memory_commit_seq")
+    _add_col_and_index("character_memories", "source_kind", "VARCHAR", "idx_character_memory_source_kind")
+
+    _add_col_and_index("lorebook_entries", "timeline_id", "VARCHAR", "idx_lorebook_entry_timeline")
+    _add_col_and_index("lorebook_entries", "commit_seq", "INTEGER", "idx_lorebook_entry_commit_seq")
+
+    _add_col_and_index("timeline_episodes", "commit_seq", "INTEGER", "idx_timeline_episode_commit_seq")
+
+    if "lorebook_entries" in table_names:
+        try:
+            rows = conn.execute(
+                text(
+                    "SELECT id, tags FROM lorebook_entries "
+                    "WHERE timeline_id IS NULL AND tags IS NOT NULL"
+                )
+            ).fetchall()
+            import json as _json
+
+            for row_id, raw_tags in rows:
+                tags = raw_tags
+                if isinstance(tags, str):
+                    try:
+                        tags = _json.loads(tags)
+                    except Exception:
+                        continue
+                if not isinstance(tags, list):
+                    continue
+                tl_id = None
+                for t in tags:
+                    if isinstance(t, str) and t.startswith("timeline:") and len(t) > 9:
+                        tl_id = t[9:].strip()
+                        break
+                if tl_id:
+                    conn.execute(
+                        text("UPDATE lorebook_entries SET timeline_id = :tl WHERE id = :id"),
+                        {"tl": tl_id, "id": row_id},
+                    )
+                    applied = True
+        except Exception as exc:
+            logger.warning("migration_138_lore_backfill_skipped", error=str(exc))
 
     return applied

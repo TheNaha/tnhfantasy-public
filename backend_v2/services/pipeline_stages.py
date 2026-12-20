@@ -67,11 +67,13 @@ def _chat_pin(chat) -> dict[str, Any] | None:
     }
 
 
-def _chat_model(kind: str, chat, session, override: str | None = None) -> str:
-    from services.llm_config import resolve_llm_target
-
-    pin = None if override else _chat_pin(chat)
-    return resolve_llm_target(kind, session, override=None if pin else override, pin=pin).model_id
+def _chat_model(kind: str, chat, session, override: str | None = None) -> str | None:
+    if override:
+        return override
+    pin = _chat_pin(chat)
+    if pin and pin.get("model_id"):
+        return pin["model_id"]
+    return None
 
 
 # ---------------------------------------------------------------------------

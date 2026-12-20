@@ -129,7 +129,7 @@ def resolve_calendar(world) -> dict:
         ]
 
     phases.sort(key=lambda band: band["start_tick"])
-    return {
+    resolved = {
         "day_noun": day_noun,
         "era_name": era_name,
         "epoch_year": epoch_year,
@@ -140,6 +140,9 @@ def resolve_calendar(world) -> dict:
         "ticks_per_day": ticks_per_day,
         "phases": phases,
     }
+    if isinstance(cal.get("events"), list) and cal["events"]:
+        resolved["events"] = [dict(e) for e in cal["events"] if isinstance(e, dict) and e.get("name")][:12]
+    return resolved
 
 
 def phase_at_tick(cal: dict, tick: int) -> str:
@@ -636,7 +639,47 @@ def seal_commit(
     commit.sealed_at = datetime.now(timezone.utc)
     session.add(commit)
     session.flush()
+    sync_timeline_owners(session, commit)
     return commit
+
+
+def sync_timeline_owners(session: Session, commit: TimelineCommit) -> None:
+    """Keep linked Chat and Story owners aligned on a shared Timeline.
+
+    When a single `Timeline` row backs both a Live Chat and a Narrative Story
+    mode, sealing a commit on either side mirrors the authoritative lived
+    `state_snapshot`, clock, and location onto the sibling owner so switching
+    modes never shows stale state.
+    """
+    import copy as _copy
+
+    timeline = session.get(Timeline, commit.timeline_id)
+    if timeline is None or not (timeline.chat_id and timeline.story_id):
+        return
+    snap = commit.snapshot_after
+    if not isinstance(snap, dict):
+        return
+    lived = snap["state_snapshot"] if isinstance(snap.get("state_snapshot"), dict) else snap
+    if not isinstance(lived, dict) or not lived:
+        return
+    now = datetime.now(timezone.utc)
+    chat = session.get(Chat, timeline.chat_id)
+    if chat is not None:
+        chat.state_snapshot = _copy.deepcopy(lived)
+        if commit.clock_location_id:
+            chat.location_id = commit.clock_location_id
+        if commit.clock_location_label:
+            chat.story_location = commit.clock_location_label
+        if commit.clock_phase:
+            chat.story_time = commit.clock_phase
+        chat.updated_at = now
+        session.add(chat)
+    story = session.get(Story, timeline.story_id)
+    if story is not None:
+        story.state_snapshot = _copy.deepcopy(lived)
+        story.updated_at = now
+        session.add(story)
+    session.flush()
 
 
 def snapshot_at(session: Session, commit: TimelineCommit | None) -> tuple[dict | None, TimelineCommit | None]:
@@ -811,6 +854,77 @@ def timeline_for_story(session: Session, story: Story) -> Timeline | None:
         if timeline is not None:
             return timeline
     return session.exec(select(Timeline).where(Timeline.story_id == story.id)).first()
+
+
+def current_head_seq(session: Session, timeline_id: str | None) -> int | None:
+    """Return the integer `seq` of the timeline's current HEAD commit, or None."""
+    if not timeline_id:
+        return None
+    tl = session.get(Timeline, timeline_id)
+    if tl is None:
+        return None
+    head = head_commit(session, tl)
+    return int(head.seq) if head is not None else None
+
+
+def timeline_ancestry_ceilings(session: Session, timeline_id: str | None) -> dict[str, int | None]:
+    """Return `{reachable_timeline_id: max_visible_seq}` for a timeline and its fork ancestors.
+
+    - Active timeline ceiling is its current `head_commit.seq` (None means 0 commits yet,
+      so only `commit_seq IS NULL` rows from that timeline remain visible).
+    - Each ancestor timeline's ceiling is the `seq` of the commit this branch forked from,
+      preventing post-fork future events on a parent branch from leaking into a child.
+    """
+    if not timeline_id:
+        return {}
+    ceilings: dict[str, int | None] = {}
+    visited: set[str] = set()
+    cur_id: str | None = timeline_id
+    pending_ceiling: int | None = None
+    use_head = True
+    while cur_id and cur_id not in visited:
+        visited.add(cur_id)
+        tl = session.get(Timeline, cur_id)
+        if tl is None:
+            break
+        if use_head:
+            head = head_commit(session, tl)
+            ceilings[cur_id] = int(head.seq) if head is not None else 0
+            use_head = False
+        else:
+            ceilings[cur_id] = pending_ceiling if pending_ceiling is not None else 0
+        parent_tl_id = tl.forked_from_timeline_id
+        if parent_tl_id and tl.forked_from_commit_id:
+            fork_commit = session.get(TimelineCommit, tl.forked_from_commit_id)
+            pending_ceiling = int(fork_commit.seq) if fork_commit is not None else 0
+        else:
+            pending_ceiling = None
+        cur_id = parent_tl_id
+    return ceilings
+
+
+def timeline_visibility_clause(model, ceilings: dict[str, int | None] | None):
+    """Build a SQLAlchemy predicate restricting commit-scoped rows to visible ancestry.
+
+    Canon/legacy rows (`timeline_id IS NULL`) are always visible. When `ceilings`
+    is empty (no active timeline), only Canon/legacy rows are returned so unattached
+    reads never pull private memories from an unrelated timeline run.
+    """
+    from sqlalchemy import and_, or_
+
+    clauses = [model.timeline_id.is_(None)]
+    if ceilings:
+        for tl_id, max_seq in ceilings.items():
+            if max_seq is None:
+                clauses.append(and_(model.timeline_id == tl_id, model.commit_seq.is_(None)))
+            else:
+                clauses.append(
+                    and_(
+                        model.timeline_id == tl_id,
+                        or_(model.commit_seq.is_(None), model.commit_seq <= int(max_seq)),
+                    )
+                )
+    return or_(*clauses)
 
 
 def append_time_jump(

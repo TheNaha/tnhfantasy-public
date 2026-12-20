@@ -6,7 +6,9 @@ sentence-transformers models (default: BAAI/bge-small-en-v1.5, 384-dim).
 from __future__ import annotations
 
 import os
+import random
 import threading
+import time
 from collections import OrderedDict
 from typing import Any, Sequence
 
@@ -163,8 +165,15 @@ class EmbeddingService:
         model_name: str,
         texts: Sequence[str],
         timeout: float = 60.0,
+        max_retries: int = 5,
+        retry_base_delay: float = 1.0,
     ) -> list[list[float]]:
-        """Call an OpenAI-compatible `/v1/embeddings` endpoint (e.g. OmniRoute -> gemini/gemini-embedding-2)."""
+        """Call an OpenAI-compatible `/v1/embeddings` endpoint with retry + backoff.
+
+        Retries transient failures (429, 5xx, timeouts, transport errors) with
+        exponential backoff + jitter, honoring `Retry-After` when present.
+        Permanent 4xx errors (400, 401, 403, 404, 422) fail fast.
+        """
         if not texts:
             return []
         base, api_key = _resolve_provider_connection(session, provider_id)
@@ -175,23 +184,82 @@ class EmbeddingService:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
+        retryable_statuses = {429, 500, 502, 503, 504}
+        attempts = max(1, int(max_retries) + 1)
+
         out: list[list[float]] = []
         batch_size = 12
         with httpx.Client(timeout=timeout) as client:
             for i in range(0, len(texts), batch_size):
                 chunk = [t[:6000] if t else " " for t in texts[i : i + batch_size]]
-                resp = client.post(url, json={"model": model_name, "input": chunk}, headers=headers)
-                if resp.status_code != 200:
-                    raise RuntimeError(
-                        f"Remote embeddings failed ({resp.status_code}) on {provider_id}/{model_name}: {resp.text[:200]}"
-                    )
-                data = resp.json().get("data") or []
-                data_sorted = sorted(data, key=lambda item: int(item.get("index", 0)))
-                for item in data_sorted:
-                    vec = item.get("embedding")
-                    if not isinstance(vec, list) or not vec:
-                        raise RuntimeError(f"Invalid embedding vector returned by {provider_id}/{model_name}")
-                    out.append([float(x) for x in vec])
+                last_exc: Exception | None = None
+                chunk_vecs: list[list[float]] | None = None
+                for attempt in range(attempts):
+                    try:
+                        resp = client.post(url, json={"model": model_name, "input": chunk}, headers=headers)
+                        if resp.status_code != 200:
+                            err = RuntimeError(
+                                f"Remote embeddings failed ({resp.status_code}) on {provider_id}/{model_name}: {resp.text[:200]}"
+                            )
+                            if resp.status_code in retryable_statuses and attempt + 1 < attempts:
+                                last_exc = err
+                                ra_raw = resp.headers.get("Retry-After")
+                                delay = min(retry_base_delay * (2**attempt), 15.0)
+                                if ra_raw:
+                                    try:
+                                        delay = min(max(float(ra_raw), 0.1), 15.0)
+                                    except ValueError:
+                                        pass
+                                delay += random.uniform(0.05, 0.25)
+                                logger.warning(
+                                    "remote_embeddings_retrying",
+                                    provider_id=provider_id,
+                                    model_name=model_name,
+                                    status_code=resp.status_code,
+                                    attempt=attempt + 1,
+                                    max_attempts=attempts,
+                                    delay_seconds=round(delay, 2),
+                                )
+                                time.sleep(delay)
+                                continue
+                            raise err
+                        data = resp.json().get("data") or []
+                        data_sorted = sorted(data, key=lambda item: int(item.get("index", 0)))
+                        parsed: list[list[float]] = []
+                        for item in data_sorted:
+                            vec = item.get("embedding")
+                            if not isinstance(vec, list) or not vec:
+                                raise RuntimeError(
+                                    f"Invalid embedding vector returned by {provider_id}/{model_name}"
+                                )
+                            parsed.append([float(x) for x in vec])
+                        if not parsed:
+                            raise RuntimeError(f"Empty embedding batch returned by {provider_id}/{model_name}")
+                        chunk_vecs = parsed
+                        break
+                    except (httpx.TimeoutException, httpx.TransportError, RuntimeError) as exc:
+                        is_permanent = (
+                            isinstance(exc, RuntimeError)
+                            and "Remote embeddings failed (" in str(exc)
+                            and not any(f"({sc})" in str(exc) for sc in retryable_statuses)
+                        )
+                        if is_permanent or attempt + 1 >= attempts:
+                            raise
+                        last_exc = exc
+                        delay = min(retry_base_delay * (2**attempt), 15.0) + random.uniform(0.05, 0.25)
+                        logger.warning(
+                            "remote_embeddings_retrying",
+                            provider_id=provider_id,
+                            model_name=model_name,
+                            error=str(exc)[:140],
+                            attempt=attempt + 1,
+                            max_attempts=attempts,
+                            delay_seconds=round(delay, 2),
+                        )
+                        time.sleep(delay)
+                if chunk_vecs is None:
+                    raise last_exc or RuntimeError(f"Remote embeddings failed on {provider_id}/{model_name}")
+                out.extend(chunk_vecs)
         return out
 
     def embed_for_space(
@@ -201,6 +269,8 @@ class EmbeddingService:
         texts: Sequence[str],
         *,
         timeout: float | None = None,
+        max_retries: int | None = None,
+        retry_base_delay: float | None = None,
     ) -> list[list[float]]:
         """Generate vectors for an `EmbeddingSpace` (remote OpenAI-compatible or local CPU)."""
         if not texts:
@@ -214,6 +284,8 @@ class EmbeddingService:
                 model_name=str(model_name),
                 texts=texts,
                 timeout=timeout if timeout is not None else 60.0,
+                max_retries=5 if max_retries is None else max_retries,
+                retry_base_delay=1.0 if retry_base_delay is None else retry_base_delay,
             )
         return self.generate_embeddings(list(texts), model_name=str(model_name))
 

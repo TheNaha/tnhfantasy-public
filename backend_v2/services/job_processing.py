@@ -719,8 +719,12 @@ async def _finalize_llm_job(
         )
         return
 
+    # Initialize before the job_type branches so narrator / non-chat_reply
+    # paths reaching the post-turn pipeline hook never raise UnboundLocalError.
+    assistant_content = ""
     if job_type == "narrator":
         narrator_content = extract_first_text(final_result) or ""
+        assistant_content = narrator_content
 
         narrator_chat_id = job.metadata_.get("chat_id") if job.metadata_ else None
         if not narrator_chat_id:
@@ -881,6 +885,17 @@ async def _finalize_llm_job(
         memories = parse_extraction_result(text)
         character_id = job.metadata_.get("character_id") if job.metadata_ else None
         if memories and character_id:
+            from core.entities import Chat as _ChatRow
+            from services.timeline_service import current_head_seq
+
+            _mem_chat_id = (job.metadata_ or {}).get("chat_id")
+            _mem_tl_id = None
+            _mem_tl_seq = None
+            if _mem_chat_id:
+                _mem_chat = job_service.session.get(_ChatRow, _mem_chat_id)
+                if _mem_chat is not None:
+                    _mem_tl_id = getattr(_mem_chat, "timeline_id", None)
+                    _mem_tl_seq = current_head_seq(job_service.session, _mem_tl_id)
             # Off the loop: this runs a sentence-transformers forward pass per
             # memory. It is CPU-bound and takes seconds, and the caller is
             # `async def` on the event loop, so it was freezing every other
@@ -890,6 +905,9 @@ async def _finalize_llm_job(
                 job_service.session,
                 character_id,
                 memories,
+                timeline_id=_mem_tl_id,
+                commit_seq=_mem_tl_seq,
+                source_kind="turn" if _mem_tl_id else "canon",
             )
         _usage_out = [{"usage": final_result["usage"]}] if final_result.get("usage") else []
         await finalize_persisted_job_outputs(
@@ -942,15 +960,34 @@ async def _finalize_llm_job(
     elif job_type in ("chat_reply", "story_continue"):
         assistant_content = ""
         assistant_output: dict[str, Any] = {}
-        if final_result.get("outputs") and isinstance(final_result.get("outputs"), list):
-            # `outputs: [null]` (or a non-dict element) must not turn a paid
-            # generation into `FAILURE_UNEXPECTED` before it is persisted; the
-            # `suggest_reply` branch already guards this the same way.
-            first_output = final_result.get("outputs")[0]
+        raw_out = final_result.get("outputs")
+        if raw_out and isinstance(raw_out, list):
+            first_output = raw_out[0]
             assistant_output = first_output if isinstance(first_output, dict) else {}
             assistant_content = assistant_output.get("content", "")
         if not assistant_content and final_result.get("text"):
             assistant_content = final_result.get("text")
+        if job_type == "chat_reply" and assistant_content and "{{" in assistant_content:
+            try:
+                from services.chat_utils import substitute_tavern_vars
+
+                _macro_chat_id = (job.metadata_.get("chat_id") if job.metadata_ else None) or final_result.get("chat_id")
+                _ms = getattr(job_service, "session", None)
+                if _macro_chat_id and _ms is not None:
+                    from core.entities import Character as _MacroChar
+                    from core.entities import Chat as _MacroChat
+
+                    _mc = _ms.get(_MacroChat, _macro_chat_id)
+                    if _mc is not None:
+                        _mchar = _ms.get(_MacroChar, _mc.character_id) if _mc.character_id else None
+                        assistant_content = substitute_tavern_vars(
+                            assistant_content,
+                            user=(_mc.persona_name or "User"),
+                            char=(_mchar.name if _mchar else "Character"),
+                            persona_description=_mc.persona_description or "",
+                        )
+            except Exception as _macro_exc:
+                logger.debug("chat_reply_macro_expand_failed", job_id=job_id, error=str(_macro_exc))
 
         chat_id = job.metadata_.get("chat_id") if job.metadata_ else None
         if not chat_id:

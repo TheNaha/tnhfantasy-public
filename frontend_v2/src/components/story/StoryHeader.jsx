@@ -109,11 +109,36 @@ export default React.memo(function StoryHeader({
                             <button
                                 type="button"
                                 onClick={() => onOpenOriginChat?.(activeStory.chat_id)}
-                                className="text-2xs text-indigo-300/90 hover:text-indigo-200 inline-flex items-center gap-1 transition-colors shrink-0"
-                                title="This story was exported from that chat — open it"
+                                className="text-2xs text-cyan-300/90 hover:text-cyan-200 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-500/10 border border-cyan-400/25 transition-colors shrink-0"
+                                title="Switch to Live Chat mode on this shared timeline"
                             >
                                 <MessageSquare size={10} />
-                                <span>from chat</span>
+                                <span>Live Chat</span>
+                            </button>
+                        )}
+                        {activeStory?.timeline_id && activeChapterId && (
+                            <button
+                                type="button"
+                                onClick={async () => {
+                                    try {
+                                        const res = await fetch(`/api/v2/timelines/${activeStory.timeline_id}/commit-story-chapter`, {
+                                            method: 'POST',
+                                            headers: { 'Content-Type': 'application/json' },
+                                            body: JSON.stringify({ chapter_id: activeChapterId }),
+                                        });
+                                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                                        const { toast } = await import('react-hot-toast');
+                                        toast.success('Synced chapter events to shared timeline');
+                                    } catch (err) {
+                                        const { toast } = await import('react-hot-toast');
+                                        toast.error(err?.message || 'Timeline sync failed');
+                                    }
+                                }}
+                                className="text-2xs text-emerald-300/90 hover:text-emerald-200 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-400/25 transition-colors shrink-0"
+                                title="Extract time, location, and consequence updates from this chapter into the shared timeline"
+                            >
+                                <Check size={10} />
+                                <span>Sync Timeline</span>
                             </button>
                         )}
                     </div>

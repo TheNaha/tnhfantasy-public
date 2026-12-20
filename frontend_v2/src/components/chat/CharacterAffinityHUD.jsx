@@ -71,6 +71,7 @@ export default function CharacterAffinityHUD() {
     const [moodMenuOpen, setMoodMenuOpen] = useState(false);
 
     const snapshot = activeChat?.state_snapshot || {};
+    const isNonLiving = ['entity', 'interface', 'object', 'place', 'setting'].includes(linkedCharacter?.presence_kind);
 
     // Live preview from streaming director decision if in-flight
     const streamingDecision = useMemo(() => {
@@ -159,7 +160,8 @@ export default function CharacterAffinityHUD() {
         [linkedCharacter?.name, activeChat?.persona_name]
     );
 
-    if (!activeChat || (!linkedCharacter && !activeChat?.character_id)) return null;
+    // Never render a romance/mood HUD for non-living systems, interfaces, or settings.
+    if (!activeChat || (!linkedCharacter && !activeChat?.character_id) || isNonLiving) return null;
 
     return (
         <div className="relative border-b border-white/5 bg-gradient-to-r from-gray-900/90 via-gray-900/80 to-gray-950/90 backdrop-blur-md px-3 sm:px-4 py-1.5 text-xs select-none z-10 transition-all">
@@ -173,7 +175,7 @@ export default function CharacterAffinityHUD() {
                                 <img
                                     src={getAvatarUrl(linkedCharacter.id)}
                                     alt={linkedCharacter.name}
-                                    className="w-full h-full object-cover"
+                                    className="w-full h-full object-cover object-top"
                                 />
                             ) : (
                                 <User size={14} className="text-gray-400" />

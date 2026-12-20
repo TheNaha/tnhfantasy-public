@@ -124,8 +124,8 @@ def test_the_lorebook_search_accepts_a_precomputed_vector():
         assert name in memories, f"search_memories lacks {name}"
 
 
-def test_remote_query_embedding_uses_short_timeout_and_cooldown():
-    """A failing primary remote space fails fast and cools down to fallback."""
+def test_remote_query_embedding_retries_without_local_fallback():
+    """A failing primary remote space retries with bounds, cools down, and never falls back locally."""
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
@@ -136,8 +136,17 @@ def test_remote_query_embedding_uses_short_timeout_and_cooldown():
     seen = []
 
     class _FakeEmb:
-        def embed_for_space(self, _session, space, _texts, *, timeout=None):
-            seen.append((space.id, timeout))
+        def embed_for_space(
+            self,
+            _session,
+            space,
+            _texts,
+            *,
+            timeout=None,
+            max_retries=None,
+            retry_base_delay=None,
+        ):
+            seen.append((space.id, timeout, max_retries, retry_base_delay))
             if space.id == "remote-bad":
                 raise TimeoutError("timed out")
             return [[0.1, 0.2]]
@@ -151,10 +160,59 @@ def test_remote_query_embedding_uses_short_timeout_and_cooldown():
         used2, vec2, fell_back2 = rss._embed_query_with_fallback(MagicMock(), "world")
 
     rss._clear_space_cooldown("remote-bad")
-    assert (used1.id, vec1, fell_back1) == ("local-ok", [0.1, 0.2], True)
-    assert (used2.id, vec2, fell_back2) == ("local-ok", [0.1, 0.2], True)
+    assert (used1, vec1, fell_back1) == (None, None, False)
+    assert (used2, vec2, fell_back2) == (None, None, False)
     assert seen == [
-        ("remote-bad", rss.QUERY_EMBED_TIMEOUT_SECONDS),
-        ("local-ok", rss.QUERY_EMBED_TIMEOUT_SECONDS),
-        ("local-ok", rss.QUERY_EMBED_TIMEOUT_SECONDS),
+        ("remote-bad", rss.QUERY_EMBED_TIMEOUT_SECONDS, rss.QUERY_EMBED_MAX_RETRIES, rss.QUERY_EMBED_RETRY_BASE_DELAY),
     ]
+
+
+def test_remote_embeddings_retry_transient_then_succeed():
+    """Transient 500s are retried with backoff while returning valid vectors on recovery."""
+    from unittest.mock import MagicMock
+    from services.embedding_service import EmbeddingService
+
+    calls = {"n": 0}
+
+    class _Resp:
+        def __init__(self, status_code, body, headers=None):
+            self.status_code = status_code
+            self._body = body
+            self.text = str(body)
+            self.headers = headers or {}
+
+        def json(self):
+            return self._body
+
+    class _Client:
+        def __init__(self, timeout=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                return _Resp(500, {"error": "transient"})
+            return _Resp(200, {"data": [{"index": 0, "embedding": [0.5, 0.25]}]})
+
+    svc = EmbeddingService()
+    with (
+        patch("services.embedding_service._resolve_provider_connection", return_value=("http://x/v1", "k")),
+        patch("services.embedding_service.httpx.Client", _Client),
+        patch("services.embedding_service.time.sleep", lambda _d: None),
+    ):
+        vecs = svc.generate_remote_embeddings(
+            MagicMock(),
+            provider_id="omniroute",
+            model_name="gemini/gemini-embedding-2",
+            texts=["hello"],
+            max_retries=3,
+            retry_base_delay=0.01,
+        )
+    assert calls["n"] == 3
+    assert vecs == [[0.5, 0.25]]

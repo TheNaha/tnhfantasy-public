@@ -165,6 +165,7 @@ export function ChatWorkspaceProvider({ children }) {
     // preseeded with the entry character and its world.
     const [newChatPreseed, setNewChatPreseed] = useState(null);
     const pendingFirstMessageRef = useRef(null);
+    const sendingRef = useRef(false);
     const [showCharacterDetails, setShowCharacterDetails] = useState(false);
     // The chat workspace had no way to CREATE or EDIT a lorebook or a location.
     // `ChatContextPanel` could only link a row that already existed, and the
@@ -568,7 +569,7 @@ export function ChatWorkspaceProvider({ children }) {
         // impatient one does — produced two identical user messages and two
         // paid LLM jobs for one thought. Neither chat nor story write routes
         // carry an Idempotency-Key, so the server has no way to collapse them.
-        if (sendMessageMutation.isPending || isGeneratingReply) return;
+        if (sendingRef.current || sendMessageMutation.isPending || isGeneratingReply) return;
 
         const msgContentRaw = message.trim();
         if (!msgContentRaw && !pendingAttachment && !activeCommand?.noArgs) {
@@ -663,6 +664,7 @@ export function ChatWorkspaceProvider({ children }) {
         // offline queue flush), but those are exactly the cases that produce two
         // paid jobs for one sent message.
         const idempotencyKey = crypto.randomUUID();
+        sendingRef.current = true;
 
         try {
             const res = await sendMessageMutation.mutateAsync({
@@ -710,6 +712,8 @@ export function ChatWorkspaceProvider({ children }) {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, effectiveChatId, 'timeline') });
         } catch {
             toast.error('Failed to send message');
+        } finally {
+            sendingRef.current = false;
         }
     }, [message, pendingAttachment, activeChatId, selectedLorebooks, agenticMode, narrateMode, sendMessageMutation, queryClient, generatorCheckpoint, updateChatMutation, suggestReplyMutation, activeCommand, targetCharacterId, isGeneratingReply, turnDirective, armStallTimer, characters, location.state?.characterId, selectChat, activeBranch]);
 

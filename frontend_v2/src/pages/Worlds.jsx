@@ -238,9 +238,12 @@ export default function Worlds() {
                     onAction={() => { resetForm(); setShowForm(true); }}
                 />
             ) : (
-                <div className="space-y-6">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {realWorlds.map((world) => (
+                <div className="space-y-8">
+                    {(() => {
+                        const runCount = (w) => ((w.counts?.chats ?? w.chat_count ?? 0) + (w.counts?.stories ?? w.story_count ?? 0));
+                        const activeWorlds = realWorlds.filter((w) => runCount(w) > 0);
+                        const shelfWorlds = realWorlds.filter((w) => runCount(w) === 0);
+                        const renderCard = (world) => (
                             <WorldCard
                                 key={world.id}
                                 world={world}
@@ -250,8 +253,35 @@ export default function Worlds() {
                                 onOpenHub={() => navigate(`/worlds/${world.id}`)}
                                 onEnterWorld={() => setEnterWorldConfig({ worldId: world.id, mode: 'chat' })}
                             />
-                        ))}
-                    </div>
+                        );
+                        if (activeWorlds.length === 0 || shelfWorlds.length === 0) {
+                            return (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    {realWorlds.map(renderCard)}
+                                </div>
+                            );
+                        }
+                        return (
+                            <>
+                                <section className="space-y-3">
+                                    <h2 className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
+                                        Active Worlds ({activeWorlds.length})
+                                    </h2>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        {activeWorlds.map(renderCard)}
+                                    </div>
+                                </section>
+                                <section className="space-y-3">
+                                    <h2 className="text-xs font-semibold uppercase tracking-wider text-gray-400">
+                                        World Shelf ({shelfWorlds.length})
+                                    </h2>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        {shelfWorlds.map(renderCard)}
+                                    </div>
+                                </section>
+                            </>
+                        );
+                    })()}
 
                     {bucketWorlds.length > 0 && (
                         <div className="rounded-xl border border-white/10 bg-gray-900/40 overflow-hidden">
@@ -338,7 +368,7 @@ function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub, onEnterWorld })
         >
             <div className="relative h-36 w-full overflow-hidden bg-gradient-to-br from-slate-800 via-indigo-950/70 to-cyan-950/60">
                 {coverSrc ? (
-                    <img src={coverSrc} alt={world.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+                    <img src={coverSrc} alt={world.name} className="w-full h-full object-cover object-[50%_24%] group-hover:scale-105 transition-transform duration-500" />
                 ) : (
                     <div className="absolute inset-0 opacity-40 bg-[radial-gradient(circle_at_25%_25%,rgba(34,211,238,0.35),transparent_55%),radial-gradient(circle_at_80%_75%,rgba(168,85,247,0.3),transparent_50%)]" />
                 )}
@@ -403,8 +433,18 @@ function WorldCard({ world, onEdit, onDelete, onOpen, onOpenHub, onEnterWorld })
                 )}
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-3 text-xs text-gray-400">
-                        {world.counts?.Character > 0 && (
-                            <span className="flex items-center gap-1"><Users size={12} className="text-purple-400" /> {world.counts.Character}</span>
+                        {(world.entity_counts?.total ?? world.counts?.Character ?? 0) > 0 && (
+                            <span
+                                className="flex items-center gap-1"
+                                title={world.entity_counts
+                                    ? `${world.entity_counts.main} main · ${world.entity_counts.role} locals · ${world.entity_counts.system} systems`
+                                    : `${world.counts.Character} characters`}
+                            >
+                                <Users size={12} className="text-purple-400" />
+                                {world.entity_counts
+                                    ? `${world.entity_counts.main}${world.entity_counts.role > 0 || world.entity_counts.system > 0 ? `+${world.entity_counts.role + world.entity_counts.system}` : ''}`
+                                    : world.counts.Character}
+                            </span>
                         )}
                         {world.counts?.Story > 0 && (
                             <span className="flex items-center gap-1"><BookOpen size={12} className="text-emerald-400" /> {world.counts.Story}</span>
@@ -477,7 +517,10 @@ function WorldFormModal({ world, form, setForm, onSave, onClose, isSubmitting })
                 <div className="mt-3">
                     <div className="block text-sm font-medium text-gray-300 mb-1">Calendar &amp; day shape</div>
                     <CalendarStripEditor
-                        value={form.calendar}
+                        value={{
+                            ...(form.calendar || {}),
+                            day_noun: form.calendar_day_noun || form.calendar?.day_noun,
+                        }}
                         onChange={(calendar) => setForm((f) => ({ ...f, calendar }))}
                     />
                 </div>

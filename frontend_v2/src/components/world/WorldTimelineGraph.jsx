@@ -249,7 +249,7 @@ export default function WorldTimelineGraph({ worldId, worldName = 'World' }) {
                                         <span className="min-w-0 flex-1">
                                             <span className="block text-xs font-semibold text-gray-100 truncate">{lane.name}</span>
                                             <span className="block text-2xs text-gray-400 truncate">
-                                                {lane.commit_count} commits · {lane.kind}
+                                                {lane.commit_count} {lane.commit_count === 1 ? 'commit' : 'commits'} · {lane.kind}
                                             </span>
                                         </span>
                                     </button>

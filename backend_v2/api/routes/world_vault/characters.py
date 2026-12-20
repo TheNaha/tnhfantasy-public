@@ -458,11 +458,12 @@ def _safe_card_basename(character: Character) -> str:
 @router.get("")
 def list_characters(
     response: Response,
+    world_id: str | None = None,
     session: Session = Depends(get_session),
     character_repo: CharacterRepository = Depends(get_character_repo),
     page: tuple[int | None, int] = Depends(page_params),
 ):
-    """Every character, or one page of them.
+    """Every character (optionally filtered by `world_id`), or one page of them.
 
     Omitting `limit` returns the whole list, which is what every caller does
     today. Passing it returns at most `MAX_PAGE_SIZE` rows and sets
@@ -470,10 +471,19 @@ def list_characters(
     changing shape.
     """
     limit, offset = page
-    characters = character_repo.list() if limit is None else character_repo.list_page(limit, offset)
+    characters = (
+        character_repo.list(world_id=world_id)
+        if limit is None
+        else character_repo.list_page(limit, offset, world_id=world_id)
+    )
+    total = (
+        len(character_repo.list(world_id=world_id))
+        if world_id
+        else total_rows(session, Character)
+    )
     set_page_headers(
         response,
-        total=total_rows(session, Character),
+        total=total,
         limit=limit,
         offset=offset,
         returned=len(characters),

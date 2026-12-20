@@ -80,6 +80,19 @@ describe('CharacterAffinityHUD', () => {
         expect(screen.getAllByText('Iron Dagger').length).toBeGreaterThanOrEqual(1);
     });
 
+    it('returns null for non-living system, interface, or setting entities', () => {
+        for (const presence_kind of ['entity', 'interface', 'object', 'place', 'setting']) {
+            vi.spyOn(ChatWorkspaceContext, 'useChatWorkspace').mockReturnValue({
+                activeChat: mockChat,
+                linkedCharacter: { ...mockCharacter, presence_kind },
+                activeStreams: [],
+            });
+            const { container, unmount } = render(<CharacterAffinityHUD />);
+            expect(container.firstChild).toBeNull();
+            unmount();
+        }
+    });
+
     it('returns null if activeChat is not present', () => {
         vi.spyOn(ChatWorkspaceContext, 'useChatWorkspace').mockReturnValue({
             activeChat: null,

@@ -23,6 +23,9 @@ from sqlmodel import Session, select
 
 from core.entities import Character, Chat, Location, Story, Timeline, World, WorldEdge
 from core.exceptions import NotFoundError, ValidationError
+from infrastructure.logging import get_logger
+
+logger = get_logger("living_world_service")
 from services import timeline_service
 from services.updater_service import snapshot_copy
 
@@ -680,7 +683,24 @@ async def run_world_pulse(
     cur_loc_id = owner_chat.location_id if owner_chat else timeline.start_location_id
     present_here = presence["by_location"].get(cur_loc_id, []) if cur_loc_id else []
 
+    from services.timeline_state import thread_deadline_status
+
+    tpd = int(cal.get("ticks_per_day") or 1440)
     active_threads = [t for t in normalize_consequence_threads(snap) if t.get("status") != "resolved"]
+    overdue_updates: list[dict[str, Any]] = []
+    for t in active_threads:
+        dl = thread_deadline_status(t, current_day=new_day, current_tick=new_tick, ticks_per_day=tpd)
+        if dl and dl["overdue"] and t.get("status") == "active":
+            overdue_updates.append({**t, "status": "escalating"})
+    if overdue_updates:
+        snap = merge_state_deltas(
+            snap,
+            {"consequence_threads": overdue_updates},
+            day=new_day,
+            phase=new_phase,
+        )
+        active_threads = [t for t in normalize_consequence_threads(snap) if t.get("status") != "resolved"]
+
     chronicle_text = ""
     thread_updates: list[dict[str, Any]] = []
 
@@ -695,6 +715,9 @@ async def run_world_pulse(
                 summary: str
                 scope: str = "local"
                 status: str = "active"
+                due_day: int | None = None
+                due_tick: int | None = None
+                deadline_label: str | None = None
 
             class _PulseResult(BaseModel):
                 meanwhile: str = ""
@@ -713,9 +736,13 @@ async def run_world_pulse(
                     loc_label = cards[0].get("location_name") or loc_id
                     names = ", ".join(f"{c['name']} ({c.get('activity', '')})" for c in cards[:4])
                     cast_lines.append(f"- {loc_label}: {names}")
-            thread_lines = [
-                f"- [{t['id']}] ({t['scope']}, {t['status']}) {t['summary']}" for t in active_threads[:6]
-            ]
+            thread_lines = []
+            for t in active_threads[:6]:
+                dl = thread_deadline_status(t, current_day=new_day, current_tick=new_tick, ticks_per_day=tpd)
+                dl_tag = ""
+                if dl:
+                    dl_tag = " [OVERDUE]" if dl["overdue"] else f" [due in {dl['remaining_minutes']}m]"
+                thread_lines.append(f"- [{t['id']}] ({t['scope']}, {t['status']}){dl_tag} {t['summary']}")
             user_prompt = (
                 f"World: {world.name}\n"
                 f"Reason: {reason}\n"
@@ -727,21 +754,23 @@ async def run_world_pulse(
             )
             parsed = await run_structured_json(
                 session=session,
-                kind="world_pulse",
-                system_prompt=sys_prompt,
-                user_prompt=user_prompt,
                 schema_model=_PulseResult,
-                timeout=20.0,
+                system_prompt=sys_prompt,
+                user_content=user_prompt,
+                temperature=0.4,
+                timeout=30.0,
             )
             if parsed is not None:
                 chronicle_text = (parsed.meanwhile or "").strip()
-                thread_updates = [u.model_dump() for u in (parsed.thread_updates or [])[:3]]
-        except Exception:
+                thread_updates = [u.model_dump(exclude_none=True) for u in (parsed.thread_updates or [])[:3]]
+        except Exception as exc:
+            logger.warning("world_pulse_llm_failed", timeline_id=timeline.id, error=str(exc))
             chronicle_text = ""
 
     if not chronicle_text:
         present_names = [c["name"] for c in present_here[:3]]
-        parts = [f"{formatted_clock} — {reason.rstrip('.')}."]
+        clean_reason = reason.rstrip(".… ").strip()
+        parts = [f"{formatted_clock} — {clean_reason}."]
         if present_names:
             parts.append(f"At {cur_loc_name}: {', '.join(present_names)}.")
         if active_threads:
@@ -756,6 +785,83 @@ async def run_world_pulse(
             phase=new_phase,
         )
 
+    def _trim_chrono(text: str, limit: int = 220) -> str:
+        cleaned = " ".join((text or "").split())
+        if len(cleaned) <= limit:
+            return cleaned
+        cut = cleaned[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—.")
+        return f"{cut}…" if cut else cleaned[:limit]
+
+    # Calendar-driven recurring world events (market days, storms, inspections, festivals)
+    triggered_events: list[dict[str, Any]] = []
+    cal_events = (cal.get("events") if isinstance(cal, dict) else None) or (
+        (world.calendar or {}).get("events") if isinstance(world.calendar, dict) else None
+    )
+    if isinstance(cal_events, list) and cal_events and (new_day != cur_day or crossed_phase):
+        existing_threads = list(normalize_consequence_threads(snap))
+        seen_tids = {str(t.get("id") or "").lower() for t in existing_threads}
+        for ev in cal_events:
+            if not isinstance(ev, dict) or not ev.get("name"):
+                continue
+            ev_interval = int(ev.get("day_interval") or 0) if str(ev.get("day_interval") or "").isdigit() else 0
+            ev_phase = str(ev.get("phase") or "").strip().lower()
+            day_match = ev_interval > 0 and (new_day % ev_interval == 0) and (new_day != cur_day or crossed_phase)
+            phase_match = bool(ev_phase) and ev_phase == str(new_phase or "").strip().lower() and crossed_phase
+            if not (day_match or (not ev_interval and phase_match)):
+                continue
+            if ev_phase and ev_phase != str(new_phase or "").strip().lower():
+                continue
+            tid = f"cal_{str(ev.get('id') or ev['name'])[:28].lower().replace(' ', '_')}_d{new_day}"
+            if tid in seen_tids:
+                continue
+            seen_tids.add(tid)
+            ev_rec = {
+                "id": tid,
+                "summary": f"{ev['name']}: {ev.get('summary') or 'Recurring world event underway.'}"[:220],
+                "scope": str(ev.get("scope") or "world") if str(ev.get("scope") or "") in ("local", "faction", "world") else "world",
+                "location": str(ev.get("location") or cur_loc_name or ""),
+                "witnesses": [],
+                "status": "active",
+            }
+            existing_threads.append(ev_rec)
+            triggered_events.append(ev_rec)
+        if triggered_events:
+            snap["consequence_threads"] = existing_threads[-20:]
+
+    # Off-screen NPC rumor propagation: witnesses sharing a location spread active threads
+    rumor_spreads: list[str] = []
+    if crossed_phase or clean_mins >= 30:
+        cur_threads = list(normalize_consequence_threads(snap))
+        by_loc_names: dict[str, list[str]] = {}
+        for _loc_id, _occ_list in (presence.get("by_location") or {}).items():
+            for _occ in _occ_list or []:
+                _lname = str(_occ.get("location_name") or "").strip().lower()
+                _cname = str(_occ.get("name") or "").strip()
+                if _lname and _cname:
+                    by_loc_names.setdefault(_lname, []).append(_cname)
+        _threads_dirty = False
+        for th in cur_threads:
+            if th.get("status") == "resolved":
+                continue
+            th_loc = str(th.get("location") or "").strip().lower()
+            here_npcs = by_loc_names.get(th_loc) or []
+            if not here_npcs:
+                continue
+            wits = list(th.get("witnesses") or [])
+            wits_low = {str(w).strip().lower() for w in wits}
+            # If anyone present knows (or it's a public/local rumor), nearby NPCs hear it
+            for npc_nm in here_npcs:
+                if npc_nm.lower() not in wits_low and len(wits) < 8:
+                    wits.append(npc_nm)
+                    wits_low.add(npc_nm.lower())
+                    rumor_spreads.append(f"{npc_nm} heard about '{th['summary'][:48]}'")
+                    _threads_dirty = True
+                    if not crossed_phase:
+                        break
+            th["witnesses"] = wits
+        if _threads_dirty:
+            snap["consequence_threads"] = cur_threads[-20:]
+
     chrono = list(clock.get("chronology_log") or [])
     chrono.append(
         {
@@ -763,7 +869,7 @@ async def run_world_pulse(
             "tick": new_tick,
             "time": new_phase,
             "location": cur_loc_name,
-            "event": chronicle_text[:220],
+            "event": _trim_chrono(chronicle_text, 220),
             "timestamp": now.isoformat(),
         }
     )
@@ -838,5 +944,155 @@ async def run_world_pulse(
         "present_characters": present_here,
         "user_bound_interfaces": presence.get("user_bound_interfaces") or [],
         "thread_updates": thread_updates,
+        "triggered_events": triggered_events,
+        "rumor_spreads": rumor_spreads,
         "consequence_threads": normalize_consequence_threads(snap),
+    }
+
+
+def apply_automatic_phase_pulse(
+    session: Session,
+    *,
+    chat: Chat,
+    timeline: Timeline,
+    prev_phase: str | None,
+    next_phase: str,
+    next_day: int,
+    next_tick: int,
+    snapshot: dict[str, Any],
+    location_label: str | None = None,
+) -> dict[str, Any]:
+    """Deterministic zero-LLM off-screen pulse fired on phase/day crossings or overdue deadlines.
+
+    Updates overdue `consequence_threads` to `escalating`, records NPC schedule
+    positions, posts an inline diegetic `world_pulse` chronicle message, and
+    appends a sealed `world_pulse` TimelineCommit so the entire event is rewindable.
+    """
+    from core.entities import Message, MessageKind, MessageRole
+    from services.timeline_state import (
+        merge_state_deltas,
+        normalize_consequence_threads,
+        thread_deadline_status,
+    )
+
+    world = session.get(World, chat.world_id) if chat.world_id else None
+    cal = timeline_service.resolve_calendar(world)
+    tpd = max(1, int(cal.get("ticks_per_day") or 1440))
+
+    # 1. Escalate any newly overdue consequence threads
+    active_threads = [t for t in normalize_consequence_threads(snapshot) if t.get("status") != "resolved"]
+    escalated: list[dict[str, Any]] = []
+    overdue_updates: list[dict[str, Any]] = []
+    for t in active_threads:
+        dl = thread_deadline_status(t, current_day=next_day, current_tick=next_tick, ticks_per_day=tpd)
+        if dl and dl["overdue"] and t.get("status") != "escalating":
+            escalated.append(t)
+            overdue_updates.append({**t, "status": "escalating"})
+
+    updated_snap = snapshot_copy(snapshot)
+    if overdue_updates:
+        updated_snap = merge_state_deltas(
+            updated_snap,
+            {"consequence_threads": overdue_updates},
+            day=next_day,
+            phase=next_phase,
+        )
+        chat.state_snapshot = copy.deepcopy(updated_snap)
+        session.add(chat)
+
+    # 2. Resolve live presence shifts between previous and new phase
+    moved_lines: list[str] = []
+    if world is not None:
+        try:
+            prev_pres = (
+                resolve_world_presence(session, world.id, phase=prev_phase, state_snapshot=snapshot)
+                if prev_phase
+                else None
+            )
+            next_pres = resolve_world_presence(session, world.id, tick=next_tick, state_snapshot=updated_snap)
+            _loc_names = {
+                l.id: l.name
+                for l in session.exec(select(Location).where(Location.world_id == world.id)).all()
+            }
+            prev_loc_by_char: dict[str, str] = {}
+            if prev_pres:
+                for row in prev_pres.get("roaming") or []:
+                    prev_loc_by_char[row.get("character_id") or row.get("id")] = ""
+                for loc_id, loc_rows in (prev_pres.get("by_location") or {}).items():
+                    for row in loc_rows:
+                        prev_loc_by_char[row.get("character_id") or row.get("id")] = (
+                            row.get("location_name") or _loc_names.get(loc_id) or ""
+                        )
+            for loc_id, loc_rows in (next_pres.get("by_location") or {}).items():
+                for row in loc_rows:
+                    if row.get("cast_tier") == "role":
+                        continue
+                    cid = row.get("character_id") or row.get("id")
+                    old_loc = prev_loc_by_char.get(cid)
+                    new_loc = row.get("location_name") or _loc_names.get(loc_id) or ""
+                    if old_loc is not None and new_loc and old_loc != new_loc:
+                        moved_lines.append(f"{row['name']} moved to {new_loc}")
+        except Exception as exc:
+            logger.warning("auto_phase_pulse_presence_failed", world_id=world.id, error=str(exc))
+
+    # 3. Compose concise diegetic chronicle
+    parts: list[str] = []
+    if prev_phase and prev_phase != next_phase:
+        parts.append(f"**{next_phase}** settles over the world (from {prev_phase}).")
+    else:
+        parts.append(f"**{next_phase}** (Day {next_day}) continues.")
+    for line in moved_lines[:3]:
+        parts.append(f"- {line}")
+    for th in escalated[:3]:
+        label = th.get("deadline_label") or th.get("summary") or "An obligation"
+        parts.append(f"- **Overdue:** {label}")
+
+    chronicle = "\n".join(parts)
+    formatted_clock = (
+        timeline_service.format_clock_tick(world, next_day, next_tick)
+        if world is not None
+        else f"Day {next_day} · {next_phase}"
+    )
+
+    now = datetime.now(timezone.utc)
+    pulse_msg = Message(
+        chat_id=chat.id,
+        branch_id=chat.active_branch_id,
+        role=MessageRole.SYSTEM,
+        kind=MessageKind.NARRATOR,
+        content=chronicle,
+        message_metadata={
+            "entry_mode": "world_pulse",
+            "auto_phase_crossing": True,
+            "prev_phase": prev_phase,
+            "next_phase": next_phase,
+            "formatted_clock": formatted_clock,
+            "moved_npcs": moved_lines[:5],
+            "escalated_threads": [t.get("id") for t in escalated if t.get("id")],
+        },
+        created_at=now,
+    )
+    session.add(pulse_msg)
+    session.flush()
+
+    commit = timeline_service.append_commit(
+        session,
+        timeline,
+        kind="world_pulse",
+        message_id=pulse_msg.id,
+        snapshot_after=copy.deepcopy(updated_snap),
+        clock_day=next_day,
+        clock_phase=next_phase,
+        clock_tick=next_tick,
+        clock_location_id=chat.location_id,
+        clock_location_label=location_label or chat.story_location,
+        summary=f"Phase crossing: {prev_phase or '?'} → {next_phase}"[:160],
+        sealed=True,
+    )
+    return {
+        "commit_id": commit.id,
+        "message_id": pulse_msg.id,
+        "moved_npcs": moved_lines,
+        "escalated_count": len(escalated),
+        "chronicle": chronicle,
     }

@@ -754,3 +754,56 @@ async def enrich_stage_endpoint(
 ):
     """Re-run one World Architect enrichment stage (`calendar`, `schedules`, `visual_prompts`, `locations`, `lore`)."""
     return await enrich_blueprint_stage(session, stage=request.stage, blueprint=request.blueprint)
+
+
+class BatchOnboardingStartRequest(BaseModel):
+    card_paths: list[str]
+    use_vision: bool = True
+    batch_id: Optional[str] = None
+
+
+@router.post("/batch-start")
+async def batch_onboarding_start_endpoint(request: BatchOnboardingStartRequest):
+    """Start or resume a background batch card enrichment queue with disk checkpoints."""
+    from pathlib import Path
+    from core.upload_validation import resolve_path_within
+    from services.onboarding_batch_service import start_batch_onboarding
+
+    allowed_roots = [Path("/comfyui/Tavern-Cards"), Path("Tavern-Cards"), Path("/data/cards")]
+    resolved_paths: list[str] = []
+    for raw in request.card_paths or []:
+        cand = Path(raw)
+        ok = False
+        if cand.is_absolute():
+            for root in allowed_roots:
+                try:
+                    rp = Path(resolve_path_within(root, str(cand.relative_to(root))))
+                    if rp.exists() and rp.suffix.lower() in (".png", ".json", ".charx"):
+                        resolved_paths.append(str(rp))
+                        ok = True
+                        break
+                except (ValueError, Exception):
+                    continue
+        else:
+            for root in allowed_roots:
+                try:
+                    rp = Path(resolve_path_within(root, raw))
+                    if rp.exists() and rp.suffix.lower() in (".png", ".json", ".charx"):
+                        resolved_paths.append(str(rp))
+                        ok = True
+                        break
+                except (ValueError, Exception):
+                    continue
+        if not ok:
+            raise ValidationError(f"Card path not found inside allowed card directory: {raw}")
+    if not resolved_paths:
+        raise ValidationError("Provide at least one valid card path")
+    return start_batch_onboarding(resolved_paths, use_vision=request.use_vision, batch_id=request.batch_id)
+
+
+@router.get("/batch/{batch_id}")
+def batch_onboarding_status_endpoint(batch_id: str):
+    """Return live progress, Overseer audit scores, and per-card results for a batch job."""
+    from services.onboarding_batch_service import get_batch_status
+
+    return get_batch_status(batch_id)

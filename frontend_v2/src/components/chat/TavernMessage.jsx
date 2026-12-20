@@ -1,8 +1,45 @@
 import { memo, useMemo, useState } from 'react';
 import clsx from 'clsx';
+import { Check, Copy, Terminal } from 'lucide-react';
 import MacroText from '../common/MacroText';
 
 const IMAGE_RE = /!\[([^\]]*)\]\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/g;
+const FENCED_CODE_RE = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
+
+function TerminalCodeBlock({ lang, code }) {
+    const [copied, setCopied] = useState(false);
+    const handleCopy = () => {
+        navigator.clipboard?.writeText(code).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+        }).catch(() => {});
+    };
+    return (
+        <div
+            className="rounded-xl overflow-hidden border border-emerald-400/25 bg-[#07110d]/95 shadow-inner my-1"
+            data-testid="terminal-code-block"
+        >
+            <div className="flex items-center justify-between px-3 py-1.5 bg-emerald-950/60 border-b border-emerald-400/20 text-2xs font-mono text-emerald-300/90">
+                <span className="inline-flex items-center gap-1.5 uppercase tracking-wider">
+                    <Terminal size={11} />
+                    {lang || 'terminal'}
+                </span>
+                <button
+                    type="button"
+                    onClick={handleCopy}
+                    className="no-touch-padding inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-emerald-500/20 text-emerald-200/80 hover:text-emerald-100 transition-colors"
+                    aria-label="Copy code block"
+                >
+                    {copied ? <Check size={11} /> : <Copy size={11} />}
+                    <span>{copied ? 'Copied' : 'Copy'}</span>
+                </button>
+            </div>
+            <pre className="p-3 overflow-x-auto text-[12.5px] leading-relaxed font-mono text-emerald-100/95 whitespace-pre">
+                <code>{code}</code>
+            </pre>
+        </div>
+    );
+}
 
 /**
  * Lazy-loaded inline image for SillyTavern card markdown (`![alt](url)`).
@@ -161,7 +198,8 @@ function renderParagraphInline(line, macroCtx, keyPrefix, { isNarrator = false, 
 }
 
 /**
- * Split raw content into ordered blocks of paragraphs and embedded markdown images.
+ * Split raw content into ordered blocks of fenced code/terminal output,
+ * paragraphs, and embedded markdown images.
  */
 function parseBlocks(raw) {
     if (!raw || typeof raw !== 'string') return [];
@@ -169,29 +207,47 @@ function parseBlocks(raw) {
     if (!normalized) return [];
 
     const blocks = [];
-    // Split on blank lines into paragraphs first
-    const rawParas = normalized.split(/\n{2,}/);
-    rawParas.forEach((para) => {
-        const trimmed = para.trim();
-        if (!trimmed) return;
-        // Extract any markdown images inside the paragraph
-        let cursor = 0;
-        let m;
-        IMAGE_RE.lastIndex = 0;
-        const textParts = [];
-        while ((m = IMAGE_RE.exec(trimmed)) !== null) {
-            const before = trimmed.slice(cursor, m.index).trim();
-            if (before) textParts.push(before);
-            blocks.push({ type: 'image', alt: m[1] || '', src: m[2] });
-            cursor = IMAGE_RE.lastIndex;
+    const pushProseSegment = (segment) => {
+        const rawParas = segment.split(/\n{2,}/);
+        rawParas.forEach((para) => {
+            const trimmed = para.trim();
+            if (!trimmed) return;
+            let cursor = 0;
+            let m;
+            IMAGE_RE.lastIndex = 0;
+            const textParts = [];
+            while ((m = IMAGE_RE.exec(trimmed)) !== null) {
+                const before = trimmed.slice(cursor, m.index).trim();
+                if (before) textParts.push(before);
+                blocks.push({ type: 'image', alt: m[1] || '', src: m[2] });
+                cursor = IMAGE_RE.lastIndex;
+            }
+            const after = trimmed.slice(cursor).trim();
+            if (after) textParts.push(after);
+            const joinedText = textParts.join(' ').trim();
+            if (joinedText) {
+                blocks.push({ type: 'paragraph', text: joinedText });
+            }
+        });
+    };
+
+    let cursor = 0;
+    let cm;
+    FENCED_CODE_RE.lastIndex = 0;
+    while ((cm = FENCED_CODE_RE.exec(normalized)) !== null) {
+        if (cm.index > cursor) {
+            pushProseSegment(normalized.slice(cursor, cm.index));
         }
-        const after = trimmed.slice(cursor).trim();
-        if (after) textParts.push(after);
-        const joinedText = textParts.join(' ').trim();
-        if (joinedText) {
-            blocks.push({ type: 'paragraph', text: joinedText });
-        }
-    });
+        blocks.push({
+            type: 'code',
+            lang: (cm[1] || '').trim(),
+            code: (cm[2] || '').replace(/\n$/, ''),
+        });
+        cursor = FENCED_CODE_RE.lastIndex;
+    }
+    if (cursor < normalized.length) {
+        pushProseSegment(normalized.slice(cursor));
+    }
     return blocks;
 }
 
@@ -222,6 +278,9 @@ const TavernMessage = memo(function TavernMessage({
             {blocks.map((block, bIdx) => {
                 if (block.type === 'image') {
                     return <InlineCardImage key={`img-${bIdx}`} src={block.src} alt={block.alt} />;
+                }
+                if (block.type === 'code') {
+                    return <TerminalCodeBlock key={`code-${bIdx}`} lang={block.lang} code={block.code} />;
                 }
                 const lines = block.text.split('\n').map((l) => l.trim()).filter(Boolean);
                 if (lines.length <= 1) {

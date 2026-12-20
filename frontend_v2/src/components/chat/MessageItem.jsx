@@ -307,6 +307,25 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                                         })}
                                     </div>
                                 )}
+                                {(meta.fate_check || meta.skill_check) && (() => {
+                                    const chk = meta.fate_check || meta.skill_check;
+                                    const outcome = String(chk?.outcome || chk?.tier || 'checked');
+                                    const low = outcome.toLowerCase();
+                                    const badgeCls = low.includes('crit') || low.includes('success')
+                                        ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                                        : low.includes('partial')
+                                            ? 'bg-amber-500/15 border-amber-400/30 text-amber-200'
+                                            : 'bg-rose-500/15 border-rose-400/30 text-rose-200';
+                                    return (
+                                        <div className={clsx('mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-2xs font-medium', badgeCls)}>
+                                            <span className="uppercase tracking-wider font-bold">
+                                                {chk?.skill ? `${chk.skill} Check` : 'Fate Check'}
+                                            </span>
+                                            {chk?.roll != null && <span className="font-mono opacity-90">({chk.roll}{chk?.dc != null ? ` / DC ${chk.dc}` : ''})</span>}
+                                            <span className="opacity-75">· {outcome}</span>
+                                        </div>
+                                    );
+                                })()}
                                 {showTrace && <ContextTracePanel trace={meta.context_trace} meta={meta} msg={msg} />}
                                 {msg.image_path && (
                                     <div className="mt-1">

@@ -243,7 +243,12 @@ def _normalize_memory_text(text: str) -> str:
     return " ".join(str(text or "").split()).strip().casefold()
 
 
-def _existing_normalized_contents(session: Session, character_id: str) -> set[str]:
+def _existing_normalized_contents(
+    session: Session,
+    character_id: str,
+    *,
+    timeline_id: str | None = None,
+) -> set[str]:
     """Normalised content of every memory the character already has.
 
     `content` is a Text column with no index, so this is a sequential scan of
@@ -253,7 +258,13 @@ def _existing_normalized_contents(session: Session, character_id: str) -> set[st
     expression would need a migration and would only pay off at a scale this
     table is not at.
     """
-    rows = session.exec(select(CharacterMemory.content).where(CharacterMemory.character_id == character_id)).all()
+    stmt = select(CharacterMemory.content).where(CharacterMemory.character_id == character_id)
+    if timeline_id:
+        from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
+
+        ceilings = timeline_ancestry_ceilings(session, timeline_id)
+        stmt = stmt.where(timeline_visibility_clause(CharacterMemory, ceilings))
+    rows = session.exec(stmt).all()
     return {_normalize_memory_text(c) for c in rows if c}
 
 
@@ -286,7 +297,15 @@ def _near_duplicate_ids(session: Session, character_id: str, embedding: list[flo
     return {row[0] for row in rows if row[1] is not None}
 
 
-def create_memories_from_extraction(session: Session, character_id: str, memories: list[str]) -> int:
+def create_memories_from_extraction(
+    session: Session,
+    character_id: str,
+    memories: list[str],
+    *,
+    timeline_id: str | None = None,
+    commit_seq: int | None = None,
+    source_kind: str | None = None,
+) -> int:
     """Persist extracted memories as CharacterMemory rows with embeddings.
 
     An embedding failure is recorded, not swallowed. It used to be a bare
@@ -329,7 +348,7 @@ def create_memories_from_extraction(session: Session, character_id: str, memorie
     # Two passes, cheapest first: an exact normalised-content match catches the
     # common regeneration case with no vector maths at all, and the embedding
     # comparison only runs on what survives.
-    existing_contents = _existing_normalized_contents(session, character_id)
+    existing_contents = _existing_normalized_contents(session, character_id, timeline_id=timeline_id)
     candidates = [m for m in memories if _normalize_memory_text(m) not in existing_contents]
     # Also dedup within this batch: the extractor can return the same fact twice.
     seen_in_batch: set[str] = set()
@@ -408,6 +427,9 @@ def create_memories_from_extraction(session: Session, character_id: str, memorie
             content=content,
             tags=["auto-extracted"],
             importance=5,
+            timeline_id=timeline_id,
+            commit_seq=commit_seq,
+            source_kind=source_kind or ("turn" if timeline_id else "canon"),
             created_at=now,
             updated_at=now,
         )

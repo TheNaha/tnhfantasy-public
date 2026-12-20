@@ -76,11 +76,15 @@ export const useWorldTimelineGraph = (worldId) => {
     });
 };
 
-export const useWorldPresence = (worldId, tick) => {
+export const useWorldPresence = (worldId, tick, timelineId = null) => {
+    const params = new URLSearchParams();
+    if (tick != null) params.set('tick', String(tick));
+    if (timelineId) params.set('timeline_id', String(timelineId));
+    const qs = params.toString();
     return useQuery({
-        queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'presence', tick ?? 'default'),
+        queryKey: buildQueryKey(QUERY_KEYS.WORLDS, worldId, 'presence', timelineId || 'canon', tick ?? 'default'),
         queryFn: ({ signal }) =>
-            api.get(`/api/v2/worlds/${worldId}/presence${tick != null ? `?tick=${encodeURIComponent(tick)}` : ''}`, { signal }),
+            api.get(`/api/v2/worlds/${worldId}/presence${qs ? `?${qs}` : ''}`, { signal }),
         enabled: !!worldId,
     });
 };

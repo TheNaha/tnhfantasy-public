@@ -116,7 +116,9 @@ export function useGeneratorJob(opts = {}) {
         if (!currentJobId || !jobData) return;
 
         const isQueued = jobData.status === 'pending' || jobData.status === 'queued';
-        const progressValue = jobData.overall_progress ?? jobData.progress ?? 0;
+        // Prefer live step progress (`progress`) while sampling; `overall_progress`
+        // counts executed nodes and stays frozen during KSampler / hires passes.
+        const progressValue = jobData.progress > 0 ? jobData.progress : (jobData.overall_progress ?? jobData.progress ?? 0);
 
         if (jobData.status === 'completed') {
             setGenerating(false);
