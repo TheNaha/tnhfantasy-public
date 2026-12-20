@@ -250,31 +250,56 @@ export default function TimelineSpine({ kind, ownerId, onForkCreated }) {
                     })}
                 </div>
                 {selected && (() => {
-                    const commit = commits.find((c) => c.id === selected);
+                    const commitIdx = commits.findIndex((c) => c.id === selected);
+                    const commit = commitIdx >= 0 ? commits[commitIdx] : null;
                     if (!commit) return null;
+                    const prev = commitIdx > 0 ? commits[commitIdx - 1] : null;
                     const canFork = isChat ? !!commit.message_id : !!commit.beat_id;
+                    const diffPills = [];
+                    if (prev) {
+                        if (commit.clock_location_label && commit.clock_location_label !== prev.clock_location_label) {
+                            diffPills.push({ label: `Moved → ${commit.clock_location_label}`, cls: 'text-emerald-200 bg-emerald-500/15 border-emerald-400/30' });
+                        }
+                        if (commit.clock_phase && commit.clock_phase !== prev.clock_phase) {
+                            diffPills.push({ label: `Phase → ${commit.clock_phase}`, cls: 'text-cyan-200 bg-cyan-500/15 border-cyan-400/30' });
+                        }
+                    }
+                    if (commit.kind === 'time_jump') {
+                        diffPills.push({ label: 'Time jump', cls: 'text-violet-200 bg-violet-500/15 border-violet-400/30' });
+                    }
                     return (
-                        <div className="mt-3 flex items-center gap-2 flex-wrap" data-testid="timeline-commit-actions">
-                            <span className="text-xs text-gray-400">
-                                #{commit.seq} · {clockLabel(commit) || commit.kind}
-                                {commit.summary ? ` — ${commit.summary}` : ''}
-                            </span>
-                            <button
-                                type="button"
-                                disabled={!canFork}
-                                onClick={() => handleFork(commit)}
-                                className="inline-flex items-center gap-1 text-xs text-cyan-300 hover:text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/20 rounded-lg px-2 py-1 disabled:opacity-40"
-                            >
-                                <GitBranch size={12} /> Fork from here
-                            </button>
-                            <button
-                                type="button"
-                                disabled={commit.id === headId}
-                                onClick={() => handleRewind(commit)}
-                                className="inline-flex items-center gap-1 text-xs text-amber-300 hover:text-amber-200 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 rounded-lg px-2 py-1 disabled:opacity-40"
-                            >
-                                <Rewind size={12} /> Rewind to here
-                            </button>
+                        <div className="mt-3 space-y-2" data-testid="timeline-commit-actions">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs text-gray-300 font-medium">
+                                    #{commit.seq} · {clockLabel(commit) || commit.kind}
+                                </span>
+                                {diffPills.map((p, i) => (
+                                    <span key={i} className={`text-3xs px-1.5 py-0.5 rounded border font-semibold ${p.cls}`}>
+                                        {p.label}
+                                    </span>
+                                ))}
+                            </div>
+                            {commit.summary && (
+                                <p className="text-2xs text-gray-400 leading-snug">{commit.summary}</p>
+                            )}
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <button
+                                    type="button"
+                                    disabled={!canFork}
+                                    onClick={() => handleFork(commit)}
+                                    className="inline-flex items-center gap-1 text-xs text-cyan-300 hover:text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/20 rounded-lg px-2 py-1 disabled:opacity-40"
+                                >
+                                    <GitBranch size={12} /> Fork from here
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={commit.id === headId}
+                                    onClick={() => handleRewind(commit)}
+                                    className="inline-flex items-center gap-1 text-xs text-amber-300 hover:text-amber-200 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 rounded-lg px-2 py-1 disabled:opacity-40"
+                                >
+                                    <Rewind size={12} /> Rewind to here
+                                </button>
+                            </div>
                         </div>
                     );
                 })()}

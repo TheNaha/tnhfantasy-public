@@ -1615,6 +1615,13 @@ class CharacterMemory(SQLModel, table=True):
     tags: list[str] = Field(default=[], sa_column=Column(JSONColumn))
     importance: int = Field(default=5, ge=1, le=10)
     last_accessed_at: datetime | None = Field(default=None)
+    # Commit-scoped timeline isolation (migration 138).
+    # NULL timeline_id = Canon / legacy row (visible across timelines).
+    # Non-NULL = belongs to a specific timeline run at `commit_seq`, hidden
+    # after standard rewind or on sibling branches.
+    timeline_id: str | None = Field(default=None, foreign_key="timelines.id", index=True)
+    commit_seq: int | None = Field(default=None, index=True)
+    source_kind: str | None = Field(default=None, index=True)  # "canon" | "turn" | "time_loop"
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -1662,6 +1669,10 @@ class LorebookEntry(SQLModel, table=True):
     # SillyTavern `constant: true` compatibility; keyed entries with
     # `always_on=False` ONLY fire when their keys or tight semantic match hit.
     always_on: bool = Field(default=False)
+    # Commit-scoped timeline isolation (migration 138).
+    # NULL timeline_id = Canon / Day 0 lorebook entry.
+    timeline_id: str | None = Field(default=None, foreign_key="timelines.id", index=True)
+    commit_seq: int | None = Field(default=None, index=True)
     # Secondary trigger words, for SillyTavern's `selective` matching: the
     # entry fires when a primary key AND a secondary key both match.
     #
@@ -2390,6 +2401,7 @@ class TimelineEpisode(SQLModel, table=True):
     timeline_id: str | None = Field(default=None, foreign_key="timelines.id", index=True)
     chat_id: str = Field(foreign_key="chats.id", index=True)
     world_id: str | None = Field(default=None, foreign_key="worlds.id", index=True)
+    commit_seq: int | None = Field(default=None, index=True)
     turn_start: int = Field(default=1)
     turn_end: int = Field(default=1)
     summary: str = Field(sa_column=Column(Text))

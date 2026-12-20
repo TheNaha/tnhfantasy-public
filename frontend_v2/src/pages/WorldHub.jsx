@@ -32,7 +32,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { notifyVaultChanged } from '../hooks/useWorldVaultResource';
 import { api } from '../api';
 import { assetUrl } from '../utils/assetUrl';
-import { resolveCalendar } from '../utils/worldClock';
+import { resolveCalendar, tickOfPhase } from '../utils/worldClock';
 import { QueryErrorState } from '../components/common/QueryState';
 import MacroText from '../components/common/MacroText';
 import { buildMacroCtx } from '../utils/macroTokens';
@@ -90,9 +90,22 @@ export default function WorldHub() {
     const worldFlags = dashboard?.world_flags || [];
     const world = dashboard?.world || null;
     const cal = useMemo(() => resolveCalendar(world), [world]);
-    const effectiveTick = scrubTick != null ? scrubTick : (cal.phases?.[0]?.start_tick ?? 480);
+    const activeTimelineTick = useMemo(() => {
+        const clk = activeView?.world_clock || activeView?.clock;
+        if (!clk) return null;
+        if (clk.phase) return tickOfPhase(cal, clk.phase);
+        if (typeof clk.tick === 'number' && Number.isFinite(clk.tick)) return clk.tick;
+        return null;
+    }, [activeView?.world_clock, activeView?.clock, cal]);
+    const effectiveTick = scrubTick != null
+        ? scrubTick
+        : (activeTimelineTick != null ? activeTimelineTick : (cal.phases?.[0]?.start_tick ?? 480));
 
-    const { data: presence } = useWorldPresence(worldId, effectiveTick);
+    const { data: presence } = useWorldPresence(
+        worldId,
+        effectiveTick,
+        activeView?.timeline_id || null,
+    );
     const { data: timelinesData } = useWorldTimelines(worldId);
     const { data: crossovers = [] } = useWorldCrossovers(worldId);
     const updateCharacter = useUpdateCharacter();
@@ -254,29 +267,29 @@ export default function WorldHub() {
     return (
         <div className="min-h-full pb-12">
             {/* Illustrated World Hero Banner */}
-            <div className="relative h-64 md:h-72 w-full overflow-hidden border-b border-white/10 bg-gradient-to-br from-slate-900 via-indigo-950/80 to-cyan-950/70">
+            <div className="relative min-h-[16rem] md:h-72 w-full overflow-hidden border-b border-white/10 bg-gradient-to-br from-slate-900 via-indigo-950/80 to-cyan-950/70">
                 {coverSrc ? (
-                    <img src={coverSrc} alt={world.name} className="absolute inset-0 w-full h-full object-cover" />
+                    <img src={coverSrc} alt={world.name} className="absolute inset-0 w-full h-full object-cover object-[50%_24%]" />
                 ) : (
                     <div className="absolute inset-0 bg-[radial-gradient(circle_at_20%_25%,rgba(34,211,238,0.28),transparent_50%),radial-gradient(circle_at_85%_65%,rgba(168,85,247,0.25),transparent_50%)]" />
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/60 to-gray-950/20" />
+                <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/75 to-gray-950/25" />
 
-                <div className="relative h-full max-w-7xl mx-auto px-6 py-5 flex flex-col justify-between">
-                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="relative h-full max-w-7xl mx-auto px-4 sm:px-6 py-4 sm:py-5 flex flex-col justify-between gap-4">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                         <button
                             type="button"
                             onClick={() => navigate('/worlds')}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/70 backdrop-blur border border-white/10 text-xs font-medium text-gray-200 hover:text-white hover:border-white/25 transition-colors"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/75 backdrop-blur border border-white/10 text-xs font-medium text-gray-200 hover:text-white hover:border-white/25 transition-colors"
                         >
-                            <ArrowLeft size={14} /> All Worlds
+                            <ArrowLeft size={14} /> <span className="hidden sm:inline">All Worlds</span>
                         </button>
-                        <div className="flex items-center gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap justify-end">
                             {activeView?.chat_id && (
                                 <button
                                     type="button"
                                     onClick={() => navigate(`/chat/${activeView.chat_id}`)}
-                                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 text-xs font-bold shadow-[0_0_20px_rgba(34,211,238,0.3)] transition-all"
+                                    className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-400 to-sky-400 hover:from-cyan-300 hover:to-sky-300 text-slate-950 text-xs font-bold shadow-[0_0_20px_rgba(34,211,238,0.3)] transition-all"
                                 >
                                     <MessageSquare size={13} /> Continue Living
                                 </button>
@@ -284,7 +297,7 @@ export default function WorldHub() {
                             <button
                                 type="button"
                                 onClick={() => setEnterMode('chat')}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 backdrop-blur border border-white/20 text-white text-xs font-semibold transition-colors"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-950/65 hover:bg-gray-900/80 backdrop-blur border border-white/20 text-white text-xs font-semibold transition-colors"
                             >
                                 <Plus size={13} /> New Run
                             </button>
@@ -297,13 +310,13 @@ export default function WorldHub() {
                                         : 'bg-gray-950/75 border-white/15 text-gray-200 hover:text-white hover:border-cyan-400/40'
                                 }`}
                             >
-                                <Sparkles size={13} /> World Studio
+                                <Sparkles size={13} /> <span className="hidden sm:inline">World Studio</span>
                             </button>
                         </div>
                     </div>
 
-                    <div className="space-y-2">
-                        <div className="flex items-center gap-2 text-xs text-cyan-300/90 flex-wrap">
+                    <div className="space-y-1.5 pt-2 sm:pt-0">
+                        <div className="flex items-center gap-2 text-xs text-cyan-200 drop-shadow flex-wrap">
                             <Globe2 size={14} />
                             <span>
                                 {cal.era_name ? `${cal.era_name} · ` : ''}
@@ -311,9 +324,9 @@ export default function WorldHub() {
                             </span>
                             <span className="text-white/25">•</span>
                             <span>
-                                {mainCast.length} cast
-                                {roleFixtures.length > 0 ? ` · ${roleFixtures.length} fixtures` : ''}
-                                {worldInterfaces.length > 0 ? ` · ${worldInterfaces.length} rules/interfaces` : ''}
+                                {mainCast.length} {mainCast.length === 1 ? 'character' : 'characters'}
+                                {roleFixtures.length > 0 ? ` · ${roleFixtures.length} ${roleFixtures.length === 1 ? 'local' : 'locals'}` : ''}
+                                {worldInterfaces.length > 0 ? ` · ${worldInterfaces.length} ${worldInterfaces.length === 1 ? 'system' : 'systems'}` : ''}
                                 {' · '}{locations.length} {locations.length === 1 ? 'location' : 'locations'} · {(timelinesData?.timelines || []).length} {(timelinesData?.timelines || []).length === 1 ? 'run' : 'runs'}
                             </span>
                         </div>
@@ -323,9 +336,9 @@ export default function WorldHub() {
                                 <MacroText text={world.description} ctx={buildMacroCtx({})} />
                             </p>
                         )}
-                        {/* Active Simulation Lenses Toggle Pills */}
+                        {/* Active Play Style Toggle Pills */}
                         <div className="flex items-center gap-1.5 flex-wrap pt-1">
-                            <span className="text-2xs uppercase tracking-wider text-gray-400 mr-1">Lenses:</span>
+                            <span className="text-2xs uppercase tracking-wider text-gray-400 mr-1">Play Style:</span>
                             {[
                                 { id: 'dating_affinity', label: 'Dating & Affinity' },
                                 { id: 'ttrpg_mechanics', label: 'TTRPG & Skills' },
@@ -343,12 +356,31 @@ export default function WorldHub() {
                                                 ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-100'
                                                 : 'bg-black/40 border-white/10 text-gray-400 hover:text-gray-200'
                                         }`}
-                                        title="Click to toggle this simulation lens for this world"
+                                        title="Click to toggle this play style for this world"
                                     >
                                         {on ? '● ' : '○ '}{l.label}
                                     </button>
                                 );
                             })}
+                            {Array.isArray(world?.simulation_lenses) && world.simulation_lenses.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={async () => {
+                                        try {
+                                            await api.put(`/api/v2/worlds/${worldId}`, { simulation_lenses: [] });
+                                            queryClient.invalidateQueries({ queryKey: ['worlds'] });
+                                            refetch();
+                                            toast.success('Reset play styles to world defaults');
+                                        } catch {
+                                            toast.error('Could not reset play styles');
+                                        }
+                                    }}
+                                    className="px-2 py-0.5 rounded-full text-2xs text-gray-400 hover:text-cyan-200 underline decoration-dotted transition-colors"
+                                    title="Clear manual overrides and re-infer from this world's entities"
+                                >
+                                    Reset to auto
+                                </button>
+                            )}
                         </div>
                     </div>
                 </div>
@@ -448,12 +480,12 @@ export default function WorldHub() {
                             <GitBranch size={12} />
                             {activeView.mode === 'timeline'
                                 ? `Live Timeline: ${activeView.timeline_name || 'Active'}`
-                                : 'Canon (Day 0 Genesis)'}
+                                : `Canon (${cal.day_noun || 'Day'} 0 Genesis)`}
                         </span>
                         {activeView.mode === 'timeline' && activeView.world_clock && (
                             <span className="inline-flex items-center gap-1 text-cyan-200 font-medium">
                                 <Clock size={12} className="text-cyan-400" />
-                                Day {activeView.world_clock.day || 1}
+                                {cal.day_noun || 'Day'} {activeView.world_clock.day || 1}
                                 {activeView.world_clock.phase ? ` · ${activeView.world_clock.phase}` : ''}
                                 {activeView.world_clock.location ? ` · ${activeView.world_clock.location}` : ''}
                             </span>
@@ -473,7 +505,7 @@ export default function WorldHub() {
                                 className="rounded-lg bg-gray-950/90 border border-white/15 px-2.5 py-1 text-xs text-gray-200 focus:outline-none focus:border-cyan-400"
                             >
                                 <option value="latest">Latest Active Timeline</option>
-                                <option value="canon">Canon (Day 0 Genesis)</option>
+                                <option value="canon">Canon ({cal.day_noun || 'Day'} 0 Genesis)</option>
                                 {availableTimelines.map((tl) => (
                                     <option key={tl.id} value={tl.id}>
                                         {tl.name || tl.id.slice(0, 8)}
@@ -519,7 +551,7 @@ export default function WorldHub() {
                     </div>
                 )}
 
-                <div className="flex items-center gap-2 border-b border-white/10 pb-3 overflow-x-auto">
+                <div className="flex items-center gap-2 border-b border-white/10 pb-3 overflow-x-auto snap-x snap-mandatory -mx-4 px-4 sm:mx-0 sm:px-0">
                     {TABS.map(({ id, label, icon: Icon }) => {
                         const active = activeTab === id;
                         return (
@@ -578,13 +610,128 @@ export default function WorldHub() {
                     />
                 )}
 
-                {/* TAB 2: CAST & SCHEDULES */}
-                {activeTab === 'cast' && (
-                    <div className="mt-6 space-y-6">
+                {/* TAB 2: CAST & SCHEDULES (cleanly split into Characters, Locals & Roles, Systems/Interfaces) */}
+                {activeTab === 'cast' && (() => {
+                    const renderEntityCard = (char) => (
+                        <div
+                            key={char.id}
+                            className="rounded-2xl border border-white/10 bg-gray-900/60 overflow-hidden flex flex-col"
+                        >
+                            <div className="relative h-48 bg-gradient-to-br from-slate-800 to-purple-950/60">
+                                {char.avatar_path && !failedAvatars[char.id] ? (
+                                    <img
+                                        src={`/api/v2/characters/${char.id}/avatar`}
+                                        alt={char.name}
+                                        onError={() => setFailedAvatars((prev) => ({ ...prev, [char.id]: true }))}
+                                        className="w-full h-full object-cover object-top"
+                                    />
+                                ) : (
+                                    <div className="w-full h-full flex items-center justify-center text-3xl font-bold text-white/25">
+                                        {char.name.slice(0, 2).toUpperCase()}
+                                    </div>
+                                )}
+                                <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/30 to-transparent" />
+                                <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                                    {char.presence_kind && char.presence_kind !== 'person' && (
+                                        <span className="px-2 py-0.5 rounded-full bg-gray-950/75 border border-white/15 text-2xs uppercase tracking-wider text-cyan-300">
+                                            {char.presence_kind}
+                                        </span>
+                                    )}
+                                    {char.cast_tier === 'role' && (
+                                        <span className="px-2 py-0.5 rounded-full bg-amber-950/80 border border-amber-400/30 text-2xs uppercase tracking-wider text-amber-200">
+                                            Local
+                                        </span>
+                                    )}
+                                    {char.binding_scope === 'user' && (
+                                        <span className="px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-400/35 text-2xs uppercase tracking-wider text-emerald-200">
+                                            Bound to You
+                                        </span>
+                                    )}
+                                </div>
+                                <div className="absolute bottom-3 left-4 right-4">
+                                    <div className="flex items-center gap-2">
+                                        <h3 className="text-base font-bold text-white truncate">{char.name}</h3>
+                                        {char.routine_modified && (
+                                            <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 border border-amber-400/40 text-2xs font-semibold text-amber-200 shrink-0">
+                                                Routine shifted
+                                            </span>
+                                        )}
+                                    </div>
+                                    {(char.current_location_name || char.default_location) && (
+                                        <div className="text-2xs text-gray-300 flex items-center gap-1">
+                                            <MapPin size={11} className="text-cyan-400" />{' '}
+                                            {char.current_location_name || char.default_location}
+                                            {char.current_activity ? ` · ${char.current_activity}` : ''}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                            <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                                <p className="text-xs text-gray-400 line-clamp-2">
+                                    {char.role_function || char.summary || char.description || 'No description yet.'}
+                                </p>
+                                {['place', 'setting'].includes(char.presence_kind) ? (
+                                    <div className="rounded-lg bg-indigo-500/10 border border-indigo-400/20 px-2.5 py-1.5 text-2xs text-indigo-200">
+                                        World Narrator &amp; Setting Rules — shapes laws &amp; atmosphere
+                                    </div>
+                                ) : ['entity', 'interface', 'object'].includes(char.presence_kind) ? (
+                                    <div className="rounded-lg bg-emerald-500/10 border border-emerald-400/20 px-2.5 py-1.5 text-2xs text-emerald-200">
+                                        {char.binding_scope === 'user'
+                                            ? 'Bound to Your Persona — always accessible across locations'
+                                            : 'Non-living System / Artifact — tied to its location'}
+                                    </div>
+                                ) : char.cast_tier === 'role' ? (
+                                    <div className="rounded-lg bg-amber-500/10 border border-amber-400/20 px-2.5 py-1.5 text-2xs text-amber-200">
+                                        Local Role · Usually found at {char.default_location || 'assigned post'}
+                                    </div>
+                                ) : (
+                                    <div className="space-y-1.5">
+                                        <div className="text-2xs uppercase tracking-wider text-gray-500 font-semibold">
+                                            Daily Routine ({(char.schedule || []).length} slots)
+                                        </div>
+                                        {(char.schedule || []).slice(0, 3).map((slot, i) => (
+                                            <div key={i} className="text-2xs text-gray-300 flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1 rounded-lg">
+                                                <span className="text-cyan-300 font-medium shrink-0">{slot.phase}</span>
+                                                <span className="truncate text-gray-400">{slot.location_name || slot.activity}</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                                <div className="flex items-center gap-2 pt-1">
+                                    <button
+                                        type="button"
+                                        onClick={() => setActiveEditor({ kind: 'character', entity: char })}
+                                        className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-medium text-gray-200 transition-colors"
+                                    >
+                                        <Pencil size={12} /> Edit
+                                    </button>
+                                    {!['place', 'setting', 'entity', 'interface', 'object'].includes(char.presence_kind) && (
+                                        <button
+                                            type="button"
+                                            onClick={() => openScheduleEditor(char)}
+                                            className="flex-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-gray-200 transition-colors"
+                                        >
+                                            Schedule
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => navigate('/chat', { state: { newChat: { worldId: world.id, characterId: char.id } } })}
+                                        className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/30 text-xs font-semibold text-cyan-200 transition-colors"
+                                    >
+                                        Chat
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    );
+
+                    return (
+                    <div className="mt-6 space-y-8">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                             <h3 className="text-sm font-bold text-white flex items-center gap-2">
                                 <Users size={15} className="text-cyan-400" />
-                                World Cast ({characters.length})
+                                Characters ({mainCast.length})
                             </h3>
                             <button
                                 type="button"
@@ -594,123 +741,37 @@ export default function WorldHub() {
                                 <Plus size={13} /> Add Character
                             </button>
                         </div>
-                        {characters.length === 0 ? (
-                            <div className="rounded-2xl border border-white/10 bg-gray-900/40 p-10 text-center text-sm text-gray-400">
-                                No characters belong to this world yet.
+                        {mainCast.length === 0 ? (
+                            <div className="rounded-2xl border border-white/10 bg-gray-900/40 p-8 text-center text-sm text-gray-400">
+                                No main characters in this world yet.
                             </div>
                         ) : (
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                                {characters.map((char) => (
-                                    <div
-                                        key={char.id}
-                                        className="rounded-2xl border border-white/10 bg-gray-900/60 overflow-hidden flex flex-col"
-                                    >
-                                        <div className="relative h-48 bg-gradient-to-br from-slate-800 to-purple-950/60">
-                                            {char.avatar_path && !failedAvatars[char.id] ? (
-                                                <img
-                                                    src={`/api/v2/characters/${char.id}/avatar`}
-                                                    alt={char.name}
-                                                    onError={() => setFailedAvatars((prev) => ({ ...prev, [char.id]: true }))}
-                                                    className="w-full h-full object-cover object-top"
-                                                />
-                                            ) : (
-                                                <div className="w-full h-full flex items-center justify-center text-3xl font-bold text-white/25">
-                                                    {char.name.slice(0, 2).toUpperCase()}
-                                                </div>
-                                            )}
-                                            <div className="absolute inset-0 bg-gradient-to-t from-gray-950 via-gray-950/30 to-transparent" />
-                                            <div className="absolute top-3 left-3 flex items-center gap-1.5">
-                                                {char.presence_kind && (
-                                                    <span className="px-2 py-0.5 rounded-full bg-gray-950/75 border border-white/15 text-2xs uppercase tracking-wider text-cyan-300">
-                                                        {char.presence_kind}
-                                                    </span>
-                                                )}
-                                                {char.cast_tier === 'role' && (
-                                                    <span className="px-2 py-0.5 rounded-full bg-amber-950/80 border border-amber-400/30 text-2xs uppercase tracking-wider text-amber-200">
-                                                        Role NPC
-                                                    </span>
-                                                )}
-                                                {char.binding_scope === 'user' && (
-                                                    <span className="px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-400/35 text-2xs uppercase tracking-wider text-emerald-200">
-                                                        Bound to You
-                                                    </span>
-                                                )}
-                                            </div>
-                                            <div className="absolute bottom-3 left-4 right-4">
-                                                <div className="flex items-center gap-2">
-                                                    <h3 className="text-base font-bold text-white truncate">{char.name}</h3>
-                                                    {char.routine_modified && (
-                                                        <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 border border-amber-400/40 text-2xs font-semibold text-amber-200 shrink-0">
-                                                            Routine shifted
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                {(char.current_location_name || char.default_location) && (
-                                                    <div className="text-2xs text-gray-300 flex items-center gap-1">
-                                                        <MapPin size={11} className="text-cyan-400" />{' '}
-                                                        {char.current_location_name || char.default_location}
-                                                        {char.current_activity ? ` · ${char.current_activity}` : ''}
-                                                    </div>
-                                                )}
-                                            </div>
-                                        </div>
-                                        <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-                                            <p className="text-xs text-gray-400 line-clamp-2">
-                                                {char.role_function || char.summary || char.description || 'No description yet.'}
-                                            </p>
-                                            {['place', 'setting'].includes(char.presence_kind) ? (
-                                                <div className="rounded-lg bg-indigo-500/10 border border-indigo-400/20 px-2.5 py-1.5 text-2xs text-indigo-200">
-                                                    World Setting / Narrator Layer — shapes laws &amp; atmosphere (never commutes)
-                                                </div>
-                                            ) : ['entity', 'interface', 'object'].includes(char.presence_kind) ? (
-                                                <div className="rounded-lg bg-emerald-500/10 border border-emerald-400/20 px-2.5 py-1.5 text-2xs text-emerald-200">
-                                                    {char.binding_scope === 'user'
-                                                        ? 'Bound to Your Persona — always accessible across locations'
-                                                        : 'Non-living Entity / Artifact — pinned to its post'}
-                                                </div>
-                                            ) : char.cast_tier === 'role' ? (
-                                                <div className="rounded-lg bg-amber-500/10 border border-amber-400/20 px-2.5 py-1.5 text-2xs text-amber-200">
-                                                    Tier 1 Role Fixture · Pinned to {char.default_location || 'assigned post'}
-                                                </div>
-                                            ) : (
-                                                <div className="space-y-1.5">
-                                                    <div className="text-2xs uppercase tracking-wider text-gray-500 font-semibold">
-                                                        Daily Routine ({(char.schedule || []).length} slots)
-                                                    </div>
-                                                    {(char.schedule || []).slice(0, 3).map((slot, i) => (
-                                                        <div key={i} className="text-2xs text-gray-300 flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1 rounded-lg">
-                                                            <span className="text-cyan-300 font-medium shrink-0">{slot.phase}</span>
-                                                            <span className="truncate text-gray-400">{slot.location_name || slot.activity}</span>
-                                                        </div>
-                                                    ))}
-                                                </div>
-                                            )}
-                                            <div className="flex items-center gap-2 pt-1">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setActiveEditor({ kind: 'character', entity: char })}
-                                                    className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-medium text-gray-200 transition-colors"
-                                                >
-                                                    <Pencil size={12} /> Edit
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => openScheduleEditor(char)}
-                                                    className="flex-1 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-gray-200 transition-colors"
-                                                >
-                                                    Schedule
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => navigate('/chat', { state: { newChat: { worldId: world.id, characterId: char.id } } })}
-                                                    className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/30 text-xs font-semibold text-cyan-200 transition-colors"
-                                                >
-                                                    Chat
-                                                </button>
-                                            </div>
-                                        </div>
-                                    </div>
-                                ))}
+                                {mainCast.map(renderEntityCard)}
+                            </div>
+                        )}
+
+                        {roleFixtures.length > 0 && (
+                            <div className="space-y-3">
+                                <h3 className="text-sm font-bold text-amber-200 flex items-center gap-2">
+                                    <MapPin size={14} className="text-amber-400" />
+                                    Locals &amp; Roles ({roleFixtures.length})
+                                </h3>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                    {roleFixtures.map(renderEntityCard)}
+                                </div>
+                            </div>
+                        )}
+
+                        {worldInterfaces.length > 0 && (
+                            <div className="space-y-3">
+                                <h3 className="text-sm font-bold text-emerald-200 flex items-center gap-2">
+                                    <Sparkles size={14} className="text-emerald-400" />
+                                    Systems, Interfaces &amp; World Rules ({worldInterfaces.length})
+                                </h3>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                    {worldInterfaces.map(renderEntityCard)}
+                                </div>
                             </div>
                         )}
 
@@ -798,7 +859,8 @@ export default function WorldHub() {
                             </div>
                         )}
                     </div>
-                )}
+                    );
+                })()}
 
                 {/* TAB 1: OVERVIEW, SCENARIOS & WORLD PERSONAS */}
                 {activeTab === 'overview' && (

@@ -294,12 +294,15 @@ def _infer_outfit_from_text(*texts: Optional[str]) -> Optional[str]:
     if not combined:
         return None
     m = re.search(
-        r"(?:wearing|dressed in|clad in|wears|adjusts\s+(?:her|his|their))\s+([^.,;!\n*\"“”]{4,65})",
+        r"(?:wearing|dressed in|clad in|wears|adjusts\s+(?:her|his|their))\s+([^.,;!\n*\"“”]{4,140})",
         combined,
         flags=re.IGNORECASE,
     )
     if m:
-        return m.group(1).strip()
+        raw = m.group(1).strip()
+        if len(raw) >= 135 and " " in raw:
+            raw = raw.rsplit(" ", 1)[0].rstrip(" ,;:-—")
+        return raw
     return None
 
 
@@ -728,7 +731,7 @@ def build_state_updater_prompt(
 
     if "character_mood" in allowed:
         schema_lines.append(
-            f"  \"character_mood\": \"nuanced current emotional state of {character_name} (e.g. 'Guarded but curious', 'Playful and teasing') if changed, else null\""
+            f"  \"character_mood\": \"nuanced current emotional state of {character_name} (use real names, NEVER {{{{user}}}} or {{{{char}}}}; e.g. 'Guarded but curious', 'Playful and teasing') if changed, else null\""
         )
     if "character_expression" in allowed and available_expressions:
         options = ", ".join(f"'{e}'" for e in available_expressions)
@@ -742,7 +745,7 @@ def build_state_updater_prompt(
         )
     if "relationship_status" in allowed:
         schema_lines.append(
-            f'  "relationship_status": "current dynamic with {user_name} (e.g. \'Warming up — playful banter\')",\n'
+            f'  "relationship_status": "updated current dynamic with {user_name} (replace stale Turn-0 phrasing whenever tone, trust, or conflict shifts, e.g. \'Wary standoff — bargaining under threat\')",\n'
             '  "relationships_update": [{"target_name": "name of person/character", "target_type": "user|character", "status": "updated dynamic", "affinity": 50}],\n'
             '  "affinity_delta": "integer from -2 to 2 for how much the latest beat changed the primary affinity (0 if unchanged)"'
         )
@@ -758,7 +761,7 @@ def build_state_updater_prompt(
         )
     if "inventory_add" in allowed:
         schema_lines.append(
-            '  "inventory_add": ["newly acquired/held item names"],\n'
+            '  "inventory_add": ["newly acquired, carried, or explicitly produced key item names"],\n'
             '  "inventory_remove": ["consumed/dropped/given-away item names"]'
         )
     if "story_time" in allowed:
@@ -778,14 +781,19 @@ def build_state_updater_prompt(
         )
     if "consequence_threads" in allowed:
         schema_lines.append(
-            '  "consequence_threads": [{"id": "short_snake_id", "summary": "1 sentence consequence or rumor created/evolved", "scope": "local|faction|world", "location": "where it happened", "witnesses": ["names"], "status": "active|escalating|resolved"}]'
+            '  "consequence_threads": [{"id": "short_snake_id", "summary": "1 sentence consequence or rumor created/evolved", "scope": "local|faction|world", "location": "where it happened", "witnesses": ["names"], "status": "active|escalating|resolved", "due_day": "optional integer day if time-limited", "due_tick": "optional integer minute-tick of day when deadline expires", "deadline_label": "optional short label e.g. Lien doubles at 15:00"}]'
         )
+    schema_lines.append(
+        '  "factions": [{"name": "Faction or Authority Name (e.g. City Watch, Guild)", "standing_delta": "integer -20..20", "heat_delta": "integer -20..20", "note": "short reason if changed"}]'
+    )
     if "lens_state" in allowed:
         schema_lines.append(
             '  "lens_state": {"interface_sandbox": {"active_effects": ["optional active command/mechanic states"]}, "ttrpg_mechanics": {"threat_level": "calm|tense|danger", "last_check": "optional"}, "dating_affinity": {"vibe_note": "optional"}}'
         )
     if "story_location" in allowed:
-        schema_lines.append('  "story_location": "updated location name if changed, else null"')
+        schema_lines.append(
+            '  "story_location": "updated specific room/building/place if the prose moved somewhere different (NEVER leave an old location frozen when characters are clearly in a tavern, room, street, etc.), else null"'
+        )
     if "location_states" in allowed:
         schema_lines.append(
             '  "location_states": {"Location Name": {"status": "short condition e.g. Damaged / Closed / Crowded", "summary": "1 sentence on what changed at this location"}}'
@@ -800,7 +808,7 @@ def build_state_updater_prompt(
         )
     if "world_flags" in allowed:
         schema_lines.append(
-            '  "world_flags": [{"key": "short_snake_key", "summary": "1 concise sentence describing a lasting consequence or major world change"}]'
+            '  "world_flags": [{"key": "short_snake_key", "summary": "1 concise sentence describing a lasting consequence or major world change", "scope": "timeline|world"}]'
         )
     if "weather" in allowed:
         schema_lines.append('  "weather": "updated weather or environmental conditions if changed, else null"')
@@ -1288,16 +1296,33 @@ def record_consequence_journal(session, chat, deltas: Dict[str, Any], snapshot: 
         if chat.character_id:
             character = session.get(Character, chat.character_id)
             character_name = character.name if character else None
+        user_name = (chat.persona_name or "Traveler").strip() or "Traveler"
+        from services.chat_utils import substitute_tavern_vars
+
+        content_text = substitute_tavern_vars(
+            "\n".join(lines),
+            char=character_name or "Character",
+            user=user_name,
+        )
         keys = [k for k in [character_name, f"Day {day}" if day else None, place.lower()[:30]] if k]
+        tags = ["consequence-journal", "scope:timeline"]
+        if getattr(chat, "timeline_id", None):
+            tags.append(f"timeline:{chat.timeline_id}")
+        from services.timeline_service import current_head_seq
+
+        _tl_id = getattr(chat, "timeline_id", None)
+        _tl_seq = current_head_seq(session, _tl_id)
         now = datetime.now(timezone.utc)
         entry = LorebookEntry(
             lorebook_id=canon_book.id,
             keys=keys,
-            content="\n".join(lines),
+            content=content_text,
             category="canon",
-            tags=["consequence-journal"],
+            tags=tags,
             enabled=True,
-            constant=False,
+            always_on=False,
+            timeline_id=_tl_id,
+            commit_seq=_tl_seq,
             created_at=now,
             updated_at=now,
         )
@@ -1387,11 +1412,19 @@ def _apply_updater_result(
                     + (f" under {_weather_note.lower()} conditions. " if _weather_note else ". ")
                     + (_summary_raw if _summary_raw else f"An emerging part of the world around {chat.name}.")
                 )
+                _loc_tags = ["auto-discovered"]
+                if chat.world_id:
+                    _wlocs = session.exec(select(Location).where(Location.world_id == chat.world_id)).all()
+                    _lc_low = loc_clean.lower()
+                    for _wl in _wlocs:
+                        if _wl.name and len(_wl.name) >= 4 and _wl.name.strip().lower() in _lc_low and "auto-discovered" not in (_wl.tags or []):
+                            _loc_tags.append(f"parent:{_wl.id}")
+                            break
                 matched_loc = Location(
                     name=loc_clean,
                     description=_loc_desc,
                     atmosphere=_weather_note or _time_note or "Atmospheric roleplay setting",
-                    tags=["auto-discovered"],
+                    tags=_loc_tags,
                     world_id=chat.world_id,
                     created_at=now,
                     updated_at=now,
@@ -1489,7 +1522,8 @@ def _apply_updater_result(
         clock["time_of_day"] = _new_phase
         if chat.story_time != _new_phase:
             chat.story_time = _new_phase
-            world_updates["time"] = _new_phase
+            if _new_phase != _prior_phase:
+                world_updates["time"] = _new_phase
     elif minutes_delta > 0 and day_delta == 0 and "story_time" not in applied_fields:
         from services.timeline_service import advance_ticks as _advance_ticks
 
@@ -1501,7 +1535,8 @@ def _apply_updater_result(
         applied_fields.append("clock_minutes_delta")
         if chat.story_time != _new_phase:
             chat.story_time = _new_phase
-            world_updates["time"] = _new_phase
+            if _new_phase != _prior_phase:
+                world_updates["time"] = _new_phase
     else:
         _candidate_phase = _snap_clock_phase(_clock_world, chat.story_time or clock.get("time_of_day") or "Day 1")
         _new_day, _new_tick, _new_phase = _resolve_monotonic_clock(
@@ -1583,7 +1618,15 @@ def _apply_updater_result(
             continue
         val = deltas.get(field_key)
         if isinstance(val, str) and val.strip() and val.strip().lower() != "null":
-            snapshot[field_key] = val.strip()
+            from services.chat_utils import substitute_tavern_vars
+
+            _char_row = session.get(Character, character_id) if character_id else None
+            cleaned_val = substitute_tavern_vars(
+                val.strip(),
+                char=(_char_row.name if _char_row else "Character"),
+                user=(chat.persona_name or "Traveler"),
+            )
+            snapshot[field_key] = cleaned_val
             applied_fields.append(field_key)
 
     # Avatar expression: Updater-owned (mood gate). Validated against the
@@ -1803,7 +1846,18 @@ def _apply_updater_result(
         clean_memories = [str(m).strip() for m in new_memories if isinstance(m, str) and str(m).strip()]
         if clean_memories:
             try:
-                memories_created = create_memories_from_extraction(session, character_id, clean_memories)
+                from services.timeline_service import current_head_seq
+
+                _tl_id = getattr(chat, "timeline_id", None)
+                _tl_seq = current_head_seq(session, _tl_id)
+                memories_created = create_memories_from_extraction(
+                    session,
+                    character_id,
+                    clean_memories,
+                    timeline_id=_tl_id,
+                    commit_seq=_tl_seq,
+                    source_kind="turn" if _tl_id else "canon",
+                )
                 if memories_created > 0:
                     applied_fields.append("new_memories")
             except Exception as exc:
@@ -1821,6 +1875,19 @@ def _apply_updater_result(
             if char_obj and char_obj.lorebook_ids:
                 target_lorebook_id = char_obj.lorebook_ids[0]
 
+        if not target_lorebook_id and _clock_world is not None:
+            try:
+                from services.world_onboarding_service import ensure_canon_book
+
+                target_lorebook_id = ensure_canon_book(session, _clock_world).id
+                existing_lbs = list(chat.active_lorebook_ids or [])
+                if target_lorebook_id not in existing_lbs:
+                    existing_lbs.append(target_lorebook_id)
+                    chat.active_lorebook_ids = existing_lbs
+                    session.add(chat)
+            except Exception as exc:
+                logger.warning("state_updater_ensure_canon_book_failed", chat_id=chat_id, error=str(exc))
+
         if target_lorebook_id:
             _created_lore_entries: List[LorebookEntry] = []
             for item in new_lore[:3]:
@@ -1831,14 +1898,31 @@ def _apply_updater_result(
                 keys = [str(k).strip() for k in raw_keys if str(k).strip()] if isinstance(raw_keys, list) else []
                 if not content or not keys:
                     continue
+                from services.chat_utils import substitute_tavern_vars
+
+                _char_row = session.get(Character, character_id) if character_id else None
+                content = substitute_tavern_vars(
+                    content,
+                    char=(_char_row.name if _char_row else "Character"),
+                    user=(chat.persona_name or "Traveler"),
+                )
+                from services.timeline_service import current_head_seq
+
+                _lore_tl_id = getattr(chat, "timeline_id", None)
+                _lore_tl_seq = current_head_seq(session, _lore_tl_id)
+                _lore_tags = ["auto-discovered", "scope:timeline"]
+                if _lore_tl_id:
+                    _lore_tags.append(f"timeline:{_lore_tl_id}")
                 entry = LorebookEntry(
                     lorebook_id=target_lorebook_id,
                     keys=keys,
                     content=content,
                     category=str(item.get("category") or "lore"),
-                    tags=["auto-discovered"],
+                    tags=_lore_tags,
                     always_on=False,
                     enabled=True,
+                    timeline_id=_lore_tl_id,
+                    commit_seq=_lore_tl_seq,
                     created_at=now,
                     updated_at=now,
                 )
@@ -1943,6 +2027,7 @@ def _apply_updater_result(
         "consequence_threads",
         "scene_extras",
         "lens_state",
+        "factions",
     )
     _lw_deltas = {k: deltas[k] for k in _lw_delta_keys if k in deltas and deltas[k]}
     if _lw_deltas:
@@ -2089,37 +2174,27 @@ def _apply_updater_result(
                             pass
                         logger.warning("timeline_open_commit_sweep_failed", chat_id=chat_id, error=str(_sweep_exc))
                     # Phase crossings: when the sealed turn lands the clock on a
-                    # configured tick phase it did not start the turn on, append a
-                    # sealed world_tick commit marking the crossing. This is sync
-                    # DB work in the turn path, so no LLM tick generation runs
-                    # here; events are produced lazily by the next manual/idle
-                    # tick. The commit makes the crossing a visible, rewindable
-                    # timeline fact.
+                    # new calendar phase, run a deterministic zero-LLM off-screen
+                    # pulse (schedule movement + overdue thread escalation +
+                    # inline diegetic chronicle + sealed world_pulse commit).
                     try:
                         _world_row = session.get(World, chat.world_id) if chat.world_id else None
                         _cross_phase = (
                             _seal_clock.get("time_of_day") if isinstance(_seal_clock.get("time_of_day"), str) else None
                         )
-                        if (
-                            _world_row is not None
-                            and _cross_phase
-                            and _cross_phase in timeline_service.tick_phases_for(_world_row)
-                            and _prev_phase != _cross_phase
-                        ):
-                            timeline_service.append_commit(
+                        if _world_row is not None and _cross_phase and _prev_phase and _prev_phase != _cross_phase:
+                            from services.living_world_service import apply_automatic_phase_pulse
+
+                            apply_automatic_phase_pulse(
                                 session,
-                                timeline,
-                                kind="world_tick",
-                                snapshot_after=copy.deepcopy(snapshot),
-                                clock_day=_seal_clock.get("day") if isinstance(_seal_clock.get("day"), int) else None,
-                                clock_phase=_cross_phase,
-                                clock_tick=_seal_clock.get("tick")
-                                if isinstance(_seal_clock.get("tick"), int)
-                                else None,
-                                clock_location_id=chat.location_id,
-                                clock_location_label=_seal_clock.get("location") or chat.story_location,
-                                summary=f"Phase crossing: {_cross_phase}",
-                                sealed=True,
+                                chat=chat,
+                                timeline=timeline,
+                                prev_phase=_prev_phase,
+                                next_phase=_cross_phase,
+                                next_day=_seal_clock.get("day") if isinstance(_seal_clock.get("day"), int) else 1,
+                                next_tick=_seal_clock.get("tick") if isinstance(_seal_clock.get("tick"), int) else 0,
+                                snapshot=snapshot,
+                                location_label=_seal_clock.get("location") or chat.story_location,
                             )
                             session.commit()
                     except Exception as _cross_exc:
@@ -2623,7 +2698,16 @@ def _apply_story_updater_result(
             continue
         val = deltas.get(field_key)
         if isinstance(val, str) and val.strip() and val.strip().lower() != "null":
-            snapshot[field_key] = val.strip()
+            from services.chat_utils import substitute_tavern_vars
+
+            _story_char_id = (story.character_ids or [None])[0] if getattr(story, "character_ids", None) else None
+            _char_row = session.get(Character, _story_char_id) if _story_char_id else None
+            cleaned_val = substitute_tavern_vars(
+                val.strip(),
+                char=(_char_row.name if _char_row else "Character"),
+                user=(story.persona_name or "Traveler"),
+            )
+            snapshot[field_key] = cleaned_val
             applied_fields.append(field_key)
 
     if "inventory" not in locked:
@@ -2688,6 +2772,10 @@ def _apply_story_updater_result(
             if _clock_world is not None:
                 target_lb_id = ensure_canon_book(session, _clock_world).id
         if target_lb_id:
+            from services.timeline_service import current_head_seq
+
+            _story_tl_id = getattr(story, "timeline_id", None)
+            _story_tl_seq = current_head_seq(session, _story_tl_id)
             for item in new_lore[:3]:
                 if not isinstance(item, dict):
                     continue
@@ -2702,6 +2790,8 @@ def _apply_story_updater_result(
                         content=content,
                         category=str(item.get("category") or "lore"),
                         tags=["auto-discovered", "story-statekeeper"],
+                        timeline_id=_story_tl_id,
+                        commit_seq=_story_tl_seq,
                         created_at=now,
                         updated_at=now,
                     )
@@ -2721,6 +2811,7 @@ def _apply_story_updater_result(
         "consequence_threads",
         "scene_extras",
         "lens_state",
+        "factions",
     )
     _lw_deltas = {k: deltas[k] for k in _lw_delta_keys if k in deltas and deltas[k]}
     if _lw_deltas:

@@ -29,6 +29,7 @@ import re
 import uuid
 import copy as _copy_module
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import func
@@ -711,12 +712,19 @@ async def _run_llm_completion_locked(
     temperature: float,
     timeout: float,
 ) -> tuple[Optional[str], str]:
-    """Execute one LLM request and return `(raw_text_or_None, engine_label)`.
+    """Execute one LLM request with retryable backoff (429/408/5xx) and target failover.
 
-    Resolves the control-plane target for `kind` once: the (provider, model)
-    pair comes from `resolve_llm_target`, never legacy default provider +
-    separately resolved model.
+    Resolves the control-plane target for `kind` once: primary `(provider, model)`
+    plus any configured `target.fallbacks`. Retryable provider errors (HTTP 429,
+    408, 5xx) retry with equal-jitter exponential backoff (respecting
+    `retry_after` when present) and then fail over to the next configured
+    fallback. Timeouts are NOT retried on the same model (P-23 cost safety) and
+    keep returning `(None, "timeout")`. Exhausted provider errors return
+    `(None, "error")` so callers can distinguish upstream faults from empty text.
     """
+    import random
+    from services.engines.base import retryable_for_exception, retryable_for_status
+    from services.engines.engine_factory import get_engine
     from services.llm_config import resolve_llm_target
 
     try:
@@ -724,24 +732,63 @@ async def _run_llm_completion_locked(
     except Exception as exc:
         logger.warning("world_onboarding_target_resolve_failed", kind=kind, error=str(exc))
         return None, "heuristic"
-    provider_id = target.provider_id
-    if not provider_id:
+
+    primary_pid = target.provider_id
+    if not primary_pid:
         resolved = resolve_default_provider(session)
         if not resolved:
             return None, "heuristic"
-        provider_id = resolved[0]
-    provider = session.get(Provider, provider_id)
-    if not provider or not provider.enabled:
-        return None, "heuristic"
+        primary_pid = resolved[0]
 
-    try:
-        from services.engines.engine_factory import get_engine
+    candidates: list[tuple[str, str]] = [(primary_pid, target.model_id)]
+    for fb in getattr(target, "fallbacks", None) or []:
+        if isinstance(fb, dict):
+            fb_pid = fb.get("provider_id") or primary_pid
+            fb_mid = fb.get("model_id") or target.model_id
+        else:
+            fb_pid = getattr(fb, "provider_id", None) or primary_pid
+            fb_mid = getattr(fb, "model_id", None) or target.model_id
+        if fb_pid and fb_mid and (fb_pid, fb_mid) not in candidates:
+            candidates.append((fb_pid, fb_mid))
 
-        engine = get_engine(provider.id, provider)
+    def _is_retryable_event(ev: dict[str, Any]) -> bool:
+        if ev.get("retryable") is not None:
+            return bool(ev.get("retryable"))
+        status = ev.get("status_code") or ev.get("http_status")
+        if isinstance(status, int):
+            return retryable_for_status(status)
+        msg = str(ev.get("message") or ev.get("error") or "")
+        m = re.search(r"\b(408|429|5\d\d)\b", msg)
+        return bool(m)
+
+    def _backoff_seconds(attempt: int, ev: dict[str, Any] | None = None) -> float:
+        if ev:
+            ra = ev.get("retry_after")
+            try:
+                if ra is not None and float(ra) > 0:
+                    return min(float(ra), 30.0)
+            except (TypeError, ValueError):
+                pass
+        cap = min(1.5 * (2**attempt), 20.0)
+        return (cap * 0.5) + random.uniform(0.0, cap * 0.5)
+
+    saw_error = False
+    saw_timeout = False
+    max_attempts = 3
+
+    for provider_id, model_id in candidates:
+        provider = session.get(Provider, provider_id)
+        if not provider or not provider.enabled:
+            continue
+        try:
+            engine = get_engine(provider.id, provider)
+        except Exception as exc:
+            logger.warning("world_onboarding_engine_init_failed", provider_id=provider_id, error=str(exc))
+            saw_error = True
+            continue
         if engine is None:
-            return None, "heuristic"
+            continue
 
-        model_id = target.model_id
         workflow = {
             "type": kind,
             "model": model_id,
@@ -752,50 +799,106 @@ async def _run_llm_completion_locked(
             "temperature": temperature,
             "max_output_tokens": max_output_tokens,
         }
-        full_text = ""
-        async for event in engine.run_inference(workflow, timeout=timeout):
-            if not isinstance(event, dict):
-                continue
-            event_kind = event.get("event")
-            if event_kind == "delta":
-                if event.get("text"):
-                    full_text += str(event["text"])
-            elif event_kind == "completed":
-                outputs = event.get("outputs") or []
-                first = outputs[0] if outputs and isinstance(outputs[0], dict) else {}
-                content = first.get("content") or first.get("text")
-                if content:
-                    full_text = str(content)
-            elif event_kind in ("failed", "error"):
+
+        for attempt in range(max_attempts):
+            full_text = ""
+            failed_event: dict[str, Any] | None = None
+            try:
+                async for event in engine.run_inference(workflow, timeout=timeout):
+                    if not isinstance(event, dict):
+                        continue
+                    event_kind = event.get("event")
+                    if event_kind == "delta":
+                        if event.get("text"):
+                            full_text += str(event["text"])
+                    elif event_kind == "completed":
+                        outputs = event.get("outputs") or []
+                        first = outputs[0] if outputs and isinstance(outputs[0], dict) else {}
+                        content = first.get("content") or first.get("text")
+                        if content:
+                            full_text = str(content)
+                    elif event_kind in ("failed", "error"):
+                        failed_event = event
+                        break
+                    elif event_kind == "token" and event.get("text"):
+                        full_text += str(event["text"])
+                    elif event.get("status") == "success":
+                        output = event.get("output") or {}
+                        if isinstance(output, dict) and output.get("text"):
+                            full_text = str(output["text"])
+                        elif event.get("text"):
+                            full_text = str(event["text"])
+            except (TimeoutError, asyncio.TimeoutError) as exc:
+                # P-23: no retry on timeout for the same model — may already be billed.
+                logger.warning(
+                    "world_onboarding_llm_timeout",
+                    kind=kind,
+                    provider_id=provider_id,
+                    model_id=model_id,
+                    error=str(exc),
+                )
+                saw_timeout = True
+                break
+            except Exception as exc:
+                saw_error = True
+                can_retry = retryable_for_exception(exc) or bool(
+                    re.search(r"\b(408|429|5\d\d)\b", str(exc))
+                )
+                if can_retry and attempt + 1 < max_attempts:
+                    delay = _backoff_seconds(attempt)
+                    logger.warning(
+                        "world_onboarding_llm_retrying",
+                        kind=kind,
+                        provider_id=provider_id,
+                        model_id=model_id,
+                        attempt=attempt + 1,
+                        delay_s=round(delay, 2),
+                        error=str(exc)[:200],
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                logger.warning(
+                    "world_onboarding_llm_fallback",
+                    kind=kind,
+                    provider_id=provider_id,
+                    model_id=model_id,
+                    error=str(exc)[:200],
+                )
+                break
+
+            if failed_event is not None:
+                saw_error = True
+                if _is_retryable_event(failed_event) and attempt + 1 < max_attempts:
+                    delay = _backoff_seconds(attempt, failed_event)
+                    logger.warning(
+                        "world_onboarding_llm_retrying",
+                        kind=kind,
+                        provider_id=provider_id,
+                        model_id=model_id,
+                        attempt=attempt + 1,
+                        delay_s=round(delay, 2),
+                        error=str(failed_event.get("message") or failed_event.get("error"))[:200],
+                    )
+                    await asyncio.sleep(delay)
+                    continue
                 logger.warning(
                     "world_onboarding_llm_error_event",
                     kind=kind,
-                    error=event.get("message") or event.get("error"),
+                    provider_id=provider_id,
+                    model_id=model_id,
+                    error=failed_event.get("message") or failed_event.get("error"),
                 )
-                return None, "heuristic"
-            elif event_kind == "token" and event.get("text"):
-                full_text += str(event["text"])
-            elif event.get("status") == "success":
-                output = event.get("output") or {}
-                if isinstance(output, dict) and output.get("text"):
-                    full_text = str(output["text"])
-                elif event.get("text"):
-                    full_text = str(event["text"])
+                break
 
-        cleaned = full_text.strip()
-        if cleaned:
-            return cleaned, f"llm:{provider_id}:{model_id}"
-    except (TimeoutError, asyncio.TimeoutError) as exc:
-        # Timeouts get a distinct label (2026-12-10 P-23/C13) WITHOUT breaking
-        # the never-raises contract of _run_llm_text/_run_llm_json: retrying
-        # callers (_run_field_text) can tell "timed out" from "empty reply"
-        # — a timed-out paid call may already be billed, and retrying it
-        # doubles the cost for the least-likely-fixable failure.
-        logger.warning("world_onboarding_llm_timeout", kind=kind, error=str(exc))
+            cleaned = full_text.strip()
+            if cleaned:
+                return cleaned, f"llm:{provider_id}:{model_id}"
+            break
+
+    if saw_timeout and not saw_error:
         return None, "timeout"
-    except Exception as exc:
-        logger.warning("world_onboarding_llm_fallback", kind=kind, error=str(exc))
-
+    if saw_error:
+        return None, "error"
     return None, "heuristic"
 
 
@@ -3195,12 +3298,11 @@ async def _synthesize_card_blueprint(
         "source_type": "character_card",
         "source_card": source_card,
         "world": {
-            "mode": "merge" if existing_world_match else "create",
-            "existing_world_id": char_data.get("world_id")
-            or (existing_world_match.id if existing_world_match else None),
+            "mode": "merge" if char_data.get("world_id") else "create",
+            "existing_world_id": char_data.get("world_id") or None,
             "suggested_existing_world_id": existing_world_match.id if existing_world_match else None,
             "suggested_existing_world_name": existing_world_match.name if existing_world_match else None,
-            "auto_merge_by_name": True,
+            "auto_merge_by_name": False,
             "name": world_name,
             "description": world_description,
             "calendar": world_calendar,
@@ -3230,12 +3332,23 @@ async def _synthesize_card_blueprint(
         },
     }
     if depth != "fast":
-        try:
-            from services.world_architect import apply_three_wave_enrichment
+        from services.world_architect import apply_three_wave_enrichment
 
-            blueprint = await apply_three_wave_enrichment(session, blueprint)
-        except Exception as _arch_exc:
-            logger.warning("three_wave_architect_skipped", error=str(_arch_exc))
+        _arch_err = None
+        for _attempt in range(2):
+            try:
+                blueprint = await apply_three_wave_enrichment(session, blueprint)
+                _arch_err = None
+                break
+            except Exception as _arch_exc:
+                _arch_err = str(_arch_exc)
+                logger.warning("three_wave_architect_attempt_failed", attempt=_attempt + 1, error=_arch_err)
+                if _attempt == 0:
+                    await asyncio.sleep(1.0)
+        if _arch_err is not None:
+            blueprint.setdefault("analysis_meta", {}).setdefault("enrichment_report", {})["warnings"] = [
+                f"three_wave_architect_failed: {_arch_err[:240]}"
+            ]
 
     blueprint["completeness"] = _compute_blueprint_completeness(blueprint, provenance)
     return blueprint
@@ -4571,16 +4684,54 @@ def commit_world_blueprint(
         world = session.get(World, existing_world_id)
         if not world:
             raise NotFoundError("World", existing_world_id)
-    if world is None and world_cfg.get("auto_merge_by_name", True):
+    if world is None and world_cfg.get("auto_merge_by_name", False):
         w_name_check = str(world_cfg.get("name") or "").strip()
         if w_name_check:
             world = _find_existing_world_by_name(session, w_name_check)
     raw_cal = world_cfg.get("calendar")
     raw_art_prompts = world_cfg.get("art_prompts") if isinstance(world_cfg.get("art_prompts"), dict) else {}
+    orig_w_name = str(world_cfg.get("name") or "New Fantasy World").strip()
+    disambiguated_from: Optional[str] = None
     if world is None:
-        w_name = str(world_cfg.get("name") or "New Fantasy World").strip()
+        w_name = orig_w_name
+        if _find_existing_world_by_name(session, w_name) is not None:
+            # Never silently collide with an unrelated world when creating a new one.
+            hints: List[str] = []
+            for _ch in payload.get("characters") or []:
+                if not isinstance(_ch, dict) or _ch.get("selected") is False:
+                    continue
+                if (_ch.get("presence_kind") or "person") == "person":
+                    _cname = str(_ch.get("name") or "").strip()
+                    if _cname and len(_cname) <= 28 and _cname.lower() not in w_name.lower():
+                        hints.append(_cname)
+                        break
+            _src = payload.get("source_card") if isinstance(payload.get("source_card"), dict) else {}
+            _fn = str(_src.get("filename") or "").strip()
+            if _fn:
+                _stem = Path(_fn).stem.replace("__", " ").replace("_", " ").strip()
+                _stem = re.sub(r"\s+", " ", _stem)
+                if len(_stem) > 32:
+                    _stem = _stem[:32].rsplit(" ", 1)[0].strip()
+                if _stem and _stem.lower() not in w_name.lower():
+                    hints.append(_stem.title())
+            chosen_name: Optional[str] = None
+            for _hint in hints:
+                _cand = f"{w_name} ({_hint})"
+                if _find_existing_world_by_name(session, _cand) is None:
+                    chosen_name = _cand
+                    break
+            if chosen_name is None:
+                _n = 2
+                while _find_existing_world_by_name(session, f"{w_name} ({_n})") is not None:
+                    _n += 1
+                chosen_name = f"{w_name} ({_n})"
+            disambiguated_from = orig_w_name
+            w_name = chosen_name
+            logger.info("world_name_disambiguated_on_create", original=orig_w_name, chosen=w_name)
         w_desc = str(world_cfg.get("description") or "").strip() or None
         w_cal = _normalize_blueprint_calendar(raw_cal, world_name=w_name, description=w_desc or "")
+        if isinstance(raw_cal, dict) and isinstance(raw_cal.get("events"), list) and raw_cal["events"]:
+            w_cal["events"] = [dict(e) for e in raw_cal["events"] if isinstance(e, dict) and e.get("name")][:12]
         world = World(
             name=w_name,
             description=w_desc,
@@ -4608,26 +4759,45 @@ def commit_world_blueprint(
             session.commit()
             session.refresh(world)
 
-    # 1. Lorebook
+    # 1. Lorebook (deduplicated by lowercase name within world.id so commits never create duplicate books)
     created_lorebook_id: Optional[str] = None
     lore_cfg = payload.get("lorebook") or {}
     if lore_cfg.get("create") and lore_cfg.get("name"):
-        lorebook = Lorebook(
-            name=str(lore_cfg["name"]).strip(),
-            description=str(lore_cfg.get("description") or "").strip() or None,
-            world_id=world.id,
-            created_at=now,
-            updated_at=now,
-        )
-        session.add(lorebook)
-        session.commit()
-        session.refresh(lorebook)
+        _lb_name = str(lore_cfg["name"]).strip()
+        if disambiguated_from and disambiguated_from.lower() in _lb_name.lower():
+            _lb_name = re.sub(re.escape(disambiguated_from), world.name, _lb_name, count=1, flags=re.IGNORECASE)
+        lorebook = session.exec(
+            select(Lorebook).where(
+                Lorebook.world_id == world.id,
+                func.lower(Lorebook.name) == _lb_name.lower(),
+            )
+        ).first()
+        _existing_entry_sigs: set[str] = set()
+        if lorebook is None:
+            lorebook = Lorebook(
+                name=_lb_name,
+                description=str(lore_cfg.get("description") or "").strip() or None,
+                world_id=world.id,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(lorebook)
+            session.commit()
+            session.refresh(lorebook)
+        else:
+            for _ex_e in session.exec(select(LorebookEntry).where(LorebookEntry.lorebook_id == lorebook.id)).all():
+                _existing_entry_sigs.add(re.sub(r"\s+", " ", (_ex_e.content or "").strip().lower())[:140])
         created_lorebook_id = lorebook.id
 
         created_lb_entries: List[LorebookEntry] = []
         for idx, entry in enumerate(lore_cfg.get("entries") or []):
             if not isinstance(entry, dict) or not entry.get("content"):
                 continue
+            _sig = re.sub(r"\s+", " ", str(entry["content"]).strip().lower())[:140]
+            if _sig and _sig in _existing_entry_sigs:
+                continue
+            if _sig:
+                _existing_entry_sigs.add(_sig)
             keys = [
                 str(k).strip()
                 for k in (entry.get("keys") if isinstance(entry.get("keys"), list) else [])
@@ -4781,6 +4951,7 @@ def commit_world_blueprint(
                 "travel_ticks": travel_ticks,
                 "bidirectional": bool(conn_bp.get("bidirectional", True)),
                 "terrain": terrain,
+                **({"route_desc": str(conn_bp["route_desc"]).strip()[:220]} if conn_bp.get("route_desc") else {}),
             },
         )
     session.commit()
@@ -4968,7 +5139,10 @@ def commit_world_blueprint(
         if npc_pk not in Character.PRESENCE_KINDS:
             npc_pk = "person"
         npc_role = str(npc_bp.get("role") or f"Inhabitant of {world.name}.").strip()
-        npc_loc = next(iter(locations_by_name.values()), None)
+        _npc_req_loc = str(npc_bp.get("default_location") or "").strip().lower()
+        npc_loc = locations_by_name.get(_npc_req_loc) if _npc_req_loc else None
+        if npc_loc is None:
+            npc_loc = next(iter(locations_by_name.values()), None)
         _role_job_markers = (
             "merchant",
             "guard",
@@ -5016,6 +5190,7 @@ def commit_world_blueprint(
             cast_tier=npc_tier,
             binding_scope=npc_scope,
             role_function=npc_role[:240] if npc_tier == "role" else None,
+            mes_example=str(npc_bp.get("mes_example") or "").strip() or None,
             schedule=npc_schedule,
             default_location=npc_loc.name if npc_loc else None,
             world_id=world.id,
@@ -5063,6 +5238,28 @@ def commit_world_blueprint(
             session.commit()
             session.refresh(persona)
             created_persona_id = persona.id
+
+    # 4b. Additional replayable persona archetypes synthesized by Wave 1
+    for _pa in payload.get("persona_archetypes") or []:
+        if not isinstance(_pa, dict) or not _pa.get("name"):
+            continue
+        _pa_name = str(_pa["name"]).strip()[:80]
+        if not _pa_name:
+            continue
+        _exists_pa = session.exec(
+            select(Persona).where(Persona.world_id == world.id, func.lower(Persona.name) == _pa_name.lower())
+        ).first()
+        if _exists_pa is None:
+            session.add(
+                Persona(
+                    name=_pa_name,
+                    description=str(_pa.get("description") or "").strip() or None,
+                    world_id=world.id,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+    session.commit()
 
     # 5. Scenarios — one commit batch = one display group, each populated as a
     # full playable First Scenario (`opening`) bundle so 1 click launches with
@@ -5130,6 +5327,14 @@ def commit_world_blueprint(
 
         scen_resolved_phase = _ts_bp.phase_at_tick(_bp_cal, scen_tick) if scen_tick is not None else scen_phase or None
         scen_snapshot = _scen_copy.deepcopy(_bp_snapshot) if isinstance(_bp_snapshot, dict) else {}
+        # Merge per-scenario Turn-0 state & seeded consequence threads over the world base snapshot
+        _scen_own_snap = scen_bp.get("initial_state_snapshot")
+        if isinstance(_scen_own_snap, dict):
+            for _sk, _sv in _scen_own_snap.items():
+                if _sk == "world_clock" and isinstance(_sv, dict):
+                    continue
+                if _sv not in (None, "", [], {}):
+                    scen_snapshot[_sk] = _scen_copy.deepcopy(_sv)
         scen_wc = (
             dict(scen_snapshot.get("world_clock") or {}) if isinstance(scen_snapshot.get("world_clock"), dict) else {}
         )
@@ -5180,7 +5385,7 @@ def commit_world_blueprint(
                 session.add(_row)
         session.commit()
 
-    # 6. WorldEdge graph links
+    # 6. WorldEdge graph links (locations + full cast<->cast social graph)
     if primary_character:
         for loc_id in created_location_ids[:6]:
             _safe_create_world_edge(
@@ -5192,29 +5397,51 @@ def commit_world_blueprint(
                 relation_type="frequents",
                 label="inhabits",
             )
-        for rel in payload.get("relationships") or []:
-            if not isinstance(rel, dict) or rel.get("target_type") != "character":
-                continue
-            target_id = rel.get("target_id")
-            if not target_id and rel.get("target_name"):
-                tchar = characters_by_name.get(str(rel["target_name"]).strip().lower())
-                if tchar:
-                    target_id = tchar.id
-            if target_id and target_id != primary_character.id:
-                _safe_create_world_edge(
-                    session,
-                    source_type="character",
-                    source_id=primary_character.id,
-                    target_type="character",
-                    target_id=target_id,
-                    relation_type="relationship",
-                    label=str(rel.get("status") or "connected")[:80],
-                )
+    for rel in payload.get("relationships") or []:
+        if not isinstance(rel, dict) or rel.get("target_type") != "character":
+            continue
+        source_char = primary_character
+        if rel.get("source_name"):
+            _found_src = characters_by_name.get(str(rel["source_name"]).strip().lower())
+            if _found_src is not None:
+                source_char = _found_src
+        if not source_char:
+            continue
+        target_id = rel.get("target_id")
+        if not target_id and rel.get("target_name"):
+            tchar = characters_by_name.get(str(rel["target_name"]).strip().lower())
+            if tchar:
+                target_id = tchar.id
+        if target_id and target_id != source_char.id:
+            _edge_meta = {}
+            if rel.get("affinity") is not None:
+                _edge_meta["affinity"] = rel.get("affinity")
+            if rel.get("history"):
+                _edge_meta["history"] = str(rel["history"])[:240]
+            _safe_create_world_edge(
+                session,
+                source_type="character",
+                source_id=source_char.id,
+                target_type="character",
+                target_id=target_id,
+                relation_type=str(rel.get("relation_type") or "relationship")[:40],
+                label=str(rel.get("status") or "connected")[:80],
+                edge_metadata=_edge_meta,
+            )
 
     # 7. Optional Turn-0 Chat creation
     created_chat_id: Optional[str] = None
     if payload.get("launch_chat", True) and primary_character:
-        raw_snapshot = dict(payload.get("initial_state_snapshot") or {})
+        import copy as _chat_copy
+
+        raw_snapshot = _chat_copy.deepcopy(payload.get("initial_state_snapshot") or {})
+        # Inherit the primary scenario's Turn-0 hooks & live state onto the launched chat
+        if primary_scenario is not None and isinstance(primary_scenario.initial_state_snapshot, dict):
+            for _pk, _pv in primary_scenario.initial_state_snapshot.items():
+                if _pk == "world_clock":
+                    continue
+                if _pv not in (None, "", [], {}) and not raw_snapshot.get(_pk):
+                    raw_snapshot[_pk] = _chat_copy.deepcopy(_pv)
         start_loc = (
             (
                 raw_snapshot.get("world_clock", {}).get("location")
@@ -5837,9 +6064,12 @@ def _compile_persist(session: Session, prims: dict, llm_parsed, title: Optional[
                     continue
                 role_val = msg.role.value if hasattr(msg.role, "value") else str(msg.role)
                 if role_val == "user":
-                    prose_parts.append(f"**{user_name}:** {content}")
+                    # Strip raw scenario wrapper preamble (`Some premise: "actual prose"`) when novelizing
+                    _cleaned_c = re.sub(r'^[^"\n]{8,140}:\s*"(.+)"\s*$', r'\1', content, flags=re.DOTALL).strip()
+                    prose_parts.append(f"**{user_name}:** {_cleaned_c or content}")
                 elif role_val == "char":
-                    prose_parts.append(f"**{char_name}:** {content}")
+                    _cleaned_c = re.sub(r'^[^"\n]{8,140}:\s*"(.+)"\s*$', r'\1', content, flags=re.DOTALL).strip()
+                    prose_parts.append(f"**{char_name}:** {_cleaned_c or content}")
                 else:
                     prose_parts.append(f"*{content}*")
             novelized_prose = "\n\n".join(prose_parts)

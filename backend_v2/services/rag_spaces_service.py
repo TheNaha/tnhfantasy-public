@@ -31,10 +31,13 @@ logger = get_logger("rag_spaces_service")
 _REBUILD_PROGRESS: dict[str, dict[str, Any]] = {}
 _REBUILD_LOCK = threading.Lock()
 
-# Query-path timeout and circuit breaker so a slow/down remote embedding provider
-# cannot stall chat routes (e.g. GET /system-prompt, POST /narrative-beat) for 60s.
-QUERY_EMBED_TIMEOUT_SECONDS = 4.0
-_PRIMARY_COOLDOWN_SECONDS = 60.0
+# Query-path timeout, bounded retries, and short cooldown circuit breaker so a
+# flaky remote embedding provider recovers on transient hiccups without stalling
+# chat routes for 60s or falling back to a local CPU model.
+QUERY_EMBED_TIMEOUT_SECONDS = 6.0
+QUERY_EMBED_MAX_RETRIES = 2
+QUERY_EMBED_RETRY_BASE_DELAY = 0.35
+_PRIMARY_COOLDOWN_SECONDS = 20.0
 _SPACE_COOLDOWN_UNTIL: dict[str, float] = {}
 _SPACE_COOLDOWN_LOCK = threading.Lock()
 
@@ -93,16 +96,15 @@ def _embed_query_with_fallback(
     *,
     preferred_space_id: str | None = None,
 ) -> tuple[EmbeddingSpace | None, list[float] | None, bool]:
-    """Embed `query` using the active space, gracefully falling back to the local standby space on error.
+    """Embed `query` using the active space with bounded retries (no local fallback).
 
     Returns `(used_space, query_vector, used_fallback)`.
     """
     emb_svc = get_embedding_service()
     if preferred_space_id:
         primary = session.get(EmbeddingSpace, preferred_space_id)
-        _, fallback = get_active_and_fallback_spaces(session)
     else:
-        primary, fallback = get_active_and_fallback_spaces(session)
+        primary, _ = get_active_and_fallback_spaces(session)
 
     if primary is not None and primary.vector_count > 0:
         if _is_space_in_cooldown(primary.id):
@@ -114,6 +116,8 @@ def _embed_query_with_fallback(
                     primary,
                     [query],
                     timeout=QUERY_EMBED_TIMEOUT_SECONDS,
+                    max_retries=QUERY_EMBED_MAX_RETRIES,
+                    retry_base_delay=QUERY_EMBED_RETRY_BASE_DELAY,
                 )
                 if vecs and vecs[0]:
                     _clear_space_cooldown(primary.id)
@@ -121,28 +125,12 @@ def _embed_query_with_fallback(
             except Exception as exc:
                 _mark_space_failed(primary.id)
                 logger.warning(
-                    "primary_embedding_space_failed_falling_back",
+                    "primary_embedding_space_failed_no_fallback",
                     space_id=primary.id,
                     cooldown_seconds=_PRIMARY_COOLDOWN_SECONDS,
+                    retries=QUERY_EMBED_MAX_RETRIES,
                     error=str(exc),
                 )
-
-    if fallback is not None and fallback.vector_count > 0:
-        try:
-            vecs = emb_svc.embed_for_space(
-                session,
-                fallback,
-                [query],
-                timeout=QUERY_EMBED_TIMEOUT_SECONDS,
-            )
-            if vecs and vecs[0]:
-                return fallback, vecs[0], True
-        except Exception as exc:
-            logger.warning(
-                "fallback_embedding_space_failed",
-                space_id=fallback.id,
-                error=str(exc),
-            )
     return None, None, False
 
 
@@ -237,16 +225,21 @@ def hybrid_rerank_lorebook_entries(
     limit: int = 6,
     space_id: str | None = None,
     skip_reranker: bool = False,
+    timeline_id: str | None = None,
 ) -> tuple[list[LorebookEntry], dict[str, Any]]:
     """Hybrid RRF (pgvector active space + keyword) -> CPU CrossEncoder rerank for Lorebook entries."""
     if not lorebook_ids or not (query or "").strip():
         return [], {"used_space": None, "used_fallback": False, "reranked": False}
 
+    from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
+
+    _ceilings = timeline_ancestry_ceilings(session, timeline_id) if timeline_id else None
     all_entries = list(
         session.exec(
             select(LorebookEntry).where(
                 LorebookEntry.lorebook_id.in_(lorebook_ids),
                 LorebookEntry.enabled.is_(True),
+                timeline_visibility_clause(LorebookEntry, _ceilings),
             )
         ).all()
     )
@@ -327,7 +320,10 @@ def hybrid_rerank_episodes(
         return []
     stmt = select(TimelineEpisode)
     if timeline_id:
-        stmt = stmt.where(TimelineEpisode.timeline_id == timeline_id)
+        from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
+
+        _ep_ceilings = timeline_ancestry_ceilings(session, timeline_id)
+        stmt = stmt.where(timeline_visibility_clause(TimelineEpisode, _ep_ceilings))
     elif chat_id:
         stmt = stmt.where(TimelineEpisode.chat_id == chat_id)
     else:

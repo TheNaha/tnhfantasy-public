@@ -281,7 +281,7 @@ export function WorldScenariosPersonasPanel({
                         <h4 className="font-bold text-sm text-white">{s.name}</h4>
                         <p className="text-xs text-gray-400 line-clamp-2 mt-1">
                             <MacroText
-                                text={s.handoff_summary || s.description || s.opening_message || 'Ready to launch.'}
+                                text={String(s.handoff_summary || s.description || s.opening_message || 'Ready to launch.').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1')}
                                 ctx={buildMacroCtx({ user: persona?.name || 'Traveler' })}
                             />
                         </p>
@@ -308,15 +308,18 @@ export function WorldScenariosPersonasPanel({
                             onClick={() => handleLaunch(s, 'chat')}
                             className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-gray-950 text-xs font-bold transition-colors disabled:opacity-50"
                         >
-                            <MessageSquare size={12} /> Play Chat
+                            <MessageSquare size={12} /> Enter World
                         </button>
                         <button
                             type="button"
                             disabled={launchingId === `${s.id}:story`}
                             onClick={() => handleLaunch(s, 'story')}
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/80 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                            title="Open as standalone Story Sandbox document"
+                            aria-label={`Open ${s.name} in Story Sandbox`}
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-indigo-500/25 border border-white/10 hover:border-indigo-400/35 text-gray-300 hover:text-indigo-200 text-2xs font-medium transition-colors disabled:opacity-50"
                         >
-                            <BookOpen size={12} /> Write Story
+                            <BookOpen size={12} />
+                            <span className="hidden sm:inline">Story</span>
                         </button>
                     </div>
                 </div>
@@ -402,7 +405,53 @@ export function WorldScenariosPersonasPanel({
 
                 {openingScenarios.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-white/15 bg-gray-900/40 p-6 text-center text-xs text-gray-400">
-                        No First Scenarios yet. Click <strong>Re-enrich World</strong> above or <strong>+ New Scenario</strong> to create recommended starting points.
+                        No First Scenarios yet. Click <strong>World Studio</strong> above or <strong>+ New Scenario</strong> to create recommended starting points.
+                    </div>
+                ) : openingScenarios.length > 4 ? (
+                    <div className="space-y-4">
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                            {openingScenarios.slice(0, 3).map(renderCard)}
+                        </div>
+                        <div className="rounded-2xl border border-white/10 bg-gray-900/50 divide-y divide-white/[0.06] overflow-hidden">
+                            <div className="px-4 py-2 text-2xs uppercase tracking-wider text-gray-400 font-semibold bg-gray-950/40">
+                                More starting situations ({openingScenarios.length - 3})
+                            </div>
+                            {openingScenarios.slice(3).map((s) => {
+                                const loc = locations.find((l) => l.id === s.location_id);
+                                return (
+                                    <div key={s.id} className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-white/[0.03] transition-colors">
+                                        <div className="min-w-0 flex-1">
+                                            <div className="text-sm font-semibold text-white truncate">{s.name}</div>
+                                            <div className="text-2xs text-gray-400 truncate mt-0.5">
+                                                {loc ? `${loc.name} · ` : ''}
+                                                <MacroText
+                                                    text={String(s.handoff_summary || s.description || s.opening_message || 'Ready to launch.').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1')}
+                                                    ctx={buildMacroCtx({ user: 'Traveler' })}
+                                                />
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                            <button
+                                                type="button"
+                                                disabled={launchingId === `${s.id}:chat`}
+                                                onClick={() => handleLaunch(s, 'chat')}
+                                                className="px-3 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500 text-cyan-200 hover:text-gray-950 border border-cyan-400/30 text-2xs font-bold transition-colors disabled:opacity-50"
+                                            >
+                                                Enter World
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleDeleteScenario(s)}
+                                                aria-label={`Delete scenario ${s.name || ''}`}
+                                                className="p-1.5 rounded-lg text-gray-500 hover:text-red-400 transition-colors"
+                                            >
+                                                <Trash2 size={12} />
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
                     </div>
                 ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -469,7 +518,7 @@ export function WorldScenariosPersonasPanel({
 
                 {personas.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-white/15 bg-gray-900/40 p-5 text-xs text-gray-400">
-                        No world-native Personas yet — click <strong>Re-enrich World</strong> to auto-synthesize one, or add one here (Global Personas also work in any world).
+                        No world-native Personas yet — click <strong>World Studio</strong> to auto-synthesize one, or add one here (Global Personas also work in any world).
                     </div>
                 ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -541,28 +590,6 @@ export function WorldLoreCalendarPanel({
     const [addingEntry, setAddingEntry] = useState(false);
     const [calDraft, setCalDraft] = useState(() => resolveCalendar(world));
     const [savingCal, setSavingCal] = useState(false);
-    const [consolidating, setConsolidating] = useState(false);
-
-    const handleConsolidateMemories = async () => {
-        if (!world?.id || consolidating) return;
-        setConsolidating(true);
-        try {
-            const res = await api.post(`/api/v2/worlds/${world.id}/lorekeeper/consolidate`, {});
-            if ((res?.consolidated_groups || 0) > 0) {
-                toast.success(
-                    `Lorekeeper consolidated ${res.consolidated_groups} memory groups (removed ${res.removed_duplicates} duplicates)`
-                );
-            } else {
-                toast.success(`Lorekeeper reviewed ${res?.reviewed || 0} memories — no duplicates found`);
-            }
-            notifyVaultChanged(queryClient);
-            onRefresh?.();
-        } catch (err) {
-            toast.error(err?.message || 'Lorekeeper consolidation failed');
-        } finally {
-            setConsolidating(false);
-        }
-    };
 
     useEffect(() => {
         if (!selectedLbId && lorebooks.length > 0) {
@@ -661,15 +688,9 @@ export function WorldLoreCalendarPanel({
                         World Lorebooks ({lorebooks.length})
                     </h3>
                     <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                            type="button"
-                            disabled={consolidating}
-                            onClick={handleConsolidateMemories}
-                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/35 text-xs font-semibold text-purple-200 disabled:opacity-40 transition-colors"
-                            title="Run the Lorekeeper Agent to merge redundant character memories and refresh RAG embeddings"
-                        >
-                            <Sparkles size={12} /> {consolidating ? 'Consolidating...' : 'Consolidate Memories (Lorekeeper)'}
-                        </button>
+                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-400/25 text-2xs font-medium text-emerald-200">
+                            Canon · Day 0
+                        </span>
                         {lorebooks.length > 0 && (
                             <div className="flex gap-1.5 flex-wrap">
                                 {lorebooks.map((lb) => (

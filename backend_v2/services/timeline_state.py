@@ -234,7 +234,11 @@ def normalize_location_states(state_snapshot: dict[str, Any] | None) -> dict[str
 
 
 def normalize_world_flags(state_snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Return normalized list of `{key, value, summary, day}` world consequences."""
+    """Return normalized list of `{key, value, summary, day, scope}` world consequences.
+
+    `scope` defaults to `"timeline"` so run consequences stay cleanly reversible
+    and isolated per timeline unless explicitly promoted to `"world"`.
+    """
     if not isinstance(state_snapshot, dict):
         return []
     raw = state_snapshot.get("world_flags")
@@ -247,18 +251,166 @@ def normalize_world_flags(state_snapshot: dict[str, Any] | None) -> list[dict[st
             key = item.strip()[:80]
             if key.lower() not in seen:
                 seen.add(key.lower())
-                out.append({"key": key, "value": True, "summary": key, "day": None})
+                out.append({"key": key, "value": True, "summary": key, "day": None, "scope": "timeline"})
         elif isinstance(item, dict):
             key = str(item.get("key") or item.get("summary") or "").strip()[:80]
             if not key or key.lower() in seen:
                 continue
             seen.add(key.lower())
+            raw_scope = str(item.get("scope") or "timeline").strip().lower()
+            scope = "world" if raw_scope == "world" else "timeline"
             out.append(
                 {
                     "key": key,
                     "value": item.get("value", True),
-                    "summary": str(item.get("summary") or key).strip()[:220],
+                    "summary": _trim_word(str(item.get("summary") or key), 220),
                     "day": item.get("day") if isinstance(item.get("day"), int) else None,
+                    "scope": scope,
+                }
+            )
+    return out
+
+
+def shared_world_flags(
+    session,
+    world_id: str | None,
+    *,
+    exclude_timeline_id: str | None = None,
+    limit: int = 12,
+) -> list[dict[str, Any]]:
+    """Collect explicitly promoted `scope="world"` flags across active runs in `world_id`."""
+    if session is None or not world_id:
+        return []
+    try:
+        from sqlmodel import select
+        from core.entities import Chat, Story
+
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for model in (Chat, Story):
+            rows = session.exec(select(model).where(model.world_id == world_id)).all()
+            for row in rows:
+                if exclude_timeline_id and getattr(row, "timeline_id", None) == exclude_timeline_id:
+                    continue
+                for flag in normalize_world_flags(getattr(row, "state_snapshot", None)):
+                    if flag.get("scope") != "world":
+                        continue
+                    k = flag["key"].lower()
+                    if k in seen:
+                        continue
+                    seen.add(k)
+                    out.append(flag)
+                    if len(out) >= limit:
+                        return out
+        return out
+    except Exception:
+        return []
+
+
+def location_parent_id(loc: Any) -> str | None:
+    """Return parent location id encoded via `parent:<id>` tag, if any."""
+    tags = getattr(loc, "tags", None) if not isinstance(loc, dict) else loc.get("tags")
+    for raw in tags or []:
+        s = str(raw or "").strip()
+        if s.lower().startswith("parent:") and len(s) > 7:
+            return s.split(":", 1)[1].strip() or None
+    return None
+
+
+def normalize_relationship_arcs(state_snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Normalize `state_snapshot['relationships']` into structured arc cards."""
+    if not isinstance(state_snapshot, dict):
+        return []
+    raw = state_snapshot.get("relationships")
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("target") or item.get("character") or "").strip()[:80]
+        if not name:
+            continue
+        entry: dict[str, Any] = {
+            "name": name,
+            "target_type": str(item.get("target_type") or "character").strip().lower(),
+            "stage": str(item.get("stage") or item.get("status") or "Acquaintance").strip()[:48],
+            "impression": _trim_word(str(item.get("impression") or item.get("summary") or ""), 180),
+            "last_shift_reason": _trim_word(str(item.get("last_shift_reason") or item.get("reason") or ""), 140),
+        }
+        for key in ("trust", "affection", "tension", "affinity"):
+            val = item.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                entry[key] = max(0, min(100, int(round(val))))
+        out.append(entry)
+    return out
+
+
+def normalize_ttrpg_resources(state_snapshot: dict[str, Any] | None) -> dict[str, Any]:
+    """Return normalized TTRPG lens state (currency, rank, conditions, stats)."""
+    if not isinstance(state_snapshot, dict):
+        return {"currency": None, "currency_name": "coin", "rank": None, "conditions": [], "stats": {}}
+    lens = state_snapshot.get("lens_state") if isinstance(state_snapshot.get("lens_state"), dict) else {}
+    ttrpg = lens.get("ttrpg_mechanics") if isinstance(lens.get("ttrpg_mechanics"), dict) else {}
+    conds_raw = ttrpg.get("conditions") or state_snapshot.get("conditions") or []
+    conditions = [str(c).strip()[:60] for c in conds_raw if str(c).strip()] if isinstance(conds_raw, list) else []
+    stats_raw = ttrpg.get("stats") if isinstance(ttrpg.get("stats"), dict) else {}
+    currency = ttrpg.get("currency")
+    return {
+        "currency": currency if isinstance(currency, (int, float)) and not isinstance(currency, bool) else None,
+        "currency_name": str(ttrpg.get("currency_name") or "coin").strip()[:24],
+        "rank": str(ttrpg.get("rank")).strip()[:40] if ttrpg.get("rank") else None,
+        "conditions": conditions[:12],
+        "stats": stats_raw,
+    }
+
+
+def normalize_factions(state_snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Return normalized list of `{name, standing, heat, status, note}` faction standings."""
+    if not isinstance(state_snapshot, dict):
+        return []
+    raw = state_snapshot.get("factions")
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            nm = item.strip()[:80]
+            if nm.lower() not in seen:
+                seen.add(nm.lower())
+                out.append({"name": nm, "standing": 0, "heat": 0, "status": "neutral", "note": ""})
+        elif isinstance(item, dict):
+            nm = str(item.get("name") or "").strip()[:80]
+            if not nm or nm.lower() in seen:
+                continue
+            seen.add(nm.lower())
+            try:
+                standing = max(-100, min(100, int(item.get("standing") or 0)))
+            except (TypeError, ValueError, OverflowError):
+                standing = 0
+            try:
+                heat = max(0, min(100, int(item.get("heat") or 0)))
+            except (TypeError, ValueError, OverflowError):
+                heat = 0
+            status = str(item.get("status") or "").strip()[:40]
+            if not status:
+                status = (
+                    "hunted" if heat >= 70
+                    else "watched" if heat >= 35
+                    else "allied" if standing >= 50
+                    else "trusted" if standing >= 20
+                    else "hostile" if standing <= -40
+                    else "wary" if standing <= -15
+                    else "neutral"
+                )
+            out.append(
+                {
+                    "name": nm,
+                    "standing": standing,
+                    "heat": heat,
+                    "status": status,
+                    "note": _trim_word(str(item.get("note") or ""), 160),
                 }
             )
     return out
@@ -396,7 +548,7 @@ def merge_state_deltas(
                 rec = {
                     "key": k,
                     "value": item.get("value", True),
-                    "summary": str(item.get("summary") or k).strip()[:220],
+                    "summary": _trim_word(str(item.get("summary") or k), 220),
                     "day": item.get("day") if isinstance(item.get("day"), int) else eff_day,
                 }
             else:
@@ -416,7 +568,7 @@ def merge_state_deltas(
         by_sum = {t["summary"].lower(): i for i, t in enumerate(merged_threads)}
         for item in raw_threads:
             if isinstance(item, str) and item.strip():
-                summary = item.strip()[:220]
+                summary = _trim_word(item, 220)
                 tid = _slugify_thread_id(summary)
                 rec = {
                     "id": tid,
@@ -429,7 +581,7 @@ def merge_state_deltas(
                     "updated_phase": eff_phase or "",
                 }
             elif isinstance(item, dict):
-                summary = str(item.get("summary") or item.get("title") or "").strip()[:220]
+                summary = _trim_word(str(item.get("summary") or item.get("title") or ""), 220)
                 if not summary:
                     continue
                 tid = str(item.get("id") or _slugify_thread_id(summary)).strip()[:64]
@@ -441,6 +593,10 @@ def merge_state_deltas(
                     status = "active"
                 raw_wit = item.get("witnesses") or []
                 witnesses = [str(w).strip()[:60] for w in raw_wit if str(w).strip()][:8] if isinstance(raw_wit, list) else []
+                existing_match = None
+                _prev_idx = by_id.get(tid.lower())
+                if _prev_idx is not None:
+                    existing_match = merged_threads[_prev_idx]
                 rec = {
                     "id": tid,
                     "summary": summary,
@@ -450,6 +606,7 @@ def merge_state_deltas(
                     "status": status,
                     "updated_day": item.get("updated_day") if isinstance(item.get("updated_day"), int) else eff_day,
                     "updated_phase": str(item.get("updated_phase") or eff_phase or "").strip()[:40],
+                    **_extract_deadline_fields(item, existing=existing_match),
                 }
             else:
                 continue
@@ -507,8 +664,98 @@ def merge_state_deltas(
                 cur_lens[lens_key] = existing_sub
         snap["lens_state"] = cur_lens
 
+    # 8. factions — structured faction standing (-100..100) and heat/suspicion (0..100)
+    raw_factions = deltas.get("factions")
+    if isinstance(raw_factions, list) and raw_factions:
+        merged_factions = normalize_factions(snap)
+        by_fname = {f["name"].lower(): i for i, f in enumerate(merged_factions)}
+        for item in raw_factions:
+            if not isinstance(item, dict):
+                continue
+            nm = str(item.get("name") or "").strip()[:80]
+            if not nm:
+                continue
+            idx = by_fname.get(nm.lower())
+            cur = dict(merged_factions[idx]) if idx is not None else {"name": nm, "standing": 0, "heat": 0, "status": "neutral", "note": ""}
+            if isinstance(item.get("standing_delta"), (int, float)):
+                cur["standing"] = max(-100, min(100, int(cur["standing"]) + int(item["standing_delta"])))
+            elif isinstance(item.get("standing"), (int, float)):
+                cur["standing"] = max(-100, min(100, int(item["standing"])))
+            if isinstance(item.get("heat_delta"), (int, float)):
+                cur["heat"] = max(0, min(100, int(cur["heat"]) + int(item["heat_delta"])))
+            elif isinstance(item.get("heat"), (int, float)):
+                cur["heat"] = max(0, min(100, int(item["heat"])))
+            if item.get("status"):
+                cur["status"] = str(item["status"]).strip()[:40]
+            else:
+                h, s_val = cur["heat"], cur["standing"]
+                cur["status"] = (
+                    "hunted" if h >= 70 else "watched" if h >= 35 else "allied" if s_val >= 50
+                    else "trusted" if s_val >= 20 else "hostile" if s_val <= -40 else "wary" if s_val <= -15 else "neutral"
+                )
+            if item.get("note"):
+                cur["note"] = _trim_word(str(item["note"]), 160)
+            if idx is not None:
+                merged_factions[idx] = cur
+            else:
+                by_fname[nm.lower()] = len(merged_factions)
+                merged_factions.append(cur)
+        snap["factions"] = merged_factions[-16:]
+
     return snap
 
+
+def _trim_word(text: str, limit: int = 220) -> str:
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    cut = cleaned[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—.")
+    return f"{cut}…" if cut else cleaned[:limit]
+
+
+def thread_deadline_status(
+    thread: dict[str, Any],
+    *,
+    current_day: int,
+    current_tick: int,
+    ticks_per_day: int = 1440,
+) -> dict[str, Any] | None:
+    """Compute remaining minutes / overdue state for a consequence thread deadline."""
+    due_day = thread.get("due_day")
+    due_tick = thread.get("due_tick")
+    if not isinstance(due_day, int) or isinstance(due_day, bool):
+        return None
+    eff_due_tick = due_tick if isinstance(due_tick, int) and not isinstance(due_tick, bool) else 0
+    tpd = max(1, int(ticks_per_day or 1440))
+    now_abs = int(current_day) * tpd + int(current_tick)
+    due_abs = int(due_day) * tpd + int(eff_due_tick)
+    delta = due_abs - now_abs
+    return {
+        "due_day": due_day,
+        "due_tick": eff_due_tick,
+        "remaining_minutes": delta,
+        "overdue": delta <= 0,
+    }
+
+
+def _extract_deadline_fields(item: dict[str, Any], existing: dict[str, Any] | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    dd = item.get("due_day")
+    dt = item.get("due_tick")
+    dl = item.get("deadline_label")
+    if isinstance(dd, int) and not isinstance(dd, bool):
+        out["due_day"] = dd
+    elif existing and isinstance(existing.get("due_day"), int):
+        out["due_day"] = existing["due_day"]
+    if isinstance(dt, int) and not isinstance(dt, bool):
+        out["due_tick"] = max(0, dt)
+    elif existing and isinstance(existing.get("due_tick"), int):
+        out["due_tick"] = existing["due_tick"]
+    if isinstance(dl, str) and dl.strip():
+        out["deadline_label"] = dl.strip()[:80]
+    elif existing and isinstance(existing.get("deadline_label"), str) and existing["deadline_label"].strip():
+        out["deadline_label"] = existing["deadline_label"].strip()[:80]
+    return out
 
 def _slugify_thread_id(text: str) -> str:
     import re
@@ -529,7 +776,7 @@ def normalize_consequence_threads(state_snapshot: dict[str, Any] | None) -> list
     for item in raw:
         if not isinstance(item, dict):
             continue
-        summary = str(item.get("summary") or "").strip()[:220]
+        summary = _trim_word(str(item.get("summary") or ""), 220)
         if not summary:
             continue
         tid = str(item.get("id") or _slugify_thread_id(summary)).strip()[:64]
@@ -544,18 +791,18 @@ def normalize_consequence_threads(state_snapshot: dict[str, Any] | None) -> list
             status = "active"
         raw_wit = item.get("witnesses") or []
         witnesses = [str(w).strip()[:60] for w in raw_wit if str(w).strip()][:8] if isinstance(raw_wit, list) else []
-        out.append(
-            {
-                "id": tid,
-                "summary": summary,
-                "scope": scope,
-                "location": str(item.get("location") or "").strip()[:80],
-                "witnesses": witnesses,
-                "status": status,
-                "updated_day": item.get("updated_day") if isinstance(item.get("updated_day"), int) else 1,
-                "updated_phase": str(item.get("updated_phase") or "").strip()[:40],
-            }
-        )
+        entry = {
+            "id": tid,
+            "summary": summary,
+            "scope": scope,
+            "location": str(item.get("location") or "").strip()[:80],
+            "witnesses": witnesses,
+            "status": status,
+            "updated_day": item.get("updated_day") if isinstance(item.get("updated_day"), int) else 1,
+            "updated_phase": str(item.get("updated_phase") or "").strip()[:40],
+            **_extract_deadline_fields(item),
+        }
+        out.append(entry)
     return out
 
 

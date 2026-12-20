@@ -50,8 +50,8 @@ export default function TensionMeter({
                             aria-label={`Set tension ${lvl.value} (${lvl.label})`}
                             aria-pressed={numeric === lvl.value}
                             className={clsx(
-                                'rounded-full transition-all',
-                                compact ? 'h-2 w-2.5' : 'h-2.5 flex-1',
+                                'no-touch-padding rounded-full transition-all',
+                                compact ? 'h-2 w-2.5' : 'h-2.5 flex-1 min-w-[16px]',
                                 filled ? current.active : 'bg-white/10 hover:bg-white/20',
                                 onChange && !disabled ? 'cursor-pointer hover:scale-110' : 'cursor-default',
                             )}

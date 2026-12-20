@@ -424,3 +424,220 @@ class TestWorldLedgerPulseAndPromote:
         assert captured["engine"] == "fallback_no_audit"
         assert "gate_world_clock" in captured["gates"]
         assert "gate_lore_discovery" in captured["gates"]
+
+    def test_list_characters_filters_by_world_id(self, client, session: Session):
+        w1 = World(name="Orbital A")
+        w2 = World(name="Orbital B")
+        session.add(w1)
+        session.add(w2)
+        session.flush()
+        session.add(Character(name="Judge A", world_id=w1.id))
+        session.add(Character(name="Clerk B", world_id=w2.id))
+        session.commit()
+
+        all_resp = client.get("/api/v2/characters")
+        assert all_resp.status_code == 200
+        assert len(all_resp.json()) >= 2
+
+        filt_resp = client.get(f"/api/v2/characters?world_id={w1.id}")
+        assert filt_resp.status_code == 200
+        names = [c["name"] for c in filt_resp.json()]
+        assert names == ["Judge A"]
+
+    def test_chat_model_returns_none_when_unpinned(self, session: Session):
+        from services.pipeline_stages import _chat_model
+
+        chat = Chat(name="Unpinned")
+        assert _chat_model("narrator", chat, session) is None
+        chat.llm_model = "my-custom-model"
+        assert _chat_model("narrator", chat, session) == "my-custom-model"
+
+    def test_updater_auto_creates_canon_lorebook_for_new_lore(self, session: Session):
+        w = World(name="Loreless World")
+        session.add(w)
+        session.flush()
+        chat = Chat(
+            name="Loreless Chat",
+            world_id=w.id,
+            state_snapshot={
+                "world_clock": {"day": 1, "tick": 720, "time_of_day": "Afternoon", "location": "Chamber 09"},
+            },
+        )
+        session.add(chat)
+        session.commit()
+
+        raw_json = (
+            '{"new_lore": [{"keys": ["Article 7"], "category": "lore", '
+            '"content": "Article 7 liens halve habitat oxygen rations."}]}'
+        )
+        res = apply_updater_result(
+            session,
+            chat_id=chat.id,
+            character_id=None,
+            raw_text=raw_json,
+            triggered_gates=["gate_lore_discovery"],
+        )
+        assert res["lore_created"] == 1
+        session.refresh(chat)
+        assert chat.active_lorebook_ids
+
+    def test_updater_does_not_emit_redundant_same_phase_time_update(self, session: Session):
+        w = World(name="Phase World")
+        session.add(w)
+        session.flush()
+        chat = Chat(
+            name="Phase Chat",
+            world_id=w.id,
+            story_time="1st day · 12:00 · Afternoon",
+            state_snapshot={
+                "world_clock": {"day": 1, "tick": 720, "time_of_day": "Afternoon", "location": "Chamber 09"},
+            },
+        )
+        session.add(chat)
+        session.commit()
+
+        res = apply_updater_result(
+            session,
+            chat_id=chat.id,
+            character_id=None,
+            raw_text='{"clock_minutes_delta": 10}',
+            triggered_gates=["gate_world_clock"],
+        )
+        assert "time" not in (res.get("world_updates") or {})
+
+    def test_infer_outfit_does_not_slice_at_64_chars(self):
+        from services.updater_service import _infer_outfit_from_text
+
+        text = "wearing a slate-black orbital magistrate robe trimmed in cracked gold foil."
+        assert _infer_outfit_from_text(text) == "a slate-black orbital magistrate robe trimmed in cracked gold foil"
+
+    @pytest.mark.asyncio
+    async def test_world_pulse_chronology_avoids_mid_word_and_double_punct(self, session: Session):
+        from services.living_world_service import run_world_pulse
+
+        w = World(name="Chrono World")
+        session.add(w)
+        session.flush()
+        chat = Chat(
+            name="Chrono Run",
+            world_id=w.id,
+            story_location="Chamber 09 (Courtroom)",
+            state_snapshot={
+                "world_clock": {"day": 1, "tick": 720, "time_of_day": "Afternoon", "location": "Chamber 09 (Courtroom)"},
+            },
+        )
+        session.add(chat)
+        session.flush()
+        tl = timeline_service.create_timeline(
+            session,
+            world_id=w.id,
+            kind="chat",
+            chat_id=chat.id,
+            start_day=1,
+            start_tick=720,
+            start_phase="Afternoon",
+        )
+        session.commit()
+
+        long_reason = (
+            "Advocate Kai ducks out of Chamber 09 side maintenance hatch into Docking Airlock B, "
+            "bribes Sweeper Unit B-4 with coolant paste, and asks about the locker…"
+        )
+        res = await run_world_pulse(session, tl, minutes_elapsed=30, reason=long_reason, use_llm=False)
+        assert "…." not in res["chronicle"]
+        session.refresh(chat)
+        ev = chat.state_snapshot["world_clock"]["chronology_log"][-1]["event"]
+        assert len(ev) <= 221
+        assert ev.endswith("…") or ev.endswith(".")
+
+    @pytest.mark.asyncio
+    async def test_consequence_thread_deadline_auto_escalates_on_world_pulse(self, session: Session):
+        from services.living_world_service import run_world_pulse
+        from services.timeline_state import normalize_consequence_threads, thread_deadline_status
+
+        w = World(name="Deadline World")
+        session.add(w)
+        session.flush()
+        chat = Chat(
+            name="Deadline Run",
+            world_id=w.id,
+            story_location="Chamber 09",
+            state_snapshot={
+                "world_clock": {"day": 14, "tick": 720, "time_of_day": "Afternoon", "location": "Chamber 09"},
+                "consequence_threads": [
+                    {
+                        "id": "oxygen_lien",
+                        "summary": "Client's oxygen lien doubles when the recess gavel falls.",
+                        "scope": "faction",
+                        "status": "active",
+                        "due_day": 14,
+                        "due_tick": 750,
+                        "deadline_label": "Lien doubles",
+                    }
+                ],
+            },
+        )
+        session.add(chat)
+        session.flush()
+        tl = timeline_service.create_timeline(
+            session,
+            world_id=w.id,
+            kind="chat",
+            chat_id=chat.id,
+            start_day=14,
+            start_tick=720,
+            start_phase="Afternoon",
+        )
+        session.commit()
+
+        before = normalize_consequence_threads(chat.state_snapshot)[0]
+        assert before["due_day"] == 14 and before["due_tick"] == 750
+        st_before = thread_deadline_status(before, current_day=14, current_tick=720, ticks_per_day=1440)
+        assert st_before == {"due_day": 14, "due_tick": 750, "remaining_minutes": 30, "overdue": False}
+
+        await run_world_pulse(session, tl, minutes_elapsed=45, reason="Recess expires", use_llm=False)
+        session.refresh(chat)
+        after = normalize_consequence_threads(chat.state_snapshot)[0]
+        assert after["status"] == "escalating"
+        assert after["due_day"] == 14 and after["due_tick"] == 750
+
+    @pytest.mark.asyncio
+    async def test_world_pulse_uses_valid_structured_json_kwargs(self, session: Session, monkeypatch):
+        from types import SimpleNamespace
+        from services import living_world_service as lws
+        import services.structured_llm as sllm
+
+        captured = {}
+
+        async def _fake_run(session, *, schema_model, system_prompt, user_content, max_tokens=None, temperature=0.25, timeout=30.0, max_repairs=1):
+            captured["user_content"] = user_content
+            return SimpleNamespace(
+                meanwhile="Clerk Tobb quietly bolts the side hatch while LEX-09 logs the recess timestamp.",
+                thread_updates=[],
+            )
+
+        monkeypatch.setattr(sllm, "run_structured_json", _fake_run)
+        w = World(name="Pulse LLM World")
+        session.add(w)
+        session.flush()
+        chat = Chat(
+            name="Pulse LLM Run",
+            world_id=w.id,
+            story_location="Chamber 09",
+            state_snapshot={
+                "world_clock": {"day": 1, "tick": 720, "time_of_day": "Afternoon", "location": "Chamber 09"},
+                "consequence_threads": [
+                    {"id": "tobb_bribe", "summary": "Tobb was bribed.", "scope": "local", "status": "active"}
+                ],
+            },
+        )
+        session.add(chat)
+        session.flush()
+        tl = timeline_service.create_timeline(
+            session, world_id=w.id, kind="chat", chat_id=chat.id, start_day=1, start_tick=720, start_phase="Afternoon"
+        )
+        session.commit()
+
+        res = await lws.run_world_pulse(session, tl, minutes_elapsed=30, reason="Recess", use_llm=True)
+        assert "tobb_bribe" in captured["user_content"]
+        assert "Clerk Tobb quietly bolts the side hatch" in res["chronicle"]

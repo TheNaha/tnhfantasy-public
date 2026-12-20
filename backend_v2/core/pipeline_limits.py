@@ -116,7 +116,7 @@ DEFAULT_SCENE_GRAPH_BUDGET = 4.0
 # _run_llm_completion choke point caps paid-call concurrency process-wide;
 # the per-task session reads inside the call then interleave at most 3-wide
 # (and only at await points, never mid-flush).
-STRUCTURED_LLM_CONCURRENCY = 3
+STRUCTURED_LLM_CONCURRENCY = 5
 STRUCTURED_LLM_TIMEOUT_SECONDS = 180.0
 STRUCTURED_LLM_REPAIR_TIMEOUT_SECONDS = 240.0
 STRUCTURED_LLM_MAX_REPAIRS = 1

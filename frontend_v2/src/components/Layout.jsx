@@ -260,7 +260,7 @@ export default function Layout({ children }) {
     const [showCommandPalette, setShowCommandPalette] = useState(false);
     const [showPlayToolsMenu, setShowPlayToolsMenu] = useState(false);
     const { data: branding } = useBranding();
-    const safeBranding = branding || { appName: 'TNH-Comfy', logoUrl: '/logo.png', faviconUrl: '/favicon.ico' };
+    const safeBranding = branding || { appName: 'TNHFantasy', logoUrl: '/logo.png', faviconUrl: '/favicon.ico' };
     const location = useLocation();
     const navigate = useNavigate();
     // Only on the gallery, which is where the floating button used to live. The
@@ -269,7 +269,7 @@ export default function Layout({ children }) {
     const isFullBleed = /^\/(chat|story|characters)/.test(location.pathname);
     // Play Mode Shell: hides the 240px ComfyUI/Admin sidebar on all living-world
     // roleplay routes so stepping into a world feels like a game/VN, not a CMS.
-    const isPlayShell = /^\/(roleplay|worlds|chat|story)(\/|$)/.test(location.pathname);
+    const isPlayShell = /^\/(roleplay|worlds|world-architect|world-vault|personas|voices|activity|chat|story)(\/|$)/.test(location.pathname);
     const mainScrollRef = useRef(null);
 
     // Reset the scroll position on navigation.
@@ -319,7 +319,6 @@ export default function Layout({ children }) {
             { to: '/roleplay', label: 'Home', icon: Home },
             { to: '/worlds', label: 'Worlds', icon: Globe },
             { to: '/chat', label: 'Play', icon: MessageSquare },
-            { to: '/story', label: 'Stories', icon: BookOpen },
         ];
         return (
             <div className="flex flex-col min-h-screen lg:h-screen bg-[#070A10] text-gray-100 lg:overflow-hidden overflow-x-hidden font-sans selection:bg-cyan-500/30 relative">

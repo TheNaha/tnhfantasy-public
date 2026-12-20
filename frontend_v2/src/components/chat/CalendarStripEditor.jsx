@@ -29,6 +29,26 @@ export default function CalendarStripEditor({ value, onChange }) {
     };
 
     const setField = (key, fieldValue) => {
+        if (key === 'hours_per_day' || key === 'minutes_per_hour') {
+            const nextHours = key === 'hours_per_day' ? fieldValue : cal.hours_per_day;
+            const nextMins = key === 'minutes_per_hour' ? fieldValue : cal.minutes_per_hour;
+            const oldTicks = cal.ticks_per_day || 1440;
+            const newTicks = Math.max(1, nextHours * nextMins);
+            const scaled = cal.phases.map((b, i) => {
+                if (i === 0) return { ...b, start_tick: 0 };
+                const raw = Math.round(((b.start_tick / oldTicks) * newTicks) / nextMins) * nextMins;
+                return { ...b, start_tick: Math.max(nextMins, Math.min(raw, newTicks - nextMins)) };
+            });
+            // Keep boundaries strictly increasing so no phase collapses to 0 width
+            for (let i = 1; i < scaled.length; i++) {
+                const maxStart = newTicks - (scaled.length - i) * nextMins;
+                if (scaled[i].start_tick <= scaled[i - 1].start_tick) {
+                    scaled[i] = { ...scaled[i], start_tick: Math.min(scaled[i - 1].start_tick + nextMins, Math.max(0, maxStart)) };
+                }
+            }
+            emit({ ...cal, [key]: fieldValue, ticks_per_day: newTicks, phases: scaled });
+            return;
+        }
         emit({ ...cal, [key]: fieldValue, phases: cal.phases });
     };
 
@@ -204,7 +224,7 @@ export default function CalendarStripEditor({ value, onChange }) {
                 {numberField('Hours / day', 'hours_per_day', { min: 4, max: 48 })}
                 {numberField('Minutes / hour', 'minutes_per_hour', { min: 20, max: 120, step: 10 })}
                 {numberField('Days / year', 'days_per_year', { min: 1, max: 3660 })}
-                {numberField('Epoch day', 'epoch_day_index', { min: 0, max: 100000, hint: 'Days before "Day 1"' })}
+                {numberField('Epoch day', 'epoch_day_index', { min: 0, max: 100000, hint: `${cal.day_noun || 'Day'}s before "${cal.day_noun || 'Day'} 1"` })}
                 {numberField('Epoch year', 'epoch_year', { min: 0, max: 99999 })}
             </div>
 

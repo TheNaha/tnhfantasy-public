@@ -233,6 +233,12 @@ async def enqueue_scene_illustration_job(
         story_location=chat.story_location or "",
         story_time=chat.story_time or "",
     )
+    system_prompt += (
+        "\n\nFRAMING RULE: Write a complete, un-truncated prompt describing BOTH the focal subject "
+        "and the surrounding setting/lighting/mood. If the latest beat focuses on a different character, "
+        "drone, terminal, or location than the primary cast member (for example during a Narrative Beat), "
+        "depict the latest beat's actual subject and location instead of forcing the primary character into frame."
+    )
 
     recent_messages = _load_session_messages(session, chat_id, branch_id=branch_id)
     if use_scene_graph:
@@ -265,7 +271,6 @@ async def enqueue_scene_illustration_job(
             logger.debug("illustrator_checkpoint_resolution_failed", chat_id=chat_id, error=str(exc))
 
     from services.job_queue import queue_manager
-    from services.llm_config import resolve_llm_target
     from services.llm_workflow import build_llm_workflow
 
     workflow, metadata = build_llm_workflow(
@@ -276,13 +281,15 @@ async def enqueue_scene_illustration_job(
         type_="illustrator",
         chat_id=chat_id,
         character_id=character.id if character else None,
-        model=resolve_llm_target("illustrator", session, chat_model=chat.llm_model).model_id,
+        model=chat.llm_model or None,
         session=session,
         workspace="chat",
         source="scene_graph" if use_scene_graph else "scene_prompt",
         parent_job_id=source_job_id,
         background=True,
         samplers=resolved.sampler_overrides() if resolved is not None else None,
+        pin_provider_id=chat.llm_provider_id,
+        pin_fallbacks=chat.llm_fallback_targets,
         extra_metadata={
             "scene_checkpoint": checkpoint,
             "generator_checkpoint": checkpoint,

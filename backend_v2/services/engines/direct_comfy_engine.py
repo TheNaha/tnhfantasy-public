@@ -228,10 +228,18 @@ async def _ws_connect_with_retry(ws_url: str, extra_headers: Dict[str, str]):
     """
 
     def _connect(url: str):
+        # Relaxed keepalive for high-latency tunnels (e.g. Colab WireGuard/A100
+        # bursts during hires-fix upscale/save) where default 20s ping_timeout
+        # triggers spurious 1011 drops mid-run.
+        ws_kwargs = {
+            "max_size": 20 * 1024 * 1024,
+            "ping_interval": 30,
+            "ping_timeout": 90,
+        }
         try:
-            return websockets.connect(url, additional_headers=extra_headers, max_size=20 * 1024 * 1024)
+            return websockets.connect(url, additional_headers=extra_headers, **ws_kwargs)
         except TypeError:
-            return websockets.connect(url, extra_headers=extra_headers, max_size=20 * 1024 * 1024)
+            return websockets.connect(url, extra_headers=extra_headers, **ws_kwargs)
 
     last_error: Optional[Exception] = None
     for attempt in range(1, _WS_CONNECT_RETRIES + 1):
@@ -1874,19 +1882,31 @@ class DirectComfyEngine(InProcessEngine):
             # (stall 408 above, close 1006 here, generic 500) so reducers
             # keying on code/details.reason keep signal.
             job_ctx = job_id
+            is_close = (
+                isinstance(exc, websockets.exceptions.ConnectionClosed) if hasattr(websockets, "exceptions") else False
+            )
+            prompt_id_local = locals().get("prompt_id")
             if job_ctx and self.is_job_active(job_ctx):
                 client = self.get_http_client()
-                try:
-                    await client.post("/interrupt", timeout=5.0)
-                except Exception:
-                    pass
+                already_finished = False
+                if is_close and prompt_id_local:
+                    # On transient tunnel/keepalive drops, avoid interrupting a
+                    # prompt that already finished so the retry hits ComfyUI cache.
+                    try:
+                        hist_probe = await client.get(f"/history/{prompt_id_local}", timeout=5.0)
+                        if hist_probe.status_code == 200 and prompt_id_local in hist_probe.json():
+                            already_finished = True
+                    except Exception:
+                        pass
+                if not already_finished:
+                    try:
+                        await client.post("/interrupt", timeout=5.0)
+                    except Exception:
+                        pass
             logger.exception(
                 "direct_comfy_inference_exception", provider_id=self.provider_id, job_id=job_id, error=str(exc)
             )
             code = getattr(exc, "code", None)
-            is_close = (
-                isinstance(exc, websockets.exceptions.ConnectionClosed) if hasattr(websockets, "exceptions") else False
-            )
             if is_close:
                 yield {
                     "event": "failed",

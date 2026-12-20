@@ -158,7 +158,16 @@ def list_worlds(
     world_ids = [w.id for w in worlds]
     loc_art_by_world: dict[str, str] = {}
     char_avatars_by_world: dict[str, list[dict]] = {wid: [] for wid in world_ids}
+    entity_counts_by_world: dict[str, dict[str, int]] = {
+        wid: {"main": 0, "role": 0, "system": 0, "total": 0} for wid in world_ids
+    }
     if world_ids:
+        from services.chat_utils import (
+            effective_cast_tier,
+            is_interface_or_object_presence,
+            is_setting_presence,
+        )
+
         for wid, img in session.exec(
             select(Location.world_id, Location.image_path).where(
                 Location.world_id.in_(world_ids), Location.image_path.is_not(None)
@@ -166,13 +175,27 @@ def list_worlds(
         ).all():
             if wid and img and wid not in loc_art_by_world:
                 loc_art_by_world[wid] = img
-        for wid, cid, cname, av in session.exec(
-            select(Character.world_id, Character.id, Character.name, Character.avatar_path).where(
-                Character.world_id.in_(world_ids)
-            )
+        for wid, cid, cname, av, pkind, ctier in session.exec(
+            select(
+                Character.world_id,
+                Character.id,
+                Character.name,
+                Character.avatar_path,
+                Character.presence_kind,
+                Character.cast_tier,
+            ).where(Character.world_id.in_(world_ids))
         ).all():
+            if wid in entity_counts_by_world:
+                ec = entity_counts_by_world[wid]
+                ec["total"] += 1
+                if is_interface_or_object_presence(pkind) or is_setting_presence(pkind):
+                    ec["system"] += 1
+                elif (ctier or "").strip().lower() == "role" or effective_cast_tier(type("_C", (), {"cast_tier": ctier})()) == "role":
+                    ec["role"] += 1
+                else:
+                    ec["main"] += 1
             if wid in char_avatars_by_world and len(char_avatars_by_world[wid]) < 4:
-                char_avatars_by_world[wid].append({"id": cid, "name": cname, "avatar_path": av})
+                char_avatars_by_world[wid].append({"id": cid, "name": cname, "avatar_path": av, "presence_kind": pkind})
 
     out = []
     for w in worlds:
@@ -183,6 +206,7 @@ def list_worlds(
             {
                 **w.model_dump(),
                 "counts": counts[w.id],
+                "entity_counts": entity_counts_by_world.get(w.id, {"main": 0, "role": 0, "system": 0, "total": 0}),
                 "resolved_cover_image_path": resolved_cover,
                 "preview_avatars": avatars,
                 "is_bucket": bool(getattr(w, "is_default", False))
@@ -381,6 +405,10 @@ def get_world_dashboard(
                 if isinstance(e.edge_metadata, dict)
                 else 30,
                 "terrain": (e.edge_metadata or {}).get("terrain") if isinstance(e.edge_metadata, dict) else None,
+                "route_desc": (e.edge_metadata or {}).get("route_desc") if isinstance(e.edge_metadata, dict) else None,
+                "bidirectional": (e.edge_metadata or {}).get("bidirectional", True)
+                if isinstance(e.edge_metadata, dict)
+                else True,
             }
             for e in raw_edges
             if e.target_entity_id in loc_ids
@@ -420,14 +448,26 @@ def get_world_dashboard(
         effective_binding_scope,
         effective_cast_tier,
         infer_world_simulation_lenses,
+        is_interface_or_object_presence,
+        is_setting_presence,
     )
 
     effective_lenses = infer_world_simulation_lenses(world, characters)
+    _ec = {"main": 0, "role": 0, "system": 0, "total": len(characters)}
+    for _c in characters:
+        _pk = getattr(_c, "presence_kind", None)
+        if is_interface_or_object_presence(_pk) or is_setting_presence(_pk):
+            _ec["system"] += 1
+        elif effective_cast_tier(_c) == "role":
+            _ec["role"] += 1
+        else:
+            _ec["main"] += 1
 
     return {
         "world": world,
         "resolved_cover_image_path": resolved_cover,
         "effective_simulation_lenses": effective_lenses,
+        "entity_counts": _ec,
         "active_view": active_view,
         "available_timelines": available_timelines,
         "world_flags": overlay.get("world_flags") or [],
@@ -985,12 +1025,34 @@ def get_world_presence(
     world_id: str,
     tick: int | None = None,
     phase: str | None = None,
+    timeline_id: str | None = None,
     session: Session = Depends(get_session),
 ):
-    """Resolve where every character in `world_id` is at a given tick or calendar phase."""
+    """Resolve where every character in `world_id` is at a given tick or calendar phase.
+
+    When `timeline_id` is passed, applies that timeline's live `state_snapshot`
+    (NPC whereabouts overrides and clock defaults when tick/phase are omitted).
+    """
     from services.living_world_service import resolve_world_presence
 
-    return resolve_world_presence(session, world_id, tick=tick, phase=phase)
+    state_snapshot = None
+    if timeline_id:
+        tl = session.get(Timeline, timeline_id)
+        if tl and tl.world_id == world_id:
+            if tl.chat_id:
+                c = session.get(Chat, tl.chat_id)
+                state_snapshot = c.state_snapshot if c else None
+            elif tl.story_id:
+                s = session.get(Story, tl.story_id)
+                state_snapshot = s.state_snapshot if s else None
+            if tick is None and not phase and isinstance(state_snapshot, dict):
+                wc = state_snapshot.get("world_clock") or {}
+                if isinstance(wc.get("tick"), int):
+                    tick = wc["tick"]
+                elif wc.get("time_of_day"):
+                    phase = str(wc["time_of_day"])
+
+    return resolve_world_presence(session, world_id, tick=tick, phase=phase, state_snapshot=state_snapshot)
 
 
 @router.get("/{world_id}/travel-path")
@@ -1838,4 +1900,99 @@ def promote_discovered_npc(
             "default_location": existing.default_location,
             "world_id": existing.world_id,
         },
+    }
+
+
+@router.post("/{world_id}/generate-starter-art")
+async def generate_world_starter_art(
+    world_id: str,
+    max_locations: int = 4,
+    max_portraits: int = 3,
+    session: Session = Depends(get_session),
+):
+    """Queue style-matched starter backdrops & missing secondary NPC portraits for a world.
+
+    Gracefully skips and reports when no image-capable provider is enabled/online.
+    """
+    from core.entities import Provider as _Provider
+    from services.image_submission import submit_image_job
+    from services.model_availability_service import ModelAvailabilityService
+
+    world = session.get(World, world_id)
+    if not world:
+        raise NotFoundError("World", world_id)
+    style_tokens = str(((world.art_prompts or {}).get("style_tokens")) or "").strip()
+    enabled_img_providers = [
+        p
+        for p in session.exec(select(_Provider)).all()
+        if getattr(p, "enabled", False)
+        and str(getattr(p, "type", "")).lower() in ("modal", "beam", "direct_url", "remote_comfy", "remote_hybrid")
+    ]
+    if not enabled_img_providers:
+        return {
+            "world_id": world.id,
+            "queued_jobs": [],
+            "skipped": True,
+            "reason": "No enabled image provider available",
+        }
+
+    ckpt = None
+    try:
+        avail = ModelAvailabilityService(session).list_available_checkpoints()
+        if avail:
+            ckpt = avail[0] if isinstance(avail[0], str) else avail[0].get("name")
+    except Exception:
+        ckpt = None
+
+    queued: list[dict] = []
+    locs = [
+        l for l in session.exec(select(Location).where(Location.world_id == world.id)).all()
+        if not l.image_path and "auto-discovered" not in (l.tags or [])
+    ]
+    for loc in locs[: max(0, min(8, max_locations))]:
+        prompt = (loc.image_prompt or f"scenic environment art of {loc.name} in {world.name}, atmospheric lighting, no characters").strip()
+        if style_tokens and style_tokens.split(",")[0].strip().lower() not in prompt.lower():
+            prompt = f"{prompt}, {style_tokens}"
+        try:
+            job = await submit_image_job(
+                session,
+                prompt=prompt[:900],
+                checkpoint=ckpt,
+                filename_prefix="LocationArt",
+                source="location_image",
+                workspace="world",
+                extra_metadata={"location_id": loc.id, "world_id": world.id},
+            )
+            queued.append({"kind": "location", "id": loc.id, "name": loc.name, "job_id": job.id})
+        except Exception as exc:
+            queued.append({"kind": "location", "id": loc.id, "name": loc.name, "error": str(exc)[:160]})
+
+    chars = [
+        c for c in session.exec(select(Character).where(Character.world_id == world.id)).all()
+        if not c.avatar_path and (c.presence_kind or "person") == "person"
+    ]
+    for ch in chars[: max(0, min(6, max_portraits))]:
+        tags = ", ".join(ch.visual_tags or [])
+        prompt = f"portrait of {ch.name}, {tags or (ch.summary or ch.description or '')[:220]}, expressive upper body"
+        if style_tokens:
+            prompt = f"{prompt}, {style_tokens}"
+        try:
+            job = await submit_image_job(
+                session,
+                prompt=prompt[:900],
+                checkpoint=ckpt,
+                filename_prefix="CharPortrait",
+                source="character_avatar",
+                workspace="world",
+                character_id=ch.id,
+                extra_metadata={"character_id": ch.id, "world_id": world.id},
+            )
+            queued.append({"kind": "character", "id": ch.id, "name": ch.name, "job_id": job.id})
+        except Exception as exc:
+            queued.append({"kind": "character", "id": ch.id, "name": ch.name, "error": str(exc)[:160]})
+
+    return {
+        "world_id": world.id,
+        "queued_jobs": queued,
+        "skipped": False,
     }

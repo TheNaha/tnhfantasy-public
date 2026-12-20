@@ -85,7 +85,7 @@ export default function WorldAtlasPanel({
     onOpenArtStudioFor,
     onOpenLightbox,
 }) {
-    const [atlasView, setAtlasView] = useState('grid'); // 'grid' | 'graph' | 'map'
+    const [atlasView, setAtlasView] = useState(() => (mapSrc ? 'map' : 'graph')); // 'grid' | 'graph' | 'map'
     const [showMapBackdrop, setShowMapBackdrop] = useState(false);
 
     const nodePositions = useMemo(() => computeSpacedPositions(locations), [locations]);

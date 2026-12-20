@@ -704,6 +704,7 @@ def build_system_prompt_sections(
     director_directive: str | None = None,
     user_directive: str | None = None,
     skip_reranker: bool = False,
+    active_timeline_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """
     Build the ordered list of system-prompt sections that make up a chat context.
@@ -957,6 +958,7 @@ def build_system_prompt_sections(
                 q_vec=_q_vec,
                 q_vec_computed=True,
                 skip_reranker=skip_reranker,
+                timeline_id=active_timeline_id,
             )
         except Exception as _lb_err:
             logger.warning("lorebook_injection_failed: %s", str(_lb_err))
@@ -988,6 +990,22 @@ def build_system_prompt_sections(
             # Semantic search returns nothing when RAG is off or nothing
             # matched; constant (keyless) entries are still always-on lore.
             entries = _load_constant_lorebook_entries(session, lorebook_ids, limit=LOREBOOK_ENTRY_BUDGET)
+
+        if entries:
+            # Timeline isolation: entries tagged `timeline:<id>` or `scope:timeline`
+            # belong exclusively to their originating timeline so separate runs in
+            # the same world never bleed run-specific events into each other.
+            _filtered_entries = []
+            for e in entries:
+                etags = [str(t or "").strip().lower() for t in (getattr(e, "tags", None) or [])]
+                tl_tags = [t.split(":", 1)[1] for t in etags if t.startswith("timeline:") and len(t) > 9]
+                if tl_tags:
+                    if not active_timeline_id or active_timeline_id.lower() not in tl_tags:
+                        continue
+                elif "scope:timeline" in etags and not active_timeline_id:
+                    continue
+                _filtered_entries.append(e)
+            entries = _filtered_entries
 
         if entries:
             capped_lines: list[str] = []
@@ -1062,8 +1080,24 @@ def build_system_prompt_sections(
 
     # Living World 2-Axis Presence: Main Cast, Tier 1 Role Fixtures,
     # User-Bound Interfaces (e.g. Command Line), and Tier 0 Transient Scene Extras.
-    _active_loc_id = location_id or (location_ids[0] if isinstance(location_ids, list) and location_ids else None)
+    _active_loc_id = location_id
     _resolved_world_id = world_id
+    if session is not None and not _active_loc_id:
+        _loc_hint = None
+        if isinstance(state_snapshot, dict) and isinstance(state_snapshot.get("world_clock"), dict):
+            _loc_hint = state_snapshot["world_clock"].get("location")
+        _loc_hint = str(_loc_hint or story_location or "").strip()
+        if _loc_hint and _resolved_world_id:
+            _matched_loc = session.exec(
+                select(Location).where(Location.world_id == _resolved_world_id)
+            ).all()
+            _loc_hint_low = _loc_hint.lower()
+            for _cand in _matched_loc:
+                if _cand.name and _cand.name.strip().lower() == _loc_hint_low:
+                    _active_loc_id = _cand.id
+                    break
+        if not _active_loc_id and isinstance(location_ids, list) and location_ids:
+            _active_loc_id = location_ids[0]
     if session is not None and (_active_loc_id or _resolved_world_id):
         try:
             _loc_row = session.get(Location, _active_loc_id) if _active_loc_id else None
@@ -1130,6 +1164,27 @@ def build_system_prompt_sections(
                 _w_row = session.get(_WorldEntity, _eff_wid)
                 if _w_row is not None and not _w_row.is_shared_bucket:
                     _lenses = infer_world_simulation_lenses(_w_row, characters or ([character] if character else []))
+                    _tone = (_w_row.art_prompts or {}).get("world_tone") if isinstance(getattr(_w_row, "art_prompts", None), dict) else None
+                    if isinstance(_tone, dict) and any(_tone.get(k) for k in ("register", "humor_level", "style_note", "forbidden_anachronisms")):
+                        _tone_lines = []
+                        if _tone.get("register"):
+                            _tone_lines.append(f"Register: {_tone['register']}")
+                        if _tone.get("humor_level"):
+                            _tone_lines.append(f"Humor: {_tone['humor_level']}")
+                        if _tone.get("style_note"):
+                            _tone_lines.append(f"Tone guidance: {_tone['style_note']}")
+                        if _tone.get("forbidden_anachronisms"):
+                            _fa = _tone["forbidden_anachronisms"]
+                            _fa_str = ", ".join(str(x) for x in _fa) if isinstance(_fa, list) else str(_fa)
+                            _tone_lines.append(f"Avoid anachronisms/drift: {_fa_str}")
+                        sections.append(
+                            {
+                                "key": "world_tone",
+                                "label": "World Tone & Register",
+                                "content": "[World Tone & Register]\n" + "\n".join(_tone_lines),
+                                "source": "world_state",
+                            }
+                        )
                     if _lenses:
                         _lens_desc = {
                             "dating_affinity": "Dating/Affinity: honor emotional subtext, trust, vulnerability, and relationship shifts organically.",
@@ -1147,7 +1202,21 @@ def build_system_prompt_sections(
                                 }
                             )
         except Exception as _pres_exc:
-            logger.debug("living_world_presence_prompt_skipped: %s", str(_pres_exc))
+            logger.warning(
+                "living_world_presence_prompt_skipped world_id=%s timeline_id=%s error=%s",
+                _resolved_world_id,
+                active_timeline_id,
+                str(_pres_exc),
+            )
+            sections.append(
+                {
+                    "key": "living_world_warning",
+                    "label": "Living World Warning",
+                    "content": "",
+                    "source": "diagnostic_warning",
+                    "warning": f"Living world presence/lens context failed: {_pres_exc}",
+                }
+            )
 
     if state_snapshot and isinstance(state_snapshot, dict):
         snap_lines: list[str] = []
@@ -1198,9 +1267,11 @@ def build_system_prompt_sections(
         from services.timeline_state import (
             extract_whereabouts_map,
             normalize_consequence_threads,
+            normalize_factions,
             normalize_location_states,
             normalize_scene_extras,
             normalize_world_flags,
+            shared_world_flags,
         )
 
         whereabouts_map = extract_whereabouts_map(state_snapshot)
@@ -1231,6 +1302,20 @@ def build_system_prompt_sections(
             if flag_lines:
                 snap_lines.append("Active World Consequences: " + " ; ".join(flag_lines))
 
+        # Soft World memory: include explicitly promoted `scope="world"` flags
+        # from sibling runs in the same world without leaking timeline-local events.
+        if world_id:
+            _existing_flag_keys = {str(f.get("key") or "").lower() for f in world_flags}
+            _shared = [
+                f for f in shared_world_flags(session, world_id, exclude_timeline_id=active_timeline_id)
+                if str(f.get("key") or "").lower() not in _existing_flag_keys
+            ]
+            if _shared:
+                snap_lines.append(
+                    "Shared World Canon Flags: "
+                    + " ; ".join(str(f.get("summary") or f.get("key")) for f in _shared[:5])
+                )
+
         threads = [t for t in normalize_consequence_threads(state_snapshot) if t.get("status") != "resolved"]
         if threads:
             thread_lines = [
@@ -1239,6 +1324,15 @@ def build_system_prompt_sections(
                 for t in threads[-6:]
             ]
             snap_lines.append("Active Consequence Threads & Rumors: " + " | ".join(thread_lines))
+
+        factions = normalize_factions(state_snapshot)
+        if factions:
+            _f_lines = [
+                f"{f['name']}: {f['status']} (standing {f['standing']:+d}, heat {f['heat']})"
+                + (f" — {f['note']}" if f.get("note") else "")
+                for f in factions[:6]
+            ]
+            snap_lines.append("Faction Standing & Heat: " + " | ".join(_f_lines))
 
         extras = normalize_scene_extras(state_snapshot)
         if extras:
@@ -1253,6 +1347,16 @@ def build_system_prompt_sections(
             iface_state = lens_state.get("interface_sandbox")
             if isinstance(iface_state, dict) and iface_state:
                 snap_lines.append(f"Active Interface State: {iface_state}")
+            dating_state = lens_state.get("dating_affinity")
+            if isinstance(dating_state, dict) and dating_state:
+                _parts = [f"{k}: {v}" for k, v in dating_state.items() if v not in (None, "", [], {})]
+                if _parts:
+                    snap_lines.append("Relationship / Dating Vibe: " + " | ".join(_parts[:4]))
+            ttrpg_state = lens_state.get("ttrpg_mechanics")
+            if isinstance(ttrpg_state, dict) and ttrpg_state:
+                _parts = [f"{k}: {v}" for k, v in ttrpg_state.items() if v not in (None, "", [], {})]
+                if _parts:
+                    snap_lines.append("TTRPG / Mechanics State: " + " | ".join(_parts[:4]))
         if state_snapshot.get("emotional_tone"):
             snap_lines.append(f"Emotional Tone: {state_snapshot['emotional_tone']}")
         if state_snapshot.get("scene_tension") is not None:
@@ -1458,6 +1562,7 @@ def build_system_prompt_sections(
                 limit=_mem_top_k,
                 q_vec=_q_vec if _mem_query == _lorebook_query else None,
                 q_vec_computed=_mem_query == _lorebook_query,
+                timeline_id=active_timeline_id,
             )
             if _memories:
                 mem_block = "\n".join(f"- {m.content}" for m in _memories)
@@ -1854,6 +1959,7 @@ def build_chat_context_with_sections(
     director_directive: str | None = None,
     user_directive: str | None = None,
     skip_reranker: bool = False,
+    active_timeline_id: str | None = None,
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     """
     Build the complete chat context AND the sections it was assembled from.
@@ -1938,6 +2044,7 @@ def build_chat_context_with_sections(
         director_directive=director_directive,
         user_directive=user_directive,
         skip_reranker=skip_reranker,
+        active_timeline_id=active_timeline_id,
     )
     system_prompt = "\n\n".join(s["content"] for s in sections)
 
@@ -2334,6 +2441,7 @@ def chat_context_kwargs(chat, *, characters=None, session=None, **overrides) -> 
         "persona_description": persona_description,
         "world_role": getattr(chat, "world_role", None),
         "world_id": world.id if world is not None else getattr(chat, "world_id", None),
+        "active_timeline_id": getattr(chat, "timeline_id", None),
         "story_time": getattr(chat, "story_time", None),
         "story_location": getattr(chat, "story_location", None),
         "location_id": chat_location_id,
@@ -2500,6 +2608,7 @@ def story_context_kwargs(
         "persona_name": sanitize_persona_name(persona_name) if persona_name else None,
         "persona_description": persona_description,
         "world_id": world.id if world is not None else getattr(story, "world_id", None),
+        "active_timeline_id": getattr(story, "timeline_id", None),
         "story_genre": story.genre,
         "story_memory": story.memory,
         "story_pov": story.pov,
@@ -2584,8 +2693,14 @@ def build_context(
         **kwargs,
     )
 
-    # Inject relevant compressed TimelineEpisodes for long-running chats (Rolling Episodic Memory)
-    if workspace == "chat" and entity is not None and getattr(entity, "id", None) and not kwargs.get("skip_reranker"):
+    # Inject relevant compressed TimelineEpisodes for any timeline-backed chat or story
+    _ep_timeline_id = getattr(entity, "timeline_id", None) if entity is not None else None
+    if (
+        (workspace == "chat" or _ep_timeline_id)
+        and entity is not None
+        and getattr(entity, "id", None)
+        and not kwargs.get("skip_reranker")
+    ):
         try:
             from services.rag_spaces_service import hybrid_rerank_episodes
 
@@ -2596,8 +2711,8 @@ def build_context(
                 ).strip()
             _episodes = hybrid_rerank_episodes(
                 session,
-                chat_id=entity.id,
-                timeline_id=getattr(entity, "timeline_id", None),
+                chat_id=entity.id if workspace == "chat" else None,
+                timeline_id=_ep_timeline_id,
                 query=_ep_query or getattr(entity, "name", "") or "recent events",
                 limit=3,
             )

@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
 import toast from 'react-hot-toast';
 import {
     Activity,
+    BookOpen,
     Briefcase,
     Clock,
     Compass,
+    Dices,
     Flame,
     Heart,
     Loader2,
@@ -17,7 +20,7 @@ import {
     Users,
 } from 'lucide-react';
 import { api } from '../../api';
-import { useWorldDashboard } from '../../hooks/useWorlds';
+import { useWorldDashboard, useWorldPresence } from '../../hooks/useWorlds';
 import DiscoveredNpcsCard from './DiscoveredNpcsCard';
 import MacroText from '../common/MacroText';
 import { buildMacroCtx } from '../../utils/macroTokens';
@@ -55,6 +58,20 @@ const LENS_META = [
  *   - Persona + Per-World Role + Inventory + Bound Interfaces
  *   - Per-World Simulation Lenses (toggleable live)
  */
+function formatDeadlineBadge(thread, curDay, curTick, ticksPerDay) {
+    if (typeof thread?.due_day !== 'number') return null;
+    const dueTick = typeof thread.due_tick === 'number' ? thread.due_tick : 0;
+    const tpd = Math.max(1, ticksPerDay || 1440);
+    const delta = (thread.due_day * tpd + dueTick) - ((curDay || 1) * tpd + (typeof curTick === 'number' ? curTick : 0));
+    if (delta <= 0) {
+        return { label: thread.deadline_label ? `OVERDUE · ${thread.deadline_label}` : 'OVERDUE', overdue: true };
+    }
+    const hrs = Math.floor(delta / 60);
+    const mins = delta % 60;
+    const span = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+    return { label: thread.deadline_label ? `Due in ${span} · ${thread.deadline_label}` : `Due in ${span}`, overdue: false };
+}
+
 export default function WorldLedgerDrawer({
     activeChat,
     activeWorld,
@@ -62,20 +79,29 @@ export default function WorldLedgerDrawer({
     onRefreshRun,
     onUpdateChat,
 }) {
+    const navigate = useNavigate();
     const [subTab, setSubTab] = useState('world'); // 'world' | 'persona' | 'lenses'
     const [pulsing, setPulsing] = useState(false);
     const [pulseReason, setPulseReason] = useState('');
     const [roleDraft, setRoleDraft] = useState(activeChat?.world_role || '');
     const [savingRole, setSavingRole] = useState(false);
     const [togglingLens, setTogglingLens] = useState(null);
+    const [handingOff, setHandingOff] = useState(false);
+    const [lastCheck, setLastCheck] = useState(null);
 
     const worldId = activeChat?.world_id || activeWorld?.id || null;
     const timelineId = activeChat?.timeline_id || null;
     const { data: dashboard, refetch: refetchDashboard } = useWorldDashboard(worldId, timelineId || 'latest');
+    const [consolidating, setConsolidating] = useState(false);
 
     const snap = activeChat?.state_snapshot || {};
     const clock = snap.world_clock || {};
     const cal = resolveCalendar(dashboard?.world || activeWorld);
+    const { data: livePresence } = useWorldPresence(
+        worldId,
+        typeof clock.tick === 'number' ? clock.tick : null,
+        timelineId || null,
+    );
     const formattedClock = formatWorldClock(
         cal,
         clock.day || 1,
@@ -121,7 +147,13 @@ export default function WorldLedgerDrawer({
                 reason: pulseReason.trim() || label,
                 use_llm: true,
             });
-            toast.success(`World Pulse: ${res?.clock?.formatted || label}`);
+            const evCount = Array.isArray(res?.triggered_events) ? res.triggered_events.length : 0;
+            const rumCount = Array.isArray(res?.rumor_spreads) ? res.rumor_spreads.length : 0;
+            const extrasNote = [
+                evCount > 0 ? `${evCount} event${evCount === 1 ? '' : 's'}` : '',
+                rumCount > 0 ? `${rumCount} rumor${rumCount === 1 ? '' : 's'} spread` : '',
+            ].filter(Boolean).join(' · ');
+            toast.success(`${res?.clock?.formatted || label}${extrasNote ? ` · ${extrasNote}` : ''}`);
             setPulseReason('');
             onRefreshRun?.();
             refetchDashboard?.();
@@ -145,6 +177,33 @@ export default function WorldLedgerDrawer({
         }
     };
 
+    const handleContinueAsStory = async () => {
+        if (!timelineId || handingOff) return;
+        setHandingOff(true);
+        try {
+            const res = await api.post(`/api/v2/timelines/${timelineId}/open-story`, {});
+            const storyId = res?.story_id;
+            const chapterId = res?.chapter_id;
+            if (!storyId) throw new Error('Could not open Narrative Story mode on this timeline');
+            toast.success(res?.created ? 'Opened Narrative Story mode on this shared timeline' : 'Switched to Narrative Story mode');
+            navigate(chapterId ? `/story/${storyId}/chapter/${chapterId}` : `/story/${storyId}`);
+        } catch (err) {
+            toast.error(err?.message || 'Story mode switch failed');
+        } finally {
+            setHandingOff(false);
+        }
+    };
+
+    const handleQuickRoll = () => {
+        const d1 = 1 + Math.floor(Math.random() * 6);
+        const d2 = 1 + Math.floor(Math.random() * 6);
+        const skillBonus = Math.min(3, Math.floor(userSkills.length / 2));
+        const total = d1 + d2 + skillBonus;
+        const target = 6 + Math.max(1, Math.round(Number(snap.scene_tension) || 2));
+        const outcome = total >= target + 2 ? 'Strong Success' : total >= target ? 'Success' : total >= target - 2 ? 'Mixed / Cost' : 'Setback';
+        setLastCheck({ d1, d2, skillBonus, total, target, outcome });
+    };
+
     const handleToggleLens = async (lensId) => {
         if (!worldId || togglingLens) return;
         setTogglingLens(lensId);
@@ -165,9 +224,9 @@ export default function WorldLedgerDrawer({
             });
             refetchDashboard?.();
             onRefreshRun?.();
-            toast.success('Updated world simulation lenses');
+            toast.success('Updated play style for this world');
         } catch (err) {
-            toast.error(err?.message || 'Failed to update lenses');
+            toast.error(err?.message || 'Failed to update play style');
         } finally {
             setTogglingLens(null);
         }
@@ -180,7 +239,7 @@ export default function WorldLedgerDrawer({
                 {[
                     { id: 'world', label: 'World', icon: Compass },
                     { id: 'persona', label: 'You', icon: User },
-                    { id: 'lenses', label: 'Lenses', icon: Sparkles },
+                    { id: 'lenses', label: 'Play Style', icon: Sparkles },
                 ].map(({ id, label, icon: Icon }) => (
                     <button
                         key={id}
@@ -204,11 +263,11 @@ export default function WorldLedgerDrawer({
                 <div className="space-y-4">
                     {/* Clock & World Pulse Controls */}
                     <div className="rounded-xl border border-cyan-400/20 bg-cyan-950/15 p-3 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                            <span className="text-2xs font-semibold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
-                                <Clock size={12} /> Living World Clock
+                        <div className="space-y-1">
+                            <span className="text-2xs font-semibold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5 whitespace-nowrap">
+                                <Clock size={12} className="shrink-0" /> Living World Clock
                             </span>
-                            <span className="text-xs font-semibold text-white">{formattedClock}</span>
+                            <div className="text-xs font-semibold text-white leading-snug">{formattedClock}</div>
                         </div>
                         {activeChat?.story_location && (
                             <div className="text-xs text-gray-300 flex items-center gap-1.5">
@@ -247,10 +306,231 @@ export default function WorldLedgerDrawer({
                                 onClick={() => handleWorldPulse({ minutes: 240, label: 'Advancing to the next phase' })}
                                 className="px-2 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/35 text-2xs font-semibold text-cyan-100 transition-colors disabled:opacity-50"
                             >
-                                World Pulse
+                                Pass Time
                             </button>
                         </div>
+                        {timelineId && (
+                            <button
+                                type="button"
+                                data-testid="continue-as-story-btn"
+                                disabled={handingOff}
+                                onClick={handleContinueAsStory}
+                                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/30 text-2xs font-semibold text-indigo-200 transition-colors disabled:opacity-50"
+                            >
+                                {handingOff ? <Loader2 size={11} className="animate-spin" /> : <BookOpen size={11} />}
+                                <span>Switch to Narrative Story (Shared Timeline)</span>
+                            </button>
+                        )}
                     </div>
+
+                    {/* Clickable Connected Exits (spatial travel straight from Chat) */}
+                    {timelineId && (() => {
+                        const locs = Array.isArray(dashboard?.locations) ? dashboard.locations : [];
+                        const edges = Array.isArray(dashboard?.location_edges) ? dashboard.location_edges : [];
+                        let curLocId = activeChat?.location_id || locs.find((l) => (l.name || '').trim().toLowerCase() === curLocName)?.id;
+                        if (!curLocId && curLocName && locs.length > 0) {
+                            const matched = locs.find((l) => curLocName.includes((l.name || '').trim().toLowerCase()));
+                            curLocId = matched?.id || null;
+                        }
+                        if (locs.length < 2) return null;
+                        const locById = Object.fromEntries(locs.map((l) => [l.id, l]));
+                        const exits = [];
+                        const seen = new Set();
+                        const collectEdgesFor = (anchorId) => {
+                            for (const ed of edges) {
+                                const srcId = ed.source_location_id || ed.source_entity_id;
+                                const dstId = ed.target_location_id || ed.target_entity_id;
+                                const bidir = ed.bidirectional !== false && ed.edge_metadata?.bidirectional !== false;
+                                let destId = null;
+                                if (srcId === anchorId) destId = dstId;
+                                else if (bidir && dstId === anchorId) destId = srcId;
+                                if (!destId || seen.has(destId) || !locById[destId] || destId === curLocId) continue;
+                                seen.add(destId);
+                                exits.push({
+                                    id: destId,
+                                    name: locById[destId].name,
+                                    mins: ed.travel_ticks || ed.edge_metadata?.travel_ticks || 20,
+                                    desc: ed.route_desc || ed.edge_metadata?.route_desc || ed.terrain || ed.edge_metadata?.terrain || '',
+                                });
+                            }
+                        };
+                        if (curLocId) collectEdgesFor(curLocId);
+                        // If the player stepped into a transient auto-discovered sub-area with no graph edges yet,
+                        // resolve exits from the parent named location referenced in its name.
+                        if (exits.length === 0 && curLocName) {
+                            const parentLoc = locs.find(
+                                (l) => l.id !== curLocId && l.name && curLocName.includes(l.name.trim().toLowerCase())
+                            );
+                            if (parentLoc) {
+                                exits.push({ id: parentLoc.id, name: parentLoc.name, mins: 5, desc: 'Back to main area' });
+                                seen.add(parentLoc.id);
+                                collectEdgesFor(parentLoc.id);
+                            }
+                        }
+                        if (exits.length === 0) return null;
+                        return (
+                            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2">
+                                <span className="text-2xs font-semibold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                                    <Compass size={12} /> Connected Places ({exits.length})
+                                </span>
+                                <div className="space-y-1.5">
+                                    {exits.slice(0, 6).map((ex) => (
+                                        <button
+                                            key={ex.id}
+                                            type="button"
+                                            disabled={pulsing}
+                                            onClick={async () => {
+                                                setPulsing(true);
+                                                try {
+                                                    await api.post(`/api/v2/timelines/${timelineId}/travel`, {
+                                                        destination_location_id: ex.id,
+                                                    });
+                                                    toast.success(`Traveled to ${ex.name} (+${ex.mins}m)`);
+                                                    refetchDashboard?.();
+                                                    onRefreshRun?.();
+                                                } catch (err) {
+                                                    toast.error(err?.message || 'Travel failed');
+                                                } finally {
+                                                    setPulsing(false);
+                                                }
+                                            }}
+                                            className="w-full text-left rounded-lg bg-black/35 hover:bg-cyan-500/15 border border-white/10 hover:border-cyan-400/35 px-2.5 py-1.5 transition-colors disabled:opacity-50"
+                                        >
+                                            <div className="flex items-center justify-between gap-2 text-xs text-gray-200 font-medium">
+                                                <span className="truncate">{ex.name}</span>
+                                                <span className="text-2xs text-cyan-300 shrink-0">{ex.mins}m</span>
+                                            </div>
+                                            {ex.desc && <div className="text-2xs text-gray-400 truncate">{ex.desc}</div>}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        );
+                    })()}
+
+                    {/* Elsewhere Right Now (Live Schedule / Whereabouts) */}
+                    {livePresence && (() => {
+                        const hereIds = new Set();
+                        const locNames = Object.fromEntries(
+                            (Array.isArray(dashboard?.locations) ? dashboard.locations : []).map((l) => [l.id, l.name])
+                        );
+                        const allByLoc = livePresence.by_location || {};
+                        const elsewhere = [];
+                        for (const [locId, rows] of Object.entries(allByLoc)) {
+                            const locLabel = locNames[locId] || '';
+                            for (const row of rows || []) {
+                                if (row.cast_tier === 'role') continue;
+                                const rLocName = row.location_name || locLabel;
+                                const rLoc = rLocName.trim().toLowerCase();
+                                const rid = row.character_id || row.id;
+                                if (curLocName && rLoc === curLocName) hereIds.add(rid);
+                                else elsewhere.push({ ...row, _key: rid, location_name: rLocName });
+                            }
+                        }
+                        if (elsewhere.length === 0) return null;
+                        return (
+                            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2">
+                                <span className="text-2xs font-semibold uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
+                                    <Users size={12} /> Elsewhere Right Now ({elsewhere.length})
+                                </span>
+                                <div className="space-y-1">
+                                    {elsewhere.slice(0, 5).map((npc) => (
+                                        <div key={npc._key} className="flex items-center justify-between gap-2 text-2xs rounded-lg bg-black/30 px-2.5 py-1.5 border border-white/[0.06]">
+                                            <span className="text-gray-200 font-medium truncate">{npc.name}</span>
+                                            <span className="text-gray-400 truncate max-w-[140px]">
+                                                <MapPin size={9} className="inline mr-0.5 text-cyan-400" />
+                                                {npc.location_name || 'Unknown'}
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        );
+                    })()}
+
+                    {/* Relationship Arcs (Dating / Social Sim Lens) */}
+                    {relationships.length > 0 && effectiveLenses.includes('dating_affinity') && (
+                        <div className="rounded-xl border border-pink-400/20 bg-pink-950/15 p-3 space-y-2">
+                            <span className="text-2xs font-semibold uppercase tracking-wider text-pink-300 flex items-center gap-1.5">
+                                <Heart size={12} /> Relationships &amp; Arcs ({relationships.length})
+                            </span>
+                            <div className="space-y-1.5">
+                                {relationships.slice(0, 6).map((rel, idx) => {
+                                    const name = rel?.name || rel?.target || rel?.character || `NPC ${idx + 1}`;
+                                    const stage = rel?.stage || rel?.status || null;
+                                    const aff = typeof rel?.affinity === 'number' ? rel.affinity : (typeof rel?.affection === 'number' ? rel.affection : null);
+                                    const reason = rel?.last_shift_reason || rel?.reason || rel?.impression || null;
+                                    return (
+                                        <div key={idx} className="rounded-lg bg-black/35 border border-pink-400/15 px-2.5 py-1.5 space-y-0.5">
+                                            <div className="flex items-center justify-between gap-2 text-xs">
+                                                <span className="font-semibold text-pink-100 truncate">{name}</span>
+                                                <span className="text-2xs text-pink-300 shrink-0">
+                                                    {stage ? stage : ''}{aff != null ? `${stage ? ' · ' : ''}${aff}%` : ''}
+                                                </span>
+                                            </div>
+                                            {reason && <p className="text-2xs text-gray-400 leading-snug">{reason}</p>}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Lorekeeper Memory Maintenance (moved out of Canon Lorebook) */}
+                    {worldId && (
+                        <button
+                            type="button"
+                            disabled={consolidating}
+                            onClick={async () => {
+                                setConsolidating(true);
+                                try {
+                                    const res = await api.post(`/api/v2/worlds/${worldId}/lorekeeper/consolidate`, {});
+                                    if ((res?.consolidated_groups || 0) > 0) {
+                                        toast.success(`Consolidated ${res.consolidated_groups} memory groups`);
+                                    } else {
+                                        toast.success(`Reviewed ${res?.reviewed || 0} memories — clean`);
+                                    }
+                                    onRefreshRun?.();
+                                } catch (err) {
+                                    toast.error(err?.message || 'Lorekeeper consolidation failed');
+                                } finally {
+                                    setConsolidating(false);
+                                }
+                            }}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500/10 hover:bg-purple-500/20 border border-purple-400/25 text-2xs font-medium text-purple-200 transition-colors disabled:opacity-50"
+                            title="Merge duplicate run memories and refresh semantic embeddings"
+                        >
+                            {consolidating ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
+                            {consolidating ? 'Consolidating memories…' : 'Consolidate Memories (Lorekeeper)'}
+                        </button>
+                    )}
+
+                    {/* Faction Standing & Heat */}
+                    {Array.isArray(snap.factions) && snap.factions.length > 0 && (
+                        <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2">
+                            <span className="text-2xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                                <Shield size={12} /> Factions &amp; Standing ({snap.factions.length})
+                            </span>
+                            <div className="space-y-1.5">
+                                {snap.factions.slice(0, 6).map((f) => (
+                                    <div key={f.name} className="rounded-lg bg-black/35 border border-white/10 px-2.5 py-1.5 space-y-1">
+                                        <div className="flex items-center justify-between gap-2 text-xs">
+                                            <span className="font-medium text-gray-100 truncate">{f.name}</span>
+                                            <span className="text-2xs uppercase tracking-wider text-amber-200/90 shrink-0">
+                                                {f.status || 'neutral'}
+                                            </span>
+                                        </div>
+                                        <div className="flex items-center gap-2 text-2xs text-gray-400">
+                                            <span>Standing {f.standing >= 0 ? `+${f.standing}` : f.standing}</span>
+                                            <span className="text-white/20">·</span>
+                                            <span className={f.heat >= 50 ? 'text-rose-300 font-semibold' : ''}>Heat {f.heat}</span>
+                                        </div>
+                                        {f.note && <div className="text-2xs text-gray-400 truncate">{f.note}</div>}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
 
                     {/* Active Consequence Threads & Rumors */}
                     <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2">
@@ -261,29 +541,45 @@ export default function WorldLedgerDrawer({
                         </div>
                         {activeThreads.length > 0 ? (
                             <div className="space-y-1.5">
-                                {activeThreads.map((t) => (
-                                    <div key={t.id} className="rounded-lg bg-black/35 border border-white/10 p-2 space-y-1">
-                                        <div className="flex items-center gap-1.5">
-                                            <span className={clsx(
-                                                'text-3xs px-1.5 py-0.5 rounded uppercase font-semibold',
-                                                t.status === 'escalating'
-                                                    ? 'bg-red-500/20 text-red-200 border border-red-400/30'
-                                                    : 'bg-amber-500/15 text-amber-200 border border-amber-400/25'
-                                            )}>
-                                                {t.scope} · {t.status}
-                                            </span>
-                                            {t.location && (
-                                                <span className="text-3xs text-gray-500 truncate">{t.location}</span>
+                                {activeThreads.map((t) => {
+                                    const dl = formatDeadlineBadge(t, clock.day || 1, clock.tick, cal.ticks_per_day);
+                                    return (
+                                        <div key={t.id} className="rounded-lg bg-black/35 border border-white/10 p-2 space-y-1">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                <span className={clsx(
+                                                    'text-3xs px-1.5 py-0.5 rounded uppercase font-semibold whitespace-nowrap shrink-0',
+                                                    t.status === 'escalating'
+                                                        ? 'bg-red-500/20 text-red-200 border border-red-400/30'
+                                                        : 'bg-amber-500/15 text-amber-200 border border-amber-400/25'
+                                                )}>
+                                                    {t.scope} · {t.status}
+                                                </span>
+                                                {dl && (
+                                                    <span
+                                                        data-testid="thread-deadline-badge"
+                                                        className={clsx(
+                                                            'text-3xs px-1.5 py-0.5 rounded font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1',
+                                                            dl.overdue
+                                                                ? 'bg-rose-500/25 text-rose-200 border border-rose-400/40'
+                                                                : 'bg-cyan-500/15 text-cyan-200 border border-cyan-400/30'
+                                                        )}
+                                                    >
+                                                        <Clock size={9} /> {dl.label}
+                                                    </span>
+                                                )}
+                                                {t.location && (
+                                                    <span className="text-3xs text-gray-500 truncate">{t.location}</span>
+                                                )}
+                                            </div>
+                                            <p className="text-xs text-gray-200 leading-snug">{t.summary}</p>
+                                            {Array.isArray(t.witnesses) && t.witnesses.length > 0 && (
+                                                <div className="text-3xs text-gray-400">
+                                                    Witnesses: {t.witnesses.join(', ')}
+                                                </div>
                                             )}
                                         </div>
-                                        <p className="text-xs text-gray-200 leading-snug">{t.summary}</p>
-                                        {Array.isArray(t.witnesses) && t.witnesses.length > 0 && (
-                                            <div className="text-3xs text-gray-400">
-                                                Witnesses: {t.witnesses.join(', ')}
-                                            </div>
-                                        )}
-                                    </div>
-                                ))}
+                                    );
+                                })}
                             </div>
                         ) : (
                             <p className="text-xs text-gray-500">
@@ -375,6 +671,73 @@ export default function WorldLedgerDrawer({
                         </div>
                     )}
 
+                    {/* TTRPG Resources & Conditions */}
+                    {effectiveLenses.includes('ttrpg_mechanics') && (() => {
+                        const ttrpg = lensState?.ttrpg_mechanics || {};
+                        const conds = Array.isArray(ttrpg.conditions) ? ttrpg.conditions : [];
+                        const hasCurrency = typeof ttrpg.currency === 'number';
+                        const hasRank = Boolean(ttrpg.rank);
+                        if (!hasCurrency && !hasRank && conds.length === 0 && userSkills.length === 0) return null;
+                        return (
+                            <div className="rounded-xl border border-amber-400/25 bg-amber-950/15 p-3 space-y-2">
+                                <div className="text-2xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                                    <Shield size={12} /> Character Sheet
+                                </div>
+                                <div className="flex flex-wrap gap-2 text-xs">
+                                    {hasRank && (
+                                        <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/25 text-amber-100 font-semibold">
+                                            Rank: {ttrpg.rank}
+                                        </span>
+                                    )}
+                                    {hasCurrency && (
+                                        <span className="px-2 py-0.5 rounded-lg bg-yellow-500/15 border border-yellow-400/25 text-yellow-100 font-mono">
+                                            {ttrpg.currency} {ttrpg.currency_name || 'coin'}
+                                        </span>
+                                    )}
+                                </div>
+                                {conds.length > 0 && (
+                                    <div className="flex flex-wrap gap-1">
+                                        {conds.map((c, i) => (
+                                            <span key={i} className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-400/25 text-rose-200 text-2xs">
+                                                {String(c)}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                                {userSkills.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 pt-1">
+                                        {userSkills.slice(0, 10).map((sk, i) => (
+                                            <span key={i} className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-gray-200 text-2xs">
+                                                {typeof sk === 'string' ? sk : (sk?.name || String(sk))}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })()}
+
+                    {/* Time-Loop Continuity (Persona-retained memories only) */}
+                    {snap.time_loop && typeof snap.time_loop === 'object' && (
+                        <div className="rounded-xl border border-cyan-400/30 bg-cyan-950/20 p-3 space-y-1.5">
+                            <div className="text-2xs font-semibold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                                <Clock size={12} /> Time Loop #{snap.time_loop.loop_count || 1}
+                            </div>
+                            <p className="text-2xs text-gray-300">
+                                World reset to an earlier commit; only your Persona retains prior knowledge and skills.
+                            </p>
+                            {Array.isArray(snap.time_loop.retained_memories) && snap.time_loop.retained_memories.length > 0 && (
+                                <ul className="space-y-1 pt-1">
+                                    {snap.time_loop.retained_memories.slice(0, 5).map((m, idx) => (
+                                        <li key={idx} className="text-2xs text-cyan-100/90 pl-2 border-l border-cyan-400/40">
+                                            {m}
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </div>
+                    )}
+
                     {/* Inventory / Possessions */}
                     <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 space-y-2">
                         <div className="text-2xs font-semibold uppercase tracking-wider text-gray-300 flex items-center gap-1.5">
@@ -449,16 +812,32 @@ export default function WorldLedgerDrawer({
                             )}
                             {relationships.length > 0 ? (
                                 <div className="space-y-2">
-                                    {relationships.map((r, i) => (
-                                        <div key={i} className="text-xs bg-black/35 rounded-lg px-2.5 py-2 border border-white/10 space-y-0.5">
-                                            <div className="font-semibold text-white">
-                                                <MacroText text={r.target_name || ''} ctx={macroCtx} />
+                                    {relationships.map((r, i) => {
+                                        const pct = typeof r.affinity === 'number' ? Math.max(0, Math.min(100, r.affinity)) : null;
+                                        return (
+                                            <div key={i} className="text-xs bg-black/35 rounded-lg px-2.5 py-2 border border-white/10 space-y-1">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="font-semibold text-white">
+                                                        <MacroText text={r.target_name || ''} ctx={macroCtx} />
+                                                    </span>
+                                                    {pct !== null && (
+                                                        <span className="text-3xs font-mono text-pink-200/90">{pct}/100</span>
+                                                    )}
+                                                </div>
+                                                {pct !== null && (
+                                                    <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                                                        <div
+                                                            className="h-full rounded-full bg-gradient-to-r from-pink-500 to-rose-400 transition-all"
+                                                            style={{ width: `${pct}%` }}
+                                                        />
+                                                    </div>
+                                                )}
+                                                <div className="text-2xs text-pink-200/90 leading-snug">
+                                                    <MacroText text={r.status || ''} ctx={macroCtx} />
+                                                </div>
                                             </div>
-                                            <div className="text-2xs text-pink-200/90 leading-snug">
-                                                <MacroText text={r.status || ''} ctx={macroCtx} />
-                                            </div>
-                                        </div>
-                                    ))}
+                                        );
+                                    })}
                                 </div>
                             ) : (
                                 <p className="text-xs text-gray-500">
@@ -496,6 +875,24 @@ export default function WorldLedgerDrawer({
                                     ))}
                                 </div>
                             )}
+                            <div className="pt-1 space-y-1.5">
+                                <button
+                                    type="button"
+                                    data-testid="ttrpg-quick-roll-btn"
+                                    onClick={handleQuickRoll}
+                                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-2xs font-semibold text-amber-100 transition-colors"
+                                >
+                                    <Dices size={12} /> Roll 2d6 Check (vs DC {6 + Math.max(1, Math.round(Number(snap.scene_tension) || 2))})
+                                </button>
+                                {lastCheck && (
+                                    <div className="rounded-lg bg-black/45 border border-amber-400/20 px-2.5 py-1.5 text-2xs flex items-center justify-between gap-2">
+                                        <span className="font-mono text-gray-300">
+                                            [{lastCheck.d1}+{lastCheck.d2}]{lastCheck.skillBonus > 0 ? `+${lastCheck.skillBonus}` : ''} = <strong className="text-white">{lastCheck.total}</strong>
+                                        </span>
+                                        <span className="font-semibold text-amber-200">{lastCheck.outcome}</span>
+                                    </div>
+                                )}
+                            </div>
                         </div>
                     )}
 
@@ -504,6 +901,15 @@ export default function WorldLedgerDrawer({
                             <div className="text-2xs font-semibold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
                                 <Terminal size={12} /> Interface Sandbox State
                             </div>
+                            {Array.isArray(lensState?.interface_sandbox?.active_effects) && lensState.interface_sandbox.active_effects.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                    {lensState.interface_sandbox.active_effects.map((eff, i) => (
+                                        <span key={i} className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-2xs text-emerald-100">
+                                            {typeof eff === 'string' ? eff : JSON.stringify(eff)}
+                                        </span>
+                                    ))}
+                                </div>
+                            )}
                             <pre className="text-2xs text-emerald-200/85 bg-black/45 rounded-lg p-2 overflow-x-auto border border-emerald-400/15">
                                 {JSON.stringify(lensState.interface_sandbox || { status: 'ready' }, null, 2)}
                             </pre>

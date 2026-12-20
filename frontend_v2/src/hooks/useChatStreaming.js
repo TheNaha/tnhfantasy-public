@@ -81,6 +81,9 @@ export function useChatStreaming({
         const pendingStream = new Map();
         let flushTimer = null;
 
+        const resolveProgress = (j, fallback = null) =>
+            j?.progress > 0 ? j.progress : (j?.overall_progress ?? j?.progress ?? fallback);
+
         const applyStreamUpdate = (job) => {
             const streamText = job.text ?? job.message ?? null;
             const meta = jobMetadata(job);
@@ -138,7 +141,7 @@ export function useChatStreaming({
                     chatId: eventChatId,
                     type: meta.workspace || existingJob?.type,
                     taskType: job.task_type ?? existingJob?.taskType ?? null,
-                    progress: job.overall_progress ?? job.progress ?? null,
+                    progress: resolveProgress(job),
                     directorDecision: existingJob?.directorDecision || meta.context_trace?.director_decision || null,
                     contextTrace: existingJob?.contextTrace || meta.context_trace || null,
                     continuationOfJobId: meta.continuation_of_job_id || existingJob?.continuationOfJobId || null,
@@ -187,7 +190,7 @@ export function useChatStreaming({
                 chatId: eventChatId,
                 type: meta.workspace,
                 taskType: job.task_type ?? null,
-                progress: job.overall_progress ?? job.progress ?? null,
+                progress: resolveProgress(job),
                 continuationOfJobId: meta.continuation_of_job_id || null,
             });
 
@@ -227,7 +230,7 @@ export function useChatStreaming({
                 chatId: meta.chat_id || existing.chatId,
                 type: existing.type ?? meta.workspace,
                 taskType: job.task_type ?? existing.taskType,
-                progress: existing.progress ?? job.overall_progress ?? job.progress ?? null
+                progress: existing.progress ?? resolveProgress(job)
             });
         });
 
@@ -245,7 +248,7 @@ export function useChatStreaming({
             const phaseLabel = phase === 'upload' ? 'Uploading…' : 'Saving…';
 
             // Do not reset progress on this event.
-            const progress = job.overall_progress ?? job.progress ?? existing?.progress ?? null;
+            const progress = resolveProgress(job, existing?.progress ?? null);
 
             setStreamingJob(queryClient, eventId, {
                 // The backend's status, not a phase label in a vocabulary of

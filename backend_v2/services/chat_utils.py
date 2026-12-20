@@ -617,6 +617,12 @@ def infer_world_simulation_lenses(world, characters: list | None = None) -> list
     lenses: list[str] = []
 
     has_interface = any(is_interface_or_object_presence(getattr(c, "presence_kind", None)) for c in chars)
+    has_living_main = any(
+        not is_interface_or_object_presence(getattr(c, "presence_kind", None))
+        and not is_setting_presence(getattr(c, "presence_kind", None))
+        and effective_cast_tier(c) != "role"
+        for c in chars
+    )
     if has_interface:
         lenses.append("interface_sandbox")
 
@@ -626,6 +632,17 @@ def infer_world_simulation_lenses(world, characters: list | None = None) -> list
         blob_parts.append(str(getattr(c, "description", "") or "")[:400])
         blob_parts.append(" ".join(str(t) for t in (getattr(c, "tags", None) or [])))
     blob = "\n".join(blob_parts).lower()
+
+    interface_markers = (
+        "non-sentient system",
+        "command line",
+        "status window",
+        "system interface",
+        "terminal",
+        "artifact interface",
+    )
+    if "interface_sandbox" not in lenses and any(m in blob for m in interface_markers):
+        lenses.append("interface_sandbox")
 
     ttrpg_markers = (
         "rank",
@@ -665,8 +682,12 @@ def infer_world_simulation_lenses(world, characters: list | None = None) -> list
 
     if any(m in blob for m in ttrpg_markers):
         lenses.append("ttrpg_mechanics")
-    if any(m in blob for m in dating_markers) or not lenses:
+    # Never default Dating & Affinity ON for solo system / no-main-cast worlds.
+    can_default_dating = has_living_main or (not chars and not has_interface)
+    if can_default_dating and (any(m in blob for m in dating_markers) or not lenses):
         if "dating_affinity" not in lenses:
             lenses.append("dating_affinity")
+    if not lenses:
+        lenses.append("interface_sandbox" if has_interface else "ttrpg_mechanics")
 
     return lenses

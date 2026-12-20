@@ -1059,3 +1059,305 @@ def promote_timeline_to_canon(
         "updated_characters": updated_characters,
         "updated_locations": updated_locations,
     }
+
+
+@router.post("/timelines/{timeline_id}/open-story")
+def open_story_on_timeline(
+    timeline_id: str,
+    session: Session = Depends(get_session),
+):
+    """Open (or lazily create) the Narrative Story mode sharing this exact Timeline.
+
+    Unlike fork/branch, this keeps ONE shared `Timeline` row linked to both
+    `timeline.chat_id` and `timeline.story_id`, so advancing time or events in
+    Story immediately updates the Live Chat timeline head (and vice versa).
+    """
+    from core.entities import StoryChapter
+
+    timeline = session.get(Timeline, timeline_id)
+    if not timeline:
+        raise NotFoundError("Timeline", timeline_id)
+
+    if timeline.story_id:
+        existing_story = session.get(Story, timeline.story_id)
+        if existing_story is not None:
+            first_ch = session.exec(
+                select(StoryChapter)
+                .where(StoryChapter.story_id == existing_story.id)
+                .order_by(StoryChapter.chapter_number.desc())
+            ).first()
+            return {
+                "shared": True,
+                "created": False,
+                "timeline_id": timeline.id,
+                "story_id": existing_story.id,
+                "chapter_id": first_ch.id if first_ch else None,
+            }
+
+    chat = session.get(Chat, timeline.chat_id) if timeline.chat_id else None
+    head = timeline_service.head_commit(session, timeline)
+    snap, _ = timeline_service.snapshot_at(session, head) if head else (None, None)
+    lived_state: dict = {}
+    if isinstance(snap, dict):
+        lived_state = copy.deepcopy(snap["state_snapshot"] if isinstance(snap.get("state_snapshot"), dict) else snap)
+    elif chat is not None and isinstance(chat.state_snapshot, dict):
+        lived_state = copy.deepcopy(chat.state_snapshot)
+
+    now = datetime.now(timezone.utc)
+    char_ids: list[str] = []
+    if chat is not None:
+        if chat.character_id:
+            char_ids.append(chat.character_id)
+        for cid in chat.additional_character_ids or []:
+            if cid and cid not in char_ids:
+                char_ids.append(cid)
+
+    story_title = (chat.name if chat else timeline.name) or "Shared Chronicle"
+    story = Story(
+        title=story_title,
+        description=f"Narrative mode sharing timeline '{timeline.name or story_title}'.",
+        world_id=timeline.world_id,
+        timeline_id=timeline.id,
+        chat_id=chat.id if chat else None,
+        character_ids=char_ids,
+        lorebook_ids=list(chat.active_lorebook_ids or []) if chat else [],
+        location_ids=[chat.location_id] if (chat and chat.location_id) else ([timeline.start_location_id] if timeline.start_location_id else []),
+        scenario_id=chat.scenario_id if chat else None,
+        llm_model=chat.llm_model if chat else None,
+        persona_name=chat.persona_name if chat else None,
+        persona_description=chat.persona_description if chat else None,
+        state_snapshot=lived_state,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(story)
+    session.flush()
+
+    loc_label = (
+        (head.clock_location_label if head else None)
+        or (chat.story_location if chat else None)
+        or timeline.start_location_label
+        or "Current Scene"
+    )
+    # Auto-seed a crisp "Previously on..." opening card from the live chat state & recent turns
+    _wc_seed = lived_state.get("world_clock") if isinstance(lived_state.get("world_clock"), dict) else {}
+    _seed_lines = [f"**Previously — {loc_label}** ({_wc_seed.get('time_of_day') or timeline.start_phase or 'Now'})"]
+    if lived_state.get("scene_summary"):
+        _seed_lines.append(str(lived_state["scene_summary"]).strip())
+    elif lived_state.get("character_mood"):
+        _seed_lines.append(f"Mood: {lived_state['character_mood']}")
+    _seed_threads = [t for t in (lived_state.get("consequence_threads") or []) if isinstance(t, dict) and t.get("status") != "resolved"]
+    if _seed_threads:
+        _seed_lines.append("Active threads: " + " · ".join(str(t.get("summary") or "")[:120] for t in _seed_threads[:3]))
+    if chat is not None:
+        from core.entities import Message as _Msg
+        _recent = list(
+            session.exec(
+                select(_Msg).where(_Msg.chat_id == chat.id).order_by(_Msg.created_at.desc()).limit(2)
+            ).all()
+        )
+        for _rm in reversed(_recent):
+            _body = (_rm.content or "").strip()
+            if _body and not _body.startswith("!["):
+                _seed_lines.append(_body[:500])
+    chapter = StoryChapter(
+        story_id=story.id,
+        chapter_number=1,
+        title=f"Chapter 1: {loc_label}",
+        content="\n\n".join(_seed_lines),
+    )
+    session.add(chapter)
+    session.flush()
+
+    timeline.story_id = story.id
+    timeline.updated_at = now
+    session.add(timeline)
+    if chat is not None:
+        chat.story_id = story.id
+        chat.updated_at = now
+        session.add(chat)
+    session.commit()
+    session.refresh(story)
+    session.refresh(chapter)
+    return {
+        "shared": True,
+        "created": True,
+        "timeline_id": timeline.id,
+        "story_id": story.id,
+        "chapter_id": chapter.id,
+    }
+
+
+@router.post("/timelines/{timeline_id}/open-chat")
+def open_chat_on_timeline(
+    timeline_id: str,
+    session: Session = Depends(get_session),
+):
+    """Open (or lazily create) the Live Chat mode sharing this exact Timeline."""
+    timeline = session.get(Timeline, timeline_id)
+    if not timeline:
+        raise NotFoundError("Timeline", timeline_id)
+
+    if timeline.chat_id:
+        existing_chat = session.get(Chat, timeline.chat_id)
+        if existing_chat is not None:
+            return {
+                "shared": True,
+                "created": False,
+                "timeline_id": timeline.id,
+                "chat_id": existing_chat.id,
+            }
+
+    story = session.get(Story, timeline.story_id) if timeline.story_id else None
+    head = timeline_service.head_commit(session, timeline)
+    snap, _ = timeline_service.snapshot_at(session, head) if head else (None, None)
+    lived_state: dict = {}
+    if isinstance(snap, dict):
+        lived_state = copy.deepcopy(snap["state_snapshot"] if isinstance(snap.get("state_snapshot"), dict) else snap)
+    elif story is not None and isinstance(story.state_snapshot, dict):
+        lived_state = copy.deepcopy(story.state_snapshot)
+
+    wc = lived_state.get("world_clock") if isinstance(lived_state.get("world_clock"), dict) else {}
+    char_ids = list(story.character_ids or []) if story else []
+    now = datetime.now(timezone.utc)
+    chat = Chat(
+        name=(story.title if story else timeline.name) or "Shared Run",
+        world_id=timeline.world_id,
+        timeline_id=timeline.id,
+        story_id=story.id if story else None,
+        character_id=char_ids[0] if char_ids else None,
+        additional_character_ids=char_ids[1:],
+        active_lorebook_ids=list(story.lorebook_ids or []) if story else [],
+        location_id=(head.clock_location_id if head else None) or timeline.start_location_id,
+        story_location=(head.clock_location_label if head else None) or wc.get("location") or timeline.start_location_label,
+        story_time=(head.clock_phase if head else None) or wc.get("time_of_day") or timeline.start_phase,
+        scenario_id=story.scenario_id if story else None,
+        llm_model=story.llm_model if story else None,
+        persona_name=story.persona_name if story else None,
+        persona_description=story.persona_description if story else None,
+        state_snapshot=lived_state,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(chat)
+    session.flush()
+
+    timeline.chat_id = chat.id
+    timeline.updated_at = now
+    session.add(timeline)
+    if story is not None:
+        story.chat_id = chat.id
+        story.updated_at = now
+        session.add(story)
+    session.commit()
+    session.refresh(chat)
+    return {
+        "shared": True,
+        "created": True,
+        "timeline_id": timeline.id,
+        "chat_id": chat.id,
+    }
+
+
+class CommitStoryChapterRequest(BaseModel):
+    chapter_id: str | None = None
+    summary: str | None = None
+
+
+@router.post("/timelines/{timeline_id}/commit-story-chapter")
+async def commit_story_chapter_to_timeline(
+    timeline_id: str,
+    req: CommitStoryChapterRequest | None = None,
+    session: Session = Depends(get_session),
+):
+    """Extract state deltas from a Story chapter and seal them onto the shared Timeline.
+
+    When Story advances time, moves locations, or creates consequences, calling
+    this commits the new lived state onto the Timeline head and mirrors it to
+    the linked Live Chat automatically via `sync_timeline_owners`.
+    """
+    from core.entities import StoryChapter
+    from services.world_onboarding_service import _run_llm_completion
+    from services.updater_service import _apply_story_updater_result, snapshot_copy
+
+    data = req or CommitStoryChapterRequest()
+    timeline = session.get(Timeline, timeline_id)
+    if not timeline:
+        raise NotFoundError("Timeline", timeline_id)
+    story = session.get(Story, timeline.story_id) if timeline.story_id else None
+    if not story:
+        raise NotFoundError("Story", timeline.story_id or timeline_id)
+
+    chapter = (
+        session.get(StoryChapter, data.chapter_id)
+        if data.chapter_id
+        else session.exec(
+            select(StoryChapter)
+            .where(StoryChapter.story_id == story.id)
+            .order_by(StoryChapter.chapter_number.desc())
+        ).first()
+    )
+    if not chapter or chapter.story_id != story.id:
+        raise NotFoundError("StoryChapter", data.chapter_id or story.id)
+    prose = (chapter.content or "").strip()
+    if len(prose) < 20:
+        raise ValidationError("Chapter has too little text to sync to the timeline")
+
+    cur_snap = snapshot_copy(story.state_snapshot)
+    wc = cur_snap.get("world_clock") if isinstance(cur_snap.get("world_clock"), dict) else {}
+    sys_prompt = (
+        "Extract ONLY grounded factual deltas from this story chapter as a single JSON object. "
+        "Keys (omit unchanged): story_location, story_time, clock_day_delta, clock_minutes_delta, weather, "
+        "character_mood, current_activity, relationship_status, scene_summary, physical_condition, "
+        "inventory_add, inventory_remove, quests_and_goals, consequence_threads (list of {id, summary, scope, location, witnesses, status}), "
+        "factions (list of {name, standing_delta, heat_delta, note}). Use real names, NEVER {{user}} or {{char}}."
+    )
+    user_msg = (
+        f"Current state: day={wc.get('day', 1)}, time={wc.get('time_of_day', '')}, location={wc.get('location', '')}\n\n"
+        f"Chapter ({chapter.title}):\n{prose[-8000:]}"
+    )
+    raw_json, _eng = await _run_llm_completion(
+        session,
+        kind="world_onboarding",
+        system_prompt=sys_prompt,
+        user_content=user_msg,
+        max_output_tokens=1600,
+        temperature=0.15,
+        timeout=90.0,
+    )
+    if not raw_json:
+        raise ValidationError("Could not extract chapter deltas from LLM right now")
+
+    new_commit = timeline_service.append_commit(
+        session,
+        timeline,
+        kind="story_beat",
+        snapshot_after={"memory": story.memory, "chapter_id": chapter.id, "state_snapshot": copy.deepcopy(story.state_snapshot or {})},
+        clock_day=wc.get("day") if isinstance(wc.get("day"), int) else None,
+        clock_phase=wc.get("time_of_day") if isinstance(wc.get("time_of_day"), str) else None,
+        clock_tick=wc.get("tick") if isinstance(wc.get("tick"), int) else None,
+        clock_location_label=wc.get("location") if isinstance(wc.get("location"), str) else None,
+        summary=(data.summary or f"Story chapter: {chapter.title}")[:160],
+    )
+    session.flush()
+    res = _apply_story_updater_result(
+        session,
+        story_id=story.id,
+        raw_text=raw_json,
+        commit_id=new_commit.id,
+    )
+    session.refresh(story)
+    session.refresh(new_commit)
+    # Mirror updated state onto the sibling Chat even if the updater returned early
+    if not new_commit.snapshot_after or not isinstance(new_commit.snapshot_after, dict):
+        new_commit.snapshot_after = {"memory": story.memory, "chapter_id": chapter.id, "state_snapshot": copy.deepcopy(story.state_snapshot or {})}
+    timeline_service.sync_timeline_owners(session, new_commit)
+    session.commit()
+    return {
+        "timeline_id": timeline.id,
+        "commit_id": new_commit.id,
+        "story_id": story.id,
+        "chapter_id": chapter.id,
+        "applied": res,
+        "world_clock": (story.state_snapshot or {}).get("world_clock"),
+    }

@@ -104,11 +104,14 @@ async def compress_chat_episodes_if_needed(
     if len(summary) < 20:
         return {"created": False, "reason": "llm_empty_summary"}
 
+    from services.timeline_service import current_head_seq
+
     now = datetime.now(timezone.utc)
     ep = TimelineEpisode(
         timeline_id=chat.timeline_id,
         chat_id=chat.id,
         world_id=chat.world_id,
+        commit_seq=current_head_seq(session, chat.timeline_id),
         turn_start=covered_until + 1,
         turn_end=slice_end,
         summary=summary,

@@ -57,6 +57,9 @@ export default function WorldEntityDrawer({
             setDraft({
                 name: entity?.name || '',
                 presence_kind: entity?.presence_kind || 'person',
+                cast_tier: entity?.cast_tier || '',
+                binding_scope: entity?.binding_scope || '',
+                role_function: entity?.role_function || '',
                 default_location: entity?.default_location || locations[0]?.name || '',
                 summary: entity?.summary || '',
                 description: entity?.description || '',
@@ -134,6 +137,9 @@ export default function WorldEntityDrawer({
                 const payload = {
                     name: draft.name.trim(),
                     presence_kind: draft.presence_kind || 'person',
+                    cast_tier: draft.cast_tier?.trim() || null,
+                    binding_scope: draft.binding_scope?.trim() || null,
+                    role_function: draft.role_function?.trim() || null,
                     default_location: draft.default_location?.trim() || null,
                     summary: draft.summary?.trim() || null,
                     description: draft.description?.trim() || '',
@@ -369,6 +375,43 @@ export default function WorldEntityDrawer({
                                         <option value="place">World / Narrator Card</option>
                                     </select>
                                 </div>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label className={labelClass}>Cast Tier</label>
+                                    <select
+                                        value={draft.cast_tier || ''}
+                                        onChange={(e) => setDraft((d) => ({ ...d, cast_tier: e.target.value }))}
+                                        className={fieldClass}
+                                    >
+                                        <option value="">Main Cast (default)</option>
+                                        <option value="role">Role NPC (Pinned Fixture)</option>
+                                        <option value="extra">Transient Extra (Ephemeral)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className={labelClass}>Binding Scope</label>
+                                    <select
+                                        value={draft.binding_scope || ''}
+                                        onChange={(e) => setDraft((d) => ({ ...d, binding_scope: e.target.value }))}
+                                        className={fieldClass}
+                                    >
+                                        <option value="">Location / World Default</option>
+                                        <option value="user">Bound to You (Always Accessible)</option>
+                                        <option value="location">Pinned to Location</option>
+                                        <option value="world">World-Wide Layer</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div>
+                                <label className={labelClass}>Role Function (Optional)</label>
+                                <input
+                                    type="text"
+                                    value={draft.role_function || ''}
+                                    onChange={(e) => setDraft((d) => ({ ...d, role_function: e.target.value }))}
+                                    className={fieldClass}
+                                    placeholder="e.g. Court docket console, corridor cleaner, guild clerk"
+                                />
                             </div>
                             <div>
                                 <label className={labelClass}>Default Location</label>

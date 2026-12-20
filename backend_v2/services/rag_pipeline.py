@@ -97,6 +97,7 @@ def search_memories(
     touch_last_accessed: bool = False,
     q_vec: list[float] | None = None,
     q_vec_computed: bool = False,
+    timeline_id: str | None = None,
 ) -> list[CharacterMemory]:
     """Search a character's memories semantically (pgvector) with a keyword fallback.
 
@@ -128,6 +129,14 @@ def search_memories(
     if not rag_on and query:
         logger.debug("rag_disabled_keyword_fallback", character_id=character_id)
 
+    from sqlalchemy import or_ as _or
+
+    from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
+
+    _mem_ceilings = timeline_ancestry_ceilings(session, timeline_id) if timeline_id else None
+    _mem_vis = timeline_visibility_clause(CharacterMemory, _mem_ceilings)
+    _not_loop_only = _or(CharacterMemory.source_kind.is_(None), CharacterMemory.source_kind != "time_loop")
+
     if q_vec:
         # `.where(distance < cutoff)` is applied in SQL rather than by fetching
         # the top-N and filtering in Python, so the LIMIT means "the N nearest
@@ -138,13 +147,19 @@ def search_memories(
             .where(
                 CharacterMemory.character_id == character_id,
                 CharacterMemory.embedding.is_not(None),
+                _mem_vis,
+                _not_loop_only,
                 CharacterMemory.embedding.cosine_distance(q_vec) < rag_max_distance(),
             )
             .order_by(CharacterMemory.embedding.cosine_distance(q_vec))
             .limit(limit)
         )
     else:
-        stmt = select(CharacterMemory).where(CharacterMemory.character_id == character_id)
+        stmt = select(CharacterMemory).where(
+            CharacterMemory.character_id == character_id,
+            _mem_vis,
+            _not_loop_only,
+        )
         if query:
             stmt = stmt.where(
                 func.lower(CharacterMemory.content).like(
@@ -179,6 +194,7 @@ def search_lorebook_entries(
     q_vec: list[float] | None = None,
     q_vec_computed: bool = False,
     skip_reranker: bool = False,
+    timeline_id: str | None = None,
 ) -> list[LorebookEntry]:
     """Retrieve the top-``limit`` most relevant entries across lorebooks.
 
@@ -206,6 +222,11 @@ def search_lorebook_entries(
     if not lorebook_ids:
         return []
 
+    from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
+
+    _lb_ceilings = timeline_ancestry_ceilings(session, timeline_id) if timeline_id else None
+    _lb_vis = timeline_visibility_clause(LorebookEntry, _lb_ceilings)
+
     # Dynamic Multi-Space Hybrid RRF + CPU Cross-Encoder Reranker path
     if rag_on and query and _is_postgres(session):
         try:
@@ -214,7 +235,12 @@ def search_lorebook_entries(
             _act_sp, _fb_sp = get_active_and_fallback_spaces(session)
             if (_act_sp and _act_sp.vector_count > 0) or (_fb_sp and _fb_sp.vector_count > 0):
                 _hybrid_entries, _meta = hybrid_rerank_lorebook_entries(
-                    session, lorebook_ids, query, limit=limit, skip_reranker=skip_reranker
+                    session,
+                    lorebook_ids,
+                    query,
+                    limit=limit,
+                    skip_reranker=skip_reranker,
+                    timeline_id=timeline_id,
                 )
                 if _hybrid_entries:
                     return _hybrid_entries
@@ -245,6 +271,7 @@ def search_lorebook_entries(
                         # while the other two paths skipped it. The three paths
                         # have to agree on what "disabled" means.
                         LorebookEntry.enabled.is_(True),
+                        _lb_vis,
                         # Same cutoff as the memory search, and for the same
                         # reason. Without it every story turn and every chat turn
                         # received `[World Information]` holding the N nearest
@@ -276,7 +303,7 @@ def search_lorebook_entries(
                     #
                     # Same bounded helper the keyword path uses, so the budget
                     # is still `limit` across the whole call.
-                    _append_keyless(session, lb_id, seen, results, limit, len(results))
+                    _append_keyless(session, lb_id, seen, results, limit, len(results), timeline_id=timeline_id)
                     continue
                 # `top` is empty but we had a query vector, so embeddings EXIST
                 # for this lorebook and none of them is within
@@ -306,7 +333,7 @@ def search_lorebook_entries(
         entries = list(
             session.exec(
                 select(LorebookEntry)
-                .where(LorebookEntry.lorebook_id == lb_id)
+                .where(LorebookEntry.lorebook_id == lb_id, _lb_vis)
                 .order_by(LorebookEntry.created_at.desc())
                 .limit(scan_cap)
             ).all()
@@ -317,7 +344,7 @@ def search_lorebook_entries(
         if not query:
             # Blank query: only return always-on core world rules, never dump
             # random keyed trivia into an empty scene.
-            _append_keyless(session, lb_id, seen, results, limit, len(results))
+            _append_keyless(session, lb_id, seen, results, limit, len(results), timeline_id=timeline_id)
             continue
 
         matched: list[LorebookEntry] = []
@@ -334,7 +361,7 @@ def search_lorebook_entries(
         # newest entries into the prompt (that caused unrelated hobbies/lore
         # like "loves chess" to be injected during unrelated scenes).
         results.extend(matched)
-        _append_keyless(session, lb_id, seen, results, limit, len(results))
+        _append_keyless(session, lb_id, seen, results, limit, len(results), timeline_id=timeline_id)
 
     # The probability gate, applied ONCE, here.
     #
@@ -463,6 +490,8 @@ def _append_keyless(
     results: list[LorebookEntry],
     limit: int,
     already: int,
+    *,
+    timeline_id: str | None = None,
 ) -> None:
     """Append keyless ("always on") entries oldest-first, skipping `seen`.
 
@@ -492,10 +521,14 @@ def _append_keyless(
     try:
         from sqlalchemy import or_
 
+        from services.timeline_service import timeline_ancestry_ceilings, timeline_visibility_clause
+
+        _kl_ceilings = timeline_ancestry_ceilings(session, timeline_id) if timeline_id else None
         keyless = session.exec(
             select(LorebookEntry)
             .where(
                 LorebookEntry.lorebook_id == lorebook_id,
+                timeline_visibility_clause(LorebookEntry, _kl_ceilings),
                 or_(LorebookEntry.always_on.is_(True), LorebookEntry.keys == []),
             )
             .order_by(LorebookEntry.created_at.asc())

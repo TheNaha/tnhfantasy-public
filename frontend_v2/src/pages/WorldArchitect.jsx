@@ -100,7 +100,7 @@ export default function WorldArchitect() {
     const [showEnrichSettings, setShowEnrichSettings] = useState(false);
     const [enrichDepth, setEnrichDepth] = useState('balanced');
     const [enrichTemp, setEnrichTemp] = useState(0.35);
-    const [enrichMaxTokens, setEnrichMaxTokens] = useState(4096);
+    const [enrichMaxTokens, setEnrichMaxTokens] = useState(0);
     const [savingEnrichSettings, setSavingEnrichSettings] = useState(false);
     const [enrichingStage, setEnrichingStage] = useState(null);
 
@@ -152,8 +152,8 @@ export default function WorldArchitect() {
         setBatchItems(initialQueue);
 
         // Process up to 3 cards concurrently so large batches enrich quickly
-        // without overwhelming the LLM provider; commits still auto-merge worlds
-        // cleanly on the backend.
+        // without overwhelming the LLM provider; each card creates its own world
+        // unless the user explicitly chooses to merge.
         let cursor = 0;
         const concurrency = Math.min(3, initialQueue.length);
         const runWorker = async () => {
@@ -175,7 +175,7 @@ export default function WorldArchitect() {
                     );
                     await commitBlueprintMut.mutateAsync({
                         ...bp,
-                        world: { ...(bp.world || {}), auto_merge_by_name: true },
+                        world: { ...(bp.world || {}), mode: 'create', existing_world_id: null, auto_merge_by_name: false },
                         launch_chat: batchLaunchChats,
                         launch_story: false,
                     });
@@ -760,7 +760,7 @@ export default function WorldArchitect() {
                                     {enrichDepth}
                                 </span>
                                 <span className="text-gray-500 hidden sm:inline">
-                                    · T={enrichTemp} · {enrichMaxTokens} tok · Vision {useVision ? 'On' : 'Off'}
+                                    · T={enrichTemp} · {enrichMaxTokens > 0 ? `${enrichMaxTokens} tok` : 'Provider cap'} · Vision {useVision ? 'On' : 'Off'}
                                 </span>
                             </div>
                             <div className="flex items-center gap-2">

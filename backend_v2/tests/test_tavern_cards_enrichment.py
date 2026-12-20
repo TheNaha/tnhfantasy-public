@@ -8,7 +8,7 @@ import pytest
 from sqlmodel import select
 
 from core.character_cards import parse_card_file
-from core.entities import Character, Location, World, WorldEdge
+from core.entities import Character, Location, Lorebook, World, WorldEdge
 from services.world_onboarding_service import (
     _clean_card_summary,
     _detect_presence_kind,
@@ -295,3 +295,38 @@ def test_enrichment_quality_regressions(client, session):
     locs = session.exec(select(Location).where(Location.world_id == world_id)).all()
     by_name = {l.name: (l.map_x, l.map_y) for l in locs}
     assert by_name["Central Plaza"] != by_name["Second Plaza"]
+
+
+def test_commit_defaults_to_separate_world_and_disambiguates_name(session):
+    """Unrelated cards that share an LLM-chosen world name must NOT silently merge by default."""
+    res1 = commit_world_blueprint(
+        session,
+        {
+            "world": {"mode": "create", "name": "Aedros"},
+            "characters": [{"name": "Yuki", "presence_kind": "person", "selected": True}],
+            "lorebook": {"create": True, "name": "World of Aedros", "entries": [{"content": "First world lore."}]},
+            "locations": [],
+            "scenarios": [],
+            "launch_chat": False,
+        },
+    )
+    res2 = commit_world_blueprint(
+        session,
+        {
+            "world": {"mode": "create", "name": "Aedros"},
+            "characters": [{"name": "Aldric", "presence_kind": "person", "selected": True}],
+            "lorebook": {"create": True, "name": "World of Aedros", "entries": [{"content": "Second world lore."}]},
+            "locations": [],
+            "scenarios": [],
+            "launch_chat": False,
+        },
+    )
+    assert res1["world_id"] != res2["world_id"]
+    w1 = session.get(World, res1["world_id"])
+    w2 = session.get(World, res2["world_id"])
+    assert w1.name == "Aedros"
+    assert w2.name == "Aedros (Aldric)"
+    non_bucket_worlds = session.exec(select(World).where(World.is_shared_bucket == False)).all()  # noqa: E712
+    assert len(non_bucket_worlds) == 2
+    lb2 = session.get(Lorebook, res2["lorebook_id"])
+    assert lb2 is not None and lb2.name == "World of Aedros (Aldric)"

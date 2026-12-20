@@ -364,7 +364,7 @@ export default function RoleplayWorkspace() {
                                                     alt=""
                                                     className={clsx(
                                                         'h-full w-full object-cover transition-transform duration-500',
-                                                        worldCover ? 'object-center opacity-70' : 'object-top opacity-35 blur-[1px] scale-105'
+                                                        worldCover ? 'object-[50%_24%] opacity-70' : 'object-[50%_24%] opacity-35 blur-[1px] scale-105'
                                                     )}
                                                     onError={(e) => { e.currentTarget.style.display = 'none'; }}
                                                 />
