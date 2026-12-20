@@ -34,10 +34,10 @@ _REBUILD_LOCK = threading.Lock()
 # Query-path timeout, bounded retries, and short cooldown circuit breaker so a
 # flaky remote embedding provider recovers on transient hiccups without stalling
 # chat routes for 60s or falling back to a local CPU model.
-QUERY_EMBED_TIMEOUT_SECONDS = 6.0
-QUERY_EMBED_MAX_RETRIES = 2
-QUERY_EMBED_RETRY_BASE_DELAY = 0.35
-_PRIMARY_COOLDOWN_SECONDS = 20.0
+QUERY_EMBED_TIMEOUT_SECONDS = 3.0
+QUERY_EMBED_MAX_RETRIES = 1
+QUERY_EMBED_RETRY_BASE_DELAY = 0.2
+_PRIMARY_COOLDOWN_SECONDS = 120.0
 _SPACE_COOLDOWN_UNTIL: dict[str, float] = {}
 _SPACE_COOLDOWN_LOCK = threading.Lock()
 

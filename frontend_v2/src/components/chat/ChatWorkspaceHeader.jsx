@@ -206,7 +206,7 @@ export default function ChatWorkspaceHeader({
                         ownerKind="chat"
                         ownerId={activeChatId}
                         onMentionCharacter={onMentionCharacter}
-                        className="hidden md:inline-flex max-w-[340px]"
+                        className="hidden md:inline-flex max-w-[420px]"
                     />
                 )}
                 {activeChatId && onOpenLedger && (

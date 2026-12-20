@@ -545,6 +545,9 @@ def seed_initial_state_snapshot(
         ]
         for add_char in additional_characters or []:
             if add_char and add_char.name:
+                _pk = (getattr(add_char, "presence_kind", None) or "").strip().lower()
+                if _pk in ("entity", "interface", "object", "place", "setting"):
+                    continue
                 rels.append(
                     {
                         "target_name": add_char.name,
@@ -766,7 +769,7 @@ def build_state_updater_prompt(
         )
     if "story_time" in allowed:
         schema_lines.append(
-            '  "story_time": "updated time-of-day or date if changed, else null",\n'
+            '  "story_time": "updated time-of-day or date matching the current calendar (do NOT jump phases merely from a figure of speech like \'minutes to midday\'), else null",\n'
             '  "clock_day_delta": "integer days elapsed (0 if same day, 1 if next day, etc.)",\n'
             '  "clock_minutes_delta": "integer minutes elapsed during this beat (e.g. 5, 15, 45; 0 if instant)",\n'
             '  "chronology_event": "1 concise sentence logging any canon timeline milestone or time transition, else null"'
@@ -783,9 +786,10 @@ def build_state_updater_prompt(
         schema_lines.append(
             '  "consequence_threads": [{"id": "short_snake_id", "summary": "1 sentence consequence or rumor created/evolved", "scope": "local|faction|world", "location": "where it happened", "witnesses": ["names"], "status": "active|escalating|resolved", "due_day": "optional integer day if time-limited", "due_tick": "optional integer minute-tick of day when deadline expires", "deadline_label": "optional short label e.g. Lien doubles at 15:00"}]'
         )
-    schema_lines.append(
-        '  "factions": [{"name": "Faction or Authority Name (e.g. City Watch, Guild)", "standing_delta": "integer -20..20", "heat_delta": "integer -20..20", "note": "short reason if changed"}]'
-    )
+    if "factions" in allowed:
+        schema_lines.append(
+            '  "factions": [{"name": "Faction or Authority Name (e.g. City Watch, Guild)", "standing_delta": "integer -20..20", "heat_delta": "integer -20..20", "note": "short reason if changed"}]'
+        )
     if "lens_state" in allowed:
         schema_lines.append(
             '  "lens_state": {"interface_sandbox": {"active_effects": ["optional active command/mechanic states"]}, "ttrpg_mechanics": {"threat_level": "calm|tense|danger", "last_check": "optional"}, "dating_affinity": {"vibe_note": "optional"}}'
@@ -1397,6 +1401,29 @@ def _apply_updater_result(
                 matched_loc = session.exec(
                     select(Location).where(func.lower(Location.name) == loc_clean.lower()).limit(1)
                 ).first()
+            if matched_loc is None and chat.world_id:
+                # If Statekeeper emitted a sub-area like "Fog Wharf — base of the crane",
+                # keep `chat.location_id` anchored to the existing graph-connected parent
+                # Location instead of spawning an orphan node that breaks Travel routing.
+                _wlocs = session.exec(select(Location).where(Location.world_id == chat.world_id)).all()
+                _lc_low = loc_clean.lower()
+                for _wl in _wlocs:
+                    if (
+                        _wl.name
+                        and len(_wl.name) >= 4
+                        and "auto-discovered" not in (_wl.tags or [])
+                        and _lc_low.startswith(_wl.name.strip().lower())
+                        and len(loc_clean) > len(_wl.name.strip())
+                    ):
+                        matched_loc = _wl
+                        if isinstance(snapshot.get("world_clock"), dict):
+                            snapshot["world_clock"] = {
+                                **snapshot["world_clock"],
+                                "sub_location": loc_clean,
+                            }
+                        else:
+                            snapshot["world_clock"] = {"sub_location": loc_clean}
+                        break
             if matched_loc is None and snapshot.get("auto_create_locations", True):
                 # Materialize a new Location row in the World Vault automatically
                 _weather_note = str(deltas.get("weather") or snapshot.get("weather") or "").strip()
@@ -2546,6 +2573,26 @@ def _apply_story_updater_result(
                     )
                     .limit(1)
                 ).first()
+            if matched_loc is None and story.world_id:
+                _wlocs = session.exec(select(Location).where(Location.world_id == story.world_id)).all()
+                _lc_low = loc_clean.lower()
+                for _wl in _wlocs:
+                    if (
+                        _wl.name
+                        and len(_wl.name) >= 4
+                        and "auto-discovered" not in (_wl.tags or [])
+                        and _lc_low.startswith(_wl.name.strip().lower())
+                        and len(loc_clean) > len(_wl.name.strip())
+                    ):
+                        matched_loc = _wl
+                        if isinstance(snapshot.get("world_clock"), dict):
+                            snapshot["world_clock"] = {
+                                **snapshot["world_clock"],
+                                "sub_location": loc_clean,
+                            }
+                        else:
+                            snapshot["world_clock"] = {"sub_location": loc_clean}
+                        break
             if matched_loc is None and snapshot.get("auto_create_locations", True):
                 from services.world_ownership import link_to_world
 

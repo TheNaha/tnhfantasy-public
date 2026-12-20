@@ -1720,6 +1720,9 @@ def _add_message_prep_sync(
             newest_first=True,
             branch_id=message.branch_id,
         )
+        from services.chat_utils import filter_messages_for_timeline_head
+
+        past_messages = filter_messages_for_timeline_head(past_messages)
 
         characters = _load_characters_ordered(session, chat.character_id, chat.additional_character_ids or [])
 
@@ -4194,6 +4197,9 @@ async def create_narrative_beat(
         newest_first=True,
         branch_id=chat.active_branch_id,
     )
+    from services.chat_utils import filter_messages_for_timeline_head
+
+    history = filter_messages_for_timeline_head(history)
     import config as app_config
 
     prompt_blocks = app_config.get_system_prompt_blocks() or {}

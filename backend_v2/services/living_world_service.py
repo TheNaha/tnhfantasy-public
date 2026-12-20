@@ -1000,7 +1000,12 @@ def apply_automatic_phase_pulse(
         chat.state_snapshot = copy.deepcopy(updated_snap)
         session.add(chat)
 
-    # 2. Resolve live presence shifts between previous and new phase
+    # 2. Resolve live presence shifts between previous and new phase.
+    # Never report active scene companions (currently standing with the player)
+    # as having wandered off on their daily schedule mid-scene.
+    active_companion_ids = {
+        cid for cid in (chat.character_id, *(chat.additional_character_ids or [])) if cid
+    }
     moved_lines: list[str] = []
     if world is not None:
         try:
@@ -1028,6 +1033,8 @@ def apply_automatic_phase_pulse(
                     if row.get("cast_tier") == "role":
                         continue
                     cid = row.get("character_id") or row.get("id")
+                    if cid in active_companion_ids:
+                        continue
                     old_loc = prev_loc_by_char.get(cid)
                     new_loc = row.get("location_name") or _loc_names.get(loc_id) or ""
                     if old_loc is not None and new_loc and old_loc != new_loc:

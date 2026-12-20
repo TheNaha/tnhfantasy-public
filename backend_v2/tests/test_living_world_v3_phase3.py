@@ -31,7 +31,17 @@ def test_apply_automatic_phase_pulse_escalates_overdue_and_logs_movement(session
             {"phase": "Midday", "location_id": loc_b.id, "activity": "Checking quests"},
         ],
     )
-    session.add(npc)
+    bystander = Character(
+        name="Sora",
+        world_id=w.id,
+        presence_kind="person",
+        cast_tier="main",
+        schedule=[
+            {"phase": "Morning", "location_id": loc_a.id, "activity": "Sweeping stalls"},
+            {"phase": "Midday", "location_id": loc_b.id, "activity": "Checking quests"},
+        ],
+    )
+    session.add_all([npc, bystander])
     session.flush()
 
     snap = {
@@ -76,7 +86,8 @@ def test_apply_automatic_phase_pulse_escalates_overdue_and_logs_movement(session
     session.commit()
 
     assert res["escalated_count"] == 1
-    assert any("Yuki moved to Guildhall" in line for line in res["moved_npcs"])
+    assert not any("Yuki" in line for line in res["moved_npcs"])
+    assert any("Sora moved to Guildhall" in line for line in res["moved_npcs"])
     assert "Guild registration deadline" in res["chronicle"]
 
     msg = session.get(Message, res["message_id"])

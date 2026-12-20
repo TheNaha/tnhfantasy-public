@@ -321,6 +321,8 @@ def rewind_timeline(timeline_id: str, data: RewindRequest, session: Session = De
                         "to_commit_id": target.id,
                         "to_seq": target.seq,
                         "at_seq": target.seq,
+                        "target_message_id": target.message_id,
+                        "target_created_at": target.created_at.isoformat() if target.created_at else None,
                         "snapshot_approximate": approximate,
                     }
                 },

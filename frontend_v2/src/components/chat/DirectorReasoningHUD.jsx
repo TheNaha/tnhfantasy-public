@@ -147,7 +147,7 @@ export default function DirectorReasoningHUD({ jobData, pendingSpeaker }) {
                 <div className="flex items-center gap-1 shrink-0">
                     <span className={clsx("w-1.5 h-1.5 rounded-full", decision?.should_run_updater ? "bg-purple-400 animate-pulse" : "bg-gray-600")} />
                     <span className={decision?.should_run_updater ? "text-purple-300 font-semibold" : "text-gray-500"}>
-                        4. 16-Gate Statekeeper
+                        4. Statekeeper
                     </span>
                 </div>
                 <ArrowRight size={10} className="text-gray-600 shrink-0" />

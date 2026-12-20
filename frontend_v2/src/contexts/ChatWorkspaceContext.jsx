@@ -374,6 +374,10 @@ export function ChatWorkspaceProvider({ children }) {
                 const t = jd.type || jd.taskType;
                 if (
                     t === 'image' ||
+                    t === 'scene_illustrate' ||
+                    t === 'scene_image' ||
+                    t === 'narrative_illustrate' ||
+                    t === 'tts' ||
                     t === 'state_updater' ||
                     t === 'memory_extraction' ||
                     t === 'illustrator' ||

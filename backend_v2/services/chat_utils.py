@@ -464,6 +464,96 @@ def extract_persistable_text(job_data: dict) -> str | None:
     return text if text.strip() else None
 
 
+def strip_reasoning_leak(text: str | None) -> str | None:
+    """Strip `<think>`/`<reasoning>` tags and obvious untagged meta-planning preambles."""
+    if not text or not isinstance(text, str):
+        return text
+    cleaned = re.sub(r"<(think|thinking|reasoning|analysis)>.*?</\1>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    # Handle unclosed leading <think> block by dropping up to the last closing tag or keeping post-preamble
+    if re.match(r"^\s*<(think|thinking|reasoning)>", cleaned, flags=re.IGNORECASE):
+        cleaned = re.sub(r"^\s*<(think|thinking|reasoning)>[\s\S]*?(?:\n\s*\n|$)", "", cleaned, count=1, flags=re.IGNORECASE)
+    # Strip classic untagged reasoning preamble (e.g., "Let me continue the narrative from where we are...")
+    paragraphs = re.split(r"\n\s*\n", cleaned.strip())
+    if len(paragraphs) > 1:
+        _meta_re = re.compile(
+            r"^\s*(?:let me (?:continue|write|draft|think|check|review|re-read)|"
+            r"wait\s*[—\-:,]|okay,\s*(?:so|let me)|alright,\s*(?:so|let me)|"
+            r"now we(?:'re| are) at |the player(?:'s| )(?:character|persona) )",
+            re.IGNORECASE,
+        )
+        drop_idx = 0
+        while drop_idx < len(paragraphs) - 1 and _meta_re.match(paragraphs[drop_idx]):
+            drop_idx += 1
+        if drop_idx > 0:
+            cleaned = "\n\n".join(paragraphs[drop_idx:])
+    return cleaned.strip() if cleaned.strip() else text.strip()
+
+
+def filter_messages_for_timeline_head(messages: list[Message]) -> list[Message]:
+    """Exclude messages from erased future spans after any `timeline_rewind` marker.
+
+    When a user rewinds from commit #5 back to #1, the DB keeps commits #2..#5
+    and messages #2..#5 non-destructively (so they stay reachable as the tip),
+    and appends a `timeline_rewind` system marker. Without this filter the LLM
+    reads the erased future turns verbatim and hallucinates being at the old
+    location/time.
+    """
+    if not messages:
+        return []
+    # Work in chronological order (oldest -> newest)
+    is_reversed = False
+    if len(messages) >= 2:
+        t0 = getattr(messages[0], "created_at", None)
+        t1 = getattr(messages[-1], "created_at", None)
+        if t0 is not None and t1 is not None and t0 > t1:
+            is_reversed = True
+    ordered = list(reversed(messages)) if is_reversed else list(messages)
+
+    erased_ids: set[str] = set()
+    for idx, msg in enumerate(ordered):
+        meta = getattr(msg, "message_metadata", None)
+        rw = meta.get("timeline_rewind") if isinstance(meta, dict) else None
+        if not isinstance(rw, dict):
+            continue
+        target_mid = rw.get("target_message_id")
+        target_ts_raw = rw.get("target_created_at")
+        target_dt = None
+        if isinstance(target_ts_raw, str) and target_ts_raw.strip():
+            try:
+                target_dt = datetime.fromisoformat(target_ts_raw.replace("Z", "+00:00"))
+            except ValueError:
+                target_dt = None
+        # Erase messages strictly after the rewind target and before this rewind marker
+        found_target = False
+        for j in range(idx):
+            cand = ordered[j]
+            cand_id = getattr(cand, "id", None)
+            if cand_id and cand_id in erased_ids:
+                continue
+            cand_meta = getattr(cand, "message_metadata", None)
+            if isinstance(cand_meta, dict) and cand_meta.get("timeline_rewind"):
+                continue
+            if target_mid:
+                if cand_id == target_mid:
+                    found_target = True
+                    continue
+                if found_target and cand_id:
+                    erased_ids.add(cand_id)
+            elif target_dt is not None:
+                cand_dt = getattr(cand, "created_at", None)
+                if cand_dt is not None:
+                    # Normalize naive vs aware safely
+                    c_cmp = cand_dt if cand_dt.tzinfo else cand_dt.replace(tzinfo=timezone.utc)
+                    t_cmp = target_dt if target_dt.tzinfo else target_dt.replace(tzinfo=timezone.utc)
+                    if c_cmp > t_cmp and cand_id:
+                        erased_ids.add(cand_id)
+
+    if not erased_ids:
+        return messages
+    kept = [m for m in ordered if getattr(m, "id", None) not in erased_ids]
+    return list(reversed(kept)) if is_reversed else kept
+
+
 def extract_first_text(job_data: dict) -> str | None:
     """Extract reply text from a completion payload.
 
@@ -480,8 +570,9 @@ def extract_first_text(job_data: dict) -> str | None:
     if outputs and isinstance(outputs[0], dict):
         v = outputs[0].get("content") or outputs[0].get("text")
         if v:
-            return v
-    return job_data.get("content") or job_data.get("prompt")
+            return strip_reasoning_leak(v)
+    raw = job_data.get("content") or job_data.get("prompt")
+    return strip_reasoning_leak(raw) if isinstance(raw, str) else raw
 
 
 # ---------------------------------------------------------------------------
@@ -644,6 +735,10 @@ def infer_world_simulation_lenses(world, characters: list | None = None) -> list
     if "interface_sandbox" not in lenses and any(m in blob for m in interface_markers):
         lenses.append("interface_sandbox")
 
+    anti_fantasy = any(
+        phrase in blob
+        for phrase in ("nothing here is fantasy", "no magic", "no fantasy", "mundane modern", "ordinary modern")
+    )
     ttrpg_markers = (
         "rank",
         "guild",
@@ -657,7 +752,6 @@ def infer_world_simulation_lenses(world, characters: list | None = None) -> list
         "knight",
         "adventurer",
         "skill",
-        "system",
         "fantasy",
     )
     dating_markers = (
@@ -680,7 +774,9 @@ def infer_world_simulation_lenses(world, characters: list | None = None) -> list
         "companion",
     )
 
-    if any(m in blob for m in ttrpg_markers):
+    if not anti_fantasy and (
+        any(m in blob for m in ttrpg_markers) or ("system" in blob and "interface_sandbox" not in lenses)
+    ):
         lenses.append("ttrpg_mechanics")
     # Never default Dating & Affinity ON for solo system / no-main-cast worlds.
     can_default_dating = has_living_main or (not chars and not has_interface)
