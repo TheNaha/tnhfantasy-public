@@ -31,9 +31,9 @@ logger = get_logger("rag_spaces_service")
 _REBUILD_PROGRESS: dict[str, dict[str, Any]] = {}
 _REBUILD_LOCK = threading.Lock()
 
-# Query-path timeout, bounded retries, and short cooldown circuit breaker so a
-# flaky remote embedding provider recovers on transient hiccups without stalling
-# chat routes for 60s or falling back to a local CPU model.
+# Query-path timeout, bounded retries, and cooldown circuit breaker so a flaky
+# remote embedding provider recovers on transient hiccups, avoids stalling chat
+# routes, and gracefully falls back to the configured local standby space.
 QUERY_EMBED_TIMEOUT_SECONDS = 3.0
 QUERY_EMBED_MAX_RETRIES = 1
 QUERY_EMBED_RETRY_BASE_DELAY = 0.2
@@ -96,15 +96,18 @@ def _embed_query_with_fallback(
     *,
     preferred_space_id: str | None = None,
 ) -> tuple[EmbeddingSpace | None, list[float] | None, bool]:
-    """Embed `query` using the active space with bounded retries (no local fallback).
+    """Embed `query` using the active space with bounded retries, falling back to the standby space on failure.
 
     Returns `(used_space, query_vector, used_fallback)`.
     """
     emb_svc = get_embedding_service()
     if preferred_space_id:
         primary = session.get(EmbeddingSpace, preferred_space_id)
+        _, fallback = get_active_and_fallback_spaces(session)
+        if fallback is not None and primary is not None and fallback.id == primary.id:
+            fallback = None
     else:
-        primary, _ = get_active_and_fallback_spaces(session)
+        primary, fallback = get_active_and_fallback_spaces(session)
 
     if primary is not None and primary.vector_count > 0:
         if _is_space_in_cooldown(primary.id):
@@ -125,12 +128,30 @@ def _embed_query_with_fallback(
             except Exception as exc:
                 _mark_space_failed(primary.id)
                 logger.warning(
-                    "primary_embedding_space_failed_no_fallback",
+                    "primary_embedding_space_failed_falling_back",
                     space_id=primary.id,
+                    fallback_space_id=fallback.id if fallback is not None else None,
                     cooldown_seconds=_PRIMARY_COOLDOWN_SECONDS,
                     retries=QUERY_EMBED_MAX_RETRIES,
                     error=str(exc),
                 )
+
+    if fallback is not None and fallback.vector_count > 0:
+        try:
+            vecs = emb_svc.embed_for_space(
+                session,
+                fallback,
+                [query],
+                timeout=QUERY_EMBED_TIMEOUT_SECONDS,
+            )
+            if vecs and vecs[0]:
+                return fallback, vecs[0], True
+        except Exception as exc:
+            logger.warning(
+                "fallback_embedding_space_failed",
+                space_id=fallback.id,
+                error=str(exc),
+            )
     return None, None, False
 
 

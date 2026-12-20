@@ -177,7 +177,7 @@ DEFAULT_CONFIG = {
         "ragMaxDistance": 0.6,
         "rerankerEnabled": True,
         "rerankerModel": "cross-encoder/ms-marco-MiniLM-L-6-v2",
-        "rerankerMinScore": -2.0,
+        "rerankerMinScore": -5.5,
         # Whether a chat reply may enqueue the background LLM call that writes
         # character memories.
         #
