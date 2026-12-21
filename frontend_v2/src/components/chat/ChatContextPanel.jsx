@@ -96,7 +96,13 @@ const CONTEXT_TABS = [
     { id: 'generation', label: 'AI', icon: Sparkles },
 ];
 
-function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
+function ChatContextPanel({
+    activeTab: controlledTab,
+    onTabChange,
+    hideTabs = false,
+    hideClockAndTravel = false,
+    extraTop = null,
+} = {}) {
     const {
         activeChat,
         linkedCharacter,
@@ -183,38 +189,42 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
     );
 
     return (
-        <div className="flex-1 overflow-y-auto px-3 pb-4 pt-1 custom-scrollbar space-y-3">
-            {/* Sleek Atelier Underline Tab Rail */}
-            <div className="flex items-center border-b border-[var(--atelier-border)] bg-[var(--atelier-surface)] sticky top-0 z-10 -mx-3 px-2">
-                {CONTEXT_TABS.map(tab => {
-                    const Icon = tab.icon;
-                    const isActive = activeTab === tab.id;
-                    return (
-                        <button
-                            key={tab.id}
-                            type="button"
-                            data-testid={`context-tab-${tab.id}`}
-                            onClick={() => setActiveTab(tab.id)}
-                            className={clsx(
-                                "no-touch-padding flex-1 flex items-center justify-center gap-1.5 py-2.5 px-1 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer",
-                                isActive
-                                    ? "border-[var(--atelier-accent)] text-[var(--atelier-text)]"
-                                    : "border-transparent text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text-secondary)]"
-                            )}
-                        >
-                            <Icon size={13} className={isActive ? "text-[var(--atelier-accent)] shrink-0" : "shrink-0"} />
-                            <span>{tab.label}</span>
-                        </button>
-                    );
-                })}
-            </div>
+        <div className="flex-1 overflow-y-auto px-3.5 pb-4 pt-3 custom-scrollbar space-y-3.5">
+            {/* Sleek Atelier Underline Tab Rail (hidden inside flattened 4-tab Inspector) */}
+            {!hideTabs && (
+                <div className="flex items-center border-b border-[var(--atelier-border)] bg-[var(--atelier-surface)] sticky top-0 z-10 -mx-3.5 -mt-3 px-2 mb-1">
+                    {CONTEXT_TABS.map(tab => {
+                        const Icon = tab.icon;
+                        const isActive = activeTab === tab.id;
+                        return (
+                            <button
+                                key={tab.id}
+                                type="button"
+                                data-testid={`context-tab-${tab.id}`}
+                                onClick={() => setActiveTab(tab.id)}
+                                className={clsx(
+                                    "no-touch-padding flex-1 flex items-center justify-center gap-1.5 py-2.5 px-1 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer",
+                                    isActive
+                                        ? "border-[var(--atelier-accent)] text-[var(--atelier-text)]"
+                                        : "border-transparent text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text-secondary)]"
+                                )}
+                            >
+                                <Icon size={13} className={isActive ? "text-[var(--atelier-accent)] shrink-0" : "shrink-0"} />
+                                <span>{tab.label}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+            {extraTop}
 
             {/* Tab 1: Scene & State */}
-            <div className={clsx("space-y-4", activeTab !== 'scene' && "hidden")}>
+            <div className={clsx("space-y-3.5", activeTab !== 'scene' && activeTab !== 'gm' && "hidden")}>
                 <DirectorStatekeeperSection
                     key={`dir-${activeChat?.id}`}
                     chat={activeChat}
                     onSave={onChatUpdate}
+                    hideClockAndTravel={hideClockAndTravel}
                     calendar={resolveCalendar(worlds.find((w) => w.id === activeChat?.world_id) || null)}
                     macroCtx={{
                         char: linkedCharacter?.name || '',
@@ -621,8 +631,9 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                             No lorebooks available
                         </p>
                     ) : (
-                        <div className="space-y-1.5">
-                            {lorebooks.map(lb => {
+                        (() => {
+                            const worldId = activeChat?.world_id || null;
+                            const renderRow = (lb) => {
                                 const isActive = selectedLorebooks.includes(lb.id);
                                 return (
                                     <div
@@ -630,8 +641,8 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                                         className={clsx(
                                             "w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm transition-colors group",
                                             isActive
-                                                ? "bg-indigo-500/20 text-indigo-300 border border-indigo-500/30"
-                                                : "bg-gray-800/30 text-gray-400 hover:bg-white/5 border border-transparent"
+                                                ? "bg-[var(--atelier-accent-soft)] text-[var(--atelier-text)] border border-[var(--atelier-accent)]/35"
+                                                : "bg-[var(--atelier-sunken)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] border border-[var(--atelier-border)]/70"
                                         )}
                                     >
                                         <button
@@ -643,18 +654,18 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                                                     : [...selectedLorebooks, lb.id];
                                                 onChatUpdate({ active_lorebook_ids: newLorebooks });
                                             }}
-                                            className="flex-1 text-left flex items-center gap-2 min-w-0"
+                                            className="flex-1 text-left flex items-center gap-2 min-w-0 cursor-pointer"
                                         >
                                             {isActive
-                                                ? <Check size={13} className="text-indigo-400 shrink-0" />
-                                                : <div className="w-3 h-3 rounded border border-gray-600 shrink-0" />
+                                                ? <Check size={13} className="text-[var(--atelier-accent)] shrink-0" />
+                                                : <div className="w-3 h-3 rounded border border-[var(--atelier-border-strong)] shrink-0" />
                                             }
                                             <span className="truncate font-medium text-xs">{lb.name}</span>
                                         </button>
                                         <button
                                             type="button"
                                             onClick={(e) => { e.stopPropagation(); onEditLorebook?.(lb); }}
-                                            className="p-1 rounded text-gray-500 hover:text-indigo-400 hover:bg-white/10 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                                            className="p-1 rounded text-[var(--atelier-text-muted)] hover:text-[var(--atelier-accent)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0 cursor-pointer"
                                             title="Edit Lorebook"
                                             aria-label={`Edit ${lb.name}`}
                                         >
@@ -662,8 +673,33 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                                         </button>
                                     </div>
                                 );
-                            })}
-                        </div>
+                            };
+                            const primaryLbs = worldId
+                                ? lorebooks.filter(lb => !lb.world_id || lb.world_id === worldId || selectedLorebooks.includes(lb.id))
+                                : lorebooks;
+                            const otherLbs = worldId
+                                ? lorebooks.filter(lb => lb.world_id && lb.world_id !== worldId && !selectedLorebooks.includes(lb.id))
+                                : [];
+                            return (
+                                <div className="space-y-1.5">
+                                    {primaryLbs.length > 0 ? primaryLbs.map(renderRow) : (
+                                        <p className="text-2xs text-[var(--atelier-text-muted)] py-2">
+                                            No lorebooks linked to this world yet.
+                                        </p>
+                                    )}
+                                    {otherLbs.length > 0 && (
+                                        <details className="pt-1.5">
+                                            <summary className="text-2xs text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text-secondary)] cursor-pointer select-none py-1">
+                                                Other worlds ({otherLbs.length})
+                                            </summary>
+                                            <div className="space-y-1.5 pt-1.5">
+                                                {otherLbs.map(renderRow)}
+                                            </div>
+                                        </details>
+                                    )}
+                                </div>
+                            );
+                        })()
                     )}
                     {selectedLorebooks.length > 0 && (
                         <p className="text-xs text-gray-500 mt-2 px-1">
@@ -758,7 +794,7 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
             </div>
 
             {/* Tab 4: Model & Prompts */}
-            <div className={clsx("space-y-4", activeTab !== 'generation' && "hidden")}>
+            <div className={clsx("space-y-3.5", activeTab !== 'generation' && activeTab !== 'gm' && "hidden")}>
                 {/* Runtime Configuration & Statistics Overview */}
                 <div className="glass-panel p-3.5 rounded-xl border border-white/5 bg-gradient-to-br from-purple-500/5 via-blue-500/5 to-transparent">
                     <div className="flex items-center justify-between mb-2.5">
@@ -1187,7 +1223,7 @@ function SceneOverridesSection({ chat, onSave }) {
     );
 }
 
-function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
+function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {}, hideClockAndTravel = false }) {
     const navigate = useNavigate();
     const evaluateDirector = useEvaluateChatDirector();
     const updateSnapshot = useUpdateChatStateSnapshot();
@@ -1442,7 +1478,8 @@ function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
                     </div>
                 )}
 
-                {/* 1. World Clock & Fast-Travel */}
+                {/* 1. World Clock & Fast-Travel (hidden when World tab owns it) */}
+                {!hideClockAndTravel && (
                 <div className="bg-[var(--atelier-sunken)] rounded-xl p-3 border border-[var(--atelier-border)] space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                         <span className="text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--atelier-text-muted)] flex items-center gap-1 whitespace-nowrap shrink-0">
@@ -1521,6 +1558,7 @@ function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
                         </button>
                     </form>
                 </div>
+                )}
 
                 {/* 2. Scene Tension, Tone & Pacing Controls */}
                 <div className="bg-[var(--atelier-sunken)] rounded-xl p-3 border border-[var(--atelier-border)] space-y-2.5">

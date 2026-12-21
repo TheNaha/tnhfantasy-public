@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { AnimatePresence, motion } from 'framer-motion';
 import clsx from 'clsx';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { MessageSquare, Activity, Settings, ImageIcon, X, GitBranch, Volume2, CloudRain, Compass, Flame, Clock, Heart, Shield, Terminal, Sparkles } from 'lucide-react';
+import { MessageSquare, Activity, Settings, ImageIcon, X, Volume2, CloudRain, Compass, Flame, Clock, Heart, Shield, Terminal, Sparkles, Users, BookOpen } from 'lucide-react';
 import { api } from '../api';
 import { settingsApi, TTS_ENABLE_PAYLOAD } from '../api/settingsApi';
 import useSettingsStore, { useUpdateSettings } from '../store/settingsStore';
@@ -20,7 +20,6 @@ import ChatSidebar from '../components/chat/ChatSidebar';
 import ChatWorkspaceHeader from '../components/chat/ChatWorkspaceHeader';
 import ChatInputContainer from '../components/chat/ChatInputContainer';
 import ChatContextPanel from '../components/chat/ChatContextPanel';
-import TimelineSpine from '../components/chat/TimelineSpine';
 import MessageTimeline from '../components/chat/MessageTimeline';
 import WorldLedgerDrawer from '../components/chat/WorldLedgerDrawer';
 import InterfaceStageCard from '../components/chat/InterfaceStageCard';
@@ -128,7 +127,7 @@ function ChatWorkspaceLayout() {
         chatCollection = null, handleSaveImageToCollection = () => {}, collectionsList = [],
         avatarModalSrc = null, setAvatarModalSrc = () => {}, contextCollapsed = false, setContextCollapsed = () => {},
         timelineVisible = false, selectChat = () => {}, inspectorTab = 'state', setInspectorTab = () => {},
-        contextPanelTab = 'scene', setContextPanelTab = () => {}, openContextTab = () => {},
+        setContextPanelTab = () => {}, openContextTab = () => {},
         setMessage = () => {}, textareaRef = { current: null },
         queryErrors = {},
     } = context || {};
@@ -780,20 +779,34 @@ function ChatWorkspaceLayout() {
                 <InspectorShell
                     open={!focusMode && (!contextCollapsed || timelineVisible || mobileTab === 'context')}
                     onClose={() => { setMobileTab('chat'); setTimelineVisible(false); setContextCollapsed(true); }}
-                    title="World"
+                    title="Inspector"
                     width={inspectorWidth}
                     onWidthChange={updateInspectorWidth}
                     tabs={[
-                        { id: 'ledger', label: 'World', icon: Compass },
-                        { id: 'timeline', label: 'Timeline', icon: GitBranch },
-                        { id: 'state', label: 'GM & AI', icon: Settings },
+                        { id: 'world', label: 'World', icon: Compass },
+                        { id: 'cast', label: 'Cast', icon: Users },
+                        { id: 'lore', label: 'Lore', icon: BookOpen },
+                        { id: 'gm', label: 'GM', icon: Sparkles },
                     ]}
-                    activeTab={timelineVisible ? 'timeline' : (inspectorTab === 'state' ? 'state' : 'ledger')}
-                    onTabChange={(id) => { setInspectorTab(id); setTimelineVisible(id === 'timeline'); }}
+                    activeTab={
+                        timelineVisible
+                            ? 'lore'
+                            : (inspectorTab === 'cast' || inspectorTab === 'lore' || inspectorTab === 'gm')
+                                ? inspectorTab
+                                : (inspectorTab === 'state' ? 'gm' : 'world')
+                    }
+                    onTabChange={(id) => {
+                        setInspectorTab(id);
+                        setTimelineVisible(false);
+                        if (id === 'cast') setContextPanelTab('cast');
+                        else if (id === 'lore') setContextPanelTab('lore');
+                        else if (id === 'gm') setContextPanelTab('generation');
+                    }}
                 >
                     {{
-                        ledger: activeChatId ? (
+                        world: activeChatId ? (
                             <WorldLedgerDrawer
+                                hideSubTabs
                                 activeChat={context?.activeChat}
                                 activeWorld={activeWorldObj}
                                 linkedCharacter={linkedCharacter}
@@ -807,38 +820,40 @@ function ChatWorkspaceLayout() {
                                 }}
                             />
                         ) : (
-                            <div className="p-6 text-center text-gray-500 text-sm">Select a World Run to view its Ledger.</div>
+                            <div className="p-6 text-center text-[var(--atelier-text-muted)] text-sm">Select a Chronicle to view its World.</div>
                         ),
-                        state: activeChatId ? (
-                            <div className="space-y-3">
-                                <ChatContextPanel
-                                    activeChatId={activeChatId}
-                                    activeTab={contextPanelTab}
-                                    onTabChange={setContextPanelTab}
-                                />
-                            </div>
+                        cast: activeChatId ? (
+                            <ChatContextPanel
+                                hideTabs
+                                hideClockAndTravel
+                                activeChatId={activeChatId}
+                                activeTab="cast"
+                                onTabChange={setContextPanelTab}
+                            />
                         ) : (
-                            <div className="p-6 text-center text-sm text-gray-500">
-                                Select a chat to view context
-                            </div>
+                            <div className="p-6 text-center text-[var(--atelier-text-muted)] text-sm">Select a Chronicle to view its Cast.</div>
                         ),
-                        timeline: activeChatId ? (
-                            <div className="p-4">
-                                <TimelineSpine
-                                    kind="chat"
-                                    ownerId={activeChatId}
-                                    onForkCreated={(data) => {
-                                        if (data?.chat_id) {
-                                            selectChat(data.chat_id, data.branch_id);
-                                            setTimelineVisible(false);
-                                        }
-                                    }}
-                                />
-                            </div>
+                        lore: activeChatId ? (
+                            <ChatContextPanel
+                                hideTabs
+                                hideClockAndTravel
+                                activeChatId={activeChatId}
+                                activeTab="lore"
+                                onTabChange={setContextPanelTab}
+                            />
                         ) : (
-                            <div className="p-6 text-center text-sm text-gray-500">
-                                Select a chat to view its timeline
-                            </div>
+                            <div className="p-6 text-center text-[var(--atelier-text-muted)] text-sm">Select a Chronicle to view its Lore &amp; Timeline.</div>
+                        ),
+                        gm: activeChatId ? (
+                            <ChatContextPanel
+                                hideTabs
+                                hideClockAndTravel
+                                activeChatId={activeChatId}
+                                activeTab="gm"
+                                onTabChange={setContextPanelTab}
+                            />
+                        ) : (
+                            <div className="p-6 text-center text-[var(--atelier-text-muted)] text-sm">Select a Chronicle to configure GM &amp; AI.</div>
                         ),
                     }}
                 </InspectorShell>
