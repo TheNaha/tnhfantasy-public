@@ -25,6 +25,7 @@ import MessageTimeline from '../components/chat/MessageTimeline';
 import WorldLedgerDrawer from '../components/chat/WorldLedgerDrawer';
 import InterfaceStageCard from '../components/chat/InterfaceStageCard';
 import ChronicleBookView from '../components/chronicle/ChronicleBookView';
+import PreviouslyOnCard from '../components/chronicle/PreviouslyOnCard';
 import ProseFocusEditorModal from '../components/chronicle/ProseFocusEditorModal';
 import ChapterOutlineDrawer from '../components/chronicle/ChapterOutlineDrawer';
 import { chronicleApi } from '../api/chronicleApi';
@@ -75,6 +76,7 @@ function ChatWorkspaceLayout() {
     const [ttsBannerDismissed, setTtsBannerDismissed] = useState(false);
     const [isStageMode, setIsStageMode] = useState(false);
     const [bookViewOpen, setBookViewOpen] = useState(false);
+    const [dismissedRecaps, setDismissedRecaps] = useState({});
     const [chapterOutlineOpen, setChapterOutlineOpen] = useState(false);
     const [focusEditorMessage, setFocusEditorMessage] = useState(null);
     const [composerModeOverride, setComposerModeOverride] = useState(null);
@@ -740,12 +742,21 @@ function ChatWorkspaceLayout() {
                                         )}
                                     </div>
                                 ) : (
-                                    <MessageTimeline
-                                        fontSize={chatFontSize}
-                                        onOpenFocusEditor={(msg) => setFocusEditorMessage(msg)}
-                                        onContinueFromProse={handleContinueFromProse}
-                                        onChronicleRefresh={refreshRunData}
-                                    />
+                                    <>
+                                        {activeChatId && messages.length >= 2 && !dismissedRecaps[activeChatId] && (
+                                            <PreviouslyOnCard
+                                                chatId={activeChatId}
+                                                onDismiss={() => setDismissedRecaps((prev) => ({ ...prev, [activeChatId]: true }))}
+                                                onOpenBookView={() => setBookViewOpen(true)}
+                                            />
+                                        )}
+                                        <MessageTimeline
+                                            fontSize={chatFontSize}
+                                            onOpenFocusEditor={(msg) => setFocusEditorMessage(msg)}
+                                            onContinueFromProse={handleContinueFromProse}
+                                            onChronicleRefresh={refreshRunData}
+                                        />
+                                    </>
                                 )}
                             </div>
                         </div>

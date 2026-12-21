@@ -3,7 +3,7 @@ import clsx from 'clsx';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
     ArrowLeft, BookOpen, Check, Copy, Download, Globe, Loader2,
-    Lock, MapPin, Sparkles, Clapperboard
+    Lock, MapPin, Printer, Sparkles, Clapperboard
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { chronicleApi } from '../../api/chronicleApi';
@@ -99,7 +99,7 @@ export function ChronicleBookRenderer({
             className="flex-1 min-h-0 flex flex-col overflow-hidden atelier-canvas"
         >
             {/* Slim Book Toolbar */}
-            <div className="shrink-0 atelier-glass border-b border-[var(--atelier-border)] px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 z-10">
+            <div className="no-print shrink-0 atelier-glass border-b border-[var(--atelier-border)] px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 z-10">
                 <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
                     {onExitBookView && (
                         <button
@@ -133,6 +133,26 @@ export function ChronicleBookRenderer({
                             <span className="hidden sm:inline">Markdown</span>
                         </button>
                     )}
+                    {(chatId || book?.share_token) && (
+                        <a
+                            href={readOnly && book?.share_token ? chronicleApi.publicEpubUrl(book.share_token) : chronicleApi.epubUrl(chatId)}
+                            title="Download EPUB ebook"
+                            aria-label="Download EPUB ebook"
+                            className="no-touch-padding h-8 px-2.5 rounded-xl bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] text-xs font-medium text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                            <BookOpen size={13} />
+                            <span className="hidden sm:inline">EPUB</span>
+                        </a>
+                    )}
+                    <button
+                        type="button"
+                        onClick={() => window.print()}
+                        title="Print / Save as PDF"
+                        aria-label="Print Chronicle"
+                        className="no-touch-padding h-8 w-8 rounded-xl bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] hidden sm:inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    >
+                        <Printer size={13} />
+                    </button>
                     {!readOnly && chatId && (
                         <>
                             {book?.share_token && (
@@ -239,6 +259,16 @@ export function ChronicleBookRenderer({
                                     )}
                                 </div>
 
+                                {showNovelized && ch.cover_image_path && (
+                                    <figure className="my-4">
+                                        <img
+                                            src={assetUrl(ch.cover_image_path)}
+                                            alt={`${ch.title} illustration`}
+                                            loading="lazy"
+                                            className="w-full max-h-[380px] object-cover rounded-2xl border border-[var(--atelier-border)] shadow-xl"
+                                        />
+                                    </figure>
+                                )}
                                 {showNovelized ? (
                                     <div className="font-serif text-base sm:text-[17px] leading-[1.9] text-[var(--atelier-text)] space-y-4">
                                         {String(ch.novelized_prose).split(/\n{2,}/).map((p, i) => (

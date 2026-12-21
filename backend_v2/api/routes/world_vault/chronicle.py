@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
@@ -31,8 +32,10 @@ from infrastructure.repositories.chat_repo import ChatRepository
 from infrastructure.repositories.message_repo import MessageRepository
 from services.chronicle_service import (
     build_chronicle_book,
+    build_chronicle_recap,
     build_prose_instruction,
     chapter_source_transcript,
+    render_book_epub,
     restore_message_revision,
     save_message_revision,
     upgrade_story_to_chronicle,
@@ -222,6 +225,8 @@ async def create_chronicle_prose(
                     force=True,
                     branch_id=chat.active_branch_id,
                     cutaway_mode=bool(req.is_cutaway),
+                    cutaway_character_names=cutaway_char_names or None,
+                    cutaway_location_label=cutaway_loc_label or None,
                 )
             except Exception:
                 # Non-fatal: authored prose is already persisted and committed.
@@ -582,6 +587,44 @@ def get_chronicle_book(
     return build_chronicle_book(session, chat, messages)
 
 
+@router.get("/chats/{chat_id}/recap")
+def get_chronicle_recap(
+    chat_id: str,
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+    message_repo: MessageRepository = Depends(get_message_repo),
+):
+    """Return a compact zero-LLM 'Previously on…' re-entry recap for a Chronicle."""
+    chat = chat_repo.get(chat_id)
+    if not chat:
+        raise NotFoundError("Chat", chat_id)
+    messages = message_repo.list_by_chat(chat_id, limit=2000, branch_id=chat.active_branch_id)
+    return build_chronicle_recap(session, chat, messages)
+
+
+@router.get("/chats/{chat_id}/book/epub")
+def download_chronicle_epub(
+    chat_id: str,
+    prefer_novelized: bool = True,
+    session: Session = Depends(get_session),
+    chat_repo: ChatRepository = Depends(get_chat_repo),
+    message_repo: MessageRepository = Depends(get_message_repo),
+):
+    """Export the Chronicle as a spec-compliant EPUB 3 ebook."""
+    chat = chat_repo.get(chat_id)
+    if not chat:
+        raise NotFoundError("Chat", chat_id)
+    messages = message_repo.list_by_chat(chat_id, limit=2000, branch_id=chat.active_branch_id)
+    book = build_chronicle_book(session, chat, messages)
+    epub_bytes = render_book_epub(book, prefer_novelized=prefer_novelized)
+    slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in (chat.name or "chronicle")).strip("_") or "chronicle"
+    return Response(
+        content=epub_bytes,
+        media_type="application/epub+zip",
+        headers={"Content-Disposition": f'attachment; filename="{slug}.epub"'},
+    )
+
+
 @router.post("/chats/{chat_id}/publish")
 def publish_chronicle(
     chat_id: str,
@@ -636,6 +679,28 @@ def get_public_chronicle(
     book = build_chronicle_book(session, chat, messages)
     book.pop("chat_id", None)
     return book
+
+
+@router.get("/public/chronicles/{token}/epub")
+def download_public_chronicle_epub(
+    token: str,
+    prefer_novelized: bool = True,
+    session: Session = Depends(get_session),
+    message_repo: MessageRepository = Depends(get_message_repo),
+):
+    """Unauthenticated EPUB 3 download for a published Chronicle."""
+    chat = session.exec(select(Chat).where(Chat.share_token == token).limit(1)).first()
+    if not chat:
+        raise NotFoundError("PublishedChronicle", token)
+    messages = message_repo.list_by_chat(chat.id, limit=2000, branch_id=chat.active_branch_id)
+    book = build_chronicle_book(session, chat, messages)
+    epub_bytes = render_book_epub(book, prefer_novelized=prefer_novelized)
+    slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in (chat.name or "chronicle")).strip("_") or "chronicle"
+    return Response(
+        content=epub_bytes,
+        media_type="application/epub+zip",
+        headers={"Content-Disposition": f'attachment; filename="{slug}.epub"'},
+    )
 
 
 # ---------------------------------------------------------------------------

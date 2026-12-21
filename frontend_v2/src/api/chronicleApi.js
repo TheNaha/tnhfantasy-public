@@ -30,6 +30,15 @@ export const chronicleApi = {
     getBook: (chatId, options = {}) =>
         api.get(`/api/v2/chats/${chatId}/book`, options),
 
+    getRecap: (chatId, options = {}) =>
+        api.get(`/api/v2/chats/${chatId}/recap`, options),
+
+    epubUrl: (chatId, { preferNovelized = true } = {}) =>
+        `/api/v2/chats/${chatId}/book/epub?prefer_novelized=${preferNovelized ? 'true' : 'false'}`,
+
+    publicEpubUrl: (token, { preferNovelized = true } = {}) =>
+        `/api/v2/public/chronicles/${token}/epub?prefer_novelized=${preferNovelized ? 'true' : 'false'}`,
+
     publishChronicle: (chatId) =>
         api.post(`/api/v2/chats/${chatId}/publish`),
 

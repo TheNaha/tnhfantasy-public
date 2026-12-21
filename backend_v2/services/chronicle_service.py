@@ -8,7 +8,11 @@ non-destructively upgrading a legacy Story into a Unified Chronicle.
 from __future__ import annotations
 
 import hashlib
+import html
+import io
 import re
+import uuid
+import zipfile
 from datetime import datetime, timezone
 from typing import Any
 
@@ -61,7 +65,12 @@ def build_prose_instruction(
         "Move events, tension, or atmosphere meaningfully forward and end at a playable threshold."
     )
 
-    lines: list[str] = [base]
+    lines: list[str] = [
+        base,
+        "\n[CONTINUITY & ANTI-REPETITION]\n"
+        "- Begin STRICTLY AFTER the final line of the preceding turn. "
+        "Do NOT re-narrate, recap, paraphrase, or re-draft the previous dialogue or action beat.",
+    ]
 
     if is_cutaway:
         loc = (cutaway_location_label or "an off-screen location").strip()
@@ -274,6 +283,14 @@ def build_chronicle_book(
         for idx, ch in enumerate(chapters, start=1):
             ch["chapter_number"] = idx
 
+    # Surface the first generated illustration per chapter as a tasteful chapter plate header.
+    for ch in chapters:
+        plate = next(
+            (e.get("image_path") for e in (ch.get("entries") or []) if e.get("image_path")),
+            None,
+        )
+        ch["cover_image_path"] = plate
+
     total_words = sum(ch["word_count"] for ch in chapters)
     return {
         "chat_id": chat.id,
@@ -336,6 +353,221 @@ def chapter_source_transcript(chapter: dict[str, Any]) -> tuple[str, str]:
     transcript = "\n\n".join(lines).strip()
     digest = hashlib.sha1(transcript.encode("utf-8")).hexdigest()[:12]
     return transcript, digest
+
+
+def build_chronicle_recap(
+    session: Session,
+    chat: Chat,
+    messages: list[Message],
+) -> dict[str, Any]:
+    """Return a compact zero-LLM 'Previously on…' re-entry recap for a Chronicle."""
+    from services.timeline_state import normalize_consequence_threads
+
+    snap = chat.state_snapshot if isinstance(chat.state_snapshot, dict) else {}
+    wc = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
+    day = wc.get("day") if isinstance(wc.get("day"), int) else 1
+    tick = wc.get("tick")
+    hhmm = (
+        f"{(tick // 60) % 24:02d}:{tick % 60:02d}"
+        if isinstance(tick, int) and not isinstance(tick, bool) and tick >= 0
+        else None
+    )
+    phase = str(wc.get("time_of_day") or chat.story_time or "").strip() or None
+    location = str(chat.story_location or wc.get("location") or "").strip() or None
+
+    latest_chapter = "Prologue"
+    chapter_count = 0
+    beat_count = 0
+    cutaway_count = 0
+    recent_cutaways: list[dict[str, str]] = []
+    latest_pulse: str | None = None
+
+    for m in messages:
+        ek = _entry_kind(m)
+        meta = m.message_metadata or {}
+        if ek == "chapter_divider":
+            chapter_count += 1
+            latest_chapter = str(meta.get("chapter_title") or m.content or f"Chapter {chapter_count}").strip()
+        elif ek == "world_state":
+            continue
+        else:
+            beat_count += 1
+            if ek == "cutaway":
+                cutaway_count += 1
+                recent_cutaways.append(
+                    {
+                        "id": m.id,
+                        "location": str(meta.get("cutaway_location_label") or "Elsewhere"),
+                        "preview": clean_prose_text(m.content)[:140],
+                    }
+                )
+            elif ek == "pulse":
+                latest_pulse = clean_prose_text(m.content)[:220]
+
+    threads = [t for t in normalize_consequence_threads(snap) if t.get("status") != "resolved"]
+    # Only surface public/on-scene threads (or tag secrets clearly as off-screen)
+    thread_cards = [
+        {
+            "id": t["id"],
+            "summary": t["summary"],
+            "status": t["status"],
+            "scope": t["scope"],
+            "visibility": t.get("visibility") or "on_scene",
+            "known_by": t.get("known_by") or t.get("witnesses") or [],
+        }
+        for t in threads[-4:]
+    ]
+
+    return {
+        "chat_id": chat.id,
+        "title": chat.name or "Untitled Chronicle",
+        "day": day,
+        "time_hhmm": hhmm,
+        "phase": phase,
+        "location": location,
+        "latest_chapter": latest_chapter,
+        "chapter_count": chapter_count or (1 if beat_count else 0),
+        "beat_count": beat_count,
+        "cutaway_count": cutaway_count,
+        "scene_summary": str(snap.get("scene_summary") or "").strip()[:320] or None,
+        "latest_pulse": latest_pulse,
+        "active_threads": thread_cards,
+        "recent_cutaways": recent_cutaways[-2:],
+    }
+
+
+def _paragraphs_to_xhtml(text: str) -> str:
+    parts = [p.strip() for p in re.split(r"\n{2,}", text or "") if p.strip()]
+    return "\n".join(f"<p>{html.escape(p).replace(chr(10), '<br/>')}</p>" for p in parts)
+
+
+def render_book_epub(book: dict[str, Any], *, prefer_novelized: bool = True) -> bytes:
+    """Build a spec-compliant EPUB 3 archive in memory with zero external dependencies."""
+    title = str(book.get("title") or "Untitled Chronicle")
+    world_name = str(book.get("world_name") or "TNHFantasy Chronicle")
+    book_uid = f"urn:uuid:{uuid.uuid4()}"
+    chapters = list(book.get("chapters") or [])
+
+    css = (
+        "body { font-family: Georgia, serif; line-height: 1.65; margin: 1.2em; color: #1a1a1f; }\n"
+        "h1 { font-size: 1.8em; margin-bottom: 0.2em; text-align: center; }\n"
+        "h2 { font-size: 1.35em; margin-top: 1.2em; border-bottom: 1px solid #ccc; padding-bottom: 0.25em; }\n"
+        ".kicker { text-transform: uppercase; letter-spacing: 0.16em; font-size: 0.72em; color: #666; text-align: center; }\n"
+        ".subtitle { font-style: italic; color: #555; margin-top: -0.4em; }\n"
+        ".speaker { font-family: sans-serif; font-weight: bold; font-size: 0.78em; text-transform: uppercase; letter-spacing: 0.08em; margin-right: 0.4em; }\n"
+        ".cutaway { border-left: 3px solid #999; padding: 0.5em 0.9em; margin: 1.2em 0; background: #f6f6f8; }\n"
+        ".pulse { font-style: italic; color: #444; border-left: 2px solid #bbb; padding-left: 0.8em; }\n"
+        "p { margin: 0.75em 0; }\n"
+    )
+
+    manifest_items = [
+        '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
+        '<item id="css" href="style.css" media-type="text/css"/>',
+        '<item id="title" href="title.xhtml" media-type="application/xhtml+xml"/>',
+    ]
+    spine_items = ['<itemref idref="title"/>']
+    nav_links = ['<li><a href="title.xhtml">Title Page</a></li>']
+    chapter_files: list[tuple[str, str]] = []
+
+    title_xhtml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">'
+        f'<head><title>{html.escape(title)}</title><link rel="stylesheet" href="style.css"/></head>'
+        f'<body><p class="kicker">{html.escape(world_name)}</p>'
+        f"<h1>{html.escape(title)}</h1>"
+        f'<p class="kicker">{len(chapters)} Chapters · {int(book.get("total_words") or 0):,} words</p>'
+        "</body></html>"
+    )
+
+    for idx, ch in enumerate(chapters, start=1):
+        ch_id = f"ch{idx}"
+        filename = f"{ch_id}.xhtml"
+        ch_title = str(ch.get("title") or f"Chapter {idx}")
+        ch_sub = str(ch.get("subtitle") or "").strip()
+        is_opening = not ch.get("divider_id") and ch_title == "Prologue"
+        kicker = "Opening" if is_opening else f"Chapter {idx}"
+
+        body_parts = [f'<p class="kicker">{html.escape(kicker)}</p>', f"<h2>{html.escape(ch_title)}</h2>"]
+        if ch_sub:
+            body_parts.append(f'<p class="subtitle">{html.escape(ch_sub)}</p>')
+
+        if prefer_novelized and ch.get("novelized_prose"):
+            body_parts.append(_paragraphs_to_xhtml(str(ch["novelized_prose"])))
+        else:
+            for entry in ch.get("entries") or []:
+                ek = entry.get("kind")
+                txt = (entry.get("content") or "").strip()
+                if not txt:
+                    continue
+                if ek == "cutaway":
+                    loc = html.escape(str(entry.get("cutaway_location_label") or "Elsewhere"))
+                    body_parts.append(
+                        f'<div class="cutaway"><p class="kicker">Meanwhile — {loc}</p>'
+                        f"{_paragraphs_to_xhtml(txt)}</div>"
+                    )
+                elif ek in ("user_dialogue", "char_dialogue"):
+                    speaker = html.escape(str(entry.get("speaker") or "Speaker"))
+                    body_parts.append(
+                        f'<p><span class="speaker">{speaker}</span> '
+                        f'{html.escape(txt).replace(chr(10), "<br/>")}</p>'
+                    )
+                elif ek in ("narration", "pulse"):
+                    body_parts.append(f'<p class="pulse">{html.escape(txt)}</p>')
+                elif ek == "prose":
+                    body_parts.append(_paragraphs_to_xhtml(txt))
+
+        ch_xhtml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">'
+            f'<head><title>{html.escape(ch_title)}</title><link rel="stylesheet" href="style.css"/></head>'
+            f'<body>{"".join(body_parts)}</body></html>'
+        )
+        chapter_files.append((filename, ch_xhtml))
+        manifest_items.append(f'<item id="{ch_id}" href="{filename}" media-type="application/xhtml+xml"/>')
+        spine_items.append(f'<itemref idref="{ch_id}"/>')
+        nav_links.append(f'<li><a href="{filename}">{html.escape(ch_title)}</a></li>')
+
+    nav_xhtml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en" lang="en">'
+        f'<head><title>Contents</title><link rel="stylesheet" href="style.css"/></head>'
+        f'<body><nav epub:type="toc" id="toc"><h2>Contents</h2><ol>{"".join(nav_links)}</ol></nav></body></html>'
+    )
+
+    container_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>'
+        "</container>"
+    )
+
+    content_opf = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">'
+        '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f'<dc:identifier id="uid">{book_uid}</dc:identifier>'
+        f'<dc:title>{html.escape(title)}</dc:title>'
+        f'<dc:creator>{html.escape(world_name)}</dc:creator>'
+        "<dc:language>en</dc:language>"
+        f'<meta property="dcterms:modified">{datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}</meta>'
+        "</metadata>"
+        f'<manifest>{"".join(manifest_items)}</manifest>'
+        f'<spine>{"".join(spine_items)}</spine>'
+        "</package>"
+    )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        # EPUB spec requires `mimetype` first and uncompressed.
+        zf.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        zf.writestr("META-INF/container.xml", container_xml, compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("OEBPS/content.opf", content_opf, compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("OEBPS/nav.xhtml", nav_xhtml, compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("OEBPS/style.css", css, compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("OEBPS/title.xhtml", title_xhtml, compress_type=zipfile.ZIP_DEFLATED)
+        for fname, content in chapter_files:
+            zf.writestr(f"OEBPS/{fname}", content, compress_type=zipfile.ZIP_DEFLATED)
+    return buf.getvalue()
 
 
 def upgrade_story_to_chronicle(session: Session, story: Story) -> dict[str, Any]:

@@ -1513,3 +1513,37 @@
     background-color: var(--color-raised);
   }
 }
+
+/* Print / Save-as-PDF styles for Chronicle Book View & Public Reader */
+@media print {
+  .no-print,
+  nav,
+  aside,
+  header:not([data-testid="chronicle-book-view"] header) {
+    display: none !important;
+  }
+
+  body,
+  [data-testid="chronicle-book-view"],
+  .atelier-canvas {
+    background: #ffffff !important;
+    color: #111111 !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+
+  [data-testid="chronicle-book-view"] * {
+    color: #1a1a1f !important;
+    border-color: #d4d4d8 !important;
+    box-shadow: none !important;
+  }
+
+  [data-testid="chronicle-book-view"] section {
+    break-inside: auto;
+    page-break-before: auto;
+  }
+
+  [data-testid="chronicle-book-view"] figure {
+    break-inside: avoid;
+  }
+}

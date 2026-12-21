@@ -414,3 +414,145 @@ def test_implicit_opening_chapter_uses_prologue_title(client, session):
     assert book["title"] == "Harbor Run"
     assert book["chapters"][0]["title"] == "Prologue"
     assert book["chapters"][0]["divider_id"] is None
+
+
+def test_build_prose_instruction_includes_anti_repetition(session):
+    from services.chronicle_service import build_prose_instruction
+
+    world, _tavern, _citadel, _char, _rival, chat = _seed_world_and_chat(session)
+    inst = build_prose_instruction(chat=chat, world=world)
+    assert "CONTINUITY & ANTI-REPETITION" in inst
+    assert "STRICTLY AFTER" in inst
+
+
+def test_cutaway_epistemic_known_by_and_memory_isolation(session, monkeypatch):
+    import services.updater_service as upd_mod
+    from services.timeline_state import normalize_consequence_threads
+
+    mem_calls = []
+    monkeypatch.setattr(
+        upd_mod,
+        "create_memories_from_extraction",
+        lambda s, cid, mems, **_kw: (mem_calls.append((cid, mems)) or len(mems)),
+    )
+
+    _world, _tavern, _citadel, char, rival, chat = _seed_world_and_chat(session)
+
+    raw_deltas = json.dumps(
+        {
+            "story_location": "Black Citadel",
+            "new_memories": ["Lord Vane plotted against Rowan."],
+            "consequence_threads": [
+                {
+                    "id": "vane_warrant",
+                    "summary": "Lord Vane stamped a secret arrest warrant.",
+                    "scope": "local",
+                    "status": "active",
+                }
+            ],
+        }
+    )
+
+    res = apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=char.id,
+        raw_text=raw_deltas,
+        triggered_gates=None,
+        cutaway_mode=True,
+        cutaway_character_names=[rival.name],
+        cutaway_location_label="Black Citadel",
+    )
+    assert res["applied"] is True
+    # Absent primary on-scene character (Elena) must NOT receive cutaway memories.
+    assert mem_calls == []
+    assert res["memories_created"] == 0
+
+    session.refresh(chat)
+    threads = normalize_consequence_threads(chat.state_snapshot)
+    assert len(threads) == 1
+    t = threads[0]
+    assert t["visibility"] == "offscreen_cutaway"
+    assert t["location"] == "Black Citadel"
+    assert rival.name in t["known_by"]
+    assert char.name not in t["known_by"]
+
+
+def test_chronicle_epub_export_recap_and_cover_plate(client, session):
+    import io
+    import zipfile
+
+    _world, _tavern, citadel, char, rival, chat = _seed_world_and_chat(session)
+
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.CHAR,
+            kind=MessageKind.CHAR,
+            character_id=char.id,
+            content="The lantern flickered as footsteps neared the wharf.",
+        )
+    )
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.SYSTEM,
+            kind=MessageKind.IMAGE,
+            content="Rainy lantern wharf",
+            image_path="outputs/wharf_plate.png",
+        )
+    )
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.STORY,
+            kind=MessageKind.PROSE,
+            content="Lord Vane sealed a silent decree.",
+            message_metadata={
+                "entry_mode": "prose",
+                "is_cutaway": True,
+                "visibility": "offscreen_cutaway",
+                "cutaway_location_label": "Black Citadel",
+                "cutaway_character_names": [rival.name],
+            },
+        )
+    )
+    session.commit()
+
+    # Book view surfaces chapter cover_image_path
+    r_book = client.get(f"/api/v2/chats/{chat.id}/book")
+    assert r_book.status_code == 200
+    assert r_book.json()["chapters"][0]["cover_image_path"] == "outputs/wharf_plate.png"
+
+    # Recap endpoint returns zero-LLM re-entry summary
+    r_recap = client.get(f"/api/v2/chats/{chat.id}/recap")
+    assert r_recap.status_code == 200
+    recap = r_recap.json()
+    assert recap["beat_count"] == 3
+    assert recap["cutaway_count"] == 1
+    assert recap["location"] == "Lantern Tavern"
+
+    # EPUB 3 export returns valid zip with uncompressed mimetype first
+    r_epub = client.get(f"/api/v2/chats/{chat.id}/book/epub")
+    assert r_epub.status_code == 200
+    assert "application/epub+zip" in r_epub.headers.get("content-type", "")
+    with zipfile.ZipFile(io.BytesIO(r_epub.content), "r") as zf:
+        names = zf.namelist()
+        assert names[0] == "mimetype"
+        assert zf.getinfo("mimetype").compress_type == zipfile.ZIP_STORED
+        assert zf.read("mimetype") == b"application/epub+zip"
+        assert "META-INF/container.xml" in names
+        assert "OEBPS/content.opf" in names
+        assert "OEBPS/nav.xhtml" in names
+        assert "OEBPS/ch1.xhtml" in names
+        ch_html = zf.read("OEBPS/ch1.xhtml").decode("utf-8")
+        assert "Black Citadel" in ch_html
+        assert "Lord Vane sealed a silent decree." in ch_html
+
+    # Public EPUB route works when published
+    r_pub = client.post(f"/api/v2/chats/{chat.id}/publish")
+    assert r_pub.status_code == 200
+    token = r_pub.json()["share_token"]
+    r_pub_epub = client.get(f"/api/v2/public/chronicles/{token}/epub")
+    assert r_pub_epub.status_code == 200
+    assert "application/epub+zip" in r_pub_epub.headers.get("content-type", "")

@@ -1354,13 +1354,16 @@ def build_system_prompt_sections(
             secret_lines: list[str] = []
             for t in threads[-6:]:
                 witnesses = [str(w).strip() for w in (t.get("witnesses") or []) if str(w).strip()]
-                witness_lc = {w.lower() for w in witnesses}
+                known_by = [str(w).strip() for w in (t.get("known_by") or []) if str(w).strip()]
+                knower_list = list(dict.fromkeys(known_by + witnesses))
+                knower_lc = {w.lower() for w in knower_list}
+                is_cutaway_secret = str(t.get("visibility") or "").lower() == "offscreen_cutaway"
                 base = f"[{t['scope']}/{t['status']}] {t['summary']}" + (
-                    f" (witnesses: {', '.join(witnesses[:3])})" if witnesses else ""
+                    f" (known by: {', '.join(knower_list[:3])})" if knower_list else ""
                 )
-                is_public = t.get("scope") == "world" or not witness_lc
-                is_witnessed = bool(active_cast_names and (active_cast_names & witness_lc))
-                if is_public or is_witnessed or not active_cast_names:
+                is_public = (not is_cutaway_secret) and (t.get("scope") == "world" or not knower_lc)
+                is_witnessed = bool(active_cast_names and (active_cast_names & knower_lc))
+                if is_witnessed or (is_public and not is_cutaway_secret) or (not active_cast_names and not is_cutaway_secret):
                     known_lines.append(base)
                 else:
                     secret_lines.append(base)

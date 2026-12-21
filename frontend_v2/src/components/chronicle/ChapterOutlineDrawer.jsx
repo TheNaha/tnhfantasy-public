@@ -1,4 +1,4 @@
-import { BookMarked, Plus, Sparkles } from 'lucide-react';
+import { BookMarked, Clapperboard, Plus, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 import toast from 'react-hot-toast';
 import { ResponsiveDrawer } from '../ui/Drawer';
@@ -17,7 +17,7 @@ export default function ChapterOutlineDrawer({
     const [creating, setCreating] = useState(false);
 
     const chapters = [];
-    let current = { id: null, title: 'Opening', subtitle: '', count: 0, firstMsgId: messages[0]?.id || null };
+    let current = { id: null, title: 'Prologue', subtitle: '', count: 0, cutawayCount: 0, cutawayLocations: [], firstMsgId: messages[0]?.id || null };
     for (const m of messages) {
         if (m.kind === 'chapter_divider') {
             if (current.count > 0 || current.id) chapters.push(current);
@@ -28,10 +28,20 @@ export default function ChapterOutlineDrawer({
                 subtitle: meta.chapter_subtitle || '',
                 hasNovelized: Boolean(meta.novelized_prose),
                 count: 0,
+                cutawayCount: 0,
+                cutawayLocations: [],
                 firstMsgId: m.id,
             };
         } else if (m.message_metadata?.source !== 'world_state') {
             current.count += 1;
+            const meta = m.message_metadata || {};
+            if (meta.is_cutaway || meta.visibility === 'offscreen_cutaway') {
+                current.cutawayCount += 1;
+                const loc = String(meta.cutaway_location_label || '').trim();
+                if (loc && !current.cutawayLocations.includes(loc)) {
+                    current.cutawayLocations.push(loc);
+                }
+            }
         }
     }
     if (current.count > 0 || current.id) chapters.push(current);
@@ -119,8 +129,16 @@ export default function ChapterOutlineDrawer({
                                         {ch.subtitle}
                                     </div>
                                 )}
-                                <div className="mt-1 flex items-center gap-2 text-2xs text-[var(--atelier-text-muted)] tabular-nums">
+                                <div className="mt-1 flex flex-wrap items-center gap-2 text-2xs text-[var(--atelier-text-muted)] tabular-nums">
                                     <span>{ch.count} {ch.count === 1 ? 'beat' : 'beats'}</span>
+                                    {ch.cutawayCount > 0 && (
+                                        <span
+                                            title={ch.cutawayLocations.length ? `Parallel scenes: ${ch.cutawayLocations.join(', ')}` : 'Contains off-screen cutaways'}
+                                            className="inline-flex items-center gap-0.5 text-[var(--atelier-warning)]"
+                                        >
+                                            <Clapperboard size={10} /> {ch.cutawayCount} {ch.cutawayCount === 1 ? 'cutaway' : 'cutaways'}
+                                        </span>
+                                    )}
                                     {ch.hasNovelized && (
                                         <span className="inline-flex items-center gap-0.5 text-[var(--atelier-accent)]">
                                             <Sparkles size={10} /> Novelized

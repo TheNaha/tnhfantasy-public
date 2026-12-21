@@ -1127,6 +1127,8 @@ async def enqueue_state_updater_if_needed(
     pending_chain: Optional[Dict[str, Any]] = None,
     branch_id: Optional[str] = None,
     cutaway_mode: bool = False,
+    cutaway_character_names: Optional[List[str]] = None,
+    cutaway_location_label: Optional[str] = None,
 ) -> Optional[str]:
     """Enqueue a background `state_updater` LLM job on the `util` role if gates fired.
 
@@ -1226,6 +1228,8 @@ async def enqueue_state_updater_if_needed(
             "commit_id": _commit_id,
             "triggered_gates": triggered,
             **({"cutaway_mode": True} if cutaway_mode else {}),
+            **({"cutaway_character_names": list(cutaway_character_names)} if cutaway_character_names else {}),
+            **({"cutaway_location_label": cutaway_location_label} if cutaway_location_label else {}),
             **({"pending_chain": pending_chain} if pending_chain else {}),
         },
     )
@@ -1277,6 +1281,8 @@ def apply_updater_result(
     triggered_gates: Optional[List[str]] = None,
     commit_id: Optional[str] = None,
     cutaway_mode: bool = False,
+    cutaway_character_names: Optional[List[str]] = None,
+    cutaway_location_label: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Apply the Statekeeper's deltas, rolling the session back if anything raises.
 
@@ -1302,6 +1308,8 @@ def apply_updater_result(
             triggered_gates=triggered_gates,
             commit_id=commit_id,
             cutaway_mode=cutaway_mode,
+            cutaway_character_names=cutaway_character_names,
+            cutaway_location_label=cutaway_location_label,
         )
     except Exception:
         try:
@@ -1424,6 +1432,8 @@ def _apply_updater_result(
     triggered_gates: Optional[List[str]] = None,
     commit_id: Optional[str] = None,
     cutaway_mode: bool = False,
+    cutaway_character_names: Optional[List[str]] = None,
+    cutaway_location_label: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Apply parsed Statekeeper JSON deltas to `Chat`, `CharacterMemory`, and `LorebookEntry`."""
     deltas = parse_updater_json(raw_text)
@@ -2065,9 +2075,10 @@ def _apply_updater_result(
             logger.warning("state_updater_world_marker_failed", chat_id=chat_id, error=str(exc))
 
     # 4. Durable Character Memories
+    # Off-screen Cutaways must NOT stamp memories onto an absent on-scene character.
     memories_created = 0
     new_memories = deltas.get("new_memories")
-    if character_id and isinstance(new_memories, list):
+    if character_id and not cutaway_mode and isinstance(new_memories, list):
         clean_memories = [str(m).strip() for m in new_memories if isinstance(m, str) and str(m).strip()]
         if clean_memories:
             try:
@@ -2255,6 +2266,25 @@ def _apply_updater_result(
         "factions",
     )
     _lw_deltas = {k: deltas[k] for k in _lw_delta_keys if k in deltas and deltas[k]}
+    if cutaway_mode and isinstance(_lw_deltas.get("consequence_threads"), list):
+        _cut_cast = [str(n).strip() for n in (cutaway_character_names or []) if str(n).strip()]
+        _scoped_threads = []
+        for _t in _lw_deltas["consequence_threads"]:
+            if isinstance(_t, dict):
+                _nt = dict(_t)
+                _nt["visibility"] = "offscreen_cutaway"
+                _wit = [str(w).strip() for w in (_nt.get("witnesses") or []) if str(w).strip()]
+                _kb = [str(w).strip() for w in (_nt.get("known_by") or []) if str(w).strip()]
+                _combined = list(dict.fromkeys(_cut_cast + _wit + _kb))
+                if _combined:
+                    _nt["witnesses"] = _combined[:8]
+                    _nt["known_by"] = _combined[:12]
+                if cutaway_location_label and not str(_nt.get("location") or "").strip():
+                    _nt["location"] = cutaway_location_label
+                _scoped_threads.append(_nt)
+            else:
+                _scoped_threads.append(_t)
+        _lw_deltas["consequence_threads"] = _scoped_threads
     if _lw_deltas:
         from services.timeline_state import merge_state_deltas
 

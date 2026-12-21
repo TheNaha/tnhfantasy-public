@@ -641,6 +641,11 @@ def merge_state_deltas(
                     status = "active"
                 raw_wit = item.get("witnesses") or []
                 witnesses = [str(w).strip()[:60] for w in raw_wit if str(w).strip()][:8] if isinstance(raw_wit, list) else []
+                raw_known = item.get("known_by") or []
+                known_by = [str(w).strip()[:60] for w in raw_known if str(w).strip()][:12] if isinstance(raw_known, list) else []
+                visibility = str(item.get("visibility") or "").strip().lower()
+                if visibility not in ("offscreen_cutaway", "on_scene", "public"):
+                    visibility = ""
                 existing_match = None
                 _prev_idx = by_id.get(tid.lower())
                 if _prev_idx is None:
@@ -666,15 +671,31 @@ def merge_state_deltas(
                             seen_w.add(wl)
                             merged_wit.append(str(w).strip()[:60])
                     witnesses = merged_wit[:8]
+                    # Merge epistemic known_by set without duplicates.
+                    merged_kb: list[str] = []
+                    seen_kb: set[str] = set()
+                    for w in list(existing_match.get("known_by") or []) + known_by + witnesses:
+                        wl = str(w).strip().lower()
+                        if wl and wl not in seen_kb:
+                            seen_kb.add(wl)
+                            merged_kb.append(str(w).strip()[:60])
+                    known_by = merged_kb[:12]
+                    prev_vis = str(existing_match.get("visibility") or "").strip().lower()
+                    if not visibility:
+                        visibility = prev_vis
                     # Don't downgrade escalating back to active unless resolved.
                     if existing_match.get("status") == "escalating" and status == "active":
                         status = "escalating"
+                elif not known_by and witnesses:
+                    known_by = list(witnesses)
                 rec = {
                     "id": tid,
                     "summary": summary,
                     "scope": scope,
                     "location": str(item.get("location") or (snap.get("world_clock") or {}).get("location") or "").strip()[:80],
                     "witnesses": witnesses,
+                    **({"known_by": known_by} if known_by else {}),
+                    **({"visibility": visibility} if visibility else {}),
                     "status": status,
                     "updated_day": item.get("updated_day") if isinstance(item.get("updated_day"), int) else eff_day,
                     "updated_phase": str(item.get("updated_phase") or eff_phase or "").strip()[:40],
@@ -872,12 +893,17 @@ def normalize_consequence_threads(state_snapshot: dict[str, Any] | None) -> list
             status = "active"
         raw_wit = item.get("witnesses") or []
         witnesses = [str(w).strip()[:60] for w in raw_wit if str(w).strip()][:8] if isinstance(raw_wit, list) else []
+        raw_kb = item.get("known_by") or []
+        known_by = [str(w).strip()[:60] for w in raw_kb if str(w).strip()][:12] if isinstance(raw_kb, list) else list(witnesses)
+        visibility = str(item.get("visibility") or "").strip().lower()
         entry = {
             "id": tid,
             "summary": summary,
             "scope": scope,
             "location": str(item.get("location") or "").strip()[:80],
             "witnesses": witnesses,
+            **({"known_by": known_by} if known_by else {}),
+            **({"visibility": visibility} if visibility in ("offscreen_cutaway", "on_scene", "public") else {}),
             "status": status,
             "updated_day": item.get("updated_day") if isinstance(item.get("updated_day"), int) else 1,
             "updated_phase": str(item.get("updated_phase") or "").strip()[:40],

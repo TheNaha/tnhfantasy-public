@@ -238,7 +238,7 @@ class TestDirectorCascadeAndUpdater:
         monkeypatch.setattr(
             upd_mod,
             "create_memories_from_extraction",
-            lambda s, cid, mems: len(mems),
+            lambda s, cid, mems, **_kw: len(mems),
         )
 
         lb = Lorebook(name="Test World Lore")
