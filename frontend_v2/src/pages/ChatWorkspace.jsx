@@ -39,6 +39,7 @@ import { QueryErrorState } from '../components/common/QueryState';
 import StageModeView from '../components/chat/StageModeView';
 import { ChatWorkspaceProvider, useChatWorkspace } from '../contexts/ChatWorkspaceContext';
 import { useLocations } from '../hooks/useLocations';
+import { useStories } from '../hooks/useStories';
 import { useWorldDashboard, useWorldTimelines } from '../hooks/useWorlds';
 import ModalOverlay from '../components/common/ModalOverlay';
 import InspectorShell from '../components/common/InspectorShell';
@@ -64,6 +65,11 @@ function ChatWorkspaceLayout() {
     // already takes as a prop. Deliberately not in the ~210-dependency context
     // memo: nothing in the open chat reads it.
     const { data: locations = [] } = useLocations();
+    const { data: legacyStoriesData = [] } = useStories();
+    const legacyStories = useMemo(
+        () => (Array.isArray(legacyStoriesData) ? legacyStoriesData : legacyStoriesData?.stories || []),
+        [legacyStoriesData]
+    );
     const { updateSetting } = useUpdateSettings();
     const ttsEnabled = useSettingsStore((s) => s.settings?.ai?.ttsEnabled);
     const [ttsBannerDismissed, setTtsBannerDismissed] = useState(false);
@@ -71,11 +77,17 @@ function ChatWorkspaceLayout() {
     const [bookViewOpen, setBookViewOpen] = useState(false);
     const [chapterOutlineOpen, setChapterOutlineOpen] = useState(false);
     const [focusEditorMessage, setFocusEditorMessage] = useState(null);
-    const initialComposerMode = searchParams.get('mode') === 'write'
+    const [composerModeOverride, setComposerModeOverride] = useState(null);
+    const urlComposerMode = searchParams.get('mode') === 'write'
         ? 'write'
         : searchParams.get('mode') === 'direct'
             ? 'direct'
             : null;
+    const initialComposerMode = composerModeOverride || urlComposerMode;
+    const wizardInitialMode =
+        searchParams.get('mode') === 'write' || location.state?.startMode === 'prose' || location.state?.startMode === 'write'
+            ? 'write'
+            : 'speak';
 
     const queryClient = useQueryClient();
     const enableTtsMutation = useMutation({
@@ -145,18 +157,23 @@ function ChatWorkspaceLayout() {
     useEffect(() => {
         if (searchParams.get('new') === '1') {
             setShowNewChatModal(true);
-            setSearchParams({}, { replace: true });
+            const next = new URLSearchParams(searchParams);
+            next.delete('new');
+            setSearchParams(next, { replace: true });
         }
     }, [searchParams, activeChatId, setShowNewChatModal, setSearchParams]);
-    // Worlds page "New Chat" lands here with {newChat: true, worldId}: open
-    // the wizard preseeded to that world instead of dropping the intent.
+    // Worlds page "New Run" / "Write Prose" lands here with {newChat: true, worldId, startMode}.
     useEffect(() => {
         if (location.state?.newChat) {
-            setNewChatPreseed({ characterId: null, worldId: location.state.worldId || null });
+            setNewChatPreseed({
+                characterId: null,
+                worldId: location.state.worldId || null,
+                startMode: location.state.startMode || null,
+            });
             setShowNewChatModal(true);
-            navigate(location.pathname, { replace: true, state: null });
+            navigate(location.pathname + location.search, { replace: true, state: null });
         }
-    }, [location.state, location.pathname, navigate, setNewChatPreseed, setShowNewChatModal]);
+    }, [location.state, location.pathname, location.search, navigate, setNewChatPreseed, setShowNewChatModal]);
 
     useEffect(() => {
         const onKeyDown = (e) => {
@@ -442,6 +459,8 @@ function ChatWorkspaceLayout() {
                 {!focusMode && (
                     <ChatSidebar
                         {...context}
+                        legacyStories={legacyStories}
+                        onOpenLegacyStory={(storyId) => navigate(`/story/${storyId}`)}
                         sidebarWidth={sidebarWidth}
                         onSidebarWidthChange={updateSidebarWidth}
                     />
@@ -698,9 +717,9 @@ function ChatWorkspaceLayout() {
                                         <EmptyState
                                             type="roleplay"
                                             icon={MessageSquare}
-                                            title="Welcome to Roleplay"
-                                            description="Select a chat or create a new one to begin your roleplay."
-                                            primaryLabel="New chat"
+                                            title="Welcome to Chronicles"
+                                            description="Open a living Chronicle to speak in dialogue, write literary prose, weave cutaways, and read it as a book."
+                                            primaryLabel="New Chronicle"
                                             primaryAction={() => setShowNewChatModal(true)}
                                             secondaryLabel="Browse worlds"
                                             secondaryAction={() => navigate('/worlds')}
@@ -769,6 +788,12 @@ function ChatWorkspaceLayout() {
                                 linkedCharacter={linkedCharacter}
                                 onRefreshRun={refreshRunData}
                                 onUpdateChat={context?.handleChatUpdate}
+                                onOpenBookView={() => setBookViewOpen(true)}
+                                onSwitchToWriteMode={() => {
+                                    setBookViewOpen(false);
+                                    setComposerModeOverride('write');
+                                    setMobileTab('chat');
+                                }}
                             />
                         ) : (
                             <div className="p-6 text-center text-gray-500 text-sm">Select a World Run to view its Ledger.</div>
@@ -816,13 +841,15 @@ function ChatWorkspaceLayout() {
                         isOpen={showNewChatModal}
                         onClose={closeNewChatWizard}
                         initialWorldId={newChatPreseed?.worldId || null}
-                        initialMode="chat"
+                        initialMode={newChatPreseed?.startMode || wizardInitialMode}
                         onLaunched={(res) => {
-                            if (res?.mode === 'story' && res.story_id) {
-                                setShowNewChatModal(false);
-                                navigate(`/story/${res.story_id}`);
-                            } else if (res?.chat_id) {
+                            if (res?.chat_id) {
+                                const openWrite = res.opening_mode === 'write';
+                                setComposerModeOverride(openWrite ? 'write' : 'speak');
                                 selectChat(res.chat_id);
+                                if (openWrite) {
+                                    navigate(`/chat/${res.chat_id}?mode=write`, { replace: true });
+                                }
                                 setMobileTab('chat');
                             }
                         }}

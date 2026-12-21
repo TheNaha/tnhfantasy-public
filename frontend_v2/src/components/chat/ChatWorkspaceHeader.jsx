@@ -433,15 +433,27 @@ export default function ChatWorkspaceHeader({
                                     </button>
                                 )}
                                 <div className="my-1 border-t border-white/10" />
-                                <button
-                                    type="button"
-                                    onClick={() => { setMenuOpen(false); handleExportToStory(); }}
-                                    disabled={!activeChatId || !messages.length || exportToStoryMutation?.isPending}
-                                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-indigo-300 hover:bg-white/5 disabled:opacity-40"
-                                >
-                                    {exportToStoryMutation?.isPending ? <Loader2 size={13} className="animate-spin" /> : <BookOpen size={13} />}
-                                    Open copy in Story Sandbox
-                                </button>
+                                {onToggleBookView ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setMenuOpen(false); onToggleBookView(); }}
+                                        disabled={!activeChatId}
+                                        className="w-full px-3 py-2 text-left flex items-center gap-2 text-[var(--atelier-accent)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_6%,transparent)] disabled:opacity-40"
+                                    >
+                                        <BookOpen size={13} />
+                                        {bookViewOpen ? 'Return to Interactive Timeline' : 'Open Typeset Book View'}
+                                    </button>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setMenuOpen(false); handleExportToStory(); }}
+                                        disabled={!activeChatId || !messages.length || exportToStoryMutation?.isPending}
+                                        className="w-full px-3 py-2 text-left flex items-center gap-2 text-indigo-300 hover:bg-white/5 disabled:opacity-40"
+                                    >
+                                        {exportToStoryMutation?.isPending ? <Loader2 size={13} className="animate-spin" /> : <BookOpen size={13} />}
+                                        Open copy in Story Sandbox
+                                    </button>
+                                )}
                                 <button
                                     type="button"
                                     onClick={() => { setMenuOpen(false); handleExportChat(); }}

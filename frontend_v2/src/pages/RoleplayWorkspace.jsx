@@ -246,7 +246,7 @@ export default function RoleplayWorkspace() {
                                 )}
                                 <div className="min-w-0 flex-1">
                                     <div className="mb-1 flex flex-wrap items-center gap-2 text-2xs font-semibold uppercase tracking-[0.18em] text-[var(--atelier-accent)]">
-                                        Continue · {heroSession.kind}
+                                        Continue · {heroSession.kind === 'chat' ? 'Chronicle' : 'Legacy Story'}
                                         {clockLabelFor(heroSession) && (
                                             <span className="normal-case tracking-normal text-[var(--atelier-text-secondary)]">· {clockLabelFor(heroSession)}</span>
                                         )}
@@ -324,10 +324,10 @@ export default function RoleplayWorkspace() {
                     </section>
                 )}
 
-                {/* Quick actions — one row, replacing three duplicated shortcut rows. */}
+                {/* Quick actions — unified Chronicle entry points. */}
                 <section aria-label="Quick actions" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-                    <QuickAction icon={PenLine} label="New chat" onClick={() => navigate('/chat?new=1')} primary />
-                    <QuickAction icon={BookOpen} label="New story" onClick={() => navigate('/story')} />
+                    <QuickAction icon={PenLine} label="New Chronicle" onClick={() => navigate('/chat?new=1')} primary />
+                    <QuickAction icon={BookOpen} label="Write Prose" onClick={() => navigate('/chat?new=1&mode=write')} />
                     <QuickAction
                         icon={Upload}
                         label="Import a card"
@@ -487,11 +487,17 @@ export default function RoleplayWorkspace() {
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    onClick={() => navigate('/story', { state: { newStory: true, worldId: w.id } })}
+                                                    onClick={() => {
+                                                        if (card.latest?.kind === 'chat') {
+                                                            navigate(`/chat/${card.latest.id}?mode=write`);
+                                                        } else {
+                                                            navigate('/chat?mode=write', { state: { newChat: true, worldId: w.id, startMode: 'prose' } });
+                                                        }
+                                                    }}
                                                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--atelier-border)] bg-[var(--atelier-sunken)] px-2.5 py-1.5 text-xs font-medium text-[var(--atelier-text-secondary)] transition hover:text-[var(--atelier-text)] hover:border-[var(--atelier-border-strong)]"
                                                 >
                                                     <BookOpen size={13} aria-hidden="true" />
-                                                    New story
+                                                    Write prose
                                                 </button>
                                             </div>
                                         </div>
@@ -526,7 +532,7 @@ export default function RoleplayWorkspace() {
                                         className="group flex items-center gap-4 rounded-2xl border border-white/10 bg-white/5 p-4 text-left transition hover:border-white/25 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                                     >
                                         <span className={clsx('relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/5 overflow-hidden border border-white/10', session.color)}>
-                                            {session.character_id ? (
+                                            {session.character_id && charHasAvatar.has(session.character_id) ? (
                                                 <img
                                                     src={charAvatarUrl(session.character_id)}
                                                     alt=""
@@ -539,8 +545,8 @@ export default function RoleplayWorkspace() {
                                         </span>
                                         <span className="min-w-0 flex-1">
                                             <span className="block truncate font-medium text-white">{session.name || session.title || 'Untitled session'}</span>
-                                            <span className="mt-1 flex items-center gap-2 text-xs capitalize text-slate-500">
-                                                <span>{session.kind}</span>
+                                            <span className="mt-1 flex items-center gap-2 text-xs text-slate-500">
+                                                <span className="capitalize">{session.kind === 'chat' ? 'Chronicle' : 'Legacy Story'}</span>
                                                 <span>·</span>
                                                 <span>{clock || formatUpdated(session.updated_at || session.created_at)}</span>
                                             </span>
@@ -557,8 +563,8 @@ export default function RoleplayWorkspace() {
                 {!worldError && (
                     <section aria-label="Vault counts" className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm text-slate-400">
                         <Stat icon={Users} label="Characters" value={counts.characters || 0} onClick={() => navigate('/worlds', { state: { tab: 'cast' } })} />
-                        <Stat icon={MessageSquare} label="Chats" value={counts.chats || 0} onClick={() => navigate('/chat')} />
-                        <Stat icon={BookOpen} label="Stories" value={counts.stories || 0} onClick={() => navigate('/story')} />
+                        <Stat icon={MessageSquare} label="Chronicles" value={counts.chats || 0} onClick={() => navigate('/chat')} />
+                        <Stat icon={BookOpen} label="Legacy Stories" value={counts.stories || 0} onClick={() => navigate('/story')} />
                         <Stat icon={ScrollText} label="Lorebooks" value={counts.lorebooks || 0} onClick={() => navigate('/worlds', { state: { tab: 'lore' } })} />
                         <Stat icon={MapPin} label="Locations" value={counts.locations || 0} onClick={() => navigate('/worlds', { state: { tab: 'atlas' } })} />
                         <Stat icon={Globe2} label="Worlds" value={worlds.length} onClick={() => navigate('/worlds')} />

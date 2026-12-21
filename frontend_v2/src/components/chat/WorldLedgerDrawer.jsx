@@ -78,6 +78,8 @@ export default function WorldLedgerDrawer({
     linkedCharacter,
     onRefreshRun,
     onUpdateChat,
+    onOpenBookView,
+    onSwitchToWriteMode,
 }) {
     const navigate = useNavigate();
     const [subTab, setSubTab] = useState('world'); // 'world' | 'persona' | 'lenses'
@@ -310,7 +312,32 @@ export default function WorldLedgerDrawer({
                                 Pass Time
                             </button>
                         </div>
-                        {timelineId && (
+                        {timelineId && (onOpenBookView || onSwitchToWriteMode) ? (
+                            <div className="grid grid-cols-2 gap-1.5">
+                                {onSwitchToWriteMode && (
+                                    <button
+                                        type="button"
+                                        data-testid="ledger-write-mode-btn"
+                                        onClick={onSwitchToWriteMode}
+                                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--atelier-accent-soft)] border border-[color-mix(in_oklch,var(--atelier-accent)_35%,transparent)] text-2xs font-semibold text-[var(--atelier-accent)] hover:brightness-110 transition-all cursor-pointer"
+                                    >
+                                        <BookOpen size={11} />
+                                        <span>Write Mode</span>
+                                    </button>
+                                )}
+                                {onOpenBookView && (
+                                    <button
+                                        type="button"
+                                        data-testid="ledger-book-view-btn"
+                                        onClick={onOpenBookView}
+                                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] text-2xs font-semibold text-[var(--atelier-text)] hover:border-[var(--atelier-accent)] transition-colors cursor-pointer"
+                                    >
+                                        <BookOpen size={11} />
+                                        <span>Book View</span>
+                                    </button>
+                                )}
+                            </div>
+                        ) : timelineId ? (
                             <button
                                 type="button"
                                 data-testid="continue-as-story-btn"
@@ -321,7 +348,7 @@ export default function WorldLedgerDrawer({
                                 {handingOff ? <Loader2 size={11} className="animate-spin" /> : <BookOpen size={11} />}
                                 <span>Switch to Narrative Story (Shared Timeline)</span>
                             </button>
-                        )}
+                        ) : null}
                     </div>
 
                     {/* Clickable Connected Exits (spatial travel straight from Chat) */}

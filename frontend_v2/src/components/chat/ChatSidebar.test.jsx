@@ -40,13 +40,13 @@ describe('ChatSidebar import control', () => {
 
     it('renders an import button next to New chat', () => {
         renderSidebar();
-        expect(screen.getByTitle(/Import chat/)).toBeInTheDocument();
-        expect(screen.getByTitle('New chat')).toBeInTheDocument();
+        expect(screen.getByTitle(/Import Chronicle/)).toBeInTheDocument();
+        expect(screen.getByTitle('New Chronicle')).toBeInTheDocument();
     });
 
     it('shows a spinner while importing', () => {
         renderSidebar({ isImportingChat: true });
-        const btn = screen.getByTitle(/Import chat/);
+        const btn = screen.getByTitle(/Import Chronicle/);
         expect(btn).toBeDisabled();
         expect(btn.querySelector('.animate-spin')).toBeInTheDocument();
     });

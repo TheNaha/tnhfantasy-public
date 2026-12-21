@@ -555,8 +555,14 @@ export default function Layout({ children }) {
                     <div className={clsx(isSidebarCollapsed && 'lg:hidden', 'space-y-1')}>
                         <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/roleplay" icon={Home} label="Home" isCollapsed={false} />
                     </div>
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/chat" icon={MessageSquare} label="Play" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/story" icon={BookOpen} label="Stories" isCollapsed={isSidebarCollapsed} />
+                    <NavItem
+                        onNavigate={() => setIsMobileMenuOpen(false)}
+                        to="/chat"
+                        icon={MessageSquare}
+                        label="Chronicles"
+                        isCollapsed={isSidebarCollapsed}
+                        matchPrefix={/^\/(chat|story)(\/|$)/}
+                    />
 
                     {!isSidebarCollapsed && (
                         <>

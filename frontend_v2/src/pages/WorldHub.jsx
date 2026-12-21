@@ -481,10 +481,10 @@ export default function WorldHub() {
                             </button>
                             <button
                                 type="button"
-                                onClick={() => setEnterMode('story')}
+                                onClick={() => setEnterMode('write')}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/35 border border-indigo-400/35 text-xs font-semibold text-indigo-200 transition-colors"
                             >
-                                <BookOpen size={13} /> Standalone Story
+                                <BookOpen size={13} /> Write Chronicle
                             </button>
                             <button
                                 type="button"

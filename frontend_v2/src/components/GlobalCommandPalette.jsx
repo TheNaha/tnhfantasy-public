@@ -12,8 +12,8 @@ import useSettingsStore from '../store/settingsStore';
 import { ATELIER_THEMES, withViewTransition } from '../utils/viewTransition';
 
 const QUICK_ACTIONS = [
-    { label: 'New Roleplay Chat', to: '/chat?new=1', icon: MessageSquare, keywords: 'play start session' },
-    { label: 'New Story', to: '/story', icon: BookOpen, keywords: 'write sandbox chapter' },
+    { label: 'New Chronicle (Dialogue)', to: '/chat?new=1', icon: MessageSquare, keywords: 'play chat start session chronicle' },
+    { label: 'New Chronicle (Prose)', to: '/chat?new=1&mode=write', icon: BookOpen, keywords: 'write story prose chapter chronicle' },
     { label: 'New Image Generation', to: '/generate', icon: Sparkles, keywords: 'create txt2img art' },
     { label: 'Architect a World', to: '/world-architect', icon: Plus, keywords: 'import sillytavern card create world' },
 ];
@@ -27,8 +27,7 @@ const PRIMARY_DESTINATIONS = [
     { label: 'Batch Generate', to: '/batch-generate', icon: Layers3, keywords: 'bulk grid prompts' },
     { label: 'Advanced Workflow', to: '/advanced', icon: Cpu, keywords: 'comfyui nodes graph' },
     { label: 'Prompt Library', to: '/prompts', icon: FileText, keywords: 'saved styles tags' },
-    { label: 'Play Chat', to: '/chat', icon: MessageSquare, keywords: 'roleplay chat' },
-    { label: 'Stories', to: '/story', icon: BookOpen, keywords: 'story sandbox' },
+    { label: 'Chronicles (Play & Write)', to: '/chat', icon: MessageSquare, keywords: 'roleplay chat story chronicle prose' },
 ];
 
 const SYSTEM_DESTINATIONS = [
