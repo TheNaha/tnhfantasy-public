@@ -670,3 +670,63 @@ def test_recap_trims_at_word_boundary_and_detects_world_pulse(client, session):
     # Verify trim landed cleanly on a full word boundary (not mid-"epsilon" etc.)
     stem = recap["scene_summary"][:-1]
     assert stem.split()[-1] in {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"}
+
+
+def test_updater_snaps_short_near_duplicate_location_to_canonical(session):
+    from sqlmodel import select
+
+    world, _tavern, _citadel, char, _rival, chat = _seed_world_and_chat(session)
+    guild = Location(
+        id=str(uuid.uuid4()),
+        world_id=world.id,
+        name="The Adventurer's Guild",
+        description="Guild hall.",
+    )
+    session.add(guild)
+    session.commit()
+    before_count = len(session.exec(select(Location).where(Location.world_id == world.id)).all())
+
+    res = apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=char.id,
+        raw_text=json.dumps({"story_location": "Adventurer's Guildhall, Bellmarket Plaza"}),
+        triggered_gates=["gate_location_or_scene"],
+    )
+    assert res["applied"] is True
+    session.refresh(chat)
+    assert chat.location_id == guild.id
+    assert chat.story_location == "The Adventurer's Guild"
+    after_count = len(session.exec(select(Location).where(Location.world_id == world.id)).all())
+    assert after_count == before_count
+
+
+async def test_pipeline_update_stage_forwards_cutaway_metadata(session, monkeypatch):
+    from services import pipeline_stages, updater_service
+
+    _world, _tavern, _citadel, char, rival, chat = _seed_world_and_chat(session)
+    captured = {}
+
+    async def _fake_enqueue(_s, **kwargs):
+        captured.update(kwargs)
+        return "fake-updater-job"
+
+    monkeypatch.setattr(updater_service, "enqueue_state_updater_if_needed", _fake_enqueue)
+
+    ctx = {
+        "session": session,
+        "chat": chat,
+        "chat_id": chat.id,
+        "character_id": char.id,
+        "job_service": object(),
+        "job_meta": {
+            "is_cutaway": True,
+            "cutaway_character_names": [rival.name],
+            "cutaway_location_label": "Black Citadel",
+        },
+    }
+    jid = await pipeline_stages.update_stage(ctx)
+    assert jid == "fake-updater-job"
+    assert captured["cutaway_mode"] is True
+    assert captured["cutaway_character_names"] == [rival.name]
+    assert captured["cutaway_location_label"] == "Black Citadel"

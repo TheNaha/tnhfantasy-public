@@ -1549,6 +1549,12 @@ def _apply_updater_result(
                         if w not in _loc_stop
                     }
                     if _ptoks:
+                        def _tok_match(a: str, b: str) -> bool:
+                            if a == b:
+                                return True
+                            shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+                            return len(shorter) >= 4 and longer.startswith(shorter)
+
                         _best_wl = None
                         _best_overlap = 0.0
                         for _wl in _wlocs:
@@ -1560,13 +1566,24 @@ def _apply_updater_result(
                             }
                             if not _wtoks:
                                 continue
-                            _shared = len(_ptoks & _wtoks)
-                            _overlap = _shared / len(_ptoks)
+                            _shared = sum(1 for pt in _ptoks if any(_tok_match(pt, wt) for wt in _wtoks))
+                            # Match against the shorter canonical name so phrases like
+                            # "Adventurer's Guildhall, Bellmarket Plaza" snap cleanly
+                            # onto canonical "The Adventurer's Guild".
+                            _denom = min(len(_ptoks), len(_wtoks))
+                            _overlap = _shared / _denom
                             if _shared >= 2 and _overlap >= 0.75 and _overlap > _best_overlap:
                                 _best_overlap = _overlap
                                 _best_wl = _wl
                         if _best_wl is not None:
                             matched_loc = _best_wl
+                            if isinstance(snapshot.get("world_clock"), dict):
+                                snapshot["world_clock"] = {
+                                    **snapshot["world_clock"],
+                                    "sub_location": loc_clean,
+                                }
+                            else:
+                                snapshot["world_clock"] = {"sub_location": loc_clean}
                             loc_clean = _best_wl.name
                             chat.story_location = _best_wl.name
                             world_updates["location"] = _best_wl.name
