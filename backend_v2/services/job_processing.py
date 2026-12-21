@@ -585,10 +585,17 @@ def _classify_llm_job_type(job, final_result: dict[str, Any]) -> str:
     if metadata_source == "auto_memory" or workflow_type == "memory_extraction":
         return "memory_extraction"
 
+    if metadata_source == "chronicle_novelize" or workflow_type == "story_compile":
+        return "story_compile"
+    if (metadata_source or "").startswith("chronicle_") and workflow_type == "story_action":
+        return "story_action"
+
     for candidate in (result_type, workflow_type):
         if candidate in {
             "chat_reply",
             "story_continue",
+            "story_action",
+            "story_compile",
             "narrator",
             "suggest_reply",
             "story_parse",
@@ -663,6 +670,8 @@ _LLM_JOB_TYPES_WITH_EVENT = frozenset(
         "state_updater",
         "memory_extraction",
         "story_parse",
+        "story_action",
+        "story_compile",
         "chat_reply",
         "story_continue",
     }
@@ -946,6 +955,41 @@ async def _finalize_llm_job(
             "type": "story_parse",
             "metadata": {"story_id": story_id, "type": "story_parse"},
             "story_id": story_id,
+            "content": extract_first_text(final_result) or "",
+        }
+    elif job_type in ("story_action", "story_compile"):
+        # Literary prose actions (rewrite/expand/summarize) and chapter
+        # novelization return their text through the job outputs and completion
+        # event for the caller to preview/apply — they must NOT persist as a
+        # synthetic CHAR message in the chat timeline.
+        meta = job.metadata_ if isinstance(job.metadata_, dict) else {}
+        extra_meta = meta.get("extra_metadata") if isinstance(meta.get("extra_metadata"), dict) else {}
+        chat_id = meta.get("chat_id") or final_result.get("chat_id")
+        story_id = meta.get("story_id") or final_result.get("story_id")
+        divider_id = meta.get("divider_id") or extra_meta.get("divider_id")
+        message_id = meta.get("message_id") or extra_meta.get("message_id")
+        source_hash = meta.get("source_hash") or extra_meta.get("source_hash")
+        event_meta = {
+            "type": job_type,
+            "source": meta.get("source") or job_type,
+        }
+        if chat_id:
+            event_meta["chat_id"] = chat_id
+        if story_id:
+            event_meta["story_id"] = story_id
+        if divider_id:
+            event_meta["divider_id"] = divider_id
+        if message_id:
+            event_meta["message_id"] = message_id
+        if source_hash:
+            event_meta["source_hash"] = source_hash
+        event_extra = {
+            "type": job_type,
+            "metadata": event_meta,
+            "chat_id": chat_id,
+            "story_id": story_id,
+            "divider_id": divider_id,
+            "message_id": message_id,
             "content": extract_first_text(final_result) or "",
         }
     elif job_type == "image_to_story":

@@ -373,6 +373,8 @@ def test_every_classified_llm_job_type_has_a_completion_branch():
         "narrator": _Job({"type": "narrator"}, {"chat_id": "c1"}),
         "suggest_reply": _Job({"type": "suggest_reply"}, {"chat_id": "c1"}),
         "story_parse": _Job({"type": "story_parse"}, {"story_id": "s1"}),
+        "story_action": _Job({"type": "story_action"}, {"chat_id": "c1", "source": "chronicle_expand"}),
+        "story_compile": _Job({"type": "story_compile"}, {"chat_id": "c1", "source": "chronicle_novelize"}),
         "state_updater": _Job({"type": "state_updater"}, {"chat_id": "c1"}),
         "memory_extraction": _Job({"type": "memory_extraction"}, {"character_id": "x"}),
         "story_illustrate_prompt": _Job(

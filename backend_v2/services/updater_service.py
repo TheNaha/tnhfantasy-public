@@ -28,6 +28,7 @@ from core.entities import (
     Location,
     LorebookEntry,
     Message,
+    MessageKind,
     MessageRole,
     Scenario,
     Story,
@@ -1094,10 +1095,21 @@ def _updater_read_phase(session: Session, chat_id: str, character_id: Optional[s
     for msg in reversed(recent_msgs):
         if msg.role == MessageRole.SYSTEM:
             continue
-        speaker = user_name if msg.role == MessageRole.USER else char_name
+        if getattr(msg, "kind", None) in (MessageKind.CHAPTER_DIVIDER, MessageKind.CHAPTER_DIVIDER.value):
+            continue
+        meta = msg.message_metadata if isinstance(getattr(msg, "message_metadata", None), dict) else {}
         content = (msg.content or "").strip()
-        if content:
-            recent_lines.append(f"{speaker}: {content}")
+        if not content:
+            continue
+        if meta.get("is_cutaway") or meta.get("visibility") == "offscreen_cutaway":
+            cut_loc = meta.get("cutaway_location_label") or "elsewhere"
+            recent_lines.append(
+                f"[OFF-SCREEN CUTAWAY at {cut_loc} — {user_name} and on-scene characters are NOT here; "
+                f"DO NOT update story_location, outfit, or inventory from this passage]: {content}"
+            )
+            continue
+        speaker = user_name if msg.role == MessageRole.USER else char_name
+        recent_lines.append(f"{speaker}: {content}")
 
     if not recent_lines:
         return None

@@ -2033,6 +2033,8 @@ async def _handle_persona_avatar(job_data: dict[str, Any], session: Any = None):
 _EVENT_DISPATCH: dict[str, Any] = {
     "impersonation": _handle_impersonation,
     "suggest_reply": _handle_suggest_reply,
+    "story_action": _handle_suggest_reply,
+    "story_compile": _handle_suggest_reply,
     "story_illustrate_prompt": _handle_story_illustrate,
     "scene_prompt": _handle_scene_prompt,
     "scene_graph": _handle_scene_graph,

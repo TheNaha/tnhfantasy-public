@@ -304,3 +304,92 @@ def test_upgrade_legacy_story_to_unified_chronicle(client, session):
     assert book["title"] == "The Salt Chronicle"
     assert book["chapters"][0]["title"] == "Arrival at Fog Pier"
     assert book["chapters"][0]["prose_count"] == 1
+
+
+def test_strip_reasoning_leak_handles_orphan_closing_think_tag():
+    from services.chat_utils import strip_reasoning_leak
+
+    raw = (
+        "Okay, let me think about the scene.\n"
+        "She should answer dryly and stay at the anvil.\n"
+        "</think>\n\n"
+        "Pyrene set the tongs aside and studied the blackened iron."
+    )
+    assert strip_reasoning_leak(raw) == "Pyrene set the tongs aside and studied the blackened iron."
+
+
+def test_chronicle_action_and_compile_jobs_do_not_leak_into_chat_timeline():
+    import inspect
+
+    from services import job_processing
+    from services.world_integration_service import _EVENT_DISPATCH, _handle_suggest_reply
+
+    class _Job:
+        def __init__(self, workflow, metadata):
+            self.workflow = workflow
+            self.metadata_ = metadata
+
+    compile_job = _Job({"type": "story_compile"}, {"source": "chronicle_novelize", "chat_id": "c1"})
+    action_job = _Job({"type": "story_action"}, {"source": "chronicle_expand", "chat_id": "c1"})
+    legacy_action_job = _Job({"type": "story_action"}, {"story_id": "s1"})
+
+    assert job_processing._classify_llm_job_type(compile_job, {}) == "story_compile"
+    assert job_processing._classify_llm_job_type(action_job, {}) == "story_action"
+    assert job_processing._classify_llm_job_type(legacy_action_job, {}) == "story_action"
+
+    for kind in ("story_action", "story_compile"):
+        assert kind in job_processing._LLM_JOB_TYPES_WITH_EVENT
+        assert _EVENT_DISPATCH.get(kind) is _handle_suggest_reply
+
+    # Ensure `_finalize_llm_job` has an explicit branch assigning `event_extra`
+    src = inspect.getsource(job_processing._finalize_llm_job)
+    assert 'job_type in ("story_action", "story_compile")' in src
+
+
+def test_updater_read_phase_skips_dividers_and_labels_offscreen_cutaways(session):
+    from services.updater_service import _updater_read_phase
+
+    _world, _tavern, _citadel, char, _rival, chat = _seed_world_and_chat(session)
+
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.SYSTEM,
+            kind=MessageKind.CHAPTER_DIVIDER,
+            content="Chapter I — Harbor Fog",
+        )
+    )
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.USER,
+            kind=MessageKind.USER,
+            content="I inspect the brass compass by the fire.",
+        )
+    )
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.STORY,
+            kind=MessageKind.PROSE,
+            content="High in the citadel, Lord Vane stamped a secret warrant.",
+            message_metadata={
+                "entry_mode": "prose",
+                "is_cutaway": True,
+                "visibility": "offscreen_cutaway",
+                "cutaway_location_label": "Black Citadel",
+            },
+        )
+    )
+    session.commit()
+
+    read_res = _updater_read_phase(session, chat.id, char.id, None)
+    assert read_res is not None
+    _chat, _character, _char_name, user_name, recent_lines = read_res
+    joined = "\n".join(recent_lines)
+    assert "Chapter I — Harbor Fog" not in joined
+    assert "[OFF-SCREEN CUTAWAY at Black Citadel" in joined
+    assert f"{user_name} and on-scene characters are NOT here" in joined
+    assert "DO NOT update story_location, outfit, or inventory from this passage" in joined
+    assert "Lord Vane stamped a secret warrant." in joined
+    assert "Rowan: I inspect the brass compass by the fire." in joined
