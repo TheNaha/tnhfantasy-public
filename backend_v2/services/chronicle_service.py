@@ -37,6 +37,14 @@ MAX_PROSE_REVISIONS = 25
 _IMAGE_MD_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)\s*")
 
 
+def _trim_at_word(text: str, limit: int) -> str:
+    cleaned = str(text or "").strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    cut = cleaned[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—")
+    return (cut or cleaned[:limit]).rstrip() + "…"
+
+
 def clean_prose_text(raw: str | None) -> str:
     if not raw:
         return ""
@@ -167,7 +175,7 @@ def _entry_kind(msg: Message) -> str:
         return "chapter_divider"
     if meta.get("source") == "world_state":
         return "world_state"
-    if meta.get("source") in ("world_pulse", "timeline_time_jump"):
+    if meta.get("source") in ("world_pulse", "timeline_time_jump") or meta.get("entry_mode") == "world_pulse":
         return "pulse"
     if kind_val == MessageKind.PROSE.value or role_val == MessageRole.STORY.value:
         return "cutaway" if (meta.get("is_cutaway") or meta.get("visibility") == "offscreen_cutaway") else "prose"
@@ -429,7 +437,7 @@ def build_chronicle_recap(
         "chapter_count": chapter_count or (1 if beat_count else 0),
         "beat_count": beat_count,
         "cutaway_count": cutaway_count,
-        "scene_summary": str(snap.get("scene_summary") or "").strip()[:320] or None,
+        "scene_summary": _trim_at_word(str(snap.get("scene_summary") or ""), 320) or None,
         "latest_pulse": latest_pulse,
         "active_threads": thread_cards,
         "recent_cutaways": recent_cutaways[-2:],

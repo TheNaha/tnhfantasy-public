@@ -276,6 +276,35 @@ async def finalize_persisted_job_outputs(
         )
         return
 
+    # Strip <think> / orphan </think> reasoning leaks from persisted LLM job
+    # outputs and completion events so polling callers (awaitJobText, novelize,
+    # prose-action previews) always receive clean prose matching `messages`.
+    if getattr(job, "task_type", None) == "llm" and isinstance(outputs, list) and outputs:
+        from services.chat_utils import strip_reasoning_leak as _strip_leak
+
+        _cleaned_outputs = []
+        for _item in outputs:
+            if isinstance(_item, dict):
+                _ci = dict(_item)
+                for _k in ("content", "text"):
+                    if isinstance(_ci.get(_k), str) and _ci[_k]:
+                        _ci[_k] = _strip_leak(_ci[_k]) or ""
+                _cleaned_outputs.append(_ci)
+            elif isinstance(_item, str):
+                _cleaned_outputs.append(_strip_leak(_item) or "")
+            else:
+                _cleaned_outputs.append(_item)
+        outputs = _cleaned_outputs
+    if (
+        getattr(job, "task_type", None) == "llm"
+        and isinstance(event_extra, dict)
+        and isinstance(event_extra.get("content"), str)
+        and event_extra["content"]
+    ):
+        from services.chat_utils import strip_reasoning_leak as _strip_leak
+
+        event_extra = {**event_extra, "content": _strip_leak(event_extra["content"]) or ""}
+
     if not await _reserve_finalization(job_id):
         logger.info("job_finalize_already_running", job_id=job_id)
         return

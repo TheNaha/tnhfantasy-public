@@ -283,6 +283,28 @@ async def create_chronicle_prose(
         user_directive=prose_instruction,
     )
 
+    if req.is_cutaway:
+        _primary_name = None
+        if chat.character_id:
+            _pc = session.get(Character, chat.character_id)
+            _primary_name = _pc.name if _pc else None
+        _cast_label = ", ".join(cutaway_char_names) if cutaway_char_names else "the off-screen cast"
+        _loc_label = cutaway_loc_label or "the off-screen location"
+        _avoid_clause = (
+            f"Do NOT write {_primary_name}'s POV or return to {chat.story_location or 'the main scene'}. "
+            if _primary_name
+            else f"Do NOT return to {chat.story_location or 'the main scene'}. "
+        )
+        _override_body = (
+            f"[HARD POV OVERRIDE — OFF-SCREEN CUTAWAY]\n"
+            f"{_avoid_clause}"
+            f"Continue ONLY the off-screen scene at {_loc_label} focusing on {_cast_label} "
+            f"immediately after the cutaway passage above. Third-person literary prose, NO asterisks."
+        )
+        if req.directive and req.directive.strip():
+            _override_body += f"\nAuthor direction: {req.directive.strip()}"
+        context_messages = list(context_messages) + [{"role": "user", "content": _override_body}]
+
     workflow, metadata = build_chat_llm_workflow(
         messages=context_messages,
         chat_id=chat_id,
@@ -672,7 +694,9 @@ def get_public_chronicle(
     message_repo: MessageRepository = Depends(get_message_repo),
 ):
     """Unauthenticated read-only Book View payload for a published Chronicle."""
-    chat = session.exec(select(Chat).where(Chat.share_token == token).limit(1)).first()
+    chat = session.exec(
+        select(Chat).where(Chat.share_token == token).order_by(Chat.created_at.asc()).limit(1)
+    ).first()
     if not chat:
         raise NotFoundError("PublishedChronicle", token)
     messages = message_repo.list_by_chat(chat.id, limit=2000, branch_id=chat.active_branch_id)
@@ -689,7 +713,9 @@ def download_public_chronicle_epub(
     message_repo: MessageRepository = Depends(get_message_repo),
 ):
     """Unauthenticated EPUB 3 download for a published Chronicle."""
-    chat = session.exec(select(Chat).where(Chat.share_token == token).limit(1)).first()
+    chat = session.exec(
+        select(Chat).where(Chat.share_token == token).order_by(Chat.created_at.asc()).limit(1)
+    ).first()
     if not chat:
         raise NotFoundError("PublishedChronicle", token)
     messages = message_repo.list_by_chat(chat.id, limit=2000, branch_id=chat.active_branch_id)

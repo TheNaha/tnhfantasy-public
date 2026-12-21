@@ -556,3 +556,117 @@ def test_chronicle_epub_export_recap_and_cover_plate(client, session):
     r_pub_epub = client.get(f"/api/v2/public/chronicles/{token}/epub")
     assert r_pub_epub.status_code == 200
     assert "application/epub+zip" in r_pub_epub.headers.get("content-type", "")
+
+
+def test_branch_fork_does_not_copy_share_token(client, session):
+    _world, _tavern, _citadel, char, _rival, chat = _seed_world_and_chat(session)
+    m1 = Message(
+        chat_id=chat.id,
+        role=MessageRole.CHAR,
+        kind=MessageKind.CHAR,
+        character_id=char.id,
+        content="Lantern light trembled on the wet pier.",
+    )
+    session.add(m1)
+    session.commit()
+    session.refresh(m1)
+
+    r_pub = client.post(f"/api/v2/chats/{chat.id}/publish")
+    assert r_pub.status_code == 200
+    token = r_pub.json()["share_token"]
+
+    r_br = client.post(
+        f"/api/v2/chats/{chat.id}/branches",
+        json={"message_id": m1.id, "branch_name": "Alt Fork"},
+    )
+    assert r_br.status_code == 200, r_br.text
+    fork_chat_id = r_br.json()["chat_id"]
+    fork_chat = session.get(Chat, fork_chat_id)
+    assert fork_chat is not None
+    assert fork_chat.share_token is None
+
+    # Public reader still resolves strictly to the original published Chronicle.
+    r_read = client.get(f"/api/v2/public/chronicles/{token}")
+    assert r_read.status_code == 200
+    assert r_read.json()["title"] == chat.name
+
+
+def test_clock_explicit_tick_rollback_does_not_jump_day():
+    from services.timeline_service import resolve_calendar
+    from services.updater_service import _resolve_monotonic_clock
+
+    cal = resolve_calendar(None)
+    # Late concurrent Statekeeper sending 12:52 (772) when clock is at 13:02 (782)
+    # must NOT jump Day 1 -> Day 2.
+    day, tick, phase = _resolve_monotonic_clock(
+        cal, prior_day=1, prior_tick=782, new_day=1, explicit_tick=772
+    )
+    assert day == 1
+    assert tick == 782
+    assert phase
+
+    # Genuine midnight wrap (23:30 -> 00:15) MUST still advance Day 1 -> Day 2.
+    day2, tick2, _phase2 = _resolve_monotonic_clock(
+        cal, prior_day=1, prior_tick=1410, new_day=1, explicit_tick=15
+    )
+    assert day2 == 2
+    assert tick2 == 15
+
+
+def test_updater_skips_auto_create_for_prose_location_descriptions(session):
+    world, _tavern, _citadel, char, _rival, chat = _seed_world_and_chat(session)
+    from sqlmodel import select
+
+    before_count = len(session.exec(select(Location).where(Location.world_id == world.id)).all())
+    prose_loc = (
+        "Off-registry maintenance sublevel beneath Kanda Myojin — a low arched concrete passage "
+        "lit by a bare pull-chain utility lamp, dusty festival gear stacked along one wall"
+    )
+    res = apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=char.id,
+        raw_text=json.dumps({"story_location": prose_loc}),
+        triggered_gates=["gate_location_or_scene"],
+    )
+    assert res["applied"] is True
+    session.refresh(chat)
+    assert chat.story_location == prose_loc
+    after_count = len(session.exec(select(Location).where(Location.world_id == world.id)).all())
+    assert after_count == before_count
+
+
+def test_recap_trims_at_word_boundary_and_detects_world_pulse(client, session):
+    _world, _tavern, _citadel, char, _rival, chat = _seed_world_and_chat(session)
+    long_summary = ("alpha beta gamma delta epsilon zeta eta theta " * 10).strip()
+    chat.state_snapshot = {**(chat.state_snapshot or {}), "scene_summary": long_summary}
+    session.add(chat)
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.CHAR,
+            kind=MessageKind.CHAR,
+            character_id=char.id,
+            content="Opening beat.",
+        )
+    )
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.SYSTEM,
+            kind=MessageKind.NARRATOR,
+            content="A gray van unloaded four men near the subway grate.",
+            message_metadata={"entry_mode": "world_pulse"},
+        )
+    )
+    session.commit()
+
+    r = client.get(f"/api/v2/chats/{chat.id}/recap")
+    assert r.status_code == 200
+    recap = r.json()
+    assert recap["latest_pulse"] == "A gray van unloaded four men near the subway grate."
+    assert recap["scene_summary"].endswith("…")
+    assert len(recap["scene_summary"]) <= 325
+    # Verify trim landed cleanly on a full word boundary (not mid-"epsilon" etc.)
+    stem = recap["scene_summary"][:-1]
+    assert stem.split()[-1] in {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"}

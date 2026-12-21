@@ -143,8 +143,26 @@ def _resolve_monotonic_clock(
     ticks_per_day = cal["ticks_per_day"]
     prior_valid = isinstance(prior_tick, int) and not isinstance(prior_tick, bool) and 0 <= prior_tick < ticks_per_day
     if explicit_tick is not None:
+        # Only treat an earlier explicit tick as a midnight wrap when crossing
+        # from the late band (>= 75% of day, e.g. 18:00+) into the early band
+        # (< 25% of day, e.g. < 06:00). A slightly earlier tick in the same
+        # phase (e.g. 12:52 arriving after 13:02 from a concurrent Statekeeper)
+        # is a stale regression, NOT a +24 hour day jump.
         if prior_valid and new_day == prior_day and explicit_tick < prior_tick:
-            new_day = prior_day + 1
+            is_midnight_wrap = (
+                prior_tick >= int(ticks_per_day * 0.75)
+                and 0 <= explicit_tick < int(ticks_per_day * 0.25)
+            )
+            if is_midnight_wrap:
+                new_day = prior_day + 1
+            else:
+                logger.warning(
+                    "clock_explicit_tick_rollback_ignored",
+                    prior_day=prior_day,
+                    prior_tick=prior_tick,
+                    explicit_tick=explicit_tick,
+                )
+                return new_day, prior_tick, phase_at_tick(cal, prior_tick)
         return new_day, explicit_tick, phase_at_tick(cal, explicit_tick)
     assert phase_label is not None
     if prior_valid and phase_at_tick(cal, prior_tick) == phase_label:
@@ -1553,39 +1571,60 @@ def _apply_updater_result(
                             chat.story_location = _best_wl.name
                             world_updates["location"] = _best_wl.name
             if matched_loc is None and snapshot.get("auto_create_locations", True):
-                # Materialize a new Location row in the World Vault automatically
-                _weather_note = str(deltas.get("weather") or snapshot.get("weather") or "").strip()
-                _time_note = str(deltas.get("story_time") or chat.story_time or "").strip()
-                _summary_raw = str(deltas.get("scene_summary") or "").strip()
-                _loc_desc = (
-                    f"{loc_clean} is a newly visited setting in this world. "
-                    + (
-                        f"First encountered during {_time_note.lower()}"
-                        if _time_note
-                        else "First encountered during active roleplay"
+                # Never pollute the shared World Vault `locations` table with
+                # verbose prose scene descriptions (e.g. "Back alley off Café
+                # Meridian — wreckage of shattered brick..."). Keep those on
+                # `chat.story_location` (and still link any canonical parent
+                # prefix) while only materializing short, canonical names.
+                _loc_is_canonical = (
+                    2 <= len(loc_clean) <= 64
+                    and "—" not in loc_clean
+                    and "–" not in loc_clean
+                    and loc_clean.count(",") <= 1
+                    and not loc_clean.endswith(".")
+                    and len(loc_clean.split()) <= 8
+                )
+                if not _loc_is_canonical:
+                    logger.info(
+                        "state_updater_skipped_noncanonical_location_create",
+                        chat_id=chat_id,
+                        loc_len=len(loc_clean),
+                        loc_preview=loc_clean[:64],
                     )
-                    + (f" under {_weather_note.lower()} conditions. " if _weather_note else ". ")
-                    + (_summary_raw if _summary_raw else f"An emerging part of the world around {chat.name}.")
-                )
-                _loc_tags = ["auto-discovered"]
-                if chat.world_id:
-                    _wlocs = session.exec(select(Location).where(Location.world_id == chat.world_id)).all()
-                    _lc_low = loc_clean.lower()
-                    for _wl in _wlocs:
-                        if _wl.name and len(_wl.name) >= 4 and _wl.name.strip().lower() in _lc_low and "auto-discovered" not in (_wl.tags or []):
-                            _loc_tags.append(f"parent:{_wl.id}")
-                            break
-                matched_loc = Location(
-                    name=loc_clean,
-                    description=_loc_desc,
-                    atmosphere=_weather_note or _time_note or "Atmospheric roleplay setting",
-                    tags=_loc_tags,
-                    world_id=chat.world_id,
-                    created_at=now,
-                    updated_at=now,
-                )
-                session.add(matched_loc)
-                session.flush()
+                else:
+                    # Materialize a new Location row in the World Vault automatically
+                    _weather_note = str(deltas.get("weather") or snapshot.get("weather") or "").strip()
+                    _time_note = str(deltas.get("story_time") or chat.story_time or "").strip()
+                    _summary_raw = str(deltas.get("scene_summary") or "").strip()
+                    _loc_desc = (
+                        f"{loc_clean} is a newly visited setting in this world. "
+                        + (
+                            f"First encountered during {_time_note.lower()}"
+                            if _time_note
+                            else "First encountered during active roleplay"
+                        )
+                        + (f" under {_weather_note.lower()} conditions. " if _weather_note else ". ")
+                        + (_summary_raw if _summary_raw else f"An emerging part of the world around {chat.name}.")
+                    )
+                    _loc_tags = ["auto-discovered"]
+                    if chat.world_id:
+                        _wlocs = session.exec(select(Location).where(Location.world_id == chat.world_id)).all()
+                        _lc_low = loc_clean.lower()
+                        for _wl in _wlocs:
+                            if _wl.name and len(_wl.name) >= 4 and _wl.name.strip().lower() in _lc_low and "auto-discovered" not in (_wl.tags or []):
+                                _loc_tags.append(f"parent:{_wl.id}")
+                                break
+                    matched_loc = Location(
+                        name=loc_clean,
+                        description=_loc_desc,
+                        atmosphere=_weather_note or _time_note or "Atmospheric roleplay setting",
+                        tags=_loc_tags,
+                        world_id=chat.world_id,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    session.add(matched_loc)
+                    session.flush()
             if matched_loc is not None:
                 chat.location_id = matched_loc.id
                 world_updates["location_id"] = matched_loc.id
