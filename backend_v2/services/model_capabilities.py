@@ -44,8 +44,13 @@ _MERGE_FIELDS = (
 _CONTEXT_PATHS = (
     "context_length",
     "context_window",
+    "input_token_limit",
+    "max_input_tokens",
     "max_context_length",
+    "max_context_tokens",
     "limits.context_length",
+    "limits.input_token_limit",
+    "limits.max_input_tokens",
     "meta.llm.context_length",
     "top_provider.context_length",
     "capabilities.context_length",
