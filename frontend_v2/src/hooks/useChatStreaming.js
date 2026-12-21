@@ -175,6 +175,9 @@ export function useChatStreaming({
             const meta = jobMetadata(job);
             const eventId = job.id ?? null;
             if (!eventId) return;
+            // Background jobs (state_updater, memory_extraction, episodic_compress)
+            // must never enter the visible streaming cache or lock the composer.
+            if (meta.background) return;
 
             // No-op if we are already tracking this job.
             const existing = getStreamingJob(queryClient, eventId);
@@ -239,6 +242,7 @@ export function useChatStreaming({
             const meta = jobMetadata(job);
             const eventId = job.id ?? null;
             if (!eventId) return;
+            if (meta.background) return;
 
             const existing = getStreamingJob(queryClient, eventId);
             const eventChatId = meta.chat_id || existing?.chatId;

@@ -14,6 +14,7 @@ import EmptyState from '../components/EmptyState';
 import { useConfirmation } from '../store/confirmationStore';
 import { useCollections } from '../hooks/useCollections';
 import { addImagesToCollection } from '../api/collectionsApi';
+import { chronicleApi } from '../api/chronicleApi';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { resolveWorldMood } from '../utils/worldMood';
 import PlayShell from '../components/workspace/PlayShell';
@@ -1194,6 +1195,26 @@ export default function StorySandbox() {
      
     }, [activeStoryId, activeChapterId, editorContent, isStreaming, updateChapter]);
 
+    const [isUpgradingChronicle, setIsUpgradingChronicle] = useState(false);
+
+    const handleUpgradeToChronicle = useCallback(async () => {
+        if (!activeStoryId || isUpgradingChronicle) return;
+        setIsUpgradingChronicle(true);
+        const toastId = toast.loading('Upgrading Story into a Unified Chronicle…');
+        try {
+            const res = await chronicleApi.upgradeStoryToChronicle(activeStoryId);
+            toast.success(
+                `Upgraded ${res.chapter_count} chapter${res.chapter_count === 1 ? '' : 's'} into a Unified Chronicle!`,
+                { id: toastId }
+            );
+            navigate(`/chat/${res.chat_id}`);
+        } catch (err) {
+            toast.error(err?.message || 'Failed to upgrade story', { id: toastId });
+        } finally {
+            setIsUpgradingChronicle(false);
+        }
+    }, [activeStoryId, isUpgradingChronicle, navigate]);
+
     const handleStartChat = useCallback(async () => {
         if (!activeStoryId) return;
         try {
@@ -1459,6 +1480,8 @@ export default function StorySandbox() {
                                     onExport={handleExportStory}
                                     onStartChat={handleStartChat}
                                     isStartingChat={startChat.isPending}
+                                    onUpgradeToChronicle={handleUpgradeToChronicle}
+                                    isUpgradingChronicle={isUpgradingChronicle}
                                     onOpenOriginChat={(chatId) => navigate(`/chat/${chatId}`)}
                                     onScanWorldbuilding={handleScanWorldbuilding}
                                     isDiscoveringWorld={discoverWorldbuilding.isPending}

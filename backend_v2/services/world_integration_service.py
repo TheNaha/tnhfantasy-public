@@ -866,23 +866,44 @@ async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> 
             await _append_swipe_alternative(job_data, session, content, msg_metadata, metadata)
             return
 
-        # Normal path: insert NEW CHAR (or unified Narrative Beat) message
-        is_narrative_beat = metadata.get("entry_mode") == "narrative_beat"
-        if is_narrative_beat:
+        # Normal path: insert NEW CHAR, Prose, or Narrative Beat message
+        entry_mode = metadata.get("entry_mode")
+        is_prose = entry_mode == "prose"
+        is_narrative_beat = entry_mode == "narrative_beat"
+        if is_prose:
+            msg_metadata = dict(msg_metadata or {})
+            msg_metadata["entry_mode"] = "prose"
+            msg_metadata["prose_pov"] = metadata.get("prose_pov") or "third_person"
+            is_cutaway = bool(metadata.get("is_cutaway"))
+            msg_metadata["is_cutaway"] = is_cutaway
+            msg_metadata["visibility"] = "offscreen_cutaway" if is_cutaway else "on_scene"
+            if metadata.get("cutaway_location_id"):
+                msg_metadata["cutaway_location_id"] = metadata["cutaway_location_id"]
+            if metadata.get("cutaway_location_label"):
+                msg_metadata["cutaway_location_label"] = metadata["cutaway_location_label"]
+            if metadata.get("cutaway_character_ids"):
+                msg_metadata["cutaway_character_ids"] = list(metadata["cutaway_character_ids"])
+            if metadata.get("cutaway_character_names"):
+                msg_metadata["cutaway_character_names"] = list(metadata["cutaway_character_names"])
+            if metadata.get("skip_state_update"):
+                msg_metadata["skip_state_update"] = True
+        elif is_narrative_beat:
             msg_metadata = dict(msg_metadata or {})
             msg_metadata["entry_mode"] = "narrative_beat"
+
+        msg_role = MessageRole.STORY if is_prose else MessageRole.CHAR
+        msg_kind = (
+            MessageKind.PROSE
+            if is_prose
+            else (MessageKind.NARRATOR if is_narrative_beat else MessageKind.CHAR)
+        )
         msg = Message(
-            role=MessageRole.CHAR,
-            kind=MessageKind.NARRATOR if is_narrative_beat else MessageKind.CHAR,
+            role=msg_role,
+            kind=msg_kind,
             content=content,
             chat_id=chat_id,
-            # The thread the question was asked on, carried on the job
-            # metadata by the send/regenerate routes. A branch's copies share
-            # their originals' `chat_id` and `created_at`, so an answer written
-            # without it interleaves into the original thread and the fork the
-            # user is reading never advances.
             branch_id=metadata.get("branch_id"),
-            character_id=None if is_narrative_beat else metadata.get("character_id"),
+            character_id=None if (is_prose or is_narrative_beat) else metadata.get("character_id"),
             tool_calls=tool_calls,
             message_metadata=msg_metadata,
         )

@@ -2089,6 +2089,11 @@ def _get_schema_migration_steps() -> list[MigrationStep]:
             description="Add JSON journal column on personas for persistent cross-world notes and travel log.",
             apply_fn=_migration_139_persona_journal,
         ),
+        MigrationStep(
+            version="140_chat_share_token",
+            description="Add nullable share_token column and index on chats for Unified Chronicle public Book Reader links.",
+            apply_fn=_migration_140_chat_share_token,
+        ),
     ]
 
 
@@ -7816,3 +7821,22 @@ def _migration_139_persona_journal(conn) -> bool:
         return False
     conn.execute(text("ALTER TABLE personas ADD COLUMN journal JSON DEFAULT '[]'"))
     return True
+
+
+def _migration_140_chat_share_token(conn) -> bool:
+    """Add nullable `share_token` column and index on `chats` for public Chronicle reader links."""
+    from sqlalchemy import inspect as sa_inspect, text
+
+    inspector = sa_inspect(conn)
+    if "chats" not in inspector.get_table_names():
+        return False
+    existing_cols = {c["name"] for c in inspector.get_columns("chats")}
+    applied = False
+    if "share_token" not in existing_cols:
+        conn.execute(text("ALTER TABLE chats ADD COLUMN share_token VARCHAR DEFAULT NULL"))
+        applied = True
+    try:
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_chat_share_token ON chats (share_token)"))
+    except Exception as exc:
+        logger.warning("migration_140_index_skipped", error=str(exc))
+    return applied

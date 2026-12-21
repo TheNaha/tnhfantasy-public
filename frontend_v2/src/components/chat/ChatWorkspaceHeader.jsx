@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     PanelLeftOpen, PanelLeftClose, PanelRightOpen, MessageSquare, Sparkles,
-    Loader2, Download, FileJson, BookOpen, GitBranch, Search,
+    Loader2, Download, FileJson, BookOpen, BookMarked, GitBranch, Search,
     X, UserPlus, Tv, MoreHorizontal, ArrowLeft, Clock, Flame, Eye, EyeOff, Type, RotateCcw, Maximize2, Minimize2
 } from 'lucide-react';
 import clsx from 'clsx';
@@ -53,6 +53,10 @@ export default function ChatWorkspaceHeader({
     canGenerateSceneArt = false,
     generatingSceneArt = false,
     onGenerateSceneArt,
+    bookViewOpen = false,
+    onToggleBookView,
+    onOpenChapterOutline,
+    chapterCount = 0,
 }) {
     const [showCompanionModal, setShowCompanionModal] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
@@ -210,6 +214,56 @@ export default function ChatWorkspaceHeader({
                         onMentionCharacter={onMentionCharacter}
                         className="hidden md:inline-flex max-w-[420px]"
                     />
+                )}
+                {activeChatId && onToggleBookView && (
+                    <div
+                        className="inline-flex items-center rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] p-0.5 shrink-0"
+                        role="group"
+                        aria-label="Chronicle view mode"
+                    >
+                        <button
+                            type="button"
+                            onClick={() => bookViewOpen && onToggleBookView()}
+                            data-testid="chronicle-play-view-btn"
+                            className={clsx(
+                                'px-2 py-1 rounded-md text-2xs font-medium transition-colors',
+                                !bookViewOpen
+                                    ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)]'
+                                    : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
+                            )}
+                            title="Interactive Play & Chronicle timeline"
+                        >
+                            Play
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => !bookViewOpen && onToggleBookView()}
+                            data-testid="chronicle-book-view-btn"
+                            className={clsx(
+                                'inline-flex items-center gap-1 px-2 py-1 rounded-md text-2xs font-medium transition-colors',
+                                bookViewOpen
+                                    ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)]'
+                                    : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
+                            )}
+                            title="Typeset Book View & Chapter Novelization"
+                        >
+                            <BookOpen size={11} />
+                            <span className="hidden sm:inline">Book</span>
+                        </button>
+                    </div>
+                )}
+                {activeChatId && onOpenChapterOutline && (
+                    <button
+                        type="button"
+                        onClick={onOpenChapterOutline}
+                        data-testid="chronicle-chapters-btn"
+                        aria-label="Open chapter outline"
+                        title="Chapter Outline & Dividers"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] text-2xs font-medium text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] hover:border-[var(--atelier-accent)] transition-colors shrink-0"
+                    >
+                        <BookMarked size={12} className="text-[var(--atelier-accent)]" />
+                        {chapterCount > 0 && <span className="hidden sm:inline">{chapterCount}</span>}
+                    </button>
                 )}
                 {activeChatId && onOpenLedger && (
                     <button

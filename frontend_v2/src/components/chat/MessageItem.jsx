@@ -9,9 +9,11 @@ import { getAvatarUrl } from '../../hooks/useWorldVault';
 import TavernMessage from './TavernMessage';
 import MacroText from '../common/MacroText';
 import ContextTracePanel from './ContextTracePanel';
+import ChronicleProseCard from '../chronicle/ChronicleProseCard';
+import ChapterDividerBanner from '../chronicle/ChapterDividerBanner';
 import { useConfirmation } from '../../store/confirmationStore';
 
-const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat, canRegenerate, onEdit, onDelete, onRegenerate, onContinue, onRollback, onPin, onSwipe, onGenerateSwipe, onAvatarClick, onGenerateTTS, onIllustrate, illustratePending = false, ttsEnabled = false, voices = [], chatTtsVoiceId, characterVoiceId, fontSize = 'md' }) {
+const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat, canRegenerate, onEdit, onDelete, onRegenerate, onContinue, onRollback, onPin, onSwipe, onGenerateSwipe, onAvatarClick, onGenerateTTS, onIllustrate, illustratePending = false, ttsEnabled = false, voices = [], chatTtsVoiceId, characterVoiceId, fontSize = 'md', onOpenFocusEditor, onContinueFromProse, onChronicleRefresh }) {
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(msg.content);
     const [showTrace, setShowTrace] = useState(false);
@@ -34,6 +36,34 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
     };
 
     const meta = msg.message_metadata || {};
+    const isChapterDivider = msg.kind === 'chapter_divider';
+    const isProseEntry = msg.kind === 'prose' || String(msg.role || '').toLowerCase() === 'story';
+    if (isChapterDivider) {
+        return (
+            <ChapterDividerBanner
+                msg={msg}
+                chatId={activeChat?.id}
+                onUpdated={() => onChronicleRefresh?.()}
+                onDeleted={() => onChronicleRefresh?.()}
+            />
+        );
+    }
+    if (isProseEntry && !editing) {
+        return (
+            <ChronicleProseCard
+                msg={msg}
+                chatId={activeChat?.id}
+                fontSize={fontSize}
+                onOpenFocusEditor={onOpenFocusEditor}
+                onContinueFromProse={onContinueFromProse}
+                onIllustrate={onIllustrate}
+                onGenerateTTS={onGenerateTTS}
+                onDelete={onDelete}
+                onProseUpdated={() => onChronicleRefresh?.()}
+                ttsEnabled={ttsEnabled}
+            />
+        );
+    }
     const isNarrator = msg.kind === 'narrator' || meta.source === 'narrator';
     const isIdleSim = meta.source === 'idle_simulation' || meta.idle_simulation === true;
     // Which agent Laya routed this reply to. The backend has always written

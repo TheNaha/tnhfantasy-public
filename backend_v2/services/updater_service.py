@@ -1114,6 +1114,7 @@ async def enqueue_state_updater_if_needed(
     force: bool = False,
     pending_chain: Optional[Dict[str, Any]] = None,
     branch_id: Optional[str] = None,
+    cutaway_mode: bool = False,
 ) -> Optional[str]:
     """Enqueue a background `state_updater` LLM job on the `util` role if gates fired.
 
@@ -1148,7 +1149,7 @@ async def enqueue_state_updater_if_needed(
         _tl_bind = _ts_bind.timeline_for_chat(session, chat)
         if _tl_bind is not None:
             _head_bind = _ts_bind.head_commit(session, _tl_bind)
-            if _head_bind is not None and _head_bind.kind == "chat_turn":
+            if _head_bind is not None and _head_bind.kind in ("chat_turn", "prose_beat", "cutaway_beat"):
                 _commit_id = _head_bind.id
     except Exception as _bind_exc:
         logger.warning("state_updater_commit_bind_failed", chat_id=chat_id, error=str(_bind_exc))
@@ -1212,6 +1213,7 @@ async def enqueue_state_updater_if_needed(
         extra_metadata={
             "commit_id": _commit_id,
             "triggered_gates": triggered,
+            **({"cutaway_mode": True} if cutaway_mode else {}),
             **({"pending_chain": pending_chain} if pending_chain else {}),
         },
     )
@@ -1262,6 +1264,7 @@ def apply_updater_result(
     raw_text: str,
     triggered_gates: Optional[List[str]] = None,
     commit_id: Optional[str] = None,
+    cutaway_mode: bool = False,
 ) -> Dict[str, Any]:
     """Apply the Statekeeper's deltas, rolling the session back if anything raises.
 
@@ -1286,6 +1289,7 @@ def apply_updater_result(
             raw_text=raw_text,
             triggered_gates=triggered_gates,
             commit_id=commit_id,
+            cutaway_mode=cutaway_mode,
         )
     except Exception:
         try:
@@ -1407,6 +1411,7 @@ def _apply_updater_result(
     raw_text: str,
     triggered_gates: Optional[List[str]] = None,
     commit_id: Optional[str] = None,
+    cutaway_mode: bool = False,
 ) -> Dict[str, Any]:
     """Apply parsed Statekeeper JSON deltas to `Chat`, `CharacterMemory`, and `LorebookEntry`."""
     deltas = parse_updater_json(raw_text)
@@ -1435,6 +1440,20 @@ def _apply_updater_result(
                 triggered_gates=list(triggered_gates or []),
             )
             deltas = {key: value for key, value in deltas.items() if key in allowed_fields}
+
+    # Cutaway state lock: off-screen scenes may advance world clock, weather,
+    # consequence threads, off-screen NPC whereabouts, and memories, but MUST NOT
+    # teleport {{user}} or overwrite {{user}}'s personal outfit/inventory/skills.
+    if cutaway_mode:
+        _cutaway_locked = {
+            "story_location",
+            "character_outfit",
+            "inventory",
+            "inventory_add",
+            "inventory_remove",
+            "user_skills_add",
+        }
+        deltas = {k: v for k, v in deltas.items() if k not in _cutaway_locked}
 
     # 1. World State (location & time) + Auto-Materialize Location in World Vault
     new_loc = deltas.get("story_location")

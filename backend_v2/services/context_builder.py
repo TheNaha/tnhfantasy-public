@@ -1910,6 +1910,28 @@ def llm_turn_for(
     if meta.get("source") == "world_state":
         return None
 
+    if kind_value == MessageKind.CHAPTER_DIVIDER.value:
+        return None
+
+    if role_value == MessageRole.STORY.value or kind_value == MessageKind.PROSE.value:
+        if not content:
+            return None
+        is_cutaway = bool(meta.get("is_cutaway")) or meta.get("visibility") == "offscreen_cutaway"
+        if is_cutaway:
+            loc_label = str(meta.get("cutaway_location_label") or "Off-screen").strip()
+            cast_labels = meta.get("cutaway_character_names") or []
+            cast_str = f", Cast: {', '.join(str(c) for c in cast_labels if c)}" if cast_labels else ""
+            return {
+                "role": "assistant",
+                "content": (
+                    f"[OFF-SCREEN CUTAWAY — DRAMATIC IRONY (Location: {loc_label}{cast_str}): "
+                    "Neither {{user}} nor on-scene characters who were absent witnessed this. "
+                    "Use ONLY for off-screen world continuity; do NOT treat {{user}} or absent cast "
+                    f"as knowing these events unless they witness or hear rumors of them.]\n{content}"
+                ),
+            }
+        return {"role": "assistant", "content": f"[NARRATIVE SCENE]\n{content}"}
+
     label_speakers = bool(roleplay_config.get("label_speakers", True))
 
     if role_value == MessageRole.USER.value:

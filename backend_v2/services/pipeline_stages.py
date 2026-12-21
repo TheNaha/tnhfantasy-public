@@ -526,7 +526,8 @@ async def update_stage(ctx: dict[str, Any]) -> str | None:
     )
 
     updater_job_id = None
-    if audit_decision.should_run_updater and (character_id or chat_obj.character_id):
+    skip_state = bool(job_meta.get("skip_state_update"))
+    if not skip_state and audit_decision.should_run_updater and (character_id or chat_obj.character_id):
         updater_job_id = await enqueue_state_updater_if_needed(
             session,
             chat_id=ctx["chat_id"],
@@ -535,6 +536,7 @@ async def update_stage(ctx: dict[str, Any]) -> str | None:
             job_service=ctx["job_service"],
             pending_chain=chain_payload,
             branch_id=job_meta.get("branch_id"),
+            cutaway_mode=bool(job_meta.get("is_cutaway")),
         )
 
     ctx["updater_job_id"] = updater_job_id

@@ -1,0 +1,492 @@
+"""Unified Chronicle service — interleaved Dialogue + Prose + Cutaways + Chapters + Book View.
+
+Pure domain helpers for building prose/cutaway directives, snapshotting prose
+revisions, structuring a Chronicle into chapters & Markdown exports, and
+non-destructively upgrading a legacy Story into a Unified Chronicle.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlmodel import Session, select
+
+from core.entities import (
+    Character,
+    Chat,
+    Location,
+    Message,
+    MessageKind,
+    MessageRole,
+    Story,
+    StoryBeat,
+    StoryChapter,
+    World,
+)
+from services.updater_service import snapshot_copy
+
+MAX_PROSE_REVISIONS = 25
+
+_IMAGE_MD_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)\s*")
+
+
+def clean_prose_text(raw: str | None) -> str:
+    if not raw:
+        return ""
+    return _IMAGE_MD_RE.sub("", str(raw)).strip()
+
+
+def build_prose_instruction(
+    *,
+    chat: Chat,
+    world: World | None,
+    prose_pov: str = "third_person",
+    is_cutaway: bool = False,
+    cutaway_location_label: str | None = None,
+    cutaway_character_names: list[str] | None = None,
+    directive: str | None = None,
+    base_story_prompt: str | None = None,
+) -> str:
+    """Build the system/author directive for a Unified Chronicle Prose or Cutaway turn."""
+    persona = (chat.persona_name or "the protagonist").strip()
+    pov = "second_person" if prose_pov == "second_person" else "third_person"
+
+    base = (base_story_prompt or "").strip() or (
+        "Continue this living timeline in rich literary prose. Write like a novelist: "
+        "weave spoken dialogue in quotation marks naturally into narrative paragraphs, "
+        "render actions and interiority directly as prose, and NEVER wrap actions in asterisks (*...*). "
+        "Move events, tension, or atmosphere meaningfully forward and end at a playable threshold."
+    )
+
+    lines: list[str] = [base]
+
+    if is_cutaway:
+        loc = (cutaway_location_label or "an off-screen location").strip()
+        cast_str = ", ".join(c for c in (cutaway_character_names or []) if c) or "the off-screen cast"
+        lines.append(
+            "\n[OFF-SCREEN CUTAWAY SCENE — DRAMATIC IRONY]\n"
+            f"- Location: {loc}\n"
+            f"- Featured Cast: {cast_str}\n"
+            f"- {persona} is NOT present in this scene. Do NOT teleport {persona} here or let these characters "
+            f"know things {persona} did elsewhere unless a messenger or rumor realistically reached them.\n"
+            "- Write in crisp 3rd-person literary prose (no asterisks). Show off-screen motives, faction moves, "
+            "or consequences unfolding in parallel on this same world clock."
+        )
+    else:
+        if pov == "second_person":
+            lines.append(
+                "\n[LITERARY POV — SECOND PERSON]\n"
+                f'- Address {persona} in immersive second person ("you"/"your") in literary prose (NO asterisks for actions).'
+            )
+        else:
+            lines.append(
+                "\n[LITERARY POV — THIRD PERSON]\n"
+                f"- Refer to {persona} by name in third-person literary prose (NO asterisks for actions). "
+                "Keep voice consistent throughout the passage."
+            )
+
+    snap = chat.state_snapshot if isinstance(chat.state_snapshot, dict) else {}
+    wc = snap.get("world_clock") if isinstance(snap.get("world_clock"), dict) else {}
+    day = wc.get("day") or 1
+    phase = wc.get("time_of_day") or chat.story_time or ""
+    tick = wc.get("tick")
+    hhmm = f"{(tick // 60) % 24:02d}:{tick % 60:02d}" if isinstance(tick, int) and not isinstance(tick, bool) and tick >= 0 else ""
+    loc_now = cutaway_location_label if is_cutaway else (chat.story_location or wc.get("location") or "")
+    anchor = " · ".join(p for p in (f"Day {day}", hhmm, phase, loc_now) if p)
+    if anchor:
+        lines.append(f"\n[Authoritative World Clock]\nNow: {anchor}.")
+
+    if directive and directive.strip():
+        lines.append(f"\n[Author Direction for this Passage]\n{directive.strip()}")
+
+    return "\n".join(lines)
+
+
+def save_message_revision(
+    message: Message,
+    new_content: str,
+    *,
+    note: str = "edit",
+) -> dict[str, Any]:
+    """Snapshot the current message content into `message_metadata['revisions']` and update content.
+
+    Always reassigns a fresh dict onto `message.message_metadata` so SQLAlchemy
+    tracks the JSON mutation reliably.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    meta = dict(message.message_metadata or {})
+    revisions = list(meta.get("revisions") or [])
+    prior = (message.content or "").strip()
+    cleaned_new = (new_content or "").strip()
+    if prior and prior != cleaned_new:
+        revisions.append(
+            {
+                "content": message.content or "",
+                "saved_at": now_iso,
+                "note": note,
+            }
+        )
+        if len(revisions) > MAX_PROSE_REVISIONS:
+            revisions = revisions[-MAX_PROSE_REVISIONS:]
+    meta["revisions"] = revisions
+    meta["last_edited_at"] = now_iso
+    message.content = new_content
+    message.message_metadata = meta
+    message.updated_at = datetime.now(timezone.utc)
+    return meta
+
+
+def restore_message_revision(message: Message, revision_index: int) -> dict[str, Any]:
+    """Restore a saved revision by index, snapshotting the current text first."""
+    meta = dict(message.message_metadata or {})
+    revisions = list(meta.get("revisions") or [])
+    if revision_index < 0 or revision_index >= len(revisions):
+        raise IndexError("Revision index out of range")
+    target = revisions[revision_index]
+    target_content = str(target.get("content") or "") if isinstance(target, dict) else str(target or "")
+    return save_message_revision(message, target_content, note=f"restore #{revision_index + 1}")
+
+
+def _entry_kind(msg: Message) -> str:
+    meta = msg.message_metadata or {}
+    role_val = msg.role.value if hasattr(msg.role, "value") else str(msg.role)
+    kind_val = msg.kind.value if hasattr(msg.kind, "value") else (str(msg.kind) if msg.kind else None)
+    if kind_val == MessageKind.CHAPTER_DIVIDER.value:
+        return "chapter_divider"
+    if meta.get("source") == "world_state":
+        return "world_state"
+    if meta.get("source") in ("world_pulse", "timeline_time_jump"):
+        return "pulse"
+    if kind_val == MessageKind.PROSE.value or role_val == MessageRole.STORY.value:
+        return "cutaway" if (meta.get("is_cutaway") or meta.get("visibility") == "offscreen_cutaway") else "prose"
+    if kind_val == MessageKind.IMAGE.value or (msg.image_path and not (msg.content or "").strip()):
+        return "image"
+    if kind_val == MessageKind.NARRATOR.value or meta.get("source") == "narrator" or meta.get("entry_mode") == "narrative_beat":
+        return "narration"
+    if role_val == MessageRole.USER.value:
+        return "user_dialogue"
+    if role_val == MessageRole.CHAR.value:
+        return "char_dialogue"
+    return "system"
+
+
+def build_chronicle_book(
+    session: Session,
+    chat: Chat,
+    messages: list[Message],
+) -> dict[str, Any]:
+    """Assemble a Unified Chronicle's chronological messages into Chapters & Book View data."""
+    world = session.get(World, chat.world_id) if chat.world_id else None
+    char_cache: dict[str, str] = {}
+    if chat.character_id:
+        primary_char = session.get(Character, chat.character_id)
+        if primary_char:
+            char_cache[primary_char.id] = primary_char.name
+    for cid in chat.additional_character_ids or []:
+        if cid and cid not in char_cache:
+            c = session.get(Character, cid)
+            if c:
+                char_cache[c.id] = c.name
+
+    user_name = (chat.persona_name or "You").strip() or "You"
+    primary_char_name = char_cache.get(chat.character_id or "", "Character")
+
+    def _speaker_for(msg: Message) -> str:
+        role_val = msg.role.value if hasattr(msg.role, "value") else str(msg.role)
+        if role_val == MessageRole.USER.value:
+            return user_name
+        if msg.character_id:
+            if msg.character_id not in char_cache:
+                c = session.get(Character, msg.character_id)
+                char_cache[msg.character_id] = c.name if c else primary_char_name
+            return char_cache[msg.character_id]
+        return primary_char_name
+
+    chapters: list[dict[str, Any]] = []
+    current_chapter: dict[str, Any] | None = None
+
+    def _ensure_chapter(title: str = "Chapter I", subtitle: str = "", divider: Message | None = None) -> dict[str, Any]:
+        nonlocal current_chapter
+        meta = dict(divider.message_metadata or {}) if divider else {}
+        ch = {
+            "divider_id": divider.id if divider else None,
+            "chapter_number": len(chapters) + 1,
+            "title": (meta.get("chapter_title") or (divider.content if divider else "") or title).strip() or title,
+            "subtitle": str(meta.get("chapter_subtitle") or subtitle or "").strip(),
+            "entries": [],
+            "dialogue_count": 0,
+            "prose_count": 0,
+            "cutaway_count": 0,
+            "word_count": 0,
+            "novelized_prose": meta.get("novelized_prose") or None,
+            "novelized_at": meta.get("novelized_at") or None,
+            "has_novelized": bool(meta.get("novelized_prose")),
+        }
+        chapters.append(ch)
+        current_chapter = ch
+        return ch
+
+    for msg in messages:
+        ek = _entry_kind(msg)
+        if ek == "world_state":
+            continue
+        if ek == "chapter_divider":
+            _ensure_chapter(title=msg.content or f"Chapter {len(chapters) + 1}", divider=msg)
+            continue
+
+        if current_chapter is None:
+            _ensure_chapter(title=chat.name or "Prologue")
+
+        meta = msg.message_metadata or {}
+        cleaned = clean_prose_text(msg.content)
+        if not cleaned and not msg.image_path:
+            continue
+
+        entry: dict[str, Any] = {
+            "id": msg.id,
+            "kind": ek,
+            "content": cleaned,
+            "image_path": msg.image_path,
+            "created_at": msg.created_at.isoformat() if msg.created_at else None,
+        }
+        if ek in ("user_dialogue", "char_dialogue"):
+            entry["speaker"] = _speaker_for(msg)
+            current_chapter["dialogue_count"] += 1
+        elif ek == "prose":
+            entry["prose_pov"] = meta.get("prose_pov") or "third_person"
+            current_chapter["prose_count"] += 1
+        elif ek == "cutaway":
+            entry["cutaway_location_label"] = meta.get("cutaway_location_label") or "Off-screen"
+            entry["cutaway_character_names"] = meta.get("cutaway_character_names") or []
+            current_chapter["cutaway_count"] += 1
+            current_chapter["prose_count"] += 1
+
+        if cleaned:
+            current_chapter["word_count"] += len(cleaned.split())
+        current_chapter["entries"].append(entry)
+
+    # Drop empty auto-created prologue if a chapter divider immediately followed empty/world-state messages
+    if len(chapters) > 1 and chapters[0]["divider_id"] is None and not chapters[0]["entries"]:
+        chapters.pop(0)
+        for idx, ch in enumerate(chapters, start=1):
+            ch["chapter_number"] = idx
+
+    total_words = sum(ch["word_count"] for ch in chapters)
+    return {
+        "chat_id": chat.id,
+        "title": chat.name or "Untitled Chronicle",
+        "world_id": chat.world_id,
+        "world_name": world.name if world else None,
+        "cover_image_path": getattr(world, "cover_image_path", None) if world else None,
+        "persona_name": user_name,
+        "share_token": getattr(chat, "share_token", None),
+        "chapter_count": len(chapters),
+        "total_words": total_words,
+        "chapters": chapters,
+        "markdown": render_book_markdown(chat.name or "Untitled Chronicle", chapters),
+    }
+
+
+def render_book_markdown(title: str, chapters: list[dict[str, Any]], *, prefer_novelized: bool = False) -> str:
+    """Render a structured Chronicle book to clean literary Markdown."""
+    out: list[str] = [f"# {title}\n"]
+    for ch in chapters:
+        out.append(f"\n## {ch['title']}\n")
+        if ch.get("subtitle"):
+            out.append(f"*{ch['subtitle']}*\n")
+        if prefer_novelized and ch.get("novelized_prose"):
+            out.append(str(ch["novelized_prose"]).strip() + "\n")
+            continue
+        for entry in ch.get("entries") or []:
+            ek = entry.get("kind")
+            text = (entry.get("content") or "").strip()
+            if ek == "cutaway":
+                loc = entry.get("cutaway_location_label") or "Elsewhere"
+                out.append(f"\n* * *\n\n*Meanwhile — {loc}*\n\n{text}\n\n* * *\n")
+            elif ek == "prose":
+                out.append(f"\n{text}\n")
+            elif ek in ("user_dialogue", "char_dialogue"):
+                speaker = entry.get("speaker") or "Speaker"
+                out.append(f"\n**{speaker}:** {text}\n")
+            elif ek == "narration":
+                out.append(f"\n*{text}*\n")
+            elif ek == "pulse":
+                out.append(f"\n> {text}\n")
+    return "\n".join(out).strip() + "\n"
+
+
+def chapter_source_transcript(chapter: dict[str, Any]) -> tuple[str, str]:
+    """Return `(transcript_text, sha1_hash)` for compiling a chapter into novelized prose."""
+    lines: list[str] = []
+    for entry in chapter.get("entries") or []:
+        ek = entry.get("kind")
+        text = (entry.get("content") or "").strip()
+        if not text:
+            continue
+        if ek in ("user_dialogue", "char_dialogue"):
+            lines.append(f"{entry.get('speaker', 'Speaker')}: {text}")
+        elif ek == "cutaway":
+            loc = entry.get("cutaway_location_label") or "Elsewhere"
+            lines.append(f"[Off-screen cutaway at {loc}] {text}")
+        else:
+            lines.append(text)
+    transcript = "\n\n".join(lines).strip()
+    digest = hashlib.sha1(transcript.encode("utf-8")).hexdigest()[:12]
+    return transcript, digest
+
+
+def upgrade_story_to_chronicle(session: Session, story: Story) -> dict[str, Any]:
+    """Non-destructively import a legacy Story into a Unified Chronicle (`Chat` + `Timeline`)."""
+    from services import timeline_service as _ts
+
+    now = datetime.now(timezone.utc)
+    char_ids = list(story.character_ids or [])
+    primary_char_id = char_ids[0] if char_ids else None
+    extra_char_ids = char_ids[1:] if len(char_ids) > 1 else []
+    loc_ids = list(story.location_ids or [])
+    primary_loc_id = loc_ids[0] if loc_ids else None
+    primary_loc = session.get(Location, primary_loc_id) if primary_loc_id else None
+
+    snap = snapshot_copy(None)
+    snap["upgraded_from_story_id"] = story.id
+    _story_mem = getattr(story, "memory", None) or getattr(story, "synopsis", None)
+    if _story_mem:
+        snap["scene_summary"] = str(_story_mem)[:800]
+
+    new_chat = Chat(
+        name=story.title or "Upgraded Chronicle",
+        chat_type="chat",
+        play_mode="narrative",
+        world_id=story.world_id,
+        character_id=primary_char_id,
+        additional_character_ids=extra_char_ids,
+        scenario_id=story.scenario_id,
+        location_id=primary_loc_id,
+        story_location=primary_loc.name if primary_loc else None,
+        active_lorebook_ids=list(story.lorebook_ids or []),
+        llm_model=story.llm_model,
+        llm_provider_id=getattr(story, "llm_provider_id", None),
+        state_snapshot=snap,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(new_chat)
+    session.flush()
+
+    tl = _ts.timeline_for_chat(session, new_chat)
+
+    chapters = list(
+        session.exec(
+            select(StoryChapter)
+            .where(StoryChapter.story_id == story.id)
+            .order_by(StoryChapter.chapter_number, StoryChapter.created_at)
+        ).all()
+    )
+
+    prose_count = 0
+    image_count = 0
+    last_msg: Message | None = None
+
+    for ch in chapters:
+        divider = Message(
+            chat_id=new_chat.id,
+            role=MessageRole.SYSTEM,
+            kind=MessageKind.CHAPTER_DIVIDER,
+            content=ch.title or f"Chapter {ch.chapter_number}",
+            message_metadata={
+                "chapter_title": ch.title or f"Chapter {ch.chapter_number}",
+                "chapter_subtitle": getattr(ch, "summary", None) or "",
+                "chapter_number": ch.chapter_number,
+                "imported_from_chapter_id": ch.id,
+            },
+        )
+        session.add(divider)
+        session.flush()
+
+        beat_rows = list(
+            session.exec(
+                select(StoryBeat)
+                .where(StoryBeat.chapter_id == ch.id)
+                .order_by(StoryBeat.position, StoryBeat.created_at)
+            ).all()
+        )
+        if beat_rows:
+            for b in beat_rows:
+                b_text = (b.content or "").strip()
+                if not b_text:
+                    continue
+                msg = Message(
+                    chat_id=new_chat.id,
+                    role=MessageRole.STORY,
+                    kind=MessageKind.PROSE,
+                    content=b_text,
+                    message_metadata={
+                        "entry_mode": "prose",
+                        "prose_pov": "third_person",
+                        "is_cutaway": False,
+                        "visibility": "on_scene",
+                        "imported_from_beat_id": b.id,
+                    },
+                )
+                session.add(msg)
+                session.flush()
+                prose_count += 1
+                last_msg = msg
+        elif (ch.content or "").strip():
+            msg = Message(
+                chat_id=new_chat.id,
+                role=MessageRole.STORY,
+                kind=MessageKind.PROSE,
+                content=ch.content.strip(),
+                message_metadata={
+                    "entry_mode": "prose",
+                    "prose_pov": "third_person",
+                    "is_cutaway": False,
+                    "visibility": "on_scene",
+                    "imported_from_chapter_id": ch.id,
+                },
+            )
+            session.add(msg)
+            session.flush()
+            prose_count += 1
+            last_msg = msg
+
+        for img_path in ch.image_paths or []:
+            if not img_path:
+                continue
+            img_msg = Message(
+                chat_id=new_chat.id,
+                role=MessageRole.SYSTEM,
+                kind=MessageKind.IMAGE,
+                content=f"Scene illustration from {ch.title or f'Chapter {ch.chapter_number}'}",
+                image_path=img_path,
+                message_metadata={"source": "story_upgrade", "imported_from_chapter_id": ch.id},
+            )
+            session.add(img_msg)
+            session.flush()
+            image_count += 1
+
+    if tl is not None:
+        _ts.append_commit(
+            session,
+            tl,
+            kind="prose_beat",
+            message_id=last_msg.id if last_msg else None,
+            snapshot_after=snapshot_copy(new_chat.state_snapshot),
+            summary=f"Upgraded legacy Story '{story.title}' ({len(chapters)} chapters, {prose_count} prose passages)",
+            sealed=True,
+        )
+
+    session.commit()
+    session.refresh(new_chat)
+    return {
+        "chat_id": new_chat.id,
+        "timeline_id": new_chat.timeline_id or (tl.id if tl else None),
+        "source_story_id": story.id,
+        "chapter_count": len(chapters),
+        "prose_count": prose_count,
+        "image_count": image_count,
+    }

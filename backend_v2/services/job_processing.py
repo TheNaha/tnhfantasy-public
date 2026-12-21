@@ -818,6 +818,7 @@ async def _finalize_llm_job(
             )
             return
         if chat_id and hasattr(job_service, "session") and job_service.session:
+            cutaway_mode = bool(meta.get("cutaway_mode") or extra_meta.get("cutaway_mode"))
             applied_summary = await asyncio.to_thread(
                 apply_updater_result,
                 job_service.session,
@@ -826,6 +827,7 @@ async def _finalize_llm_job(
                 raw_text=text,
                 triggered_gates=triggered_gates,
                 commit_id=commit_id,
+                cutaway_mode=cutaway_mode,
             )
         _usage_out = [{"usage": final_result["usage"]}] if final_result.get("usage") else []
         await finalize_persisted_job_outputs(

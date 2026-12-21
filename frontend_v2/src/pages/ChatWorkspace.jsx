@@ -24,6 +24,12 @@ import TimelineSpine from '../components/chat/TimelineSpine';
 import MessageTimeline from '../components/chat/MessageTimeline';
 import WorldLedgerDrawer from '../components/chat/WorldLedgerDrawer';
 import InterfaceStageCard from '../components/chat/InterfaceStageCard';
+import ChronicleBookView from '../components/chronicle/ChronicleBookView';
+import ProseFocusEditorModal from '../components/chronicle/ProseFocusEditorModal';
+import ChapterOutlineDrawer from '../components/chronicle/ChapterOutlineDrawer';
+import { chronicleApi } from '../api/chronicleApi';
+import { setStreamingJob } from '../hooks/useStreamingJobs';
+import { JOB_STATUS } from '../utils/jobStatus';
 import MacroText from '../components/common/MacroText';
 import { buildMacroCtx } from '../utils/macroTokens';
 import { resolveWorldMood } from '../utils/worldMood';
@@ -62,6 +68,14 @@ function ChatWorkspaceLayout() {
     const ttsEnabled = useSettingsStore((s) => s.settings?.ai?.ttsEnabled);
     const [ttsBannerDismissed, setTtsBannerDismissed] = useState(false);
     const [isStageMode, setIsStageMode] = useState(false);
+    const [bookViewOpen, setBookViewOpen] = useState(false);
+    const [chapterOutlineOpen, setChapterOutlineOpen] = useState(false);
+    const [focusEditorMessage, setFocusEditorMessage] = useState(null);
+    const initialComposerMode = searchParams.get('mode') === 'write'
+        ? 'write'
+        : searchParams.get('mode') === 'direct'
+            ? 'direct'
+            : null;
 
     const queryClient = useQueryClient();
     const enableTtsMutation = useMutation({
@@ -239,6 +253,7 @@ function ChatWorkspaceLayout() {
         if (activeChatId) {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, activeChatId) });
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, activeChatId) });
+            queryClient.invalidateQueries({ queryKey: ['chronicle-book', activeChatId] });
         }
         if (context?.activeChat?.world_id) {
             queryClient.invalidateQueries({
@@ -251,6 +266,58 @@ function ChatWorkspaceLayout() {
         queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
         invalidateVaultAggregates(queryClient);
     }, [activeChatId, context?.activeChat?.world_id, queryClient]);
+
+    const chapterCount = useMemo(
+        () => (Array.isArray(messages) ? messages.filter((m) => m.kind === 'chapter_divider').length : 0),
+        [messages]
+    );
+
+    const handleProseJobCreated = useCallback((res) => {
+        if (res?.job_id && activeChatId) {
+            setStreamingJob(queryClient, res.job_id, {
+                text: '',
+                status: JOB_STATUS.SENT_TO_PROVIDER,
+                chatId: activeChatId,
+                type: 'llm',
+            });
+        }
+        refreshRunData();
+    }, [activeChatId, queryClient, refreshRunData]);
+
+    const handleContinueFromProse = useCallback(async (msg) => {
+        if (!activeChatId || !msg) return;
+        const meta = msg.message_metadata || {};
+        try {
+            const res = await chronicleApi.createProse(activeChatId, {
+                mode: 'continue',
+                prose_pov: meta.prose_pov || 'third_person',
+                is_cutaway: Boolean(meta.is_cutaway),
+                cutaway_location_id: meta.cutaway_location_id || undefined,
+                cutaway_location_label: meta.cutaway_location_label || undefined,
+                cutaway_character_ids: Array.isArray(meta.cutaway_character_ids) ? meta.cutaway_character_ids : [],
+            });
+            toast.success('Continuing Chronicle prose…');
+            handleProseJobCreated(res);
+        } catch (err) {
+            toast.error(err?.message || 'Failed to continue prose');
+        }
+    }, [activeChatId, handleProseJobCreated]);
+
+    const handleJumpToMessage = useCallback((msgId) => {
+        if (!msgId) return;
+        setBookViewOpen(false);
+        const items = context?.listItems || [];
+        const idx = items.findIndex((entry) => entry?.item?.id === msgId);
+        if (idx >= 0 && context?.rowVirtualizer?.scrollToIndex) {
+            setTimeout(() => {
+                try {
+                    context.rowVirtualizer.scrollToIndex(idx, { align: 'start' });
+                } catch {
+                    /* ignore */
+                }
+            }, 40);
+        }
+    }, [context?.listItems, context?.rowVirtualizer]);
     const phaseLower = String(livePhaseLabel || '').toLowerCase();
     const phaseTintClass = phaseLower.includes('night')
         ? 'from-indigo-950/80 via-[#0B0E14]/70 to-[#0B0E14]/92'
@@ -425,6 +492,10 @@ function ChatWorkspaceLayout() {
                             canGenerateSceneArt={Boolean(activeLocationObj && !activeLocationObj.image_path)}
                             generatingSceneArt={generatingSceneArt}
                             onGenerateSceneArt={handleGenerateSceneArt}
+                            bookViewOpen={bookViewOpen}
+                            onToggleBookView={() => setBookViewOpen((v) => !v)}
+                            onOpenChapterOutline={() => setChapterOutlineOpen(true)}
+                            chapterCount={chapterCount}
                         />
                     </div>
                     )}
@@ -460,7 +531,16 @@ function ChatWorkspaceLayout() {
                         )}
                     </AnimatePresence>
 
-                    {/* Adaptive Visual Novel Stage Body: Portrait (living) | Interface Console (system) | Scene Card (narrator) + Dialogue Stream */}
+                    {/* Adaptive Visual Novel Stage Body OR Typeset Chronicle Book View */}
+                    {bookViewOpen && activeChatId ? (
+                        <div className="relative z-10 flex-1 flex flex-col min-h-0 overflow-hidden bg-[var(--atelier-canvas)]">
+                            <ChronicleBookView
+                                chatId={activeChatId}
+                                onExitBookView={() => setBookViewOpen(false)}
+                            />
+                        </div>
+                    ) : (
+                    <>
                     <div className="relative z-10 flex-1 flex min-h-0 overflow-hidden">
                         {!focusMode && activeChatId && !portraitCollapsed && (isInterfacePrimary || isNarratorPrimary || (linkedCharacter?.avatar_path && !portraitFailed)) && (
                             <>
@@ -641,7 +721,12 @@ function ChatWorkspaceLayout() {
                                         )}
                                     </div>
                                 ) : (
-                                    <MessageTimeline fontSize={chatFontSize} />
+                                    <MessageTimeline
+                                        fontSize={chatFontSize}
+                                        onOpenFocusEditor={(msg) => setFocusEditorMessage(msg)}
+                                        onContinueFromProse={handleContinueFromProse}
+                                        onChronicleRefresh={refreshRunData}
+                                    />
                                 )}
                             </div>
                         </div>
@@ -652,9 +737,14 @@ function ChatWorkspaceLayout() {
                             {...context}
                             maxWidthCls={chatColumnMaxWidthCls}
                             onOpenFullSettings={() => openContextTab('generation')}
-                            onNarrativeBeatCreated={refreshRunData}
+                            onNarrativeBeatCreated={handleProseJobCreated}
+                            locations={locations}
+                            onChronicleRefresh={refreshRunData}
+                            initialComposerMode={initialComposerMode}
                         />
                     </div>
+                    </>
+                    )}
                 </PlayShell>
                 
                 <InspectorShell
@@ -895,6 +985,23 @@ function ChatWorkspaceLayout() {
                 onSendMessage={context.handleSendMessage}
                 onGenerateTTS={context.handleGenerateTTS}
                 ttsEnabled={ttsEnabled}
+            />
+
+            <ProseFocusEditorModal
+                open={Boolean(focusEditorMessage)}
+                onOpenChange={(open) => { if (!open) setFocusEditorMessage(null); }}
+                message={focusEditorMessage}
+                chatId={activeChatId}
+                onSaved={() => refreshRunData()}
+            />
+
+            <ChapterOutlineDrawer
+                open={chapterOutlineOpen}
+                onOpenChange={setChapterOutlineOpen}
+                chatId={activeChatId}
+                messages={messages}
+                onJumpToMessage={handleJumpToMessage}
+                onChapterCreated={() => refreshRunData()}
             />
 
             <BottomTabBar

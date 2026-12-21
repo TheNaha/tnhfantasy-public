@@ -1,0 +1,306 @@
+"""Tests for the Unified Chronicle (interleaved Dialogue + Prose + Cutaways + Chapters + Book View)."""
+
+import json
+import uuid
+
+from core.entities import (
+    Character,
+    Chat,
+    Location,
+    Message,
+    MessageKind,
+    MessageRole,
+    Story,
+    StoryBeat,
+    StoryChapter,
+    World,
+)
+from services.context_builder import llm_turn_for
+from services.updater_service import apply_updater_result
+
+
+def _seed_world_and_chat(session):
+    world = World(id=str(uuid.uuid4()), name="Test Chronicle World", description="A rainy harbor realm.")
+    session.add(world)
+    session.flush()
+
+    tavern = Location(id=str(uuid.uuid4()), world_id=world.id, name="Lantern Tavern", description="Warm hearth.")
+    citadel = Location(id=str(uuid.uuid4()), world_id=world.id, name="Black Citadel", description="High fortress.")
+    session.add(tavern)
+    session.add(citadel)
+
+    char = Character(
+        id=str(uuid.uuid4()),
+        world_id=world.id,
+        name="Elena",
+        description="A sharp-eyed navigator.",
+        personality="Cautious and dryly humorous.",
+    )
+    rival = Character(
+        id=str(uuid.uuid4()),
+        world_id=world.id,
+        name="Lord Vane",
+        description="Harbor magistrate.",
+        personality="Calculating.",
+    )
+    session.add(char)
+    session.add(rival)
+    session.flush()
+
+    chat = Chat(
+        id=str(uuid.uuid4()),
+        world_id=world.id,
+        character_id=char.id,
+        additional_character_ids=[rival.id],
+        name="Harbor Run",
+        persona_name="Rowan",
+        story_location="Lantern Tavern",
+        location_id=tavern.id,
+        story_time="Evening",
+        state_snapshot={
+            "world_clock": {"day": 1, "tick": 1080, "time_of_day": "Evening", "location": "Lantern Tavern"},
+            "character_outfit": "Oilskin cloak",
+            "inventory": ["Brass compass"],
+            "consequence_threads": [],
+        },
+    )
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    return world, tavern, citadel, char, rival, chat
+
+
+def test_context_builder_dramatic_irony_and_divider_skip():
+    divider = Message(
+        chat_id="c1",
+        role=MessageRole.SYSTEM,
+        kind=MessageKind.CHAPTER_DIVIDER,
+        content="Chapter I — Fog",
+    )
+    assert llm_turn_for(divider) is None
+
+    on_scene = Message(
+        chat_id="c1",
+        role=MessageRole.STORY,
+        kind=MessageKind.PROSE,
+        content="Rain drummed against the shutters while Rowan studied the harbor chart.",
+        message_metadata={"entry_mode": "prose", "is_cutaway": False, "visibility": "on_scene"},
+    )
+    fmt_on = llm_turn_for(on_scene)
+    assert fmt_on is not None
+    assert fmt_on["role"] == "assistant"
+    assert fmt_on["content"].startswith("[NARRATIVE SCENE]")
+
+    cutaway = Message(
+        chat_id="c1",
+        role=MessageRole.STORY,
+        kind=MessageKind.PROSE,
+        content="Lord Vane sealed the arrest warrant and handed it to his captain.",
+        message_metadata={
+            "entry_mode": "prose",
+            "is_cutaway": True,
+            "visibility": "offscreen_cutaway",
+            "cutaway_location_label": "Black Citadel",
+            "cutaway_character_names": ["Lord Vane"],
+        },
+    )
+    fmt_cut = llm_turn_for(cutaway)
+    assert fmt_cut is not None
+    assert "DRAMATIC IRONY" in fmt_cut["content"]
+    assert "Black Citadel" in fmt_cut["content"]
+    assert "Lord Vane" in fmt_cut["content"]
+    assert "Neither {{user}}" in fmt_cut["content"]
+
+
+def test_cutaway_statekeeper_locks_user_location_and_inventory(session):
+    _world, _tavern, _citadel, char, _rival, chat = _seed_world_and_chat(session)
+
+    raw_deltas = json.dumps(
+        {
+            "story_location": "Black Citadel",
+            "character_outfit": "Velvet magistrate robes",
+            "inventory_add": ["Signet ring"],
+            "weather": "Heavy coastal gale",
+            "consequence_threads": [
+                {"summary": "Lord Vane signed a secret warrant for Rowan", "status": "active", "urgency": "high"}
+            ],
+        }
+    )
+
+    res = apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=char.id,
+        raw_text=raw_deltas,
+        triggered_gates=None,
+        cutaway_mode=True,
+    )
+    assert res["applied"] is True
+    session.refresh(chat)
+    # User's personal state is strictly untouched during an off-screen Cutaway:
+    assert chat.story_location == "Lantern Tavern"
+    assert chat.state_snapshot.get("character_outfit") == "Oilskin cloak"
+    assert chat.state_snapshot.get("inventory") == ["Brass compass"]
+    # World state & off-screen consequence threads still advance:
+    assert chat.state_snapshot.get("weather") == "Heavy coastal gale"
+    threads = chat.state_snapshot.get("consequence_threads") or []
+    assert any("warrant" in str(t.get("summary", "")).lower() for t in threads)
+
+
+def test_chronicle_prose_revisions_chapters_book_and_publish(client, session):
+    _world, _tavern, citadel, char, rival, chat = _seed_world_and_chat(session)
+
+    # 1. Drop a Chapter Divider
+    r_ch = client.post(
+        f"/api/v2/chats/{chat.id}/chapters",
+        json={"chapter_title": "Chapter I — Harbor Fog", "chapter_subtitle": "Before the warrant"},
+    )
+    assert r_ch.status_code == 200, r_ch.text
+    divider_id = r_ch.json()["id"]
+    assert r_ch.json()["kind"] == "chapter_divider"
+
+    # 2. Seed a Dialogue turn directly
+    m_user = Message(chat_id=chat.id, role=MessageRole.USER, kind=MessageKind.USER, content="Do you trust the magistrate?")
+    m_char = Message(
+        chat_id=chat.id,
+        role=MessageRole.CHAR,
+        kind=MessageKind.CHAR,
+        character_id=char.id,
+        content='*Elena shakes her head.* "Not as far as I can throw an anchor."',
+    )
+    session.add(m_user)
+    session.add(m_char)
+    session.commit()
+
+    # 3. Author an on-scene Prose passage
+    r_prose = client.post(
+        f"/api/v2/chats/{chat.id}/prose",
+        json={
+            "mode": "author",
+            "content": "The tide rose against the pilings as Rowan folded the salt-stained map.",
+            "prose_pov": "third_person",
+            "is_cutaway": False,
+            "skip_state_update": True,
+        },
+    )
+    assert r_prose.status_code == 200, r_prose.text
+    prose_msg_id = r_prose.json()["message"]["id"]
+    assert r_prose.json()["message"]["kind"] == "prose"
+
+    # 4. Edit prose -> revision saved -> restore revision
+    r_edit = client.put(
+        f"/api/v2/chats/{chat.id}/messages/{prose_msg_id}/prose",
+        json={"content": "The tide surged over the lower pilings while Rowan folded the chart.", "note": "polish"},
+    )
+    assert r_edit.status_code == 200, r_edit.text
+    assert len(r_edit.json()["message_metadata"]["revisions"]) == 1
+
+    r_restore = client.post(
+        f"/api/v2/chats/{chat.id}/messages/{prose_msg_id}/restore-revision",
+        json={"revision_index": 0},
+    )
+    assert r_restore.status_code == 200, r_restore.text
+    assert "salt-stained map" in r_restore.json()["content"]
+
+    # 5. Author an off-screen Cutaway passage
+    r_cut = client.post(
+        f"/api/v2/chats/{chat.id}/prose",
+        json={
+            "mode": "author",
+            "content": "High in the Citadel, Lord Vane tapped the wax seal onto a fresh warrant.",
+            "is_cutaway": True,
+            "cutaway_location_id": citadel.id,
+            "cutaway_character_ids": [rival.id],
+            "skip_state_update": True,
+        },
+    )
+    assert r_cut.status_code == 200, r_cut.text
+    assert r_cut.json()["message"]["message_metadata"]["visibility"] == "offscreen_cutaway"
+    assert r_cut.json()["message"]["message_metadata"]["cutaway_location_label"] == "Black Citadel"
+
+    # 6. Persist a novelized edition onto the Chapter Divider
+    r_patch = client.patch(
+        f"/api/v2/chats/{chat.id}/chapters/{divider_id}",
+        json={"novelized_prose": "Harbor fog curled over the Lantern Tavern as Rowan and Elena weighed their odds."},
+    )
+    assert r_patch.status_code == 200, r_patch.text
+
+    # 7. Fetch Instant Book View
+    r_book = client.get(f"/api/v2/chats/{chat.id}/book")
+    assert r_book.status_code == 200, r_book.text
+    book = r_book.json()
+    assert book["chapter_count"] == 1
+    ch = book["chapters"][0]
+    assert ch["title"] == "Chapter I — Harbor Fog"
+    assert ch["dialogue_count"] == 2
+    assert ch["prose_count"] == 2
+    assert ch["cutaway_count"] == 1
+    assert ch["has_novelized"] is True
+    assert "Meanwhile — Black Citadel" in book["markdown"]
+
+    # 8. Publish, read publicly, and unpublish
+    r_pub = client.post(f"/api/v2/chats/{chat.id}/publish")
+    assert r_pub.status_code == 200, r_pub.text
+    token = r_pub.json()["share_token"]
+    assert token
+
+    r_read = client.get(f"/api/v2/public/chronicles/{token}")
+    assert r_read.status_code == 200, r_read.text
+    assert r_read.json()["title"] == "Harbor Run"
+    assert "chat_id" not in r_read.json()
+
+    r_unpub = client.delete(f"/api/v2/chats/{chat.id}/publish")
+    assert r_unpub.status_code == 200
+    assert client.get(f"/api/v2/public/chronicles/{token}").status_code == 404
+
+
+def test_upgrade_legacy_story_to_unified_chronicle(client, session):
+    world, tavern, _citadel, char, _rival, _chat = _seed_world_and_chat(session)
+    story = Story(
+        id=str(uuid.uuid4()),
+        world_id=world.id,
+        title="The Salt Chronicle",
+        character_ids=[char.id],
+        location_ids=[tavern.id],
+        memory="Elena keeps a secret chart.",
+    )
+    session.add(story)
+    session.flush()
+
+    ch1 = StoryChapter(
+        id=str(uuid.uuid4()),
+        story_id=story.id,
+        chapter_number=1,
+        title="Arrival at Fog Pier",
+        content="The schooner bumped softly against the wet timber pier.",
+        image_paths=["outputs/fog_pier.png"],
+    )
+    session.add(ch1)
+    session.flush()
+    b1 = StoryBeat(
+        id=str(uuid.uuid4()),
+        chapter_id=ch1.id,
+        position=0,
+        role="narrator",
+        content="The schooner bumped softly against the wet timber pier.",
+    )
+    session.add(b1)
+    session.commit()
+
+    r = client.post(f"/api/v2/stories/{story.id}/upgrade-to-chronicle")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["chapter_count"] == 1
+    assert data["prose_count"] == 1
+    assert data["image_count"] == 1
+
+    # Original legacy Story remains intact
+    assert session.get(Story, story.id) is not None
+
+    # New Unified Chronicle renders cleanly via Book View
+    r_book = client.get(f"/api/v2/chats/{data['chat_id']}/book")
+    assert r_book.status_code == 200
+    book = r_book.json()
+    assert book["title"] == "The Salt Chronicle"
+    assert book["chapters"][0]["title"] == "Arrival at Fog Pier"
+    assert book["chapters"][0]["prose_count"] == 1

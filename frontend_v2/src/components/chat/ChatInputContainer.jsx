@@ -1,12 +1,14 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import {
     X, ImageIcon, Loader2, Paperclip, Palette, Wand2,
-    BookOpen, Ghost, Sparkles, Send, Square, Dices,
-    Shield, Target, MessageSquare, Clock
+    BookOpen, BookMarked, Ghost, Sparkles, Send, Square, Dices,
+    Shield, Target, MessageSquare, Clock, Feather, SlidersHorizontal,
+    Clapperboard, MapPin, Users, Plus
 } from 'lucide-react';
 import clsx from 'clsx';
 import toast from 'react-hot-toast';
 import { api } from '../../api';
+import { chronicleApi } from '../../api/chronicleApi';
 import CommandPalette from './CommandPalette';
 import StreamingInput from './StreamingInput';
 import TokenMeter from './TokenMeter';
@@ -31,6 +33,9 @@ export default function ChatInputContainer({
     onOpenFullSettings,
     maxWidthCls = 'max-w-4xl',
     onNarrativeBeatCreated,
+    locations = [],
+    onChronicleRefresh,
+    initialComposerMode = null,
 }) {
     const handleSelectMention = useCallback((item, startIndex, endIndex) => {
         const textBefore = message.slice(0, startIndex);
@@ -56,8 +61,27 @@ export default function ChatInputContainer({
     const [showSteerBar, setShowSteerBar] = useState(false);
     const [steerDraft, setSteerDraft] = useState('');
     const [playMode, setPlayMode] = useState(activeChat?.play_mode === 'narrative' ? 'narrative' : 'live');
+    const [composerMode, setComposerMode] = useState(() => {
+        if (initialComposerMode === 'write' || initialComposerMode === 'direct') return initialComposerMode;
+        return activeChat?.play_mode === 'narrative' ? 'write' : 'speak';
+    });
+    const [prosePov, setProsePov] = useState('third_person');
+    const [isCutaway, setIsCutaway] = useState(false);
+    const [cutawayLocationId, setCutawayLocationId] = useState('');
+    const [cutawayLocationLabel, setCutawayLocationLabel] = useState('');
+    const [cutawayCharacterIds, setCutawayCharacterIds] = useState([]);
+    const [skipStateUpdate, setSkipStateUpdate] = useState(false);
+    const [submittingProse, setSubmittingProse] = useState(false);
+    const [chapterTitleDraft, setChapterTitleDraft] = useState('');
+    const [insertingChapter, setInsertingChapter] = useState(false);
     const [narrativeSkipMins, setNarrativeSkipMins] = useState(0);
     const [submittingNarrative, setSubmittingNarrative] = useState(false);
+
+    useEffect(() => {
+        if (initialComposerMode === 'write' || initialComposerMode === 'direct' || initialComposerMode === 'speak') {
+            setComposerMode(initialComposerMode);
+        }
+    }, [initialComposerMode]);
 
     useEffect(() => {
         if (activeChat?.play_mode === 'narrative' || activeChat?.play_mode === 'live') {
@@ -67,10 +91,108 @@ export default function ChatInputContainer({
 
     const handleSwitchPlayMode = useCallback((nextMode) => {
         setPlayMode(nextMode);
+        setComposerMode(nextMode === 'narrative' ? 'write' : 'speak');
         if (activeChat?.id && handleChatUpdate) {
             handleChatUpdate({ play_mode: nextMode });
         }
     }, [activeChat?.id, handleChatUpdate]);
+
+    const handleSwitchComposerMode = useCallback((next) => {
+        setComposerMode(next);
+        if (next === 'speak' && playMode !== 'live') {
+            setPlayMode('live');
+            if (activeChat?.id && handleChatUpdate) handleChatUpdate({ play_mode: 'live' });
+        } else if (next === 'write' && playMode !== 'narrative') {
+            setPlayMode('narrative');
+            if (activeChat?.id && handleChatUpdate) handleChatUpdate({ play_mode: 'narrative' });
+        }
+    }, [playMode, activeChat?.id, handleChatUpdate]);
+
+    const worldLocations = React.useMemo(() => {
+        if (!Array.isArray(locations)) return [];
+        if (activeChat?.world_id) {
+            const scoped = locations.filter((l) => !l.world_id || l.world_id === activeChat.world_id);
+            return scoped.length > 0 ? scoped : locations;
+        }
+        return locations;
+    }, [locations, activeChat?.world_id]);
+
+    const worldCast = React.useMemo(() => {
+        if (!Array.isArray(characters)) return [];
+        if (activeChat?.world_id) {
+            const scoped = characters.filter((c) => c.world_id === activeChat.world_id);
+            if (scoped.length > 0) return scoped.slice(0, 12);
+        }
+        return characters.slice(0, 12);
+    }, [characters, activeChat?.world_id]);
+
+    const toggleCutawayChar = useCallback((charId) => {
+        setCutawayCharacterIds((prev) =>
+            prev.includes(charId) ? prev.filter((id) => id !== charId) : [...prev, charId]
+        );
+    }, []);
+
+    const handleSubmitProse = useCallback(async (requestedMode = 'auto') => {
+        if (!activeChatId || submittingProse) return;
+        const rawDraft = message || '';
+        const trimmed = rawDraft.trim();
+        const mode = requestedMode === 'author'
+            ? 'author'
+            : (trimmed ? 'author_and_continue' : 'continue');
+        if (mode === 'author' && !trimmed) {
+            toast.error('Write a passage first to add it directly.');
+            return;
+        }
+        const selectedLoc = worldLocations.find((l) => l.id === cutawayLocationId);
+        const resolvedLocLabel = selectedLoc?.name || cutawayLocationLabel.trim() || undefined;
+        setSubmittingProse(true);
+        setMessage('');
+        try {
+            const res = await chronicleApi.createProse(activeChatId, {
+                mode,
+                content: trimmed,
+                prose_pov: prosePov,
+                is_cutaway: isCutaway,
+                cutaway_location_id: isCutaway && cutawayLocationId ? cutawayLocationId : undefined,
+                cutaway_location_label: isCutaway ? resolvedLocLabel : undefined,
+                cutaway_character_ids: isCutaway ? cutawayCharacterIds : [],
+                skip_state_update: skipStateUpdate,
+            });
+            if (mode === 'author') {
+                toast.success(isCutaway ? 'Cutaway passage added to Chronicle' : 'Prose passage added to Chronicle');
+            } else {
+                toast.success(isCutaway ? 'Writing off-screen cutaway…' : 'Continuing Chronicle prose…');
+            }
+            onChronicleRefresh?.();
+            onNarrativeBeatCreated?.(res);
+        } catch (err) {
+            if (rawDraft) setMessage(rawDraft);
+            toast.error(err?.message || 'Failed to write prose passage');
+        } finally {
+            setSubmittingProse(false);
+        }
+    }, [
+        activeChatId, submittingProse, message, setMessage, worldLocations,
+        cutawayLocationId, cutawayLocationLabel, prosePov, isCutaway,
+        cutawayCharacterIds, skipStateUpdate, onChronicleRefresh, onNarrativeBeatCreated,
+    ]);
+
+    const handleInsertChapterDivider = useCallback(async () => {
+        if (!activeChatId || !chapterTitleDraft.trim() || insertingChapter) return;
+        setInsertingChapter(true);
+        try {
+            const created = await chronicleApi.createChapterDivider(activeChatId, {
+                chapter_title: chapterTitleDraft.trim(),
+            });
+            setChapterTitleDraft('');
+            toast.success(`Chapter divider "${created.content}" inserted`);
+            onChronicleRefresh?.();
+        } catch (err) {
+            toast.error(err?.message || 'Failed to insert chapter divider');
+        } finally {
+            setInsertingChapter(false);
+        }
+    }, [activeChatId, chapterTitleDraft, insertingChapter, onChronicleRefresh]);
 
     const handleSendNarrativeBeat = useCallback(async () => {
         if (!activeChatId || submittingNarrative) return;
@@ -115,21 +237,27 @@ export default function ChatInputContainer({
     }, [activeChatId, showLensChips]);
 
     const handleComposerSubmit = useCallback(() => {
-        if (playMode === 'narrative') {
+        if (composerMode === 'write') {
+            handleSubmitProse('auto');
+        } else if (composerMode === 'direct') {
             handleSendNarrativeBeat();
         } else {
             handleSendMessage();
         }
-    }, [playMode, handleSendNarrativeBeat, handleSendMessage]);
+    }, [composerMode, handleSubmitProse, handleSendNarrativeBeat, handleSendMessage]);
 
     const handleComposerKeyDown = useCallback((e) => {
-        if (playMode === 'narrative' && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
+        if ((composerMode === 'write' || composerMode === 'direct') && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
             e.preventDefault();
-            handleSendNarrativeBeat();
+            if (composerMode === 'write') {
+                handleSubmitProse('auto');
+            } else {
+                handleSendNarrativeBeat();
+            }
             return;
         }
         handleKeyDown?.(e);
-    }, [playMode, handleSendNarrativeBeat, handleKeyDown]);
+    }, [composerMode, handleSubmitProse, handleSendNarrativeBeat, handleKeyDown]);
     const [composerHeight, setComposerHeight] = useState(() => {
         try {
             const raw = localStorage.getItem('tnh_chat_composer_h');
@@ -350,8 +478,228 @@ export default function ChatInputContainer({
                     </div>
                 )}
 
-                {/* Compact active-state status chip (only visible when non-default mode, speaker, time skip, or queued D20 roll is active) */}
-                {activeChatId && (playMode === 'narrative' || targetCharacterId || pendingFateRoll) && (
+                {/* Unified Chronicle 3-Mode Atelier Switcher (Speak · Write · Direct) */}
+                {activeChatId && (
+                    <div className="mb-2 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div
+                                className="inline-flex items-center rounded-xl bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] p-0.5"
+                                role="tablist"
+                                aria-label="Chronicle composer mode"
+                            >
+                                {[
+                                    { id: 'speak', label: 'Speak', icon: MessageSquare, title: 'Live roleplay dialogue turn' },
+                                    { id: 'write', label: 'Write', icon: Feather, title: 'Literary prose passage or off-screen cutaway' },
+                                    { id: 'direct', label: 'Direct', icon: SlidersHorizontal, title: 'Chapter dividers, world beats & direction' },
+                                ].map((m) => {
+                                    const ModeIcon = m.icon;
+                                    const active = composerMode === m.id;
+                                    return (
+                                        <button
+                                            key={m.id}
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={active}
+                                            data-testid={`composer-mode-${m.id}`}
+                                            onClick={() => handleSwitchComposerMode(m.id)}
+                                            title={m.title}
+                                            className={clsx(
+                                                'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-2xs font-medium transition-colors',
+                                                active
+                                                    ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)]'
+                                                    : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
+                                            )}
+                                        >
+                                            <ModeIcon size={11} />
+                                            <span>{m.label}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
+                            {composerMode === 'write' && (
+                                <div className="flex flex-wrap items-center gap-1.5 text-2xs">
+                                    <button
+                                        type="button"
+                                        onClick={() => setProsePov((p) => (p === 'third_person' ? 'second_person' : 'third_person'))}
+                                        data-testid="chronicle-pov-toggle"
+                                        className="px-2 py-1 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] transition-colors"
+                                        title="Toggle prose point of view"
+                                    >
+                                        POV: {prosePov === 'second_person' ? '2nd' : '3rd'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsCutaway((v) => !v)}
+                                        data-testid="chronicle-cutaway-toggle"
+                                        className={clsx(
+                                            'inline-flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors',
+                                            isCutaway
+                                                ? 'bg-[color-mix(in_oklch,var(--atelier-warning)_16%,transparent)] border-[color-mix(in_oklch,var(--atelier-warning)_45%,transparent)] text-[var(--atelier-warning)] font-medium'
+                                                : 'bg-[var(--atelier-sunken)] border-[var(--atelier-border)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)]'
+                                        )}
+                                        title="Write an off-screen cutaway elsewhere in the world (keeps your persona's location & inventory locked)"
+                                    >
+                                        <Clapperboard size={11} />
+                                        <span>Cutaway</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setSkipStateUpdate((v) => !v)}
+                                        className={clsx(
+                                            'px-2 py-1 rounded-lg border transition-colors',
+                                            skipStateUpdate
+                                                ? 'bg-[var(--atelier-accent-soft)] border-[var(--atelier-accent)] text-[var(--atelier-accent)]'
+                                                : 'bg-[var(--atelier-sunken)] border-[var(--atelier-border)] text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
+                                        )}
+                                        title="Skip World Statekeeper extraction for this passage"
+                                    >
+                                        {skipStateUpdate ? 'Pure prose' : 'Live state'}
+                                    </button>
+                                    {message?.trim() && (
+                                        <button
+                                            type="button"
+                                            disabled={submittingProse}
+                                            onClick={() => handleSubmitProse('author')}
+                                            data-testid="chronicle-add-passage-btn"
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--atelier-surface)] border border-[var(--atelier-border)] text-[var(--atelier-text)] hover:border-[var(--atelier-accent)] font-medium transition-colors disabled:opacity-40"
+                                            title="Insert your passage into the Chronicle without generating an AI continuation"
+                                        >
+                                            <Plus size={11} /> Add only
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+
+                            {composerMode === 'direct' && (
+                                <div className="flex flex-wrap items-center gap-1 text-2xs">
+                                    <Clock size={11} className="text-[var(--atelier-text-muted)] shrink-0" />
+                                    {[
+                                        { mins: 0, label: 'Now' },
+                                        { mins: 30, label: '+30m' },
+                                        { mins: 120, label: '+2h' },
+                                        { mins: 240, label: '+4h' },
+                                    ].map(({ mins, label }) => (
+                                        <button
+                                            key={mins}
+                                            type="button"
+                                            onClick={() => setNarrativeSkipMins(mins)}
+                                            className={clsx(
+                                                'px-2 py-0.5 rounded-md transition-colors',
+                                                narrativeSkipMins === mins
+                                                    ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)] font-semibold'
+                                                    : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
+                                            )}
+                                        >
+                                            {label}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Cutaway location & cast picker */}
+                        {composerMode === 'write' && isCutaway && (
+                            <div
+                                data-testid="chronicle-cutaway-bar"
+                                className="rounded-xl border border-[color-mix(in_oklch,var(--atelier-warning)_30%,var(--atelier-border))] bg-[color-mix(in_oklch,var(--atelier-surface)_90%,var(--atelier-warning)_4%)] px-3 py-2 space-y-2 text-2xs"
+                            >
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="inline-flex items-center gap-1 font-semibold uppercase tracking-[0.12em] text-[var(--atelier-warning)]">
+                                        <MapPin size={11} /> Cutaway Scene
+                                    </span>
+                                    <select
+                                        value={cutawayLocationId}
+                                        onChange={(e) => {
+                                            setCutawayLocationId(e.target.value);
+                                            const found = worldLocations.find((l) => l.id === e.target.value);
+                                            if (found) setCutawayLocationLabel(found.name);
+                                        }}
+                                        aria-label="Cutaway location"
+                                        className="h-7 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] px-2 text-xs text-[var(--atelier-text)] focus:border-[var(--atelier-accent)] outline-none"
+                                    >
+                                        <option value="">Custom off-screen location…</option>
+                                        {worldLocations.map((loc) => (
+                                            <option key={loc.id} value={loc.id}>{loc.name}</option>
+                                        ))}
+                                    </select>
+                                    {!cutawayLocationId && (
+                                        <input
+                                            type="text"
+                                            value={cutawayLocationLabel}
+                                            onChange={(e) => setCutawayLocationLabel(e.target.value)}
+                                            placeholder="e.g. Elsewhere — The Obsidian Citadel"
+                                            aria-label="Custom cutaway location label"
+                                            className="flex-1 min-w-[160px] h-7 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] px-2 text-xs text-[var(--atelier-text)] outline-none focus:border-[var(--atelier-accent)]"
+                                        />
+                                    )}
+                                </div>
+                                {worldCast.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="inline-flex items-center gap-1 text-[var(--atelier-text-muted)]">
+                                            <Users size={11} /> Present:
+                                        </span>
+                                        {worldCast.map((c) => {
+                                            const picked = cutawayCharacterIds.includes(c.id);
+                                            return (
+                                                <button
+                                                    key={c.id}
+                                                    type="button"
+                                                    onClick={() => toggleCutawayChar(c.id)}
+                                                    className={clsx(
+                                                        'px-2 py-0.5 rounded-full border transition-colors',
+                                                        picked
+                                                            ? 'bg-[var(--atelier-accent-soft)] border-[var(--atelier-accent)] text-[var(--atelier-accent)] font-medium'
+                                                            : 'bg-[var(--atelier-sunken)] border-[var(--atelier-border)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)]'
+                                                    )}
+                                                >
+                                                    {c.name}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* Direct Mode: Chapter Divider & Director strip */}
+                        {composerMode === 'direct' && (
+                            <div
+                                data-testid="chronicle-direct-bar"
+                                className="rounded-xl bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] px-3 py-2 flex flex-wrap items-center gap-2 text-xs"
+                            >
+                                <BookMarked size={13} className="text-[var(--atelier-accent)] shrink-0" />
+                                <input
+                                    type="text"
+                                    value={chapterTitleDraft}
+                                    onChange={(e) => setChapterTitleDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            handleInsertChapterDivider();
+                                        }
+                                    }}
+                                    placeholder="New Chapter title (e.g. Chapter II — The Ash Gate)…"
+                                    aria-label="Chapter divider title"
+                                    className="flex-1 min-w-[180px] h-7 rounded-lg bg-[var(--atelier-surface)] border border-[var(--atelier-border)] px-2.5 text-xs text-[var(--atelier-text)] outline-none focus:border-[var(--atelier-accent)]"
+                                />
+                                <button
+                                    type="button"
+                                    disabled={insertingChapter || !chapterTitleDraft.trim()}
+                                    onClick={handleInsertChapterDivider}
+                                    data-testid="chronicle-insert-chapter-btn"
+                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--atelier-accent)] text-[var(--atelier-accent-ink)] text-2xs font-semibold hover:opacity-90 disabled:opacity-40 transition-opacity"
+                                >
+                                    {insertingChapter ? <Loader2 size={11} className="animate-spin" /> : <Plus size={11} />}
+                                    Insert Chapter
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* Compact active-state status chip (only visible when non-default speaker or queued D20 roll is active) */}
+                {activeChatId && (targetCharacterId || pendingFateRoll) && (
                     <div className="mb-1.5 flex items-center justify-between gap-2 text-2xs">
                         <div className="flex items-center gap-1.5 flex-wrap">
                             {pendingFateRoll && (
@@ -454,17 +802,21 @@ export default function ChatInputContainer({
                         onChange={handleTextChange}
                         onKeyDown={handleComposerKeyDown}
                         placeholder={
-                            isGeneratingReply || submittingNarrative
+                            isGeneratingReply || submittingNarrative || submittingProse
                                 ? 'AI is generating a reply...'
                                 : activeCommand
                                     ? activeCommand.argPlaceholder
                                     : activeChatId
-                                        ? (playMode === 'narrative'
-                                            ? 'Direct the next narrative beat or leave blank to advance the scene...'
-                                            : 'Type a message...')
+                                        ? (composerMode === 'write'
+                                            ? (isCutaway
+                                                ? 'Write an off-screen cutaway passage, or leave blank for AI to write the cutaway…'
+                                                : 'Write a literary prose passage, or leave blank for AI to continue the Chronicle…')
+                                            : composerMode === 'direct'
+                                                ? 'Direct the next World Beat or leave blank to advance the timeline…'
+                                                : 'Type a message...')
                                         : 'Select a chat to start...'
                         }
-                        disabled={isGeneratingReply || sendMessageMutation.isPending || submittingNarrative || !activeChatId}
+                        disabled={isGeneratingReply || sendMessageMutation.isPending || submittingNarrative || submittingProse || !activeChatId}
                         activeCommand={activeCommand}
                         onClearCommand={() => { setActiveCommand(null); setMessage(activeCommand.cmd + ' ' + message); }}
                         composerHeight={composerHeight}
@@ -988,22 +1340,38 @@ export default function ChatInputContainer({
                             ) : (
                                 <button
                                     onClick={handleComposerSubmit}
-                                    disabled={playMode === 'narrative' ? submittingNarrative : !canSend}
-                                    aria-label={playMode === 'narrative' ? 'Advance narrative beat' : 'Send message'}
+                                    disabled={
+                                        composerMode === 'write'
+                                            ? submittingProse
+                                            : composerMode === 'direct'
+                                                ? submittingNarrative
+                                                : !canSend
+                                    }
+                                    aria-label={
+                                        composerMode === 'write'
+                                            ? (message?.trim() ? 'Author prose and continue' : 'Continue prose')
+                                            : composerMode === 'direct'
+                                                ? 'Advance narrative beat'
+                                                : 'Send message'
+                                    }
                                     className={clsx(
                                         "p-1.5 sm:p-2 transition-all rounded-xl",
-                                        playMode === 'narrative'
-                                            ? "bg-purple-600 text-white shadow-[0_0_12px_rgba(147,51,234,0.4)] hover:bg-purple-500 hover:scale-105"
-                                            : canSend
-                                                ? "bg-blue-600 text-white shadow-[0_0_12px_rgba(37,99,235,0.4)] hover:bg-blue-500 hover:scale-105"
-                                                : "bg-gray-800 text-gray-500 cursor-not-allowed"
+                                        composerMode === 'write'
+                                            ? "bg-[var(--atelier-accent)] text-[var(--atelier-accent-ink)] hover:opacity-90 hover:scale-105"
+                                            : composerMode === 'direct'
+                                                ? "bg-purple-600 text-white shadow-[0_0_12px_rgba(147,51,234,0.4)] hover:bg-purple-500 hover:scale-105"
+                                                : canSend
+                                                    ? "bg-blue-600 text-white shadow-[0_0_12px_rgba(37,99,235,0.4)] hover:bg-blue-500 hover:scale-105"
+                                                    : "bg-gray-800 text-gray-500 cursor-not-allowed"
                                     )}
                                 >
-                                    {(sendMessageMutation.isPending || submittingNarrative)
+                                    {(sendMessageMutation.isPending || submittingNarrative || submittingProse)
                                         ? <Loader2 size={16} className="animate-spin" />
-                                        : playMode === 'narrative'
-                                            ? <BookOpen size={16} />
-                                            : <Send size={16} className={canSend ? "translate-x-0.5 -translate-y-0.5" : ""} />
+                                        : composerMode === 'write'
+                                            ? <Feather size={16} />
+                                            : composerMode === 'direct'
+                                                ? <BookOpen size={16} />
+                                                : <Send size={16} className={canSend ? "translate-x-0.5 -translate-y-0.5" : ""} />
                                     }
                                 </button>
                             )}

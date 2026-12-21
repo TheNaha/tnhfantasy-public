@@ -53,6 +53,7 @@ const Providers = lazy(() => import('./pages/Providers'));
 const ChatWorkspace = lazy(() => import('./pages/ChatWorkspace'));
 const StorySandbox = lazy(() => import('./pages/StorySandbox'));
 const StoryReader = lazy(() => import('./pages/StoryReader'));
+const ChronicleReader = lazy(() => import('./pages/ChronicleReader'));
 const Personas = lazy(() => import('./pages/Personas'));
 const Voices = lazy(() => import('./pages/Voices'));
 const WorldVaultHub = lazy(() => import('./pages/WorldVaultHub'));
@@ -162,6 +163,7 @@ function AnimatedRoutes() {
 <Route path="/relationship-timeline" element={<Boundary routeKey={routeKey}><RelationshipTimeline /></Boundary>} />
                 <Route path="/prompts" element={<Boundary routeKey={routeKey}><Prompts /></Boundary>} />
                 <Route path="/read/story/:token" element={<Boundary routeKey={routeKey}><StoryReader /></Boundary>} />
+                <Route path="/read/chronicle/:token" element={<Boundary routeKey={routeKey}><ChronicleReader /></Boundary>} />
                 <Route path="/models/discover" element={<Boundary routeKey={routeKey}><DiscoverModels /></Boundary>} />
                 <Route path="/models/installed" element={<Boundary routeKey={routeKey}><InstalledModels /></Boundary>} />
                 <Route path="/models" element={<Navigate to="/models/installed" replace />} />
@@ -387,6 +389,7 @@ function App() {
                     <ConfirmationHost />
                     <Toaster
                         position={isMobile ? "top-left" : "top-right"}
+                        containerStyle={{ top: isMobile ? 16 : 64 }}
                         toastOptions={{
                             className: '',
                             style: {
