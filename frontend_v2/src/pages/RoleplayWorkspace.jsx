@@ -19,6 +19,7 @@ import clsx from 'clsx';
 import { useChats } from '../hooks/useChats';
 import { useStories } from '../hooks/useStories';
 import { useWorlds } from '../hooks/useWorlds';
+import { useCharacters } from '../hooks/useCharacters';
 import { useWorldVaultDashboard } from '../hooks/useWorldVaultSearch';
 import { useProvidersHealth } from '../hooks/useLLMProviderStatus';
 import OnboardingWizard from '../components/onboarding/OnboardingWizard';
@@ -88,6 +89,14 @@ export default function RoleplayWorkspace() {
     const { data: storyData, isLoading: storiesLoading } = storiesQuery;
     const { data: worldData } = worldsQuery;
     const { data: vault } = vaultQuery;
+    const { data: allCharacters = [] } = useCharacters();
+    const charHasAvatar = useMemo(() => {
+        const set = new Set();
+        for (const ch of Array.isArray(allCharacters) ? allCharacters : []) {
+            if (ch?.id && ch?.avatar_path) set.add(ch.id);
+        }
+        return set;
+    }, [allCharacters]);
 
     // This is the app's only front door (`/` redirects here), and it had no
     // `isError` branch on any of its four queries. A failed fetch rendered
@@ -201,7 +210,9 @@ export default function RoleplayWorkspace() {
                 {!isLoading && !sessionsError && heroSession && (() => {
                     const heroWorld = worlds.find((w) => w.id === (heroSession.world_id || bucketId));
                     const heroBanner = resolveArtUrl(heroWorld?.resolved_cover_image_path || heroWorld?.cover_image_path);
-                    const heroAvatar = charAvatarUrl(heroSession.character_id);
+                    const heroAvatar = charHasAvatar.has(heroSession.character_id)
+                        ? charAvatarUrl(heroSession.character_id)
+                        : null;
                     return (
                         <section
                             aria-label="Continue where you left off"
@@ -339,8 +350,8 @@ export default function RoleplayWorkspace() {
                             <button type="button" onClick={() => navigate('/worlds')} className="hidden py-1 text-sm text-slate-400 hover:text-white sm:block">
                                 Scenarios
                             </button>
-                            <button type="button" onClick={() => navigate('/world-vault')} className="py-1 text-sm text-cyan-300 hover:text-cyan-200">
-                                Search everything <ArrowRight size={14} className="inline" aria-hidden="true" />
+                            <button type="button" onClick={() => navigate('/world-vault')} className="whitespace-nowrap shrink-0 py-1 text-sm text-[var(--atelier-accent)] hover:underline">
+                                Search everything <ArrowRight size={14} className="inline ml-0.5" aria-hidden="true" />
                             </button>
                         </div>
                     </div>
@@ -367,18 +378,21 @@ export default function RoleplayWorkspace() {
                                 const clock = clockLabelFor(card.latest);
                                 const worldCover = resolveArtUrl(w.resolved_cover_image_path || w.cover_image_path);
                                 const latestCharId = card.latest?.character_id || card.sessions.find((s) => s.character_id)?.character_id;
-                                const fallbackPortrait = charAvatarUrl(latestCharId);
-                                const uniqueCharIds = [...new Set(card.sessions.map((s) => s.character_id).filter(Boolean))].slice(0, 4);
+                                const avatarCharId = charHasAvatar.has(latestCharId)
+                                    ? latestCharId
+                                    : card.sessions.find((s) => charHasAvatar.has(s.character_id))?.character_id;
+                                const fallbackPortrait = avatarCharId ? charAvatarUrl(avatarCharId) : null;
+                                const uniqueCharIds = [...new Set(card.sessions.map((s) => s.character_id).filter((cid) => cid && charHasAvatar.has(cid)))].slice(0, 4);
                                 return (
                                     <article
                                         key={w.id}
-                                        className="rounded-2xl border border-white/10 bg-white/[0.04] overflow-hidden transition hover:border-white/25 hover:shadow-xl hover:shadow-black/40 flex flex-col"
+                                        className="rounded-2xl border border-[var(--atelier-border)] atelier-surface overflow-hidden transition hover:border-[var(--atelier-border-strong)] hover:shadow-xl flex flex-col"
                                         data-testid={`landing-world-${w.id}`}
                                     >
                                         {/* Visual World Cover / Atmospheric Header */}
                                         <div
-                                            className="relative h-28 w-full overflow-hidden border-b border-white/5"
-                                            style={{ background: `linear-gradient(135deg, ${accent}22 0%, rgba(15,23,42,0.92) 70%)` }}
+                                            className="on-dark-scrim relative h-28 w-full overflow-hidden border-b border-[var(--atelier-border)]"
+                                            style={{ background: `linear-gradient(135deg, ${accent}33 0%, #0f172a 75%)` }}
                                         >
                                             {(worldCover || fallbackPortrait) && (
                                                 <img
@@ -386,12 +400,17 @@ export default function RoleplayWorkspace() {
                                                     alt=""
                                                     className={clsx(
                                                         'h-full w-full object-cover transition-transform duration-500',
-                                                        worldCover ? 'object-[50%_24%] opacity-70' : 'object-[50%_24%] opacity-35 blur-[1px] scale-105'
+                                                        worldCover ? 'object-[50%_24%] opacity-75' : 'object-[50%_24%] opacity-40 blur-[1px] scale-105'
                                                     )}
                                                     onError={(e) => { e.currentTarget.style.display = 'none'; }}
                                                 />
                                             )}
-                                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/50 to-transparent" />
+                                            <div
+                                                className="pointer-events-none absolute inset-0"
+                                                style={{
+                                                    background: 'linear-gradient(to top, rgba(11,14,20,0.92), rgba(11,14,20,0.45) 55%, transparent)',
+                                                }}
+                                            />
                                             {uniqueCharIds.length > 0 && (
                                                 <div className="absolute top-2.5 right-3 flex -space-x-2">
                                                     {uniqueCharIds.map((cid) => (
@@ -425,27 +444,27 @@ export default function RoleplayWorkspace() {
                                                 <button
                                                     type="button"
                                                     onClick={() => navigate(card.latest.to)}
-                                                    className="group w-full rounded-xl border border-white/5 bg-black/25 px-3 py-2 text-left transition hover:bg-black/40"
+                                                    className="group w-full rounded-xl border border-[var(--atelier-border)] bg-[var(--atelier-sunken)] px-3 py-2 text-left transition hover:border-[var(--atelier-border-strong)]"
                                                 >
                                                     <span className="flex items-center gap-2">
                                                         <span className="flex items-center gap-1" aria-hidden="true">
                                                             {Array.from({ length: Math.max(2, Math.min(10, card.sessions.length + 2)) }, (_, i) => (
-                                                                <span key={i} className={`block w-1.5 h-1.5 rounded-full ${i >= card.sessions.length + 1 ? 'bg-cyan-300' : 'bg-gray-500'}`} />
+                                                                <span key={i} className={`block w-1.5 h-1.5 rounded-full ${i >= card.sessions.length + 1 ? 'bg-[var(--atelier-accent)]' : 'bg-[var(--atelier-text-muted)] opacity-50'}`} />
                                                             ))}
                                                         </span>
                                                         <span className="min-w-0 flex-1">
-                                                            <span className="block truncate text-sm font-medium text-gray-100">
+                                                            <span className="block truncate text-sm font-medium text-[var(--atelier-text)]">
                                                                 {card.latest.name || card.latest.title || 'Latest session'}
                                                             </span>
-                                                            <span className="block truncate text-2xs text-slate-500">
+                                                            <span className="block truncate text-2xs text-[var(--atelier-text-muted)]">
                                                                 {clock || formatUpdated(card.latest.updated_at || card.latest.created_at)}
                                                             </span>
                                                         </span>
-                                                        <ArrowRight size={14} className="shrink-0 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-cyan-300" aria-hidden="true" />
+                                                        <ArrowRight size={14} className="shrink-0 text-[var(--atelier-text-muted)] transition group-hover:translate-x-0.5 group-hover:text-[var(--atelier-accent)]" aria-hidden="true" />
                                                     </span>
                                                 </button>
                                             ) : (
-                                                <p className="rounded-xl border border-dashed border-white/10 px-3 py-2 text-xs text-slate-500">
+                                                <p className="rounded-xl border border-dashed border-[var(--atelier-border)] px-3 py-2 text-xs text-[var(--atelier-text-muted)]">
                                                     Nothing lived here yet.
                                                 </p>
                                             )}
@@ -453,7 +472,7 @@ export default function RoleplayWorkspace() {
                                                 <button
                                                     type="button"
                                                     onClick={() => resumeInWorld(card)}
-                                                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 border border-cyan-400/30 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
+                                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--atelier-accent-soft)] border border-[color-mix(in_oklch,var(--atelier-accent)_32%,transparent)] px-2.5 py-1.5 text-xs font-semibold text-[var(--atelier-accent)] transition hover:brightness-110"
                                                 >
                                                     <MessageSquare size={13} aria-hidden="true" />
                                                     {card.latest ? 'Resume' : 'Start a chat'}
@@ -461,7 +480,7 @@ export default function RoleplayWorkspace() {
                                                 <button
                                                     type="button"
                                                     onClick={() => navigate(`/worlds/${w.id}`)}
-                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10"
+                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--atelier-border)] bg-[var(--atelier-sunken)] px-2.5 py-1.5 text-xs font-medium text-[var(--atelier-text-secondary)] transition hover:text-[var(--atelier-text)] hover:border-[var(--atelier-border-strong)]"
                                                 >
                                                     <Globe2 size={13} aria-hidden="true" />
                                                     Open world
@@ -469,7 +488,7 @@ export default function RoleplayWorkspace() {
                                                 <button
                                                     type="button"
                                                     onClick={() => navigate('/story', { state: { newStory: true, worldId: w.id } })}
-                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10"
+                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--atelier-border)] bg-[var(--atelier-sunken)] px-2.5 py-1.5 text-xs font-medium text-[var(--atelier-text-secondary)] transition hover:text-[var(--atelier-text)] hover:border-[var(--atelier-border-strong)]"
                                                 >
                                                     <BookOpen size={13} aria-hidden="true" />
                                                     New story

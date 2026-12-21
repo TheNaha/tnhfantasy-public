@@ -232,15 +232,15 @@ export default function FailedJobsPanel({ limit = 5 }) {
             aria-label="Failed jobs"
             className="glass-panel rounded-2xl overflow-hidden mb-4 border border-red-500/20 shadow-xl"
         >
-            <div className="flex items-stretch">
+            <div className="flex flex-col sm:flex-row sm:items-stretch">
                 <button
                     onClick={() => setIsCollapsed((prev) => !prev)}
                     aria-expanded={!isCollapsed}
-                    className="flex-1 px-5 py-4 flex items-center justify-between hover:bg-white/5 transition-colors text-left"
+                    className="flex-1 px-4 sm:px-5 py-3 sm:py-4 flex items-center justify-between gap-2 hover:bg-white/5 transition-colors text-left"
                 >
-                    <div className="flex items-center gap-3 flex-wrap">
-                        <AlertTriangle className="text-red-400" size={18} aria-hidden="true" />
-                        <span className="font-semibold text-white tracking-wide">
+                    <div className="flex items-center gap-2 sm:gap-3 flex-wrap min-w-0">
+                        <AlertTriangle className="text-red-400 shrink-0" size={18} aria-hidden="true" />
+                        <span className="font-semibold text-white tracking-wide text-sm sm:text-base whitespace-nowrap">
                             Failed jobs{' '}
                             <span className="text-gray-400 font-normal">
                                 ({total > jobs.length ? `${jobs.length} of ${total}` : total})
@@ -249,48 +249,50 @@ export default function FailedJobsPanel({ limit = 5 }) {
                         {errorTypeEntries.map(([errorType, count]) => (
                             <span
                                 key={errorType}
-                                className="text-xs text-red-300 bg-red-500/10 px-2 py-0.5 rounded-full font-bold uppercase tracking-wider border border-red-400/20"
+                                className="text-2xs sm:text-xs text-red-300 bg-red-500/10 px-2 py-0.5 rounded-full font-bold uppercase tracking-wider border border-red-400/20 whitespace-nowrap"
                             >
                                 {describeErrorType(errorType).label} · {count}
                             </span>
                         ))}
                     </div>
                     {isCollapsed ? (
-                        <ChevronDown size={18} className="text-gray-400" aria-hidden="true" />
+                        <ChevronDown size={18} className="text-gray-400 shrink-0" aria-hidden="true" />
                     ) : (
-                        <ChevronUp size={18} className="text-gray-400" aria-hidden="true" />
+                        <ChevronUp size={18} className="text-gray-400 shrink-0" aria-hidden="true" />
                     )}
                 </button>
 
-                <button
-                    onClick={() => setShowAcknowledged((prev) => !prev)}
-                    aria-pressed={showAcknowledged}
-                    className="px-3 border-l border-white/5 text-gray-500 hover:text-gray-300 hover:bg-white/5 transition-colors text-xs flex items-center"
-                >
-                    {showAcknowledged ? 'Hide acknowledged' : 'Show acknowledged'}
-                    {acknowledgedTotal > 0 ? ` (${acknowledgedTotal})` : ''}
-                </button>
+                <div className="flex items-stretch border-t border-white/5 sm:border-t-0">
+                    <button
+                        onClick={() => setShowAcknowledged((prev) => !prev)}
+                        aria-pressed={showAcknowledged}
+                        className="flex-1 sm:flex-none px-4 sm:px-3 py-2.5 sm:py-0 sm:border-l border-white/5 text-gray-500 hover:text-gray-300 hover:bg-white/5 transition-colors text-xs flex items-center justify-center sm:justify-start whitespace-nowrap"
+                    >
+                        {showAcknowledged ? 'Hide acknowledged' : 'Show acknowledged'}
+                        {acknowledgedTotal > 0 ? ` (${acknowledgedTotal})` : ''}
+                    </button>
 
-                <button
-                    onClick={handleDismissAll}
-                    disabled={isAcknowledgingAll}
-                    aria-label="Dismiss all failures without retrying them"
-                    title="Dismiss every failure without retrying it — reversible from the toast or by showing acknowledged failures"
-                    className="px-3 border-l border-white/5 text-gray-500 hover:text-gray-300 hover:bg-white/5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 text-xs"
-                >
-                    <X size={14} aria-hidden="true" />
-                    <span className="hidden sm:inline">Dismiss all</span>
-                </button>
+                    <button
+                        onClick={handleDismissAll}
+                        disabled={isAcknowledgingAll}
+                        aria-label="Dismiss all failures without retrying them"
+                        title="Dismiss every failure without retrying it — reversible from the toast or by showing acknowledged failures"
+                        className="px-3.5 sm:px-3 py-2.5 sm:py-0 border-l border-white/5 text-gray-500 hover:text-gray-300 hover:bg-white/5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 text-xs whitespace-nowrap"
+                    >
+                        <X size={14} aria-hidden="true" />
+                        <span className="hidden sm:inline">Dismiss all</span>
+                    </button>
 
-                <button
-                    onClick={handleRecover}
-                    disabled={isRecovering}
-                    aria-label="Recover stuck jobs and requeue interrupted work"
-                    className="px-4 border-l border-white/5 text-gray-300 hover:text-white hover:bg-white/5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 text-sm"
-                >
-                    <LifeBuoy size={16} aria-hidden="true" />
-                    <span className="hidden sm:inline">Recover</span>
-                </button>
+                    <button
+                        onClick={handleRecover}
+                        disabled={isRecovering}
+                        aria-label="Recover stuck jobs and requeue interrupted work"
+                        className="px-4 py-2.5 sm:py-0 border-l border-white/5 text-gray-300 hover:text-white hover:bg-white/5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 text-sm whitespace-nowrap"
+                    >
+                        <LifeBuoy size={16} aria-hidden="true" />
+                        <span className="hidden sm:inline">Recover</span>
+                    </button>
+                </div>
             </div>
 
             {!isCollapsed && (

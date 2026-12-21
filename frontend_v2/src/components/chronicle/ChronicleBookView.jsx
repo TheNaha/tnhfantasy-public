@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import clsx from 'clsx';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
     ArrowLeft, BookOpen, Check, Copy, Download, Globe, Loader2,
@@ -9,6 +10,7 @@ import { chronicleApi } from '../../api/chronicleApi';
 import { awaitJobText } from '../../hooks/useLLMJobResult';
 import { assetUrl } from '../../utils/assetUrl';
 import { copyToClipboard } from '../../utils/clipboard';
+import { renderInlineMarkdown } from '../../utils/inlineMarkdown';
 
 export function ChronicleBookRenderer({
     book,
@@ -238,7 +240,7 @@ export function ChronicleBookRenderer({
                                 {showNovelized ? (
                                     <div className="font-serif text-base sm:text-[17px] leading-[1.9] text-[var(--atelier-text)] space-y-4">
                                         {String(ch.novelized_prose).split(/\n{2,}/).map((p, i) => (
-                                            <p key={i} className="whitespace-pre-wrap">{p.trim()}</p>
+                                            <p key={i} className="whitespace-pre-wrap">{renderInlineMarkdown(p.trim())}</p>
                                         ))}
                                     </div>
                                 ) : (
@@ -275,7 +277,7 @@ export function ChronicleBookRenderer({
                                                         </div>
                                                         <div className="font-serif text-base leading-[1.85] text-[var(--atelier-text)] space-y-3">
                                                             {String(entry.content || '').split(/\n{2,}/).map((p, i) => (
-                                                                <p key={i}>{p.trim()}</p>
+                                                                <p key={i}>{renderInlineMarkdown(p.trim())}</p>
                                                             ))}
                                                         </div>
                                                     </div>
@@ -285,25 +287,29 @@ export function ChronicleBookRenderer({
                                                 return (
                                                     <div key={entry.id} className="font-serif text-base sm:text-[17px] leading-[1.9] text-[var(--atelier-text)] space-y-3.5">
                                                         {String(entry.content || '').split(/\n{2,}/).map((p, i) => (
-                                                            <p key={i}>{p.trim()}</p>
+                                                            <p key={i}>{renderInlineMarkdown(p.trim())}</p>
                                                         ))}
                                                     </div>
                                                 );
                                             }
                                             if (entry.kind === 'user_dialogue' || entry.kind === 'char_dialogue') {
                                                 return (
-                                                    <div key={entry.id} className="font-serif text-base leading-[1.85] text-[var(--atelier-text)]">
+                                                    <div key={entry.id} className="font-serif text-base leading-[1.85] text-[var(--atelier-text)] space-y-2.5">
                                                         <span className="font-sans text-xs font-semibold uppercase tracking-[0.12em] text-[var(--atelier-accent)] mr-2">
                                                             {entry.speaker}
                                                         </span>
-                                                        <span className="whitespace-pre-wrap">{entry.content}</span>
+                                                        {String(entry.content || '').split(/\n{2,}/).map((p, i) => (
+                                                            <span key={i} className={clsx('whitespace-pre-wrap', i > 0 && 'block')}>
+                                                                {renderInlineMarkdown(p.trim())}
+                                                            </span>
+                                                        ))}
                                                     </div>
                                                 );
                                             }
                                             if (entry.kind === 'narration' || entry.kind === 'pulse') {
                                                 return (
                                                     <p key={entry.id} className="font-serif text-sm italic leading-relaxed text-[var(--atelier-text-secondary)] pl-4 border-l border-[var(--atelier-border-strong)]">
-                                                        {entry.content}
+                                                        {renderInlineMarkdown(entry.content)}
                                                     </p>
                                                 );
                                             }

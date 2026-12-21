@@ -8,6 +8,7 @@ import toast from 'react-hot-toast';
 import { chronicleApi } from '../../api/chronicleApi';
 import { awaitJobText } from '../../hooks/useLLMJobResult';
 import { useConfirmation } from '../../store/confirmationStore';
+import { renderInlineMarkdown } from '../../utils/inlineMarkdown';
 
 const FONT_SIZE_CLS = {
     sm: 'text-sm leading-relaxed',
@@ -130,11 +131,11 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                 </div>
 
                 {/* Hover/tap action strip */}
-                <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover/message:opacity-100 focus-within:opacity-100 transition-opacity">
+                <div className="flex flex-wrap items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover/message:opacity-100 focus-within:opacity-100 transition-opacity">
                     <button
                         type="button"
                         onClick={() => onOpenFocusEditor?.(msg)}
-                        className="no-touch-padding inline-flex items-center gap-1 px-2 py-1 rounded-lg text-2xs font-medium text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] transition-colors cursor-pointer"
+                        className="no-touch-padding inline-flex items-center justify-center gap-1 min-h-[30px] min-w-[30px] sm:min-h-0 sm:min-w-0 px-2 py-1.5 sm:py-1 rounded-lg text-2xs font-medium text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] transition-colors cursor-pointer"
                         title="Open TipTap Focus Editor & Revisions"
                         aria-label="Edit prose passage"
                     >
@@ -145,7 +146,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                         <button
                             type="button"
                             onClick={() => onContinueFromProse(msg)}
-                            className="no-touch-padding inline-flex items-center gap-1 px-2 py-1 rounded-lg text-2xs font-medium text-[var(--atelier-accent)] hover:bg-[var(--atelier-accent-soft)] transition-colors cursor-pointer"
+                            className="no-touch-padding inline-flex items-center justify-center gap-1 min-h-[30px] min-w-[30px] sm:min-h-0 sm:min-w-0 px-2 py-1.5 sm:py-1 rounded-lg text-2xs font-medium text-[var(--atelier-accent)] hover:bg-[var(--atelier-accent-soft)] transition-colors cursor-pointer"
                             title="Continue prose from here"
                             aria-label="Continue prose"
                         >
@@ -157,7 +158,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                         type="button"
                         disabled={Boolean(busyAction)}
                         onClick={() => handleAiAction('rewrite')}
-                        className="no-touch-padding p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] disabled:opacity-40 cursor-pointer"
+                        className="no-touch-padding inline-flex items-center justify-center min-h-[30px] min-w-[30px] sm:min-h-0 sm:min-w-0 p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] disabled:opacity-40 cursor-pointer"
                         title="AI Rewrite passage"
                         aria-label="Rewrite prose passage"
                     >
@@ -167,7 +168,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                         type="button"
                         disabled={Boolean(busyAction)}
                         onClick={() => handleAiAction('expand')}
-                        className="no-touch-padding p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] disabled:opacity-40 cursor-pointer"
+                        className="no-touch-padding inline-flex items-center justify-center min-h-[30px] min-w-[30px] sm:min-h-0 sm:min-w-0 p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] disabled:opacity-40 cursor-pointer"
                         title="AI Expand passage"
                         aria-label="Expand prose passage"
                     >
@@ -177,7 +178,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                         type="button"
                         disabled={Boolean(busyAction)}
                         onClick={() => handleAiAction('summarize')}
-                        className="no-touch-padding p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] disabled:opacity-40 cursor-pointer"
+                        className="no-touch-padding inline-flex items-center justify-center min-h-[30px] min-w-[30px] sm:min-h-0 sm:min-w-0 p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] disabled:opacity-40 cursor-pointer"
                         title="AI Summarize passage"
                         aria-label="Summarize prose passage"
                     >
@@ -187,7 +188,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                         <button
                             type="button"
                             onClick={() => onIllustrate(msg)}
-                            className="no-touch-padding p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] cursor-pointer"
+                            className="no-touch-padding inline-flex items-center justify-center min-h-[30px] min-w-[30px] sm:min-h-0 sm:min-w-0 p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] cursor-pointer"
                             title="Illustrate this passage"
                             aria-label="Illustrate prose passage"
                         >
@@ -198,7 +199,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                         <button
                             type="button"
                             onClick={() => onGenerateTTS(msg.id)}
-                            className="no-touch-padding p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] cursor-pointer"
+                            className="no-touch-padding inline-flex items-center justify-center min-h-[30px] min-w-[30px] sm:min-h-0 sm:min-w-0 p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_8%,transparent)] cursor-pointer"
                             title="Narrate passage audio"
                             aria-label="Narrate prose passage"
                         >
@@ -208,7 +209,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                     <button
                         type="button"
                         onClick={handleDeleteClick}
-                        className="no-touch-padding p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-danger)] hover:bg-[color-mix(in_oklch,var(--atelier-danger)_12%,transparent)] cursor-pointer"
+                        className="no-touch-padding inline-flex items-center justify-center min-h-[30px] min-w-[30px] sm:min-h-0 sm:min-w-0 p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-danger)] hover:bg-[color-mix(in_oklch,var(--atelier-danger)_12%,transparent)] cursor-pointer"
                         title="Delete passage"
                         aria-label="Delete prose passage"
                     >
@@ -228,7 +229,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                 {paragraphs.length > 0 ? (
                     paragraphs.map((para, idx) => (
                         <p key={idx} className="whitespace-pre-wrap">
-                            {para}
+                            {renderInlineMarkdown(para)}
                         </p>
                     ))
                 ) : (

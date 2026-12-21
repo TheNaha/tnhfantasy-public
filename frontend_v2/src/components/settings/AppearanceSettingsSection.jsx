@@ -29,32 +29,45 @@ export default function AppearanceSettingsSection({ settings, onUpdate }) {
                             type="button"
                             onClick={() => onUpdate('theme', theme.id)}
                             aria-pressed={active}
+                            style={{
+                                background: theme.previewBg,
+                                color: theme.previewText,
+                            }}
                             className={clsx(
-                                'no-touch-padding group relative flex flex-col items-start gap-2 rounded-2xl p-3 text-left border transition-all cursor-pointer',
+                                'no-touch-padding group relative flex flex-col items-start gap-2 rounded-2xl p-3 text-left border-2 transition-all cursor-pointer shadow-sm',
                                 active
-                                    ? 'bg-[var(--atelier-accent-soft)] border-[var(--atelier-accent)] shadow-sm'
-                                    : 'bg-[var(--atelier-sunken)] border-[var(--atelier-border)] hover:border-[var(--atelier-border-strong)]'
+                                    ? 'border-[var(--atelier-accent)] ring-2 ring-[var(--atelier-accent-soft)]'
+                                    : 'border-[var(--atelier-border-strong)] hover:border-[var(--atelier-accent)]'
                             )}
                         >
                             <div className="flex items-center justify-between w-full">
                                 <span
-                                    className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--atelier-border-strong)] shadow-inner"
-                                    style={{ background: theme.previewBg }}
+                                    className="flex items-center gap-1.5 rounded-full px-2 py-1"
+                                    style={{ background: theme.previewSurface }}
                                 >
                                     <span
                                         className="h-2.5 w-2.5 rounded-full"
                                         style={{ background: theme.previewAccent }}
                                     />
+                                    <span
+                                        className="h-1.5 w-6 rounded-full opacity-50"
+                                        style={{ background: theme.previewText }}
+                                    />
                                 </span>
                                 {active && (
-                                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)]">
+                                    <span
+                                        className="inline-flex h-5 w-5 items-center justify-center rounded-full"
+                                        style={{ background: theme.previewAccent, color: theme.previewBg }}
+                                    >
                                         <Check size={12} />
                                     </span>
                                 )}
                             </div>
                             <div>
-                                <div className="text-xs font-semibold text-[var(--atelier-text)]">{theme.label}</div>
-                                <div className="text-2xs text-[var(--atelier-text-muted)] line-clamp-2 mt-0.5">
+                                <div className="text-xs font-semibold" style={{ color: theme.previewText }}>
+                                    {theme.label}
+                                </div>
+                                <div className="text-2xs line-clamp-2 mt-0.5" style={{ color: theme.previewMuted }}>
                                     {theme.description}
                                 </div>
                             </div>

@@ -284,6 +284,7 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
             {msg.role !== 'user' && msg.role !== 'system' && (
                 <button
                     type="button"
+                    aria-label={linkedCharacter?.name ? `View ${linkedCharacter.name}'s avatar` : 'Character avatar'}
                     onClick={() => linkedCharacter?.avatar_path && onAvatarClick?.(getAvatarUrl(linkedCharacter.id))}
                     className={clsx(
                         "w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-blue-500/20 to-purple-500/20 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden self-end",

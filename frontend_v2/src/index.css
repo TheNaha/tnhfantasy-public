@@ -264,26 +264,94 @@
     color: var(--atelier-text);
   }
   [data-theme="daylight"] .text-gray-100,
-  [data-theme="daylight"] .text-gray-200 {
+  [data-theme="daylight"] .text-gray-200,
+  [data-theme="daylight"] .text-slate-100,
+  [data-theme="daylight"] .text-slate-200 {
     color: var(--atelier-text);
   }
   [data-theme="daylight"] .text-gray-300,
-  [data-theme="daylight"] .text-gray-400 {
+  [data-theme="daylight"] .text-gray-400,
+  [data-theme="daylight"] .text-slate-300,
+  [data-theme="daylight"] .text-slate-400,
+  [data-theme="daylight"] [class*="text-slate-300/"],
+  [data-theme="daylight"] [class*="text-gray-200/"] {
     color: var(--atelier-text-secondary);
   }
-  [data-theme="daylight"] .text-gray-500 {
+  [data-theme="daylight"] .text-gray-500,
+  [data-theme="daylight"] .text-gray-600,
+  [data-theme="daylight"] .text-slate-500 {
     color: var(--atelier-text-muted);
   }
   [data-theme="daylight"] .bg-gray-900,
   [data-theme="daylight"] .bg-gray-950,
   [data-theme="daylight"] .bg-slate-900,
-  [data-theme="daylight"] .bg-slate-950 {
+  [data-theme="daylight"] .bg-slate-950,
+  [data-theme="daylight"] .bg-\[\#0B0E14\] {
     background-color: var(--atelier-surface);
+  }
+  [data-theme="daylight"] [class*="bg-gray-900/"],
+  [data-theme="daylight"] [class*="bg-gray-950/"],
+  [data-theme="daylight"] [class*="bg-slate-900/"],
+  [data-theme="daylight"] [class*="bg-slate-950/"],
+  [data-theme="daylight"] [class*="bg-\[\#0B0E14\]/"] {
+    background-color: var(--atelier-glass);
+  }
+  [data-theme="daylight"] .bg-gray-800,
+  [data-theme="daylight"] [class*="bg-gray-800/"],
+  [data-theme="daylight"] [class*="bg-slate-800/"] {
+    background-color: var(--atelier-sunken);
+  }
+  [data-theme="daylight"] [class*="bg-black/2"],
+  [data-theme="daylight"] [class*="bg-black/3"],
+  [data-theme="daylight"] [class*="bg-black/4"] {
+    background-color: color-mix(in oklch, var(--atelier-text) 5%, transparent);
+  }
+  [data-theme="daylight"] .bg-white\/5,
+  [data-theme="daylight"] .bg-white\/\[0\.04\],
+  [data-theme="daylight"] .bg-white\/\[0\.05\] {
+    background-color: color-mix(in oklch, var(--atelier-text) 4%, transparent);
   }
   [data-theme="daylight"] .border-white\/5,
   [data-theme="daylight"] .border-white\/10,
-  [data-theme="daylight"] .border-white\/15 {
+  [data-theme="daylight"] .border-white\/15,
+  [data-theme="daylight"] .border-white\/\[0\.07\],
+  [data-theme="daylight"] .border-gray-700\/50,
+  [data-theme="daylight"] .border-gray-700\/60 {
     border-color: var(--atelier-border);
+  }
+  /* Keep text white/light on dark photographic cover scrims & primary solid accent buttons */
+  [data-theme="daylight"] .on-dark-scrim .text-white,
+  [data-theme="daylight"] .on-dark-scrim .text-slate-100,
+  [data-theme="daylight"] .on-dark-scrim .text-slate-200 {
+    color: oklch(0.98 0.005 265);
+  }
+  [data-theme="daylight"] .on-dark-scrim .text-slate-300\/80 {
+    color: oklch(0.88 0.01 265);
+  }
+  [data-theme="daylight"] .on-dark-scrim .bg-slate-900 {
+    background-color: #0f172a;
+  }
+  /* Readable cyan/indigo action pills on light paper */
+  [data-theme="daylight"] .text-cyan-200,
+  [data-theme="daylight"] .text-cyan-300 {
+    color: oklch(0.42 0.12 220);
+  }
+  [data-theme="daylight"] .text-blue-300,
+  [data-theme="daylight"] .text-indigo-200,
+  [data-theme="daylight"] .text-indigo-300 {
+    color: var(--atelier-accent);
+  }
+  [data-theme="daylight"] .text-amber-200,
+  [data-theme="daylight"] .text-amber-300 {
+    color: oklch(0.48 0.14 68);
+  }
+  [data-theme="daylight"] .text-emerald-200,
+  [data-theme="daylight"] .text-emerald-300 {
+    color: oklch(0.42 0.13 155);
+  }
+  [data-theme="daylight"] .text-purple-200,
+  [data-theme="daylight"] .text-purple-300 {
+    color: oklch(0.45 0.16 300);
   }
 }
 

@@ -18,10 +18,10 @@ export default function ThemeSwitcher({ compact = false, side = 'right' }) {
                     aria-label="Switch theme"
                     title="Appearance & Themes"
                     className={clsx(
-                        'no-touch-padding inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer',
+                        'no-touch-padding shrink-0 inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer',
                         'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_6%,transparent)]',
                         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atelier-accent)]',
-                        compact ? 'h-9 w-9' : 'h-9 gap-2.5 px-3 text-xs font-medium'
+                        compact ? 'h-9 w-9 min-w-9 min-h-9' : 'h-9 gap-2.5 px-3 text-xs font-medium'
                     )}
                 >
                     <Palette size={16} aria-hidden="true" className="shrink-0" />

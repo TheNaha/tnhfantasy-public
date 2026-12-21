@@ -136,11 +136,12 @@ export default React.memo(function StoryHeader({
                                         toast.error(err?.message || 'Timeline sync failed');
                                     }
                                 }}
-                                className="text-2xs text-emerald-300/90 hover:text-emerald-200 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-400/25 transition-colors shrink-0"
+                                className="text-2xs text-emerald-300/90 hover:text-emerald-200 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-400/25 transition-colors shrink-0 whitespace-nowrap"
                                 title="Extract time, location, and consequence updates from this chapter into the shared timeline"
                             >
                                 <Check size={10} />
-                                <span>Sync Timeline</span>
+                                <span className="hidden sm:inline">Sync Timeline</span>
+                                <span className="sm:hidden">Sync</span>
                             </button>
                         )}
                     </div>

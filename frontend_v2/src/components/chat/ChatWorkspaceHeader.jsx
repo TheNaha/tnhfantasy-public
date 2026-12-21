@@ -81,7 +81,7 @@ export default function ChatWorkspaceHeader({
         onSearchChange?.(value);
     };
     return (
-        <div className="h-12 lg:h-14 border-b border-white/[0.07] flex items-center justify-between px-2.5 sm:px-4 shrink-0 bg-[#0B0E14]/80 backdrop-blur-xl z-20 gap-2 relative">
+        <div className="h-12 lg:h-14 border-b border-[var(--atelier-border)] flex items-center justify-between px-2 sm:px-4 shrink-0 atelier-glass-strong z-20 gap-1.5 sm:gap-2 relative">
             <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 overflow-hidden">
                 <button
                     type="button"
@@ -126,7 +126,7 @@ export default function ChatWorkspaceHeader({
                         }
                     </button>
 
-                    {/* Additional Companion Avatars */}
+                    {/* Additional Companion Avatars (hidden on narrow mobile to keep title legible) */}
                     {activeChat?.additional_character_ids?.map((companionId) => {
                         const companion = characters.find(c => c.id === companionId);
                         if (!companion) return null;
@@ -135,19 +135,20 @@ export default function ChatWorkspaceHeader({
                             <button
                                 key={companion.id}
                                 type="button"
+                                aria-label={`Target companion ${companion.name}`}
                                 onClick={() => setTargetCharacterId?.(isTargeted ? '' : companion.id)}
                                 className={clsx(
-                                    "w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gray-800 border flex items-center justify-center shrink-0 overflow-hidden transition-all",
+                                    "hidden sm:flex w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[var(--atelier-sunken)] border items-center justify-center shrink-0 overflow-hidden transition-all",
                                     isTargeted
                                         ? "ring-2 ring-purple-500 border-purple-400 z-10"
-                                        : "border-white/10 opacity-75 hover:opacity-100"
+                                        : "border-[var(--atelier-border)] opacity-75 hover:opacity-100"
                                 )}
                                 title={`${companion.name} (Companion — Click to target)`}
                             >
                                 {companion.avatar_path && !failedAvatars[companion.id] ? (
                                     <img src={getAvatarUrl(companion.id)} alt="" onError={() => markAvatarFailed(companion.id)} className="w-full h-full object-cover object-top" />
                                 ) : (
-                                    <span className="text-2xs font-bold text-gray-200">{companion.name.charAt(0).toUpperCase()}</span>
+                                    <span className="text-2xs font-bold text-[var(--atelier-text)]">{companion.name.charAt(0).toUpperCase()}</span>
                                 )}
                             </button>
                         );
@@ -158,15 +159,16 @@ export default function ChatWorkspaceHeader({
                         <button
                             type="button"
                             onClick={() => setShowCompanionModal(true)}
-                            className="w-7 h-7 rounded-full border border-dashed border-white/20 hover:border-cyan-400/60 bg-white/5 hover:bg-cyan-500/10 text-gray-400 hover:text-cyan-300 flex items-center justify-center transition-all ml-1 shrink-0"
+                            aria-label="Manage companions in party"
+                            className="hidden sm:flex w-7 h-7 rounded-full border border-dashed border-[var(--atelier-border-strong)] hover:border-[var(--atelier-accent)] bg-[var(--atelier-sunken)] text-[var(--atelier-text-muted)] hover:text-[var(--atelier-accent)] items-center justify-center transition-all ml-1 shrink-0"
                             title="Manage companions in party"
                         >
                             <UserPlus size={12} />
                         </button>
                     )}
                 </div>
-                <div className="min-w-0 flex-1">
-                    <h2 className="font-semibold text-gray-100 flex items-center gap-1.5 text-sm leading-tight">
+                <div className="min-w-[72px] flex-1">
+                    <h2 className="font-semibold text-[var(--atelier-text)] flex items-center gap-1.5 text-sm leading-tight">
                         <span className="truncate">{activeChat?.name || 'Roleplay Session'}</span>
                         <button
                             type="button"

@@ -320,7 +320,7 @@ export default function Providers() {
                         key={chip.key}
                         type="button"
                         onClick={() => setStateFilter(chip.key === 'all' ? 'all' : chip.key)}
-                        className={`no-touch-padding flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-all cursor-pointer tabular-nums ${
+                        className={`no-touch-padding flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all cursor-pointer tabular-nums ${
                             stateFilter === chip.key
                                 ? 'border-[color-mix(in_oklch,var(--atelier-accent)_40%,transparent)] bg-[var(--atelier-accent-soft)] text-[var(--atelier-text)]'
                                 : 'border-[var(--atelier-border)] bg-[var(--atelier-surface)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)]'

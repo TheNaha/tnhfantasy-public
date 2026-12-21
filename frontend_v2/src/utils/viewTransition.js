@@ -37,6 +37,9 @@ export const ATELIER_THEMES = [
         description: 'Deep obsidian surfaces with cool iris highlights',
         metaColor: 'oklch(0.13 0.008 265)',
         previewBg: 'oklch(0.13 0.008 265)',
+        previewSurface: 'oklch(0.19 0.012 265)',
+        previewText: 'oklch(0.95 0.006 265)',
+        previewMuted: 'oklch(0.68 0.012 265)',
         previewAccent: 'oklch(0.68 0.17 265)',
     },
     {
@@ -45,6 +48,9 @@ export const ATELIER_THEMES = [
         description: 'Deep nocturne slate with bioluminescent cyan accents',
         metaColor: 'oklch(0.135 0.018 248)',
         previewBg: 'oklch(0.135 0.018 248)',
+        previewSurface: 'oklch(0.20 0.022 248)',
+        previewText: 'oklch(0.96 0.008 230)',
+        previewMuted: 'oklch(0.68 0.018 235)',
         previewAccent: 'oklch(0.74 0.14 208)',
     },
     {
@@ -53,6 +59,9 @@ export const ATELIER_THEMES = [
         description: 'Warm espresso obsidian with burnished amber craft accents',
         metaColor: 'oklch(0.145 0.009 55)',
         previewBg: 'oklch(0.145 0.009 55)',
+        previewSurface: 'oklch(0.21 0.012 55)',
+        previewText: 'oklch(0.955 0.010 75)',
+        previewMuted: 'oklch(0.68 0.014 64)',
         previewAccent: 'oklch(0.76 0.14 68)',
     },
     {
@@ -61,6 +70,9 @@ export const ATELIER_THEMES = [
         description: 'Crisp editorial paper light mode with deep ink contrast',
         metaColor: 'oklch(0.975 0.006 85)',
         previewBg: 'oklch(0.975 0.006 85)',
+        previewSurface: 'oklch(0.925 0.009 85)',
+        previewText: 'oklch(0.19 0.012 260)',
+        previewMuted: 'oklch(0.45 0.012 260)',
         previewAccent: 'oklch(0.49 0.17 262)',
     },
 ];

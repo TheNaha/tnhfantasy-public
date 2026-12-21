@@ -552,7 +552,7 @@ export default function WorldAtlasPanel({
                                                         className="flex items-center gap-2 rounded-xl bg-white/[0.04] border border-white/5 px-2.5 py-1.5"
                                                     >
                                                         {p.avatar_path ? (
-                                                            <img src={assetUrl(p.avatar_path)} alt={p.name} className="w-7 h-7 rounded-full object-cover" />
+                                                            <img src={p.character_id ? `/api/v2/characters/${p.character_id}/avatar` : assetUrl(p.avatar_path)} alt={p.name} className="w-7 h-7 rounded-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                                                         ) : (
                                                             <div className="w-7 h-7 rounded-full bg-purple-500/20 flex items-center justify-center text-xs font-bold text-purple-200">
                                                                 {p.name?.slice(0, 1)}

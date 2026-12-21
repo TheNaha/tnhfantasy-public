@@ -342,7 +342,7 @@ export default function ChatInputContainer({
     }, [showMoreTools, showFateMenu, showSteerBar, setShowMoreTools]);
 
     return (
-        <div className="relative px-3 sm:px-4 lg:px-6 pt-2.5 pb-4 border-t border-white/5 bg-gray-900/55 backdrop-blur-md shrink-0">
+        <div className="relative px-3 sm:px-4 lg:px-6 pt-2 sm:pt-2.5 pb-2.5 sm:pb-4 border-t border-[var(--atelier-border)] atelier-glass-strong shrink-0">
             {/* Draggable top-edge resize handle for composer height */}
             <div
                 role="separator"
@@ -598,14 +598,14 @@ export default function ChatInputContainer({
                             )}
                         </div>
 
-                        {/* Cutaway location & cast picker */}
+                        {/* Cutaway location & cast picker (compact scroll row on mobile) */}
                         {composerMode === 'write' && isCutaway && (
                             <div
                                 data-testid="chronicle-cutaway-bar"
-                                className="rounded-xl border border-[color-mix(in_oklch,var(--atelier-warning)_30%,var(--atelier-border))] bg-[color-mix(in_oklch,var(--atelier-surface)_90%,var(--atelier-warning)_4%)] px-3 py-2 space-y-2 text-2xs"
+                                className="rounded-xl border border-[color-mix(in_oklch,var(--atelier-warning)_30%,var(--atelier-border))] bg-[color-mix(in_oklch,var(--atelier-surface)_90%,var(--atelier-warning)_4%)] px-2.5 py-1.5 sm:px-3 sm:py-2 space-y-1.5 sm:space-y-2 text-2xs"
                             >
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <span className="inline-flex items-center gap-1 font-semibold uppercase tracking-[0.12em] text-[var(--atelier-warning)]">
+                                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                                    <span className="hidden sm:inline-flex items-center gap-1 font-semibold uppercase tracking-[0.12em] text-[var(--atelier-warning)]">
                                         <MapPin size={11} /> Cutaway Scene
                                     </span>
                                     <select
@@ -616,9 +616,9 @@ export default function ChatInputContainer({
                                             if (found) setCutawayLocationLabel(found.name);
                                         }}
                                         aria-label="Cutaway location"
-                                        className="h-7 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] px-2 text-xs text-[var(--atelier-text)] focus:border-[var(--atelier-accent)] outline-none"
+                                        className="h-7 max-w-[46%] sm:max-w-none rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] px-2 text-xs text-[var(--atelier-text)] focus:border-[var(--atelier-accent)] outline-none"
                                     >
-                                        <option value="">Custom off-screen location…</option>
+                                        <option value="">Custom off-screen…</option>
                                         {worldLocations.map((loc) => (
                                             <option key={loc.id} value={loc.id}>{loc.name}</option>
                                         ))}
@@ -628,16 +628,16 @@ export default function ChatInputContainer({
                                             type="text"
                                             value={cutawayLocationLabel}
                                             onChange={(e) => setCutawayLocationLabel(e.target.value)}
-                                            placeholder="e.g. Elsewhere — The Obsidian Citadel"
+                                            placeholder="Off-screen location…"
                                             aria-label="Custom cutaway location label"
-                                            className="flex-1 min-w-[160px] h-7 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] px-2 text-xs text-[var(--atelier-text)] outline-none focus:border-[var(--atelier-accent)]"
+                                            className="flex-1 min-w-[120px] h-7 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] px-2 text-xs text-[var(--atelier-text)] outline-none focus:border-[var(--atelier-accent)]"
                                         />
                                     )}
                                 </div>
                                 {worldCast.length > 0 && (
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                        <span className="inline-flex items-center gap-1 text-[var(--atelier-text-muted)]">
-                                            <Users size={11} /> Present:
+                                    <div className="flex items-center gap-1.5 overflow-x-auto custom-scrollbar pb-0.5 sm:flex-wrap">
+                                        <span className="inline-flex items-center gap-1 text-[var(--atelier-text-muted)] shrink-0">
+                                            <Users size={11} /> Cast:
                                         </span>
                                         {worldCast.map((c) => {
                                             const picked = cutawayCharacterIds.includes(c.id);
@@ -647,7 +647,7 @@ export default function ChatInputContainer({
                                                     type="button"
                                                     onClick={() => toggleCutawayChar(c.id)}
                                                     className={clsx(
-                                                        'px-2 py-0.5 rounded-full border transition-colors',
+                                                        'shrink-0 px-2 py-0.5 rounded-full border transition-colors',
                                                         picked
                                                             ? 'bg-[var(--atelier-accent-soft)] border-[var(--atelier-accent)] text-[var(--atelier-accent)] font-medium'
                                                             : 'bg-[var(--atelier-sunken)] border-[var(--atelier-border)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)]'
@@ -688,7 +688,7 @@ export default function ChatInputContainer({
                                     disabled={insertingChapter || !chapterTitleDraft.trim()}
                                     onClick={handleInsertChapterDivider}
                                     data-testid="chronicle-insert-chapter-btn"
-                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--atelier-accent)] text-[var(--atelier-accent-ink)] text-2xs font-semibold hover:opacity-90 disabled:opacity-40 transition-opacity"
+                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)] text-2xs font-semibold hover:brightness-110 disabled:opacity-40 transition-all whitespace-nowrap shrink-0 cursor-pointer"
                                 >
                                     {insertingChapter ? <Loader2 size={11} className="animate-spin" /> : <Plus size={11} />}
                                     Insert Chapter
@@ -1357,7 +1357,7 @@ export default function ChatInputContainer({
                                     className={clsx(
                                         "p-1.5 sm:p-2 transition-all rounded-xl",
                                         composerMode === 'write'
-                                            ? "bg-[var(--atelier-accent)] text-[var(--atelier-accent-ink)] hover:opacity-90 hover:scale-105"
+                                            ? "bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)] hover:brightness-110 hover:scale-105"
                                             : composerMode === 'direct'
                                                 ? "bg-purple-600 text-white shadow-[0_0_12px_rgba(147,51,234,0.4)] hover:bg-purple-500 hover:scale-105"
                                                 : canSend

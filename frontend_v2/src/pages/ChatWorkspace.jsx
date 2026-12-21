@@ -432,7 +432,7 @@ function ChatWorkspaceLayout() {
 
     return (
         <motion.div 
-            className="h-full flex flex-col bg-[#0B0E14] overflow-hidden font-sans"
+            className="h-full flex flex-col atelier-canvas overflow-hidden font-sans"
             style={worldMood.cssVars}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -812,6 +812,7 @@ function ChatWorkspaceLayout() {
             <AnimatePresence>
                 {showNewChatModal && (
                     <EnterWorldModal
+                        key="enter-world-modal"
                         isOpen={showNewChatModal}
                         onClose={closeNewChatWizard}
                         initialWorldId={newChatPreseed?.worldId || null}
@@ -829,6 +830,7 @@ function ChatWorkspaceLayout() {
                 )}
                 {showCharacterDetails && (
                     <CharacterDetailsModal
+                        key="character-details-modal"
                         character={linkedCharacter}
                         onClose={() => setShowCharacterDetails(false)}
                     />
@@ -838,11 +840,13 @@ function ChatWorkspaceLayout() {
                     place and the same way `StorySandbox` mounts its own, so the
                     chat and story surfaces cannot drift apart again. */}
                 <LorebookModal
+                    key="lorebook-modal"
                     isOpen={showLorebookModal}
                     onClose={closeLorebookModal}
                     lorebook={editingLorebook}
                 />
                 <LocationModal
+                    key="location-modal"
                     isOpen={showLocationModal}
                     onClose={closeLocationModal}
                     location={editingLocation}
@@ -852,6 +856,7 @@ function ChatWorkspaceLayout() {
                     branch of the tree. */}
                 {editingCharacter && (
                     <CharacterModal
+                        key="character-modal"
                         isOpen
                         onClose={() => setEditingCharacter(null)}
                         character={editingCharacter}
@@ -860,6 +865,7 @@ function ChatWorkspaceLayout() {
                 )}
                 {greetingModal && (
                     <GreetingPickerModal
+                        key="greeting-picker-modal"
                         character={greetingModal.character}
                         onSelect={greetingModal.onCreate}
                         onClose={() => { setGreetingModal(null); if(hasCreatedChatRef) hasCreatedChatRef.current = false; }}

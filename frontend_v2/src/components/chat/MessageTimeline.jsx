@@ -157,6 +157,7 @@ export default function MessageTimeline({ fontSize = 'md', onOpenFocusEditor, on
             <div key={jobId} className="flex gap-2 sm:gap-3 max-w-[90%] sm:max-w-[85%] self-start flex-row">
                 <button
                     type="button"
+                    aria-label={pendingSpeaker?.name ? `View ${pendingSpeaker.name}'s avatar` : 'Character avatar'}
                     onClick={() => pendingSpeaker?.avatar_path && handleAvatarClick(getAvatarUrl(pendingSpeaker.id))}
                     className={clsx(
                         "w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-blue-500/20 to-purple-500/20 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden self-end",

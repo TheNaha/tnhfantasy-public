@@ -28,6 +28,7 @@ import {
     useWorldCrossovers,
 } from '../hooks/useWorlds';
 import { useUpdateCharacter } from '../hooks/useCharacters';
+import { getAvatarUrl } from '../hooks/useWorldVault';
 import { useQueryClient } from '@tanstack/react-query';
 import { notifyVaultChanged } from '../hooks/useWorldVaultResource';
 import { api } from '../api';
@@ -675,7 +676,7 @@ export default function WorldHub() {
                                             >
                                                 {person.avatar_path && !failedAvatars[person._id] ? (
                                                     <img
-                                                        src={assetUrl(person.avatar_path)}
+                                                        src={person._id ? getAvatarUrl(person._id) : assetUrl(person.avatar_path)}
                                                         alt={person.name}
                                                         className="w-full h-full object-cover object-top"
                                                         onError={() => setFailedAvatars((prev) => ({ ...prev, [person._id]: true }))}
