@@ -167,7 +167,7 @@ export default function ChatWorkspaceHeader({
                         </button>
                     )}
                 </div>
-                <div className="min-w-[72px] flex-1">
+                <div className="min-w-[120px] flex-1">
                     <h2 className="font-semibold text-[var(--atelier-text)] flex items-center gap-1.5 text-sm leading-tight">
                         <span className="truncate">{activeChat?.name || 'Roleplay Session'}</span>
                         <button
@@ -214,7 +214,7 @@ export default function ChatWorkspaceHeader({
                         ownerKind="chat"
                         ownerId={activeChatId}
                         onMentionCharacter={onMentionCharacter}
-                        className="hidden md:inline-flex max-w-[420px]"
+                        className="hidden xl:inline-flex max-w-[240px] 2xl:max-w-[380px]"
                     />
                 )}
                 {activeChatId && onToggleBookView && (
