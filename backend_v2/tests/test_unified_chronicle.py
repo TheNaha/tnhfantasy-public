@@ -393,3 +393,24 @@ def test_updater_read_phase_skips_dividers_and_labels_offscreen_cutaways(session
     assert "DO NOT update story_location, outfit, or inventory from this passage" in joined
     assert "Lord Vane stamped a secret warrant." in joined
     assert "Rowan: I inspect the brass compass by the fire." in joined
+
+
+def test_implicit_opening_chapter_uses_prologue_title(client, session):
+    _world, _tavern, _citadel, char, _rival, chat = _seed_world_and_chat(session)
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.CHAR,
+            kind=MessageKind.CHAR,
+            character_id=char.id,
+            content="Rain tapped the tavern shutters.",
+        )
+    )
+    session.commit()
+
+    r = client.get(f"/api/v2/chats/{chat.id}/book")
+    assert r.status_code == 200
+    book = r.json()
+    assert book["title"] == "Harbor Run"
+    assert book["chapters"][0]["title"] == "Prologue"
+    assert book["chapters"][0]["divider_id"] is None

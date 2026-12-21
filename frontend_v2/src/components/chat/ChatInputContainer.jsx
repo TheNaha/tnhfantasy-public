@@ -930,7 +930,7 @@ export default function ChatInputContainer({
                             type="button"
                             onClick={() => setShowMoreTools(v => !v)}
                             className={clsx(
-                                "relative p-1.5 sm:p-2 transition-all rounded-xl",
+                                "no-touch-padding relative w-9 h-9 inline-flex items-center justify-center shrink-0 transition-all rounded-xl",
                                 (showMoreTools || turnDirective || showSteerBar || showFateMenu)
                                     ? "text-purple-300 bg-purple-500/20 shadow-[0_0_10px_rgba(168,85,247,0.25)] border border-purple-500/30"
                                     : (agenticMode || narrateMode)
@@ -942,7 +942,7 @@ export default function ChatInputContainer({
                         >
                             <Wand2 size={16} />
                             {(turnDirective || agenticMode || narrateMode) && (
-                                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse" />
+                                <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-purple-400 ring-1 ring-gray-950 animate-pulse" />
                             )}
                         </button>
 

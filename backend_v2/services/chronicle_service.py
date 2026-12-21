@@ -238,7 +238,7 @@ def build_chronicle_book(
             continue
 
         if current_chapter is None:
-            _ensure_chapter(title=chat.name or "Prologue")
+            _ensure_chapter(title="Prologue")
 
         meta = msg.message_metadata or {}
         cleaned = clean_prose_text(msg.content)

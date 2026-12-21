@@ -99,8 +99,8 @@ export function ChronicleBookRenderer({
             className="flex-1 min-h-0 flex flex-col overflow-hidden atelier-canvas"
         >
             {/* Slim Book Toolbar */}
-            <div className="shrink-0 atelier-glass border-b border-[var(--atelier-border)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 z-10">
-                <div className="flex items-center gap-2.5 min-w-0">
+            <div className="shrink-0 atelier-glass border-b border-[var(--atelier-border)] px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 z-10">
+                <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
                     {onExitBookView && (
                         <button
                             type="button"
@@ -115,16 +115,18 @@ export function ChronicleBookRenderer({
                     <span className="font-display text-sm sm:text-base font-semibold text-[var(--atelier-text)] truncate">
                         {book?.title || 'Chronicle'}
                     </span>
-                    <span className="hidden sm:inline text-2xs text-[var(--atelier-text-muted)] tabular-nums">
+                    <span className="hidden sm:inline text-2xs text-[var(--atelier-text-muted)] tabular-nums whitespace-nowrap shrink-0">
                         {chapters.length} {chapters.length === 1 ? 'chapter' : 'chapters'} · {(book?.total_words || 0).toLocaleString()} words
                     </span>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                     {book?.markdown && (
                         <button
                             type="button"
                             onClick={handleDownloadMarkdown}
+                            title="Export Markdown"
+                            aria-label="Export Markdown"
                             className="no-touch-padding h-8 px-2.5 rounded-xl bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] text-xs font-medium text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                         >
                             <Download size={13} />
@@ -192,7 +194,7 @@ export function ChronicleBookRenderer({
                                 <div className="flex flex-wrap items-end justify-between gap-3 pb-3 border-b border-[var(--atelier-border)]">
                                     <div>
                                         <p className="text-2xs font-semibold uppercase tracking-[0.2em] text-[var(--atelier-text-muted)]">
-                                            Chapter {ch.chapter_number}
+                                            {!ch.divider_id && ch.title === 'Prologue' ? 'Opening' : `Chapter ${ch.chapter_number}`}
                                         </p>
                                         <h2 className="font-display text-2xl font-semibold text-[var(--atelier-text)] mt-0.5">
                                             {ch.title}

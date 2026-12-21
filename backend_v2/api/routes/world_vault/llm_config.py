@@ -765,16 +765,19 @@ async def _check_single_provider_health(provider: Provider) -> dict:
                         "latency_ms": None,
                     }
                 started = time.perf_counter()
-                health = await engine.check_health()
+                health = await asyncio.wait_for(engine.check_health(), timeout=15.0)
                 latency_ms = round((time.perf_counter() - started) * 1000, 1)
                 healthy = health.get("status") in ("healthy", "ok") or bool(health.get("ready", False))
-                try:
-                    models = _extract_model_ids(await engine.list_models(""))
-                except Exception as exc:
-                    # Same honesty as the single-provider test route: a failed
-                    # listing must not read as "this provider serves no models".
-                    error = f"Model list failed: {exc}"
-                    logger.warning("llm_list_models_fetch_failed", provider_id=provider.id, error=str(exc))
+                if healthy:
+                    try:
+                        models = _extract_model_ids(await asyncio.wait_for(engine.list_models(""), timeout=15.0))
+                    except Exception as exc:
+                        # Same honesty as the single-provider test route: a failed
+                        # listing must not read as "this provider serves no models".
+                        error = f"Model list failed: {exc}"
+                        logger.warning("llm_list_models_fetch_failed", provider_id=provider.id, error=str(exc))
+                elif health.get("error"):
+                    error = str(health.get("error"))
                 return {
                     "provider_id": provider.id,
                     "provider_type": provider.type,

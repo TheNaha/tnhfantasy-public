@@ -537,6 +537,21 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
                                     );
                                 })}
                             </div>
+                        ) : msg.kind === 'image' && msg.image_path && !isNarrator ? (
+                            <div className="px-3 sm:px-4 py-3 rounded-2xl bg-yellow-500/5 border border-yellow-500/15 rounded-tl-sm space-y-2">
+                                <img src={thumbUrl(msg.image_path)} alt="Generated scene illustration" loading="lazy" decoding="async" className="rounded-xl max-w-full h-auto border border-white/10 shadow-lg" />
+                                {msg.content && (
+                                    <details className="group/prompt text-2xs text-yellow-200/70">
+                                        <summary className="cursor-pointer select-none inline-flex items-center gap-1 hover:text-yellow-100 transition-colors list-none">
+                                            <ChevronRight size={12} className="transition-transform group-open/prompt:rotate-90" />
+                                            <span>Prompt</span>
+                                        </summary>
+                                        <p className="mt-1.5 pl-4 text-xs italic leading-relaxed whitespace-pre-wrap text-yellow-200/75 break-words">
+                                            <MacroText text={msg.content} ctx={macroCtx} />
+                                        </p>
+                                    </details>
+                                )}
+                            </div>
                         ) : (
                             <div className={clsx("px-3 sm:px-4 py-3 rounded-2xl text-sm leading-relaxed break-words", isNarrator ? "bg-purple-500/10 text-purple-100/90 border border-purple-500/20 rounded-tl-sm italic" : "bg-yellow-500/10 text-yellow-200/80 border border-yellow-500/15 rounded-tl-sm text-xs italic")}>
                                 <span className="whitespace-pre-wrap"><MacroText text={msg.content} ctx={macroCtx} /></span>
