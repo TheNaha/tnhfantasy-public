@@ -88,7 +88,8 @@ DIRECTOR_TIMEOUT_SECONDS = 15.0
 # send request, before the reply job exists. The local-Laya tier runs on a
 # worker thread that cannot be cancelled, so this bounds how long the request
 # waits for it, not how long the thread keeps evaluating after the wait ends.
-TRIAGE_TIMEOUT_SECONDS = 20.0
+# Kept tight (4s) so a slow CPU fallback never stalls every turn send by 20s+.
+TRIAGE_TIMEOUT_SECONDS = 4.0
 
 # How long an active job may go without ANY write (progress frame, status
 # change) before the reaper declares it stalled. `updated_at` is bumped by

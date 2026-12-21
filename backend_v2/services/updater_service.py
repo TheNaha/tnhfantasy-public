@@ -694,6 +694,18 @@ def seed_initial_state_snapshot(
             from services.timeline_service import tick_of_phase as _tick_of
 
             seed_tick = _tick_of(_resolve_cal(None), time_label)
+        elif isinstance(start_tick, int) and start_tick >= 0 and _seed_world_id and session is not None:
+            # Explicit start_tick is authoritative: derive the Turn-0 phase
+            # label from the world's calendar so e.g. tick=360 displays "dusk"
+            # rather than defaulting to the first phase ("morning").
+            from services.timeline_service import phase_at_tick as _seed_phase_at
+            from services.timeline_service import resolve_calendar as _seed_resolve_cal
+
+            _sw = session.get(World, _seed_world_id)
+            if _sw is not None:
+                _scal = _seed_resolve_cal(_sw)
+                if 0 <= seed_tick < _scal["ticks_per_day"]:
+                    time_label = _seed_phase_at(_scal, seed_tick)
         snap["world_clock"] = {
             "day": seed_day,
             "tick": seed_tick,
@@ -829,7 +841,7 @@ def build_state_updater_prompt(
         )
     if "consequence_threads" in allowed:
         schema_lines.append(
-            '  "consequence_threads": [{"id": "short_snake_id", "summary": "1 sentence consequence or rumor created/evolved (ALWAYS emit one when a secret is shared, a roll fails, an authority spots evidence, or a confrontation erupts)", "scope": "local|faction|world", "location": "where it happened", "witnesses": ["ONLY names physically present when this happened"], "status": "active|escalating|resolved", "due_day": "optional integer day if time-limited", "due_tick": "optional integer minute-tick of day when deadline expires", "deadline_label": "optional short label e.g. Lien doubles at 15:00"}]'
+            '  "consequence_threads": [{"id": "short_snake_id", "summary": "1 sentence consequence or rumor created/evolved (REUSE the exact existing id when updating a clue, roll failure, or discovery — NEVER invent a new id for the same fact)", "scope": "local|faction|world", "location": "where it happened", "witnesses": ["ONLY names physically present when this happened"], "status": "active|escalating|resolved", "due_day": "optional integer day if time-limited", "due_tick": "optional integer minute-tick of day when deadline expires", "deadline_label": "optional short label e.g. Lien doubles at 15:00"}]'
         )
     if "factions" in allowed:
         schema_lines.append(
@@ -1447,9 +1459,10 @@ def _apply_updater_result(
                     select(Location).where(func.lower(Location.name) == loc_clean.lower()).limit(1)
                 ).first()
             if matched_loc is None and chat.world_id:
-                # If Statekeeper emitted a sub-area like "Fog Wharf — base of the crane",
-                # keep `chat.location_id` anchored to the existing graph-connected parent
-                # Location instead of spawning an orphan node that breaks Travel routing.
+                # If Statekeeper emitted a sub-area like "Fog Wharf — base of the crane"
+                # or an abbreviated mashup like "Baggage Van — The Gilded Pheasant",
+                # snap back to the canonical graph-connected Location instead of
+                # spawning duplicate orphan nodes that break Travel routing.
                 _wlocs = session.exec(select(Location).where(Location.world_id == chat.world_id)).all()
                 _lc_low = loc_clean.lower()
                 for _wl in _wlocs:
@@ -1469,6 +1482,35 @@ def _apply_updater_result(
                         else:
                             snapshot["world_clock"] = {"sub_location": loc_clean}
                         break
+                if matched_loc is None:
+                    _prefix = re.split(r"\s*[—–]\s*", loc_clean, maxsplit=1)[0].strip()
+                    _loc_stop = {"the", "and", "of", "at", "in", "to"}
+                    _ptoks = {
+                        w for w in re.findall(r"[a-z0-9]{2,}", _prefix.lower())
+                        if w not in _loc_stop
+                    }
+                    if _ptoks:
+                        _best_wl = None
+                        _best_overlap = 0.0
+                        for _wl in _wlocs:
+                            if not _wl.name or "auto-discovered" in (_wl.tags or []):
+                                continue
+                            _wtoks = {
+                                w for w in re.findall(r"[a-z0-9]{2,}", _wl.name.lower())
+                                if w not in _loc_stop
+                            }
+                            if not _wtoks:
+                                continue
+                            _shared = len(_ptoks & _wtoks)
+                            _overlap = _shared / len(_ptoks)
+                            if _shared >= 2 and _overlap >= 0.75 and _overlap > _best_overlap:
+                                _best_overlap = _overlap
+                                _best_wl = _wl
+                        if _best_wl is not None:
+                            matched_loc = _best_wl
+                            loc_clean = _best_wl.name
+                            chat.story_location = _best_wl.name
+                            world_updates["location"] = _best_wl.name
             if matched_loc is None and snapshot.get("auto_create_locations", True):
                 # Materialize a new Location row in the World Vault automatically
                 _weather_note = str(deltas.get("weather") or snapshot.get("weather") or "").strip()
@@ -1579,6 +1621,30 @@ def _apply_updater_result(
     except (TypeError, ValueError, OverflowError):
         minutes_delta = 0
     minutes_delta = max(0, min(minutes_delta, 720))
+    # Reject phantom day increments inside short same-scene turns: an LLM
+    # returning clock_day_delta=1 while minutes_delta < 360 silently inflated
+    # Leg 1 -> Leg 4 and Orbit 1 -> Orbit 2. Only treat explicit_t < prior_tick
+    # as a genuine midnight wrap when crossing from the late band into the
+    # early band (e.g. >= 1080 -> < 360), never on stale regressions (420 -> 385).
+    if day_delta == 1 and minutes_delta < 360:
+        _explicit_t = deltas.get("clock_tick")
+        _tpd = _clock_cal["ticks_per_day"]
+        _is_midnight_wrap = (
+            isinstance(_explicit_t, int)
+            and not isinstance(_explicit_t, bool)
+            and _prior_tick_valid
+            and _prior_tick >= int(_tpd * 0.75)
+            and 0 <= _explicit_t < int(_tpd * 0.25)
+        )
+        if not _is_midnight_wrap:
+            logger.info(
+                "state_updater_suppressed_phantom_day_delta",
+                chat_id=chat_id,
+                minutes_delta=minutes_delta,
+                prior_tick=_prior_tick,
+                explicit_tick=_explicit_t,
+            )
+            day_delta = 0
     if day_delta > 0:
         cur_day += day_delta
     _new_day = max(_prior_day, max(1, cur_day))
@@ -1591,6 +1657,25 @@ def _apply_updater_result(
         _live_tl = session.get(_TlModel, chat.timeline_id)
         if _live_tl is not None:
             _live_head = _tl_svc.head_commit(session, _live_tl)
+            if _live_head is not None and _live_head.kind == "travel":
+                # If a travel commit just set HEAD's canonical location and this
+                # updater's delta came from an older turn, keep HEAD's location
+                # instead of reverting to the prior car.
+                _head_loc = (_live_head.clock_location_label or "").strip()
+                _head_ts = getattr(_live_head, "created_at", None)
+                if (
+                    _head_loc
+                    and chat.story_location != _head_loc
+                    and _head_ts is not None
+                    and _live_head.clock_day == _prior_day
+                ):
+                    _delta_loc = str(deltas.get("story_location") or "").strip()
+                    if _delta_loc and _delta_loc.lower() != _head_loc.lower():
+                        chat.story_location = _head_loc
+                        if _live_head.clock_location_id:
+                            chat.location_id = _live_head.clock_location_id
+                        world_updates.pop("location", None)
+                        world_updates.pop("location_id", None)
             if _live_head is not None and isinstance(_live_head.clock_day, int) and _live_head.clock_day > _new_day:
                 logger.warning(
                     "state_updater_prevented_clock_regression",

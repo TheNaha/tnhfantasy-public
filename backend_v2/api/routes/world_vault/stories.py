@@ -1812,12 +1812,16 @@ async def _enqueue_story_continuation(
     # that drive chat state do not apply. Do not add them piecemeal; if story
     # continuity needs them, reuse `pipeline_runner` rather than duplicating
     # the stage calls.
+    # Only pass an explicit `model=` when the story carries a user pin; passing
+    # the resolved default model name here treated it as an override and dropped
+    # the `rp` role's fallback chain (`alicn` / `omniroute`) on empty retries.
+    _pinned_story_model = story.llm_model if (story is not None and getattr(story, "llm_model", None)) else None
     workflow, metadata = build_llm_workflow(
         messages=context,
         type_="story_continue",
         story_id=story_id,
         chapter_id=chapter.id,
-        model=_model_for_kind("story_continue", None, session, story=story),
+        model=_pinned_story_model,
         session=session,
         pin_provider_id=story.llm_provider_id if story else None,
         pin_fallbacks=story.llm_fallback_targets if story else None,

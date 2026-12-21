@@ -1068,8 +1068,6 @@ async def _finalize_llm_job(
                         await load_balancer.report_success(provider_id)
                         await load_balancer.release_job(provider_id)
                     try:
-                        from core.entities import JobStatus
-
                         await job_service.update_job(
                             job.id,
                             status=JobStatus.COMPLETED,

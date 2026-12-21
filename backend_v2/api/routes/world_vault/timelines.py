@@ -376,12 +376,18 @@ def time_jump(timeline_id: str, data: TimeJumpRequest, session: Session = Depend
     )
     chat = session.get(Chat, timeline.chat_id) if timeline.chat_id else None
     if chat is not None:
+        _tj_summary = str(commit.summary or commit.kind or "Time jump").strip()
+        _tj_text = (
+            f"— {_tj_summary} —"
+            if _tj_summary.lower().startswith("time jump")
+            else f"— time jump: {_tj_summary} —"
+        )
         session.add(
             Message(
                 chat_id=chat.id,
                 role=MessageRole.SYSTEM,
                 kind=MessageKind.SYSTEM,
-                content=f"— time jump: {commit.summary or commit.kind} —",
+                content=_tj_text,
                 message_metadata={
                     "timeline_time_jump": {
                         "commit_id": commit.id,
@@ -1278,7 +1284,11 @@ def open_story_on_timeline(
         for _rm in reversed(_recent):
             _body = (_rm.content or "").strip()
             if _body and not _body.startswith("!["):
-                _seed_lines.append(_body[:500])
+                if len(_body) <= 500:
+                    _seed_lines.append(_body)
+                else:
+                    _cut = _body[:500].rsplit(" ", 1)[0].rstrip(" ,;:-—.")
+                    _seed_lines.append(f"{_cut}…" if _cut else _body[:500])
     chapter = StoryChapter(
         story_id=story.id,
         chapter_number=1,

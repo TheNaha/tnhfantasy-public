@@ -663,3 +663,474 @@ async def test_queue_missing_art_passes_negative_prompt(session, monkeypatch):
     assert "multi-panel" in (by_kind["character"].get("negative_prompt") or "")
     assert "split screen" in (by_kind["character"].get("negative_prompt") or "")
     assert by_kind["cover"].get("negative_prompt")
+
+
+async def test_queue_missing_art_uses_portrait_defaults_and_tag_style(session, monkeypatch):
+    from types import SimpleNamespace
+    from core.entities import Character, World
+    from services import image_submission
+    from services.model_availability_service import ModelAvailabilityService
+    from services.world_art_service import queue_missing_art
+
+    captured = []
+
+    async def _fake_submit(sess, **kwargs):
+        captured.append(kwargs)
+        return SimpleNamespace(id=f"job-{len(captured)}")
+
+    monkeypatch.setattr(image_submission, "submit_image_job", _fake_submit)
+    monkeypatch.setattr(
+        ModelAvailabilityService,
+        "get_available_checkpoint",
+        lambda self, name=None: "animagine_xl_40_v4_opt_1408658.safetensors",
+    )
+    world = World(name="Jade Peaks", description="Wuxia sect")
+    session.add(world)
+    session.flush()
+    session.add(
+        Character(
+            world_id=world.id,
+            name="Master Shen",
+            description="One-armed grandmaster with white hair. Secretly crippled his rival.",
+            presence_kind="person",
+        )
+    )
+    session.commit()
+
+    await queue_missing_art(session, world, include_cover=True, include_map=False, include_locations=False, include_characters=True)
+    by_kind = {c["extra_metadata"]["art_kind"]: c for c in captured}
+    portrait = by_kind["character"]
+    assert portrait["width"] == 832
+    assert portrait["height"] == 1216
+    assert portrait["seed"] and portrait["seed"] > 0
+    assert by_kind["cover"]["seed"] and by_kind["cover"]["seed"] > 0
+    assert portrait["sampler_name"] == "euler_ancestral"
+    assert portrait["cfg"] == 5.5
+    assert portrait["steps"] == 25
+    assert "1boy, solo" in portrait["prompt"]
+    assert "Secretly crippled" not in portrait["prompt"]
+    assert "4koma" in portrait["negative_prompt"]
+    assert "expression sheet" in portrait["negative_prompt"]
+
+
+async def test_regenerate_builds_context_before_deleting_tail(session, monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    import pytest
+    from api.routes.world_vault import chats as chats_mod
+    from core.entities import Chat, Message, MessageRole
+    from infrastructure.repositories.chat_repo import ChatRepository
+
+    chat = Chat(name="Lock Order Test", chat_type="chat")
+    session.add(chat)
+    session.flush()
+    u = Message(chat_id=chat.id, role=MessageRole.USER, content="Hello", created_at=datetime(2026, 1, 1, 10, 0, tzinfo=timezone.utc))
+    a = Message(chat_id=chat.id, role=MessageRole.CHAR, content="Hi there", created_at=datetime(2026, 1, 1, 10, 1, tzinfo=timezone.utc))
+    session.add(u)
+    session.add(a)
+    session.commit()
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("context boom")
+
+    monkeypatch.setattr(chats_mod, "build_context", _boom)
+    with pytest.raises(RuntimeError, match="context boom"):
+        await chats_mod.regenerate_reply(
+            chat.id,
+            chats_mod.RegenerateRequest(message_id=u.id),
+            session=session,
+            chat_repo=ChatRepository(session),
+        )
+    # Failing context build must leave the trailing reply intact (no write lock held / no data loss).
+    assert session.get(Message, a.id) is not None
+
+    events = []
+
+    def _fake_build(*args, **kwargs):
+        events.append("build_context")
+        return "sys", [{"role": "user", "content": "Hello"}], []
+
+    orig_del = chats_mod._regenerate_delete_tail_sync
+
+    def _wrapped_del(*args, **kwargs):
+        events.append("delete_tail")
+        return orig_del(*args, **kwargs)
+
+    async def _fake_cancel(*args, **kwargs):
+        events.append("cancel_inflight")
+
+    async def _fake_submit(*args, **kwargs):
+        events.append("submit_llm")
+        return SimpleNamespace(id="job-order-1")
+
+    monkeypatch.setattr(chats_mod, "build_context", _fake_build)
+    monkeypatch.setattr(chats_mod, "_regenerate_delete_tail_sync", _wrapped_del)
+    monkeypatch.setattr(chats_mod, "_cancel_inflight_chat_jobs", _fake_cancel)
+    monkeypatch.setattr(chats_mod, "submit_llm_job", _fake_submit)
+
+    res = await chats_mod.regenerate_reply(
+        chat.id,
+        chats_mod.RegenerateRequest(message_id=u.id),
+        session=session,
+        chat_repo=ChatRepository(session),
+    )
+    assert res == {"job_id": "job-order-1", "removed_messages": 1}
+    assert events == ["build_context", "delete_tail", "cancel_inflight", "submit_llm"]
+
+
+def test_reranker_and_embedding_caches_avoid_recompute(monkeypatch):
+    import numpy as np
+    from services.reranker_service import RerankerService
+
+    # Reranker cache
+    rr = RerankerService()
+    rr.clear_cache()
+    calls = {"predict": 0}
+
+    class _FakeCross:
+        def predict(self, pairs, show_progress_bar=False):
+            calls["predict"] += 1
+            return [float(i) for i in range(len(pairs))]
+
+    monkeypatch.setattr(rr, "_get_model", lambda _name: _FakeCross())
+    s1 = rr.score_pairs("jade sword", ["doc a", "doc b"], model_name="fake-rr")
+    s2 = rr.score_pairs("jade sword", ["doc a", "doc b"], model_name="fake-rr")
+    s3 = rr.score_pairs("iron bell", ["doc a", "doc b"], model_name="fake-rr")
+    assert s1 == [0.0, 1.0]
+    assert s2 == s1
+    assert s3 == [0.0, 1.0]
+    assert calls["predict"] == 2
+    s1[0] = 999.0
+    assert rr.score_pairs("jade sword", ["doc a", "doc b"], model_name="fake-rr")[0] == 0.0
+
+    # Embedding query cache — load an unstubbed module copy so conftest's
+    # autouse `_stub_embedding_service` patch doesn't mask the real cache.
+    import importlib.util
+    from pathlib import Path
+    import services.embedding_service as _es_mod
+
+    spec = importlib.util.spec_from_file_location("_embedding_service_real", Path(_es_mod.__file__))
+    real_es = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(real_es)
+    emb = real_es.EmbeddingService()
+    emb.clear_query_cache()
+    enc_calls = {"encode": 0}
+
+    class _FakeEmb:
+        def encode(self, text, normalize_embeddings=True):
+            enc_calls["encode"] += 1
+            return np.array([1.0, 2.0, 3.0])
+
+    monkeypatch.setattr(emb, "_get_local_model", lambda _name=None: _FakeEmb())
+    v1 = emb.generate_embedding("same query", model_name="fake-emb")
+    v2 = emb.generate_embedding("same query", model_name="fake-emb")
+    v3 = emb.generate_embedding("other query", model_name="fake-emb")
+    assert v1 == v2 == v3 == [1.0, 2.0, 3.0]
+    assert enc_calls["encode"] == 2
+    v1[0] = 999.0
+    assert emb.generate_embedding("same query", model_name="fake-emb")[0] == 1.0
+
+    # Remote single-query cache inside embed_for_space (avoids repeated OmniRoute/Gemini HTTP calls).
+    from types import SimpleNamespace
+
+    remote_calls = {"n": 0}
+
+    def _fake_remote(*args, **kwargs):
+        remote_calls["n"] += 1
+        return [[0.5, 0.25]]
+
+    monkeypatch.setattr(emb, "generate_remote_embeddings", _fake_remote)
+    space = SimpleNamespace(backend="openai_compatible", provider_id="omniroute", model_name="gemini/gemini-embedding-2")
+    r1 = emb.embed_for_space(None, space, ["same remote query"])
+    r2 = emb.embed_for_space(None, space, ["same remote query"])
+    assert r1 == r2 == [[0.5, 0.25]]
+    assert remote_calls["n"] == 1
+    r1[0][0] = -1.0
+    assert emb.embed_for_space(None, space, ["same remote query"]) == [[0.5, 0.25]]
+
+
+def test_next_fallback_action_skips_same_provider_entries():
+    from services.job_runner import next_fallback_action
+
+    targets = [
+        {"provider_id": "inferhub", "model_id": "deepseek-v4.1-flash"},
+        {"provider_id": "inferhub", "model_id": "alicn/deepseek-v4.1-flash"},
+        {"provider_id": "omniroute", "model_id": "tokenharbor/deepseek-v4.1-flash:free"},
+    ]
+    action = next_fallback_action(
+        error_retryable=True,
+        targets=targets,
+        target_index=0,
+        current_provider_id="inferhub",
+        fallback_enabled=True,
+    )
+    assert action == {
+        "target_index": 2,
+        "provider_id": "omniroute",
+        "model_id": "tokenharbor/deepseek-v4.1-flash:free",
+    }
+    assert (
+        next_fallback_action(
+            error_retryable=True,
+            targets=targets,
+            target_index=2,
+            current_provider_id="omniroute",
+            fallback_enabled=True,
+        )
+        is None
+    )
+
+
+def test_finalize_llm_job_has_no_shadowing_jobstatus_import():
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "services" / "job_processing.py"
+    tree = ast.parse(src.read_text())
+    fn = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "_finalize_llm_job")
+    local_imports = [
+        node
+        for node in ast.walk(fn)
+        if isinstance(node, ast.ImportFrom) and any(alias.name == "JobStatus" for alias in node.names)
+    ]
+    assert local_imports == []
+
+
+async def test_write_chat_reply_prefers_actual_provider_id(session):
+    from sqlmodel import select
+    from core.entities import Chat, Message
+    from services import world_integration_service as wis
+
+    chat = Chat(name="Provider Meta Test", chat_type="chat")
+    session.add(chat)
+    session.commit()
+    job_data = {
+        "id": "job-prov-1",
+        "provider_id": "omniroute",
+        "metadata": {"chat_id": chat.id, "preferred_provider_id": "inferhub"},
+        "outputs": [{"text": "Hello from fallback", "finish_reason": "stop"}],
+    }
+    await wis._write_chat_reply(job_data, session, "Hello from fallback")
+    msg = session.exec(select(Message).where(Message.chat_id == chat.id)).first()
+    assert msg is not None
+    assert msg.message_metadata["provider_id"] == "omniroute"
+    assert msg.message_metadata["finish_reason"] == "stop"
+
+
+def test_time_jump_message_avoids_double_prefix_and_clip_boundary():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "api" / "routes" / "world_vault" / "timelines.py").read_text()
+    assert 'if _tj_summary.lower().startswith("time jump")' in src
+    assert '_seed_lines.append(_body[:500])' not in src
+
+
+def test_seed_initial_state_snapshot_derives_phase_from_start_tick(session):
+    from core.entities import Character, World
+    from services.updater_service import seed_initial_state_snapshot
+
+    world = World(
+        name="Dusk Express",
+        calendar={
+            "day_noun": "Leg",
+            "year_noun": "Season",
+            "days_per_year": 120,
+            "phases": [
+                {"id": "morning", "name": "morning", "label": "Morning", "start_tick": 0},
+                {"id": "dusk", "name": "dusk", "label": "Dusk", "start_tick": 360},
+                {"id": "midnight", "name": "midnight", "label": "Midnight", "start_tick": 720},
+                {"id": "small_hours", "name": "small_hours", "label": "Small Hours", "start_tick": 1080},
+            ],
+        },
+    )
+    session.add(world)
+    session.flush()
+    ch = Character(name="Nadia", world_id=world.id)
+    session.add(ch)
+    session.commit()
+
+    snap = seed_initial_state_snapshot(session=session, character=ch, start_day=1, start_tick=360)
+    assert snap["world_clock"]["tick"] == 360
+    assert snap["world_clock"]["time_of_day"] == "dusk"
+
+
+def test_consequence_threads_dedup_similar_clues():
+    from services.timeline_state import merge_state_deltas
+
+    snap = {
+        "world_clock": {"day": 1, "tick": 360, "time_of_day": "dusk", "location": "Baggage & Boiler Van"},
+        "consequence_threads": [
+            {
+                "id": "star_recovered",
+                "summary": "The genuine Frost-Crowned Star was found taped under a false veneer in Dr. Braun's padlocked botanical crate.",
+                "scope": "local",
+                "status": "escalating",
+                "witnesses": ["Countess Nadia Volkov", "Clara Osei"],
+                "updated_day": 1,
+                "updated_phase": "dusk",
+            }
+        ],
+    }
+    snap = merge_state_deltas(
+        snap,
+        {
+            "consequence_threads": [
+                {
+                    "id": "real_brooch_found",
+                    "summary": "The genuine Frost-Crowned Star was found hidden in Dr. Braun's botanical crate.",
+                    "scope": "local",
+                    "status": "active",
+                    "witnesses": ["Conductor Henri Moreau"],
+                }
+            ]
+        },
+        day=1,
+        phase="dusk",
+    )
+    threads = snap["consequence_threads"]
+    assert len(threads) == 1
+    assert threads[0]["id"] == "star_recovered"
+    assert threads[0]["status"] == "escalating"
+    assert set(threads[0]["witnesses"]) == {"Countess Nadia Volkov", "Clara Osei", "Conductor Henri Moreau"}
+
+
+def test_updater_snaps_mashup_location_and_suppresses_phantom_day_delta(session):
+    from core.entities import Chat, Location, World
+    from services.updater_service import apply_updater_result
+
+    world = World(
+        name="Express",
+        calendar={
+            "day_noun": "Leg",
+            "phases": [
+                {"id": "morning", "name": "morning", "label": "Morning", "start_tick": 0},
+                {"id": "dusk", "name": "dusk", "label": "Dusk", "start_tick": 360},
+            ],
+        },
+    )
+    session.add(world)
+    session.flush()
+    loc_van = Location(world_id=world.id, name="Baggage & Boiler Van")
+    session.add(loc_van)
+    session.flush()
+    chat = Chat(
+        name="Clara Run",
+        chat_type="chat",
+        world_id=world.id,
+        location_id=loc_van.id,
+        story_location=loc_van.name,
+        story_time="dusk",
+        state_snapshot={"world_clock": {"day": 1, "tick": 420, "time_of_day": "dusk", "location": loc_van.name}},
+    )
+    session.add(chat)
+    session.commit()
+
+    import json
+
+    apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=None,
+        raw_text=json.dumps({
+            "story_location": "Baggage Van — The Gilded Pheasant",
+            "clock_day_delta": 1,
+            "clock_minutes_delta": 10,
+        }),
+        triggered_gates=["gate_location_or_scene", "gate_world_clock"],
+    )
+    session.refresh(chat)
+    assert chat.story_location == "Baggage & Boiler Van"
+    assert chat.location_id == loc_van.id
+    assert chat.state_snapshot["world_clock"]["day"] == 1
+    assert chat.state_snapshot["world_clock"]["tick"] == 430
+    locs = session.exec(
+        __import__("sqlmodel").select(Location).where(Location.world_id == world.id)
+    ).all()
+    assert len(locs) == 1
+
+
+def test_story_continue_preserves_rp_fallback_chain():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "api" / "routes" / "world_vault" / "stories.py").read_text()
+    assert "_pinned_story_model = story.llm_model" in src
+    assert "model=_pinned_story_model" in src
+
+
+def test_updater_suppresses_stale_backwards_tick_day_bump(session):
+    import json
+    from core.entities import Chat, Location, World
+    from services.updater_service import apply_updater_result
+
+    world = World(
+        name="Orbital",
+        calendar={
+            "day_noun": "Orbit",
+            "phases": [
+                {"id": "dawnlight", "name": "dawnlight", "label": "Dawnlight", "start_tick": 0},
+                {"id": "highsun", "name": "highsun", "label": "Highsun", "start_tick": 360},
+                {"id": "dimming", "name": "dimming", "label": "Dimming", "start_tick": 720},
+                {"id": "nightglass", "name": "nightglass", "label": "Nightglass", "start_tick": 1080},
+            ],
+        },
+    )
+    session.add(world)
+    session.flush()
+    loc = Location(world_id=world.id, name="Hydroponics Spine")
+    session.add(loc)
+    session.flush()
+    chat = Chat(
+        name="Orbit Run",
+        chat_type="chat",
+        world_id=world.id,
+        location_id=loc.id,
+        story_location=loc.name,
+        story_time="highsun",
+        state_snapshot={"world_clock": {"day": 1, "tick": 420, "time_of_day": "highsun", "location": loc.name}},
+    )
+    session.add(chat)
+    session.commit()
+
+    # Stale 420 -> 385 with clock_day_delta=1 is NOT a midnight wrap!
+    apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=None,
+        raw_text=json.dumps({
+            "clock_day_delta": 1,
+            "clock_tick": 385,
+            "clock_minutes_delta": 5,
+        }),
+        triggered_gates=["gate_world_clock"],
+    )
+    session.refresh(chat)
+    assert chat.state_snapshot["world_clock"]["day"] == 1
+
+    # Genuine late-band -> early-band wrap (1380 -> 30) IS allowed to advance day.
+    chat.state_snapshot = {"world_clock": {"day": 1, "tick": 1380, "time_of_day": "nightglass", "location": loc.name}}
+    session.add(chat)
+    session.commit()
+    apply_updater_result(
+        session,
+        chat_id=chat.id,
+        character_id=None,
+        raw_text=json.dumps({
+            "clock_day_delta": 1,
+            "clock_tick": 30,
+            "clock_minutes_delta": 90,
+        }),
+        triggered_gates=["gate_world_clock"],
+    )
+    session.refresh(chat)
+    assert chat.state_snapshot["world_clock"]["day"] == 2
+    assert chat.state_snapshot["world_clock"]["tick"] == 30
+
+
+def test_speaker_lock_and_ellipsis_clip_guards():
+    from pathlib import Path
+
+    cb_src = (Path(__file__).resolve().parents[1] / "services" / "context_builder.py").read_text()
+    assert "SPEAKER LOCK: For this turn you are replying strictly as" in cb_src
+    assert "Do NOT speak as, prefix with, or mimic the first-person voice of" in cb_src
+    tl_src = (Path(__file__).resolve().parents[1] / "api" / "routes" / "world_vault" / "timelines.py").read_text()
+    assert '.rstrip(" ,;:-—.")' in tl_src

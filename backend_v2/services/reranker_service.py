@@ -7,13 +7,18 @@ scene-relevant lorebook entries, memories, and timeline episodes reach the Actor
 
 from __future__ import annotations
 
+import hashlib
 import threading
+import time
 from collections import OrderedDict
 from typing import Any, Callable, Sequence, TypeVar
 
 import structlog
 
 logger = structlog.get_logger("reranker_service")
+
+_SCORE_CACHE_MAX = 256
+_SCORE_CACHE_TTL_S = 300.0
 
 T = TypeVar("T")
 
@@ -63,7 +68,24 @@ class RerankerService:
                 cls._instance._models = OrderedDict()
                 cls._instance._model_lock = threading.Lock()
                 cls._instance._predict_lock = threading.Lock()
+                cls._instance._score_cache = OrderedDict()
+                cls._instance._cache_lock = threading.Lock()
         return cls._instance
+
+    def clear_cache(self) -> None:
+        with self._cache_lock:
+            self._score_cache.clear()
+
+    @staticmethod
+    def _cache_key(model_name: str, query: str, truncated_texts: Sequence[str]) -> str:
+        h = hashlib.sha256()
+        h.update(model_name.encode("utf-8", errors="ignore"))
+        h.update(b"\x00")
+        h.update(query.encode("utf-8", errors="ignore"))
+        for t in truncated_texts:
+            h.update(b"\x00")
+            h.update(t.encode("utf-8", errors="ignore"))
+        return h.hexdigest()
 
     def _get_model(self, model_name: str):
         if model_name in self._models:
@@ -94,13 +116,31 @@ class RerankerService:
             return []
         cfg = reranker_config()
         target_model = model_name or cfg["model"]
+        truncated = [t[:1000] for t in texts]
+        key = self._cache_key(target_model, query, truncated)
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._score_cache.get(key)
+            if cached is not None:
+                ts, cached_scores = cached
+                if now - ts < _SCORE_CACHE_TTL_S:
+                    self._score_cache.move_to_end(key)
+                    return list(cached_scores)
+                del self._score_cache[key]
+
         model = self._get_model(target_model)
-        pairs = [(query, t[:1000]) for t in texts]
+        pairs = [(query, t) for t in truncated]
         # Serialize CPU CrossEncoder inference so concurrent requests (e.g. system-prompt
         # preview + chat turn) don't thrash PyTorch/OpenMP threads into 100s+ stalls.
         with self._predict_lock:
             raw_scores = model.predict(pairs, show_progress_bar=False)
-        return [float(s) for s in raw_scores]
+        scores = [float(s) for s in raw_scores]
+        with self._cache_lock:
+            self._score_cache[key] = (time.monotonic(), scores)
+            self._score_cache.move_to_end(key)
+            while len(self._score_cache) > _SCORE_CACHE_MAX:
+                self._score_cache.popitem(last=False)
+        return list(scores)
 
     def rerank(
         self,

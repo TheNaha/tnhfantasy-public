@@ -77,6 +77,23 @@ const MessageItem = memo(function MessageItem({ msg, linkedCharacter, activeChat
         setEditing(false);
     };
 
+    if ((msg.role === 'system' || msg.kind === 'system') && meta.timeline_time_jump && !editing) {
+        const cleanJump = String(msg.content || '')
+            .replace(/^—\s*(?:time jump:\s*)?/i, '')
+            .replace(/\s*—$/, '')
+            .trim();
+        return (
+            <div className="w-full my-1.5 flex items-center gap-3 select-none" data-testid="timeline-time-jump">
+                <div className="flex-1 h-px bg-gradient-to-r from-transparent via-white/[0.12] to-transparent" />
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-2xs text-gray-400/90 bg-white/[0.03]">
+                    <Clock size={10} className="shrink-0 opacity-70" />
+                    <span>{cleanJump || 'Time jump'}</span>
+                </span>
+                <div className="flex-1 h-px bg-gradient-to-r from-white/[0.12] via-transparent to-transparent" />
+            </div>
+        );
+    }
+
     if (isNarrator && !editing) {
         const rawNarration = (msg.content || '').trim();
         const entryMode = meta.entry_mode || null;

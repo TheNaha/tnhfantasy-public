@@ -804,6 +804,8 @@ async def _write_chat_reply(job_data: dict[str, Any], session, content: str) -> 
                 msg_metadata["finish_reason"] = _outputs[0]["finish_reason"]
             if _outputs[0].get("provider_id"):
                 msg_metadata["provider_id"] = _outputs[0]["provider_id"]
+        if not msg_metadata.get("provider_id") and job_data.get("provider_id"):
+            msg_metadata["provider_id"] = job_data["provider_id"]
         if not msg_metadata.get("provider_id") and metadata.get("preferred_provider_id"):
             msg_metadata["provider_id"] = metadata["preferred_provider_id"]
         if job_id:

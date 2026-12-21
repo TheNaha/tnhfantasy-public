@@ -35,6 +35,13 @@ async def submit_image_job(
     extra_metadata: dict[str, Any] | None = None,
     preferred_provider_id: str | None = None,
     spec: Any = None,
+    width: int | None = None,
+    height: int | None = None,
+    steps: int | None = None,
+    cfg: float | None = None,
+    seed: int | None = None,
+    sampler_name: str | None = None,
+    scheduler: str | None = None,
 ) -> Any:
     """Build, validate, create and enqueue an image job.
 
@@ -76,6 +83,21 @@ async def submit_image_job(
             lora_name=spec.lora.name if getattr(spec, "lora", None) else None,
         )
     else:
+        wf_overrides: dict[str, Any] = {}
+        if width is not None:
+            wf_overrides["width"] = width
+        if height is not None:
+            wf_overrides["height"] = height
+        if steps is not None:
+            wf_overrides["steps"] = steps
+        if cfg is not None:
+            wf_overrides["cfg"] = cfg
+        if seed is not None:
+            wf_overrides["seed"] = seed
+        if sampler_name is not None:
+            wf_overrides["sampler_name"] = sampler_name
+        if scheduler is not None:
+            wf_overrides["scheduler"] = scheduler
         workflow, metadata = build_image_job_workflow(
             prompt=prompt,
             negative=negative_prompt or "",
@@ -91,6 +113,7 @@ async def submit_image_job(
             parent_job_id=parent_job_id,
             branch_id=branch_id,
             extra_metadata=extra_metadata,
+            **wf_overrides,
         )
 
     submission = JobSubmissionService(session)

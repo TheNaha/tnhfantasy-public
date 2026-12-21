@@ -58,8 +58,10 @@ export default function MessageTimeline({ fontSize = 'md' }) {
                         : `${pg.count} pulses`;
             const compactLabel = (fc) => {
                 const s = String(fc || '');
-                const m = s.match(/(\d+)(?:st|nd|rd|th)?\s+([a-z]+)/i);
-                return m ? `${m[2].charAt(0).toUpperCase() + m[2].slice(1)} ${m[1]}` : '';
+                const m1 = s.match(/(\d+)(?:st|nd|rd|th)?\s+([a-z]+)/i);
+                if (m1) return `${m1[2].charAt(0).toUpperCase() + m1[2].slice(1)} ${m1[1]}`;
+                const m2 = s.match(/([a-z]+)\s+(\d+)/i);
+                return m2 ? `${m2[1].charAt(0).toUpperCase() + m2[1].slice(1)} ${m2[2]}` : '';
             };
             const cStart = compactLabel(pg.startClock);
             const cEnd = compactLabel(pg.endClock);

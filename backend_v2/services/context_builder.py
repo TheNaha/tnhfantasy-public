@@ -766,11 +766,25 @@ def build_system_prompt_sections(
                 break
 
     if active_char:
+        _speaker_name = active_char.name or active_char.id
+        _other_names = [
+            c.name for c in chars_to_process
+            if c is not active_char and getattr(c, "name", None)
+        ]
+        _no_bleed = (
+            f" Do NOT speak as, prefix with, or mimic the first-person voice of {', '.join(_other_names)}."
+            if _other_names
+            else ""
+        )
         sections.append(
             {
                 "key": "active_character",
-                "label": f"Speaking as — {active_char.name or active_char.id}",
-                "content": f"[You are currently speaking as {active_char.name or active_char.id}. Stay in character and respond from their perspective.]",
+                "label": f"Speaking as — {_speaker_name}",
+                "content": (
+                    f"[SPEAKER LOCK: For this turn you are replying strictly as {_speaker_name}. "
+                    f"Stay in {_speaker_name}'s own voice, body, knowledge, and perspective — even if "
+                    f"prior turns were written in another character's first-person voice.{_no_bleed}]"
+                ),
                 "source": "active_character",
             }
         )
