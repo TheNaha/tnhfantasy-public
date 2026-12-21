@@ -730,3 +730,37 @@ async def test_pipeline_update_stage_forwards_cutaway_metadata(session, monkeypa
     assert captured["cutaway_mode"] is True
     assert captured["cutaway_character_names"] == [rival.name]
     assert captured["cutaway_location_label"] == "Black Citadel"
+
+
+def test_fate_roll_thread_excludes_absent_offscreen_characters(client, session):
+    _world, _tavern, _citadel, char, rival, chat = _seed_world_and_chat(session)
+    chat.state_snapshot = {
+        **(chat.state_snapshot or {}),
+        "npc_whereabouts": {
+            rival.name: {
+                "location": "Black Citadel",
+                "activity": "Drafting secret warrants",
+                "day": 1,
+                "phase": "Evening",
+            }
+        },
+    }
+    session.add(chat)
+    session.commit()
+
+    r = client.post(
+        f"/api/v2/chats/{chat.id}/messages",
+        json={
+            "role": "user",
+            "content": "I fumble the brass compass and drop it on the floorboards.",
+            "generate_reply": False,
+            "fate_roll": {"skill": "Perception", "roll": 3, "dc": 14, "outcome": "Failure"},
+        },
+    )
+    assert r.status_code == 200, r.text
+    session.refresh(chat)
+    threads = (chat.state_snapshot or {}).get("consequence_threads") or []
+    fate_threads = [t for t in threads if str(t.get("id", "")).startswith("fate_perception_")]
+    assert len(fate_threads) == 1
+    assert char.name in fate_threads[0]["witnesses"]
+    assert rival.name not in fate_threads[0]["witnesses"]

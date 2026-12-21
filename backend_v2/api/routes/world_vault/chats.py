@@ -1741,23 +1741,61 @@ def _add_message_prep_sync(
             eff_content = f"{_roll_tag}\n{eff_content}".strip() if eff_content.strip() else _roll_tag
 
         if _outcome in ("Failure", "Critical Failure!"):
-            from services.timeline_state import merge_state_deltas
+            from services.timeline_state import extract_whereabouts_map, merge_state_deltas
             from services.updater_service import snapshot_copy
 
             _snap = snapshot_copy(chat.state_snapshot)
             _cur_tension = float(_snap.get("scene_tension") or 2.0)
             _bump = 1.2 if _outcome == "Critical Failure!" else 0.6
             _snap["scene_tension"] = round(min(5.0, _cur_tension + _bump), 1)
-            _present_chars = _load_characters_ordered(session, chat.character_id, chat.additional_character_ids or [])
-            _wits = [
-                c.name
-                for c in _present_chars
-                if c.name
-                and str(getattr(c, "presence_kind", "") or "").strip().lower()
-                not in ("entity", "interface", "object", "place", "setting")
-            ][:6]
             _wc = _snap.get("world_clock") if isinstance(_snap.get("world_clock"), dict) else {}
             _loc_label = chat.story_location or _wc.get("location") or "current scene"
+            _present_chars = _load_characters_ordered(session, chat.character_id, chat.additional_character_ids or [])
+            _wb_map = extract_whereabouts_map(_snap)
+            _present_ids_at_loc: set[str] | None = None
+            if chat.world_id and chat.location_id:
+                try:
+                    from services.living_world_service import resolve_world_presence as _rwp
+
+                    _pres = _rwp(
+                        session,
+                        chat.world_id,
+                        tick=_wc.get("tick") if isinstance(_wc.get("tick"), int) else None,
+                        phase=_wc.get("time_of_day") if isinstance(_wc.get("time_of_day"), str) else None,
+                        state_snapshot=_snap,
+                    )
+                    _here = (_pres.get("by_location") or {}).get(chat.location_id) or []
+                    if _here:
+                        _present_ids_at_loc = {c.get("character_id") for c in _here if c.get("character_id")}
+                except Exception:
+                    _present_ids_at_loc = None
+            _cur_loc_low = _loc_label.strip().lower()
+            _msg_low = (eff_content or "").lower()
+            _wits: list[str] = []
+            for _c in _present_chars:
+                if not _c.name:
+                    continue
+                if str(getattr(_c, "presence_kind", "") or "").strip().lower() in (
+                    "entity",
+                    "interface",
+                    "object",
+                    "place",
+                    "setting",
+                ):
+                    continue
+                _is_primary = bool(chat.character_id and _c.id == chat.character_id)
+                if not _is_primary:
+                    _wb_entry = _wb_map.get(_c.name.strip().lower())
+                    if isinstance(_wb_entry, dict) and _wb_entry.get("location"):
+                        _wb_loc_low = str(_wb_entry["location"]).strip().lower()
+                        if _cur_loc_low and _wb_loc_low and _wb_loc_low not in _cur_loc_low and _cur_loc_low not in _wb_loc_low:
+                            continue
+                    elif _present_ids_at_loc is not None and _c.id not in _present_ids_at_loc:
+                        _first = _c.name.strip().split()[0].lower()
+                        if not (_first and len(_first) >= 3 and _first in _msg_low):
+                            continue
+                _wits.append(_c.name)
+            _wits = _wits[:6]
             _severity = "Critically failed" if _outcome == "Critical Failure!" else "Failed"
             _snap = merge_state_deltas(
                 _snap,
