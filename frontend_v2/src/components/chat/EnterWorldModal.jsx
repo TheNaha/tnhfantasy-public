@@ -50,7 +50,13 @@ export default function EnterWorldModal({
     const [selectedWorldId, setSelectedWorldId] = useState(initialWorldId || null);
     const [worldSearch, setWorldSearch] = useState('');
     const [scenarioSearch, setScenarioSearch] = useState('');
-    const [mode, setMode] = useState(initialMode === 'story' ? 'story' : 'chat');
+    // Opening mode for the Unified Chronicle: 'speak' (live dialogue) or 'write' (prose).
+    // Both launch a unified Chat/Chronicle row; legacy 'story' initialMode maps cleanly to 'write'.
+    const [mode, setMode] = useState(
+        initialMode === 'story' || initialMode === 'prose' || initialMode === 'write'
+            ? 'write'
+            : 'speak'
+    );
     const [selectedScenarioId, setSelectedScenarioId] = useState(null);
     const [isCustomStart, setIsCustomStart] = useState(false);
     const [showCustomize, setShowCustomize] = useState(false);
@@ -89,6 +95,14 @@ export default function EnterWorldModal({
             setSelectedWorldId(initialWorldId);
         }
     }, [initialWorldId]);
+
+    useEffect(() => {
+        setMode(
+            initialMode === 'story' || initialMode === 'prose' || initialMode === 'write'
+                ? 'write'
+                : 'speak'
+        );
+    }, [initialMode]);
 
     const visibleWorlds = useMemo(() => {
         const list = (Array.isArray(allWorlds) ? allWorlds : []).filter(
@@ -221,9 +235,12 @@ export default function EnterWorldModal({
             const effPhase = launchOverrides ? launchOverrides.phase : overridePhase;
             const effCharIds = launchOverrides ? launchOverrides.charIds : overrideCharIds;
             let result;
+            const wantsProse = mode === 'write';
             if (targetScen) {
                 const payload = {
-                    mode,
+                    // Always launch into the Unified Chronicle (chat row); opening composer
+                    // mode is carried via play_mode + ?mode=write query param.
+                    mode: 'chat',
                     ...(customTitle.trim() ? { name: customTitle.trim() } : {}),
                     ...(effPersonaId ? { persona_id: effPersonaId } : {}),
                     ...(effLocationId ? { location_id: effLocationId } : {}),
@@ -233,40 +250,35 @@ export default function EnterWorldModal({
                 };
                 result = await api.post(`/api/v2/scenarios/${targetScen.id}/launch`, payload);
             } else {
-                // Custom start without an existing scenario
+                // Custom start without an existing scenario — always creates a Unified Chronicle
                 const phase = effPhase || cal.phases?.[0]?.name || 'Evening';
                 const tick = tickOfPhase(cal, phase);
                 const loc = locById[effLocationId] || locations[0] || null;
-                if (mode === 'chat') {
-                    const chat = await api.post('/api/v2/chats', {
-                        name: customTitle.trim() || `${world?.name || 'World'} — New Session`,
-                        world_id: selectedWorldId,
-                        character_id: effCharIds[0] || characters[0]?.id || null,
-                        additional_character_ids: effCharIds.slice(1),
-                        persona_id: effPersonaId || null,
-                        location_id: loc?.id || null,
-                        story_location: loc?.name || 'Starting Scene',
-                        start_day: Number(effDay) || 1,
-                        start_phase: phase,
-                        start_tick: tick,
-                        active_lorebook_ids: lorebooks.map((lb) => lb.id),
-                    });
-                    result = { mode: 'chat', chat_id: chat.id, story_id: null, timeline_id: chat.timeline_id };
-                } else {
-                    const story = await api.post('/api/v2/stories', {
-                        title: customTitle.trim() || `${world?.name || 'World'} — New Story`,
-                        world_id: selectedWorldId,
-                        character_ids: effCharIds.length ? effCharIds : characters.slice(0, 1).map((c) => c.id),
-                        location_ids: loc ? [loc.id] : [],
-                        lorebook_ids: lorebooks.map((lb) => lb.id),
-                        start_day: Number(effDay) || 1,
-                        start_phase: phase,
-                        start_tick: tick,
-                        statekeeper_enabled: true,
-                    });
-                    result = { mode: 'story', chat_id: null, story_id: story.id, timeline_id: story.timeline_id };
+                const chat = await api.post('/api/v2/chats', {
+                    name: customTitle.trim() || `${world?.name || 'World'} — ${wantsProse ? 'Chronicle' : 'New Session'}`,
+                    world_id: selectedWorldId,
+                    character_id: effCharIds[0] || characters[0]?.id || null,
+                    additional_character_ids: effCharIds.slice(1),
+                    persona_id: effPersonaId || null,
+                    location_id: loc?.id || null,
+                    story_location: loc?.name || 'Starting Scene',
+                    start_day: Number(effDay) || 1,
+                    start_phase: phase,
+                    start_tick: tick,
+                    play_mode: wantsProse ? 'narrative' : 'live',
+                    active_lorebook_ids: lorebooks.map((lb) => lb.id),
+                });
+                result = { mode: 'chat', chat_id: chat.id, story_id: null, timeline_id: chat.timeline_id };
+            }
+
+            if (wantsProse && result?.chat_id) {
+                try {
+                    await api.patch(`/api/v2/chats/${result.chat_id}`, { play_mode: 'narrative' });
+                } catch {
+                    /* non-fatal: URL ?mode=write still switches the composer */
                 }
             }
+            const enrichedResult = { ...result, opening_mode: wantsProse ? 'write' : 'speak' };
 
             // Real keys hang off ['world_vault', …] (buildQueryKey); the bare
             // ['chats']/['stories']/['worlds'] spellings matched nothing and
@@ -284,18 +296,13 @@ export default function EnterWorldModal({
             }
             invalidateVaultAggregates(queryClient);
 
-            toast.success(result.mode === 'story' ? 'Entered Story mode' : 'Entered World');
+            toast.success(wantsProse ? 'Chronicle opened in Prose mode' : 'Entered World');
             if (onLaunched) {
-                onLaunched(result);
-                if (result.mode !== 'story') {
-                    onClose?.();
-                }
-            } else if (result.mode === 'story' && result.story_id) {
+                onLaunched(enrichedResult);
                 onClose?.();
-                navigate(`/story/${result.story_id}`);
             } else if (result.chat_id) {
                 onClose?.();
-                navigate(`/chat/${result.chat_id}`);
+                navigate(wantsProse ? `/chat/${result.chat_id}?mode=write` : `/chat/${result.chat_id}`);
             } else {
                 onClose?.();
             }
@@ -469,28 +476,32 @@ export default function EnterWorldModal({
 
                     <div className="flex items-center gap-3">
                         {selectedWorldId && (
-                            <div className="inline-flex rounded-xl bg-gray-900 border border-white/10 p-0.5">
+                            <div
+                                className="inline-flex rounded-xl bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] p-0.5"
+                                role="group"
+                                aria-label="Opening Chronicle mode"
+                            >
                                 <button
                                     type="button"
-                                    onClick={() => setMode('chat')}
-                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                                        mode === 'chat'
-                                            ? 'bg-cyan-500 text-gray-950 shadow'
-                                            : 'text-gray-400 hover:text-white'
+                                    onClick={() => setMode('speak')}
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                                        mode === 'speak'
+                                            ? 'bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)] shadow'
+                                            : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
                                     }`}
                                 >
-                                    <MessageSquare size={13} /> Chat Mode
+                                    <MessageSquare size={13} /> Dialogue
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => setMode('story')}
-                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                                        mode === 'story'
-                                            ? 'bg-indigo-500 text-white shadow'
-                                            : 'text-gray-400 hover:text-white'
+                                    onClick={() => setMode('write')}
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                                        mode === 'write'
+                                            ? 'bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)] shadow'
+                                            : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
                                     }`}
                                 >
-                                    <BookOpen size={13} /> Story Mode
+                                    <BookOpen size={13} /> Prose
                                 </button>
                             </div>
                         )}
@@ -772,9 +783,9 @@ export default function EnterWorldModal({
                     <div className="text-xs text-gray-400">
                         {selectedWorldId
                             ? isCustomStart
-                                ? `Custom ${mode === 'story' ? 'Story' : 'Chat'} in ${world?.name || 'World'}`
+                                ? `New Chronicle in ${world?.name || 'World'} (${mode === 'write' ? 'Prose' : 'Dialogue'})`
                                 : activeScenario
-                                  ? `Ready: "${activeScenario.name}" (${mode === 'story' ? 'Story' : 'Chat'})`
+                                  ? `Ready: "${activeScenario.name}" (${mode === 'write' ? 'Prose' : 'Dialogue'})`
                                   : 'Select a scenario to continue'
                             : `${visibleWorlds.length} living worlds available`}
                     </div>
@@ -791,10 +802,10 @@ export default function EnterWorldModal({
                                 type="button"
                                 disabled={launching || (!isCustomStart && !activeScenario)}
                                 onClick={() => handleLaunch()}
-                                className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-white shadow-lg shadow-cyan-950/50 disabled:opacity-50 transition-all"
+                                className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-bold bg-[var(--atelier-accent-solid)] hover:brightness-110 text-[var(--atelier-accent-text)] shadow-lg disabled:opacity-50 transition-all cursor-pointer"
                             >
                                 <Sparkles size={14} />
-                                {launching ? 'Entering...' : mode === 'story' ? 'Enter Story' : 'Enter World'}
+                                {launching ? 'Entering...' : mode === 'write' ? 'Enter Chronicle (Prose)' : 'Enter World'}
                             </button>
                         )}
                     </div>

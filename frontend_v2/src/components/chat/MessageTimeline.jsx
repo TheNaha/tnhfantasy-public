@@ -8,7 +8,7 @@ import { getAvatarUrl } from '../../hooks/useWorldVault';
 import useSettingsStore from '../../store/settingsStore';
 import { useChatWorkspace } from '../../contexts/ChatWorkspaceContext';
 
-export default function MessageTimeline({ fontSize = 'md' }) {
+export default function MessageTimeline({ fontSize = 'md', onOpenFocusEditor, onContinueFromProse, onChronicleRefresh }) {
     const context = useChatWorkspace();
     const {
         messages, listItems, rowVirtualizer, linkedCharacter, activeChat,
@@ -58,8 +58,10 @@ export default function MessageTimeline({ fontSize = 'md' }) {
                         : `${pg.count} pulses`;
             const compactLabel = (fc) => {
                 const s = String(fc || '');
-                const m = s.match(/(\d+)(?:st|nd|rd|th)?\s+([a-z]+)/i);
-                return m ? `${m[2].charAt(0).toUpperCase() + m[2].slice(1)} ${m[1]}` : '';
+                const m1 = s.match(/(\d+)(?:st|nd|rd|th)?\s+([a-z]+)/i);
+                if (m1) return `${m1[2].charAt(0).toUpperCase() + m1[2].slice(1)} ${m1[1]}`;
+                const m2 = s.match(/([a-z]+)\s+(\d+)/i);
+                return m2 ? `${m2[1].charAt(0).toUpperCase() + m2[1].slice(1)} ${m2[2]}` : '';
             };
             const cStart = compactLabel(pg.startClock);
             const cEnd = compactLabel(pg.endClock);
@@ -109,6 +111,9 @@ export default function MessageTimeline({ fontSize = 'md' }) {
                     chatTtsVoiceId={activeChat?.tts_voice_id}
                     characterVoiceId={speaker?.voice_model_id}
                     fontSize={fontSize}
+                    onOpenFocusEditor={onOpenFocusEditor}
+                    onContinueFromProse={onContinueFromProse}
+                    onChronicleRefresh={onChronicleRefresh}
                 />
             );
         }
@@ -152,6 +157,7 @@ export default function MessageTimeline({ fontSize = 'md' }) {
             <div key={jobId} className="flex gap-2 sm:gap-3 max-w-[90%] sm:max-w-[85%] self-start flex-row">
                 <button
                     type="button"
+                    aria-label={pendingSpeaker?.name ? `View ${pendingSpeaker.name}'s avatar` : 'Character avatar'}
                     onClick={() => pendingSpeaker?.avatar_path && handleAvatarClick(getAvatarUrl(pendingSpeaker.id))}
                     className={clsx(
                         "w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-blue-500/20 to-purple-500/20 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden self-end",

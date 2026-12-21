@@ -72,7 +72,8 @@ describe('RoleplayWorkspace', () => {
         // The newest session (the story, Jan 2) is the resume hero; the chat
         // appears in the recent strip and its world card.
         expect(screen.getByRole('button', { name: /Continue — A Small Beginning/i })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: /New chat/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /New Chronicle/i })).toBeInTheDocument();
+        expect(screen.getAllByRole('button', { name: /Write Prose/i }).length).toBeGreaterThanOrEqual(1);
         expect(screen.getByText('The First Meeting')).toBeInTheDocument();
         expect(await screen.findByText(/Emberfall/)).toBeInTheDocument();
     });

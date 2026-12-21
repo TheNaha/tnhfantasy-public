@@ -112,19 +112,23 @@ def next_fallback_action(
     """
     if not fallback_enabled or not error_retryable or not targets:
         return None
-    next_index = target_index + 1
-    if next_index >= len(targets):
-        return None
-    target = targets[next_index]
-    if not isinstance(target, dict) or not target.get("model_id"):
-        return None
-    if target.get("provider_id") == current_provider_id:
-        return None
-    return {
-        "target_index": next_index,
-        "provider_id": target.get("provider_id"),
-        "model_id": target["model_id"],
-    }
+    # Scan forward for the next target naming a different provider. Checking
+    # only `target_index + 1` returned None whenever two targets on the same
+    # provider sat back-to-back (e.g. inferhub -> inferhub -> omniroute),
+    # skipping the cross-provider target and letting generic failover send the
+    # primary's model ID to the fallback provider (HTTP 404).
+    for idx in range(target_index + 1, len(targets)):
+        target = targets[idx]
+        if not isinstance(target, dict) or not target.get("model_id"):
+            continue
+        if target.get("provider_id") == current_provider_id:
+            continue
+        return {
+            "target_index": idx,
+            "provider_id": target.get("provider_id"),
+            "model_id": target["model_id"],
+        }
+    return None
 
 
 async def select_next_provider(
@@ -507,6 +511,44 @@ async def execute_job(
 
                     if not current_provider:
                         return
+                    # If the load balancer routed straight to a fallback provider
+                    # (e.g. because the primary was in circuit-breaker cooldown),
+                    # switch `workflow["model"]` to that provider's configured
+                    # fallback model ID so we never send the primary's model ID
+                    # to another vendor (HTTP 404 Model not found).
+                    if fallback_targets and current_provider.id != preferred_provider_id:
+                        for _fb_idx, _fb_target in enumerate(fallback_targets):
+                            if (
+                                isinstance(_fb_target, dict)
+                                and _fb_target.get("provider_id") == current_provider.id
+                                and _fb_target.get("model_id")
+                            ):
+                                _fb_model = _fb_target["model_id"]
+                                if _fb_model != required_model_id:
+                                    target_index = _fb_idx
+                                    required_model_id = _fb_model
+                                    preferred_provider_id = current_provider.id
+                                    if isinstance(job.workflow, dict):
+                                        job.workflow["model"] = _fb_model
+                                    job.metadata_ = {
+                                        **(job.metadata_ or {}),
+                                        "llm_model": _fb_model,
+                                        "llm_target_index": target_index,
+                                        "preferred_provider_id": current_provider.id,
+                                    }
+                                    await job_service.update_job(
+                                        job_id,
+                                        workflow=job.workflow,
+                                        metadata=job.metadata_,
+                                    )
+                                    logger.info(
+                                        "llm_model_matched_selected_provider",
+                                        job_id=job_id,
+                                        provider=current_provider.id,
+                                        model=_fb_model,
+                                        target_index=target_index,
+                                    )
+                                break
                     retry_count = 0
 
                 attempt = retry_count + 1

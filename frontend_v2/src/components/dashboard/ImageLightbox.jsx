@@ -338,12 +338,12 @@ export default memo(function ImageLightbox({
                     focus mode, and the image container above keeps its own
                     navigation, so nothing becomes unreachable. */}
                 {!isFocusMode && (
-                <div className="w-full lg:w-80 h-[42%] lg:h-full bg-gray-900 border-t lg:border-t-0 lg:border-l border-gray-800 p-4 lg:p-6 overflow-y-auto flex-shrink-0">
-                    <div className="space-y-4 md:space-y-6">
+                <div className="w-full lg:w-88 h-[42%] lg:h-full bg-[var(--atelier-surface)] border-t lg:border-t-0 lg:border-l border-[var(--atelier-border)] p-4 lg:p-5 overflow-y-auto custom-scrollbar flex-shrink-0">
+                    <div className="space-y-4">
                         <div>
-                            <h3 className="font-bold text-lg mb-2">Details</h3>
-                            <p className="text-sm text-gray-400 break-all">{displayImage.name}</p>
-                            <p className="text-sm text-gray-500 mt-1">
+                            <h3 className="font-display font-semibold text-base text-[var(--atelier-text)] mb-1">Details</h3>
+                            <p className="text-xs font-mono text-[var(--atelier-text-secondary)] break-all">{displayImage.name}</p>
+                            <p className="text-xs text-[var(--atelier-text-muted)] mt-1 tabular-nums">
                                 {Number.isFinite(Number(displayImage.size))
                                     ? formatBytes(Number(displayImage.size))
                                     : (Number.isFinite(Number(displayImage.width)) && Number.isFinite(Number(displayImage.height))
@@ -360,9 +360,9 @@ export default memo(function ImageLightbox({
                                     onClick={onReuseParameters}
                                     disabled={reuseInProgress}
                                     aria-label="Reuse parameters from this image"
-                                    className="w-full bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 disabled:opacity-60 disabled:cursor-not-allowed py-2.5 px-4 rounded-xl text-sm font-semibold text-white flex items-center justify-center gap-2 transition-all shadow-lg shadow-blue-900/20"
+                                    className="no-touch-padding w-full bg-[var(--atelier-accent-solid)] hover:brightness-110 disabled:opacity-60 disabled:cursor-not-allowed py-2.5 px-4 rounded-xl text-xs font-semibold text-[var(--atelier-accent-text)] flex items-center justify-center gap-2 transition-all shadow-md cursor-pointer"
                                 >
-                                    {reuseInProgress ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
+                                    {reuseInProgress ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
                                     {reuseInProgress ? 'Loading Parameters...' : 'Reuse Parameters'}
                                 </button>
                             )}

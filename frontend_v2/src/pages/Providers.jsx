@@ -13,6 +13,7 @@ import { providersApi } from '../api';
 import { summarizeProviderStatus, transportFromProvider, providerLifecycleState, countProviderStates } from '../utils/providerStatus';
 import useProvidersPageData, { useProviderMutations } from '../hooks/useProvidersPageData';
 import { QueryErrorState } from '../components/common/QueryState';
+import SystemHubNav from '../components/system/SystemHubNav';
 
 const FILTERS = [
     { id: 'all', label: 'All' },
@@ -214,97 +215,123 @@ export default function Providers() {
     return (
         <motion.div
             className="mx-auto max-w-7xl"
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -20 }}
-            transition={{ duration: 0.3 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.2 }}
         >
+            <SystemHubNav />
+
             {/* ── Page Header ── */}
-            <div className="mb-6">
-                <h1 className="text-2xl md:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-purple-500 drop-shadow-md tracking-tight mb-1">Providers</h1>
-                <p className="text-sm text-gray-400 font-medium tracking-wide">
-                    {providers.length} provider{providers.length !== 1 ? 's' : ''} configured
-                    {onlineCount > 0 && (
-                        <span className="text-emerald-400 font-bold ml-1">· {onlineCount} online</span>
-                    )}
-                    {pausedCount > 0 && (
-                        <span className="text-gray-400 font-medium ml-1">· {pausedCount} paused</span>
-                    )}
-                </p>
+            <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+                <div>
+                    <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--atelier-text)]">
+                        Providers
+                    </h1>
+                    <p className="text-xs text-[var(--atelier-text-secondary)] mt-1 tabular-nums">
+                        {providers.length} provider{providers.length !== 1 ? 's' : ''} configured
+                        {onlineCount > 0 && (
+                            <span className="text-[var(--atelier-success)] font-medium ml-1.5">· {onlineCount} online</span>
+                        )}
+                        {pausedCount > 0 && (
+                            <span className="text-[var(--atelier-text-muted)] ml-1.5">· {pausedCount} paused</span>
+                        )}
+                    </p>
+                </div>
+
+                {/* ── Primary Toolbar Actions ── */}
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        className="no-touch-padding h-9 px-3.5 rounded-xl text-xs font-semibold bg-[var(--atelier-accent-solid)] hover:brightness-110 text-[var(--atelier-accent-text)] flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                        onClick={() => setShowAddModal(true)}
+                    >
+                        <Plus size={15} />
+                        Add Provider
+                    </button>
+                    <button
+                        type="button"
+                        className="no-touch-padding h-9 px-3 rounded-xl text-xs font-medium bg-[var(--atelier-surface)] hover:border-[var(--atelier-border-strong)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] border border-[var(--atelier-border)] flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                        onClick={() => setShowAddModelModal(true)}
+                        disabled={providers.length === 0}
+                    >
+                        <Download size={14} />
+                        Add Model
+                    </button>
+                    <button
+                        type="button"
+                        className="no-touch-padding h-9 px-3 rounded-xl text-xs font-medium bg-[var(--atelier-surface)] hover:border-[var(--atelier-border-strong)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] border border-[var(--atelier-border)] flex items-center gap-1.5 transition-colors cursor-pointer"
+                        onClick={refreshAll}
+                        disabled={isRefreshing}
+                    >
+                        <RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />
+                        Refresh
+                    </button>
+                    <button
+                        type="button"
+                        className="no-touch-padding h-9 px-3 rounded-xl text-xs font-medium bg-[color-mix(in_oklch,var(--atelier-danger)_12%,transparent)] hover:bg-[color-mix(in_oklch,var(--atelier-danger)_20%,transparent)] text-[var(--atelier-danger)] border border-[color-mix(in_oklch,var(--atelier-danger)_28%,transparent)] flex items-center gap-1.5 transition-colors cursor-pointer"
+                        onClick={handleCleanupState}
+                    >
+                        <Wrench size={14} />
+                        Cleanup
+                    </button>
+                </div>
             </div>
+
+            {providers.length === 0 && (
+                <p className="mb-3 text-xs text-[var(--atelier-text-muted)] italic">
+                    Add Model is disabled — no provider to add a model to.
+                </p>
+            )}
 
             {/* ── Attention banner ── */}
             {providers.some((p) => p.enabled && (p.diagnostics?.warnings?.length || 0) > 0) && (
-                <div className="mb-6 rounded-lg border border-amber-500/20 bg-amber-500/5 p-4 flex items-start gap-3">
-                    <span className="mt-0.5 flex-shrink-0">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <div className="mb-5 rounded-2xl border border-[color-mix(in_oklch,var(--atelier-warning)_32%,transparent)] bg-[color-mix(in_oklch,var(--atelier-warning)_10%,transparent)] p-3.5 flex items-start gap-3">
+                    <span className="mt-0.5 flex-shrink-0 text-[var(--atelier-warning)]">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <circle cx="12" cy="12" r="10" />
                             <line x1="12" y1="8" x2="12" y2="12" />
                             <line x1="12" y1="16" x2="12.01" y2="16" />
                         </svg>
                     </span>
                     <div>
-                        <p className="text-sm font-medium text-amber-300">
+                        <p className="text-xs font-semibold text-[var(--atelier-warning)]">
                             {providers.filter((p) => p.enabled && (p.diagnostics?.warnings?.length || 0) > 0).length} provider needs <span className="font-bold">attention</span>
                         </p>
-                        <p className="text-xs text-amber-200/70 mt-0.5">
-                            Issues detected on an active provider. <a href="#providers" className="underline underline-offset-2 hover:text-white transition-colors">Review issues →</a>
+                        <p className="text-xs text-[var(--atelier-text-secondary)] mt-0.5">
+                            Issues detected on an active provider. <a href="#providers" className="underline underline-offset-2 hover:text-[var(--atelier-text)] transition-colors">Review issues →</a>
                         </p>
                     </div>
                 </div>
             )}
 
-            {/* ── Toolbar ── */}
-            <div className="flex flex-wrap gap-3 mb-4">
-                <button className="bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white px-5 py-2.5 rounded-xl font-bold transition-all duration-300 flex items-center gap-2 shadow-lg hover:shadow-[0_0_15px_rgba(59,130,246,0.4)] transform active:scale-95 border border-white/10" onClick={() => setShowAddModal(true)}>
-                    <Plus size={18} strokeWidth={2.5} />
-                    Add Provider
-                </button>
-                <button className="bg-[#0B0E14]/80 hover:bg-black/40 text-gray-300 hover:text-white px-5 py-2.5 rounded-xl font-bold transition-all duration-300 flex items-center gap-2 border border-white/10 shadow-inner disabled:opacity-50 disabled:cursor-not-allowed" onClick={() => setShowAddModelModal(true)} disabled={providers.length === 0}>
-                    <Download size={18} />
-                    Add Model
-                </button>
-                {providers.length === 0 && (
-                    <span className="self-center text-xs text-gray-500 px-2 italic">disabled — no provider to add a model to</span>
-                )}
-                <button className="bg-[#0B0E14]/80 hover:bg-black/40 text-gray-300 hover:text-white px-5 py-2.5 rounded-xl font-bold transition-all duration-300 flex items-center gap-2 border border-white/10 shadow-inner" onClick={refreshAll} disabled={isRefreshing}>
-                    <RefreshCw size={18} className={isRefreshing ? 'animate-spin' : ''} />
-                    Refresh
-                </button>
-                <button className="bg-red-500/10 hover:bg-red-500/20 text-red-400 hover:text-red-300 px-5 py-2.5 rounded-xl font-bold transition-all duration-300 flex items-center gap-2 border border-red-500/20 shadow-inner" onClick={handleCleanupState}>
-                    <Wrench size={18} />
-                    Cleanup
-                </button>
-            </div>
-
-
             {/* ── Fleet overview strip ── */}
-            <div className="mb-6 flex flex-wrap gap-2">
+            <div className="mb-4 flex flex-wrap gap-1.5">
                 {[
-                    { key: 'all', label: 'All', count: providers.length, tone: 'text-gray-300' },
-                    { key: 'ready', label: 'Ready', count: stateCounts.ready, tone: 'text-emerald-300' },
-                    { key: 'warm', label: 'Warm', count: stateCounts.warm, tone: 'text-amber-300' },
+                    { key: 'all', label: 'All', count: providers.length, tone: 'text-[var(--atelier-text)]' },
+                    { key: 'ready', label: 'Ready', count: stateCounts.ready, tone: 'text-[var(--atelier-success)]' },
+                    { key: 'warm', label: 'Warm', count: stateCounts.warm, tone: 'text-[var(--atelier-warning)]' },
                     { key: 'cooling', label: 'Cooling', count: stateCounts.cooling, tone: 'text-orange-300' },
-                    { key: 'cold', label: 'Cold', count: stateCounts.cold, tone: 'text-gray-400' },
-                    { key: 'offline', label: 'Offline', count: stateCounts.offline, tone: 'text-red-300' },
-                    { key: 'disabled', label: 'Disabled', count: stateCounts.disabled, tone: 'text-gray-500' },
+                    { key: 'cold', label: 'Cold', count: stateCounts.cold, tone: 'text-[var(--atelier-text-secondary)]' },
+                    { key: 'offline', label: 'Offline', count: stateCounts.offline, tone: 'text-[var(--atelier-danger)]' },
+                    { key: 'disabled', label: 'Disabled', count: stateCounts.disabled, tone: 'text-[var(--atelier-text-muted)]' },
                 ].map((chip) => (
                     <button
                         key={chip.key}
                         type="button"
                         onClick={() => setStateFilter(chip.key === 'all' ? 'all' : chip.key)}
-                        className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold transition-all ${
+                        className={`no-touch-padding flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all cursor-pointer tabular-nums ${
                             stateFilter === chip.key
-                                ? 'border-blue-500/40 bg-blue-500/10 text-white'
-                                : 'border-white/5 bg-[#0B0E14]/60 text-gray-400 hover:text-white'
+                                ? 'border-[color-mix(in_oklch,var(--atelier-accent)_40%,transparent)] bg-[var(--atelier-accent-soft)] text-[var(--atelier-text)]'
+                                : 'border-[var(--atelier-border)] bg-[var(--atelier-surface)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)]'
                         }`}
                     >
-                        <span className={chip.tone}>{chip.count}</span>
+                        <span className={`font-semibold ${chip.tone}`}>{chip.count}</span>
                         <span>{chip.label}</span>
                     </button>
                 ))}
-                <span className="flex items-center gap-2 rounded-xl border border-white/5 bg-[#0B0E14]/60 px-3 py-1.5 text-xs font-bold text-gray-400">
-                    <span className="text-blue-300">{inFlightJobs}</span>
+                <span className="flex items-center gap-1.5 rounded-full border border-[var(--atelier-border)] bg-[var(--atelier-surface)] px-3 py-1 text-xs font-medium text-[var(--atelier-text-secondary)] tabular-nums">
+                    <span className="font-semibold text-[var(--atelier-accent)]">{inFlightJobs}</span>
                     <span>In-flight</span>
                 </span>
             </div>
@@ -317,27 +344,29 @@ export default function Providers() {
             />
 
             {/* ── Search + Filters ── */}
-            <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                 <label className="relative block max-w-md flex-1">
-                    <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-500" />
+                    <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--atelier-text-muted)]" />
                     <input
                         type="text"
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        aria-label="Search providers" placeholder="Search providers..."
-                        className="w-full bg-[#0B0E14]/80 border border-white/10 rounded-xl pl-12 pr-4 py-3 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 shadow-inner glow-focus placeholder-gray-600 font-medium"
+                        aria-label="Search providers"
+                        placeholder="Search providers…"
+                        className="w-full h-9 bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] rounded-xl pl-9 pr-4 text-sm text-[var(--atelier-text)] focus:outline-none focus:border-[var(--atelier-accent)] focus:ring-2 focus:ring-[var(--atelier-accent-soft)] placeholder:text-[var(--atelier-text-muted)]"
                     />
                 </label>
 
-                <div className="flex flex-wrap gap-2 p-1.5 bg-black/40 border border-white/10 rounded-2xl w-fit shadow-inner">
+                <div className="flex flex-wrap gap-1 p-1 bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] rounded-xl w-fit">
                     {FILTERS.map((option) => (
                         <button
                             key={option.id}
+                            type="button"
                             onClick={() => setFilter(option.id)}
-                            className={`relative px-4 py-2 text-xs font-bold rounded-xl transition-all duration-300 tracking-wide ${
+                            className={`no-touch-padding px-3 py-1.5 text-xs font-medium rounded-lg transition-all cursor-pointer ${
                                 filter === option.id
-                                    ? 'text-white shadow-[0_0_10px_rgba(59,130,246,0.3)] bg-gradient-to-r from-blue-600/80 to-violet-600/80 border border-white/20'
-                                    : 'text-gray-400 hover:text-white hover:bg-white/5 border border-transparent'
+                                    ? 'bg-[var(--atelier-elevated)] text-[var(--atelier-text)] border border-[var(--atelier-border-strong)] shadow-xs'
+                                    : 'text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] border border-transparent'
                             }`}
                         >
                             {option.label}

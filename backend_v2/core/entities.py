@@ -1437,6 +1437,8 @@ class Chat(SQLModel, table=True):
     world_role: str | None = Field(default=None, sa_column=Column(Text))
     # Unified World Run play mode: "live" (dialogue chat) or "narrative" (story prose / timeskip).
     play_mode: str = Field(default="live")
+    # Public read-only share token for Book View (/read/chronicle/:token)
+    share_token: str | None = Field(default=None, index=True)
     additional_character_ids: list[str] = Field(default=[], sa_column=Column(JSONColumn))
     story_time: str | None = Field(default=None)
     story_location: str | None = Field(default=None)
@@ -1544,6 +1546,8 @@ class MessageKind(str, Enum):
     NARRATOR = "narrator"
     IMAGE = "image"
     TOOL = "tool"
+    PROSE = "prose"
+    CHAPTER_DIVIDER = "chapter_divider"
 
 
 class Message(SQLModel, table=True):

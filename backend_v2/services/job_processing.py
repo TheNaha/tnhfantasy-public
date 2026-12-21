@@ -276,6 +276,35 @@ async def finalize_persisted_job_outputs(
         )
         return
 
+    # Strip <think> / orphan </think> reasoning leaks from persisted LLM job
+    # outputs and completion events so polling callers (awaitJobText, novelize,
+    # prose-action previews) always receive clean prose matching `messages`.
+    if getattr(job, "task_type", None) == "llm" and isinstance(outputs, list) and outputs:
+        from services.chat_utils import strip_reasoning_leak as _strip_leak
+
+        _cleaned_outputs = []
+        for _item in outputs:
+            if isinstance(_item, dict):
+                _ci = dict(_item)
+                for _k in ("content", "text"):
+                    if isinstance(_ci.get(_k), str) and _ci[_k]:
+                        _ci[_k] = _strip_leak(_ci[_k]) or ""
+                _cleaned_outputs.append(_ci)
+            elif isinstance(_item, str):
+                _cleaned_outputs.append(_strip_leak(_item) or "")
+            else:
+                _cleaned_outputs.append(_item)
+        outputs = _cleaned_outputs
+    if (
+        getattr(job, "task_type", None) == "llm"
+        and isinstance(event_extra, dict)
+        and isinstance(event_extra.get("content"), str)
+        and event_extra["content"]
+    ):
+        from services.chat_utils import strip_reasoning_leak as _strip_leak
+
+        event_extra = {**event_extra, "content": _strip_leak(event_extra["content"]) or ""}
+
     if not await _reserve_finalization(job_id):
         logger.info("job_finalize_already_running", job_id=job_id)
         return
@@ -585,10 +614,17 @@ def _classify_llm_job_type(job, final_result: dict[str, Any]) -> str:
     if metadata_source == "auto_memory" or workflow_type == "memory_extraction":
         return "memory_extraction"
 
+    if metadata_source == "chronicle_novelize" or workflow_type == "story_compile":
+        return "story_compile"
+    if (metadata_source or "").startswith("chronicle_") and workflow_type == "story_action":
+        return "story_action"
+
     for candidate in (result_type, workflow_type):
         if candidate in {
             "chat_reply",
             "story_continue",
+            "story_action",
+            "story_compile",
             "narrator",
             "suggest_reply",
             "story_parse",
@@ -663,6 +699,8 @@ _LLM_JOB_TYPES_WITH_EVENT = frozenset(
         "state_updater",
         "memory_extraction",
         "story_parse",
+        "story_action",
+        "story_compile",
         "chat_reply",
         "story_continue",
     }
@@ -818,6 +856,9 @@ async def _finalize_llm_job(
             )
             return
         if chat_id and hasattr(job_service, "session") and job_service.session:
+            cutaway_mode = bool(meta.get("cutaway_mode") or extra_meta.get("cutaway_mode"))
+            cutaway_character_names = meta.get("cutaway_character_names") or extra_meta.get("cutaway_character_names")
+            cutaway_location_label = meta.get("cutaway_location_label") or extra_meta.get("cutaway_location_label")
             applied_summary = await asyncio.to_thread(
                 apply_updater_result,
                 job_service.session,
@@ -826,6 +867,9 @@ async def _finalize_llm_job(
                 raw_text=text,
                 triggered_gates=triggered_gates,
                 commit_id=commit_id,
+                cutaway_mode=cutaway_mode,
+                cutaway_character_names=cutaway_character_names,
+                cutaway_location_label=cutaway_location_label,
             )
         _usage_out = [{"usage": final_result["usage"]}] if final_result.get("usage") else []
         await finalize_persisted_job_outputs(
@@ -944,6 +988,41 @@ async def _finalize_llm_job(
             "type": "story_parse",
             "metadata": {"story_id": story_id, "type": "story_parse"},
             "story_id": story_id,
+            "content": extract_first_text(final_result) or "",
+        }
+    elif job_type in ("story_action", "story_compile"):
+        # Literary prose actions (rewrite/expand/summarize) and chapter
+        # novelization return their text through the job outputs and completion
+        # event for the caller to preview/apply — they must NOT persist as a
+        # synthetic CHAR message in the chat timeline.
+        meta = job.metadata_ if isinstance(job.metadata_, dict) else {}
+        extra_meta = meta.get("extra_metadata") if isinstance(meta.get("extra_metadata"), dict) else {}
+        chat_id = meta.get("chat_id") or final_result.get("chat_id")
+        story_id = meta.get("story_id") or final_result.get("story_id")
+        divider_id = meta.get("divider_id") or extra_meta.get("divider_id")
+        message_id = meta.get("message_id") or extra_meta.get("message_id")
+        source_hash = meta.get("source_hash") or extra_meta.get("source_hash")
+        event_meta = {
+            "type": job_type,
+            "source": meta.get("source") or job_type,
+        }
+        if chat_id:
+            event_meta["chat_id"] = chat_id
+        if story_id:
+            event_meta["story_id"] = story_id
+        if divider_id:
+            event_meta["divider_id"] = divider_id
+        if message_id:
+            event_meta["message_id"] = message_id
+        if source_hash:
+            event_meta["source_hash"] = source_hash
+        event_extra = {
+            "type": job_type,
+            "metadata": event_meta,
+            "chat_id": chat_id,
+            "story_id": story_id,
+            "divider_id": divider_id,
+            "message_id": message_id,
             "content": extract_first_text(final_result) or "",
         }
     elif job_type == "image_to_story":
@@ -1068,8 +1147,6 @@ async def _finalize_llm_job(
                         await load_balancer.report_success(provider_id)
                         await load_balancer.release_job(provider_id)
                     try:
-                        from core.entities import JobStatus
-
                         await job_service.update_job(
                             job.id,
                             status=JobStatus.COMPLETED,

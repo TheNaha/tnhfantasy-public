@@ -14,6 +14,7 @@ export default function TensionMeter({
     value = 2,
     onChange,
     compact = false,
+    showLabel = true,
     disabled = false,
     className = '',
 }) {
@@ -31,13 +32,15 @@ export default function TensionMeter({
             aria-label="Scene tension"
             data-testid="tension-meter"
         >
-            <span className={clsx('inline-flex items-center gap-1 font-semibold shrink-0', compact ? 'text-2xs' : 'text-xs', current.text)}>
-                <Flame size={compact ? 11 : 13} className="shrink-0" />
-                {!compact && <span>Tension</span>}
-                <span className="font-mono">{numeric}/5</span>
-                {!compact && <span className="text-2xs opacity-80">· {current.label}</span>}
-            </span>
-            <div className={clsx('flex items-center', compact ? 'gap-0.5' : 'gap-1 flex-1 max-w-[160px]')}>
+            {showLabel && (
+                <span className={clsx('inline-flex items-center gap-1 font-semibold shrink-0', compact ? 'text-2xs' : 'text-xs', current.text)}>
+                    <Flame size={compact ? 11 : 13} className="shrink-0" />
+                    {!compact && <span>Tension</span>}
+                    <span className="font-mono">{numeric}/5</span>
+                    {!compact && <span className="text-2xs opacity-80">· {current.label}</span>}
+                </span>
+            )}
+            <div className={clsx('flex items-center', compact ? 'gap-0.5' : showLabel ? 'gap-1 flex-1 max-w-[160px]' : 'gap-1.5 w-full')}>
                 {LEVELS.map((lvl) => {
                     const filled = lvl.value <= numeric;
                     return (

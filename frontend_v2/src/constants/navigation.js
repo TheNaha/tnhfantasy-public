@@ -1,4 +1,4 @@
-import { Contact, Mic, Wand2, Database, Cpu } from 'lucide-react';
+import { BookOpen, Contact, Mic, Wand2, Database, Cpu } from 'lucide-react';
 
 /**
  * Canonical navigation definitions.
@@ -13,4 +13,5 @@ export const EXPERT_TOOLS = [
     { to: '/voices', label: 'Voices', icon: Mic, description: 'Narration and TTS voices', color: 'text-pink-300' },
     { to: '/world-vault', label: 'World Vault', icon: Database, description: 'Search across every world, cast, lorebook, and story', color: 'text-cyan-300' },
     { to: '/llm-studio', label: 'LLM Studio', icon: Cpu, description: 'Models, agents, and the roleplay pipeline', color: 'text-violet-300' },
+    { to: '/story', label: 'Legacy Stories', icon: BookOpen, description: 'Open or upgrade standalone stories into Unified Chronicles', color: 'text-amber-300' },
 ];

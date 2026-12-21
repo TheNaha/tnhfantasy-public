@@ -766,11 +766,25 @@ def build_system_prompt_sections(
                 break
 
     if active_char:
+        _speaker_name = active_char.name or active_char.id
+        _other_names = [
+            c.name for c in chars_to_process
+            if c is not active_char and getattr(c, "name", None)
+        ]
+        _no_bleed = (
+            f" Do NOT speak as, prefix with, or mimic the first-person voice of {', '.join(_other_names)}."
+            if _other_names
+            else ""
+        )
         sections.append(
             {
                 "key": "active_character",
-                "label": f"Speaking as — {active_char.name or active_char.id}",
-                "content": f"[You are currently speaking as {active_char.name or active_char.id}. Stay in character and respond from their perspective.]",
+                "label": f"Speaking as — {_speaker_name}",
+                "content": (
+                    f"[SPEAKER LOCK: For this turn you are replying strictly as {_speaker_name}. "
+                    f"Stay in {_speaker_name}'s own voice, body, knowledge, and perspective — even if "
+                    f"prior turns were written in another character's first-person voice.{_no_bleed}]"
+                ),
                 "source": "active_character",
             }
         )
@@ -1340,13 +1354,16 @@ def build_system_prompt_sections(
             secret_lines: list[str] = []
             for t in threads[-6:]:
                 witnesses = [str(w).strip() for w in (t.get("witnesses") or []) if str(w).strip()]
-                witness_lc = {w.lower() for w in witnesses}
+                known_by = [str(w).strip() for w in (t.get("known_by") or []) if str(w).strip()]
+                knower_list = list(dict.fromkeys(known_by + witnesses))
+                knower_lc = {w.lower() for w in knower_list}
+                is_cutaway_secret = str(t.get("visibility") or "").lower() == "offscreen_cutaway"
                 base = f"[{t['scope']}/{t['status']}] {t['summary']}" + (
-                    f" (witnesses: {', '.join(witnesses[:3])})" if witnesses else ""
+                    f" (known by: {', '.join(knower_list[:3])})" if knower_list else ""
                 )
-                is_public = t.get("scope") == "world" or not witness_lc
-                is_witnessed = bool(active_cast_names and (active_cast_names & witness_lc))
-                if is_public or is_witnessed or not active_cast_names:
+                is_public = (not is_cutaway_secret) and (t.get("scope") == "world" or not knower_lc)
+                is_witnessed = bool(active_cast_names and (active_cast_names & knower_lc))
+                if is_witnessed or (is_public and not is_cutaway_secret) or (not active_cast_names and not is_cutaway_secret):
                     known_lines.append(base)
                 else:
                     secret_lines.append(base)
@@ -1895,6 +1912,28 @@ def llm_turn_for(
 
     if meta.get("source") == "world_state":
         return None
+
+    if kind_value == MessageKind.CHAPTER_DIVIDER.value:
+        return None
+
+    if role_value == MessageRole.STORY.value or kind_value == MessageKind.PROSE.value:
+        if not content:
+            return None
+        is_cutaway = bool(meta.get("is_cutaway")) or meta.get("visibility") == "offscreen_cutaway"
+        if is_cutaway:
+            loc_label = str(meta.get("cutaway_location_label") or "Off-screen").strip()
+            cast_labels = meta.get("cutaway_character_names") or []
+            cast_str = f", Cast: {', '.join(str(c) for c in cast_labels if c)}" if cast_labels else ""
+            return {
+                "role": "assistant",
+                "content": (
+                    f"[OFF-SCREEN CUTAWAY — DRAMATIC IRONY (Location: {loc_label}{cast_str}): "
+                    "Neither {{user}} nor on-scene characters who were absent witnessed this. "
+                    "Use ONLY for off-screen world continuity; do NOT treat {{user}} or absent cast "
+                    f"as knowing these events unless they witness or hear rumors of them.]\n{content}"
+                ),
+            }
+        return {"role": "assistant", "content": f"[NARRATIVE SCENE]\n{content}"}
 
     label_speakers = bool(roleplay_config.get("label_speakers", True))
 

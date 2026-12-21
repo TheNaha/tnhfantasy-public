@@ -28,12 +28,14 @@ import {
     useWorldCrossovers,
 } from '../hooks/useWorlds';
 import { useUpdateCharacter } from '../hooks/useCharacters';
+import { getAvatarUrl } from '../hooks/useWorldVault';
 import { useQueryClient } from '@tanstack/react-query';
 import { notifyVaultChanged } from '../hooks/useWorldVaultResource';
 import { api } from '../api';
 import { assetUrl } from '../utils/assetUrl';
 import { resolveCalendar, tickOfPhase } from '../utils/worldClock';
 import { resolveWorldMood } from '../utils/worldMood';
+import { useWorldAmbientTint } from '../utils/worldAmbient';
 import { QueryErrorState } from '../components/common/QueryState';
 import MacroText from '../components/common/MacroText';
 import { buildMacroCtx } from '../utils/macroTokens';
@@ -123,6 +125,8 @@ export default function WorldHub() {
     const availableTimelines = dashboard?.available_timelines || [];
     const worldFlags = dashboard?.world_flags || [];
     const world = dashboard?.world || null;
+    const ambientCover = world?.resolved_cover_image_path || world?.cover_image_path || null;
+    useWorldAmbientTint(ambientCover ? assetUrl(ambientCover) : null, world?.name || '');
     const cal = useMemo(() => resolveCalendar(world), [world]);
     const activeTimelineTick = useMemo(() => {
         const clk = activeView?.world_clock || activeView?.clock;
@@ -400,7 +404,7 @@ export default function WorldHub() {
                                 {' · '}{locations.length} {locations.length === 1 ? 'location' : 'locations'} · {(timelinesData?.timelines || []).length} {(timelinesData?.timelines || []).length === 1 ? 'run' : 'runs'}
                             </span>
                         </div>
-                        <h1 className="text-2xl md:text-3xl font-bold text-white drop-shadow">{world.name}</h1>
+                        <h1 className="font-display text-2xl md:text-3xl font-semibold text-white drop-shadow">{world.name}</h1>
                         {world.description && (
                             <p className="text-sm text-gray-300 max-w-3xl line-clamp-2">
                                 <MacroText text={world.description} ctx={buildMacroCtx({})} />
@@ -477,10 +481,10 @@ export default function WorldHub() {
                             </button>
                             <button
                                 type="button"
-                                onClick={() => setEnterMode('story')}
+                                onClick={() => setEnterMode('write')}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/35 border border-indigo-400/35 text-xs font-semibold text-indigo-200 transition-colors"
                             >
-                                <BookOpen size={13} /> Standalone Story
+                                <BookOpen size={13} /> Write Chronicle
                             </button>
                             <button
                                 type="button"
@@ -672,7 +676,7 @@ export default function WorldHub() {
                                             >
                                                 {person.avatar_path && !failedAvatars[person._id] ? (
                                                     <img
-                                                        src={assetUrl(person.avatar_path)}
+                                                        src={person._id ? getAvatarUrl(person._id) : assetUrl(person.avatar_path)}
                                                         alt={person.name}
                                                         className="w-full h-full object-cover object-top"
                                                         onError={() => setFailedAvatars((prev) => ({ ...prev, [person._id]: true }))}

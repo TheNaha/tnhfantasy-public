@@ -236,8 +236,11 @@ async def enqueue_scene_illustration_job(
     system_prompt += (
         "\n\nFRAMING RULE: Write a complete, un-truncated prompt describing BOTH the focal subject "
         "and the surrounding setting/lighting/mood. If the latest beat focuses on a different character, "
-        "drone, terminal, or location than the primary cast member (for example during a Narrative Beat), "
-        "depict the latest beat's actual subject and location instead of forcing the primary character into frame."
+        "drone, terminal, or location than the primary cast member (for example during a Narrative Beat or "
+        "off-screen Cutaway), depict the latest beat's actual subject and location instead of forcing the "
+        "primary character into frame. When the beat centers on a character interacting with a key prop "
+        "(e.g., sealing a letter, pressing a signet ring, examining a relic), use a medium or medium-close "
+        "shot framing that character and prop prominently in the foreground rather than a distant wide landscape."
     )
 
     recent_messages = _load_session_messages(session, chat_id, branch_id=branch_id)

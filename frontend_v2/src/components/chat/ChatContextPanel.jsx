@@ -93,10 +93,16 @@ const CONTEXT_TABS = [
     { id: 'scene', label: 'Scene', icon: Compass },
     { id: 'cast', label: 'Cast', icon: Users },
     { id: 'lore', label: 'Lore', icon: BookOpen },
-    { id: 'generation', label: 'AI Model', icon: Sparkles },
+    { id: 'generation', label: 'AI', icon: Sparkles },
 ];
 
-function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
+function ChatContextPanel({
+    activeTab: controlledTab,
+    onTabChange,
+    hideTabs = false,
+    hideClockAndTravel = false,
+    extraTop = null,
+} = {}) {
     const {
         activeChat,
         linkedCharacter,
@@ -183,38 +189,42 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
     );
 
     return (
-        <div className="flex-1 overflow-y-auto p-4 custom-scrollbar space-y-4">
-            {/* 4-Tab Navigation Bar */}
-            <div className="flex items-center gap-1 p-1 bg-gray-900/80 rounded-xl border border-white/5 sticky top-0 z-10 backdrop-blur-md mb-2 shadow-sm">
-                {CONTEXT_TABS.map(tab => {
-                    const Icon = tab.icon;
-                    const isActive = activeTab === tab.id;
-                    return (
-                        <button
-                            key={tab.id}
-                            type="button"
-                            data-testid={`context-tab-${tab.id}`}
-                            onClick={() => setActiveTab(tab.id)}
-                            className={clsx(
-                                "flex-1 flex items-center justify-center gap-1.5 py-1.5 px-1.5 rounded-lg text-xs font-medium transition-all",
-                                isActive
-                                    ? "bg-purple-600/30 text-purple-200 border border-purple-500/30 shadow-sm"
-                                    : "text-gray-400 hover:text-gray-200 hover:bg-white/5 border border-transparent"
-                            )}
-                        >
-                            <Icon size={13} className={isActive ? "text-purple-400" : "text-gray-500"} />
-                            <span className="truncate">{tab.label}</span>
-                        </button>
-                    );
-                })}
-            </div>
+        <div className="flex-1 overflow-y-auto px-3.5 pb-4 pt-3 custom-scrollbar space-y-3.5">
+            {/* Sleek Atelier Underline Tab Rail (hidden inside flattened 4-tab Inspector) */}
+            {!hideTabs && (
+                <div className="flex items-center border-b border-[var(--atelier-border)] bg-[var(--atelier-surface)] sticky top-0 z-10 -mx-3.5 -mt-3 px-2 mb-1">
+                    {CONTEXT_TABS.map(tab => {
+                        const Icon = tab.icon;
+                        const isActive = activeTab === tab.id;
+                        return (
+                            <button
+                                key={tab.id}
+                                type="button"
+                                data-testid={`context-tab-${tab.id}`}
+                                onClick={() => setActiveTab(tab.id)}
+                                className={clsx(
+                                    "no-touch-padding flex-1 flex items-center justify-center gap-1.5 py-2.5 px-1 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer",
+                                    isActive
+                                        ? "border-[var(--atelier-accent)] text-[var(--atelier-text)]"
+                                        : "border-transparent text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text-secondary)]"
+                                )}
+                            >
+                                <Icon size={13} className={isActive ? "text-[var(--atelier-accent)] shrink-0" : "shrink-0"} />
+                                <span>{tab.label}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+            {extraTop}
 
             {/* Tab 1: Scene & State */}
-            <div className={clsx("space-y-4", activeTab !== 'scene' && "hidden")}>
+            <div className={clsx("space-y-3.5", activeTab !== 'scene' && activeTab !== 'gm' && "hidden")}>
                 <DirectorStatekeeperSection
                     key={`dir-${activeChat?.id}`}
                     chat={activeChat}
                     onSave={onChatUpdate}
+                    hideClockAndTravel={hideClockAndTravel}
                     calendar={resolveCalendar(worlds.find((w) => w.id === activeChat?.world_id) || null)}
                     macroCtx={{
                         char: linkedCharacter?.name || '',
@@ -621,8 +631,9 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                             No lorebooks available
                         </p>
                     ) : (
-                        <div className="space-y-1.5">
-                            {lorebooks.map(lb => {
+                        (() => {
+                            const worldId = activeChat?.world_id || null;
+                            const renderRow = (lb) => {
                                 const isActive = selectedLorebooks.includes(lb.id);
                                 return (
                                     <div
@@ -630,8 +641,8 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                                         className={clsx(
                                             "w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm transition-colors group",
                                             isActive
-                                                ? "bg-indigo-500/20 text-indigo-300 border border-indigo-500/30"
-                                                : "bg-gray-800/30 text-gray-400 hover:bg-white/5 border border-transparent"
+                                                ? "bg-[var(--atelier-accent-soft)] text-[var(--atelier-text)] border border-[var(--atelier-accent)]/35"
+                                                : "bg-[var(--atelier-sunken)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] border border-[var(--atelier-border)]/70"
                                         )}
                                     >
                                         <button
@@ -643,18 +654,18 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                                                     : [...selectedLorebooks, lb.id];
                                                 onChatUpdate({ active_lorebook_ids: newLorebooks });
                                             }}
-                                            className="flex-1 text-left flex items-center gap-2 min-w-0"
+                                            className="flex-1 text-left flex items-center gap-2 min-w-0 cursor-pointer"
                                         >
                                             {isActive
-                                                ? <Check size={13} className="text-indigo-400 shrink-0" />
-                                                : <div className="w-3 h-3 rounded border border-gray-600 shrink-0" />
+                                                ? <Check size={13} className="text-[var(--atelier-accent)] shrink-0" />
+                                                : <div className="w-3 h-3 rounded border border-[var(--atelier-border-strong)] shrink-0" />
                                             }
                                             <span className="truncate font-medium text-xs">{lb.name}</span>
                                         </button>
                                         <button
                                             type="button"
                                             onClick={(e) => { e.stopPropagation(); onEditLorebook?.(lb); }}
-                                            className="p-1 rounded text-gray-500 hover:text-indigo-400 hover:bg-white/10 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                                            className="p-1 rounded text-[var(--atelier-text-muted)] hover:text-[var(--atelier-accent)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0 cursor-pointer"
                                             title="Edit Lorebook"
                                             aria-label={`Edit ${lb.name}`}
                                         >
@@ -662,8 +673,33 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                                         </button>
                                     </div>
                                 );
-                            })}
-                        </div>
+                            };
+                            const primaryLbs = worldId
+                                ? lorebooks.filter(lb => !lb.world_id || lb.world_id === worldId || selectedLorebooks.includes(lb.id))
+                                : lorebooks;
+                            const otherLbs = worldId
+                                ? lorebooks.filter(lb => lb.world_id && lb.world_id !== worldId && !selectedLorebooks.includes(lb.id))
+                                : [];
+                            return (
+                                <div className="space-y-1.5">
+                                    {primaryLbs.length > 0 ? primaryLbs.map(renderRow) : (
+                                        <p className="text-2xs text-[var(--atelier-text-muted)] py-2">
+                                            No lorebooks linked to this world yet.
+                                        </p>
+                                    )}
+                                    {otherLbs.length > 0 && (
+                                        <details className="pt-1.5">
+                                            <summary className="text-2xs text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text-secondary)] cursor-pointer select-none py-1">
+                                                Other worlds ({otherLbs.length})
+                                            </summary>
+                                            <div className="space-y-1.5 pt-1.5">
+                                                {otherLbs.map(renderRow)}
+                                            </div>
+                                        </details>
+                                    )}
+                                </div>
+                            );
+                        })()
                     )}
                     {selectedLorebooks.length > 0 && (
                         <p className="text-xs text-gray-500 mt-2 px-1">
@@ -758,7 +794,7 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
             </div>
 
             {/* Tab 4: Model & Prompts */}
-            <div className={clsx("space-y-4", activeTab !== 'generation' && "hidden")}>
+            <div className={clsx("space-y-3.5", activeTab !== 'generation' && activeTab !== 'gm' && "hidden")}>
                 {/* Runtime Configuration & Statistics Overview */}
                 <div className="glass-panel p-3.5 rounded-xl border border-white/5 bg-gradient-to-br from-purple-500/5 via-blue-500/5 to-transparent">
                     <div className="flex items-center justify-between mb-2.5">
@@ -772,24 +808,37 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                         </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2 text-xs">
-                        <div className="bg-gray-800/40 border border-white/5 rounded-lg p-2">
-                            <span className="block text-2xs text-gray-500 font-medium uppercase tracking-wider">Max Input</span>
-                            <span className="font-mono text-gray-200 font-semibold">
-                                {(activeChat?.max_context_tokens ?? runtimeDefaults?.effective_max_context_tokens ?? runtimeDefaults?.max_context_tokens ?? runtimeDefaults?.context_tokens ?? 4096).toLocaleString()} tok
-                            </span>
-                            <span className="block text-2xs text-gray-500 truncate">
-                                {activeChat?.max_context_tokens ? 'Per-chat override' : 'Engine default'}
-                            </span>
-                        </div>
-                        <div className="bg-gray-800/40 border border-white/5 rounded-lg p-2">
-                            <span className="block text-2xs text-gray-500 font-medium uppercase tracking-wider">Max Output</span>
-                            <span className="font-mono text-gray-200 font-semibold">
-                                {(activeChat?.max_output_tokens ?? runtimeDefaults?.effective_max_output_tokens ?? runtimeDefaults?.max_output_tokens ?? 2048).toLocaleString()} tok
-                            </span>
-                            <span className="block text-2xs text-gray-500 truncate">
-                                {activeChat?.max_output_tokens ? 'Per-chat override' : 'Engine default'}
-                            </span>
-                        </div>
+                        {(() => {
+                            const effIn = activeChat?.max_context_tokens ?? runtimeDefaults?.effective_max_context_tokens ?? runtimeDefaults?.max_context_tokens ?? runtimeDefaults?.context_tokens ?? 4096;
+                            const isModelWindow = !activeChat?.max_context_tokens && runtimeDefaults?.effective_max_context_tokens != null && runtimeDefaults.effective_max_context_tokens !== runtimeDefaults?.max_context_tokens;
+                            const fmtTok = (n) => n >= 1000 ? `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}K` : String(n);
+                            return (
+                                <div className="bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] rounded-lg p-2" title={`${effIn.toLocaleString()} input tokens`}>
+                                    <span className="block text-2xs text-[var(--atelier-text-muted)] font-medium uppercase tracking-wider">Max Input</span>
+                                    <span className="font-mono text-[var(--atelier-text)] font-semibold tabular-nums">
+                                        {fmtTok(effIn)} tok
+                                    </span>
+                                    <span className="block text-2xs text-[var(--atelier-accent)] truncate">
+                                        {activeChat?.max_context_tokens ? 'Per-chat override' : isModelWindow ? 'Model window' : 'Global default'}
+                                    </span>
+                                </div>
+                            );
+                        })()}
+                        {(() => {
+                            const effOut = activeChat?.max_output_tokens ?? runtimeDefaults?.effective_max_output_tokens ?? runtimeDefaults?.max_output_tokens ?? 2048;
+                            const fmtTok = (n) => n >= 1000 ? `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}K` : String(n);
+                            return (
+                                <div className="bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] rounded-lg p-2" title={`${effOut.toLocaleString()} output tokens`}>
+                                    <span className="block text-2xs text-[var(--atelier-text-muted)] font-medium uppercase tracking-wider">Max Output</span>
+                                    <span className="font-mono text-[var(--atelier-text)] font-semibold tabular-nums">
+                                        {fmtTok(effOut)} tok
+                                    </span>
+                                    <span className="block text-2xs text-[var(--atelier-text-muted)] truncate">
+                                        {activeChat?.max_output_tokens ? 'Per-chat override' : 'Provider max'}
+                                    </span>
+                                </div>
+                            );
+                        })()}
                         <div className="bg-gray-800/40 border border-white/5 rounded-lg p-2">
                             <span className="block text-2xs text-gray-500 font-medium uppercase tracking-wider">Temperature</span>
                             <span className="font-mono text-gray-200 font-semibold">
@@ -838,7 +887,7 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
 
                     {/* Context window size */}
                     <div>
-                        <div className="flex items-center justify-between mb-1.5">
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
                             <p className="text-xs text-gray-300 font-medium whitespace-nowrap shrink-0">Context Window</p>
                             <span className="text-xs text-gray-500 font-mono min-w-0 truncate text-right">
                                 {activeChat?.max_context_tokens
@@ -873,7 +922,7 @@ function ChatContextPanel({ activeTab: controlledTab, onTabChange } = {}) {
                         docs/maintenance/audit-2026-12-06.md. */}
                     <SamplingControls values={activeChat || {}} onChange={onChatUpdate} />
                     <div>
-                        <div className="flex items-center justify-between mb-1.5">
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
                             <p className="text-xs text-gray-300 font-medium whitespace-nowrap shrink-0">Agentic Image Budget</p>
                             <span className="text-xs text-gray-500 font-mono min-w-0 truncate text-right">
                                 {activeChat?.max_agentic_images != null
@@ -1174,7 +1223,7 @@ function SceneOverridesSection({ chat, onSave }) {
     );
 }
 
-function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
+function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {}, hideClockAndTravel = false }) {
     const navigate = useNavigate();
     const evaluateDirector = useEvaluateChatDirector();
     const updateSnapshot = useUpdateChatStateSnapshot();
@@ -1403,74 +1452,86 @@ function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
         <details
             data-testid="director-statekeeper-panel"
             open
-            className="group glass-panel rounded-xl border border-emerald-500/20 bg-emerald-950/5"
+            className="group atelier-surface rounded-2xl border border-[var(--atelier-border)] overflow-hidden"
         >
-            <summary className="flex items-center justify-between gap-2 p-4 cursor-pointer list-none">
-                <h4 className="text-xs font-semibold text-emerald-300 uppercase tracking-widest flex items-center gap-1.5">
-                    <Sparkles size={12} className="text-emerald-400" /> Scene &amp; Statekeeper
+            <summary className="flex items-center justify-between gap-2 px-3.5 py-3 cursor-pointer list-none">
+                <h4 className="text-2xs font-semibold text-[var(--atelier-text)] uppercase tracking-[0.14em] flex items-center gap-1.5 whitespace-nowrap">
+                    <Sparkles size={12} className="text-[var(--atelier-accent)] shrink-0" /> Statekeeper
                 </h4>
-                <span className="flex items-center gap-1.5 min-w-0">
+                <span className="flex items-center gap-1.5 shrink-0">
                     <span className={clsx(
-                        "px-1.5 py-0.5 rounded text-2xs font-bold uppercase",
+                        "px-2 py-0.5 rounded-full text-2xs font-semibold uppercase whitespace-nowrap shrink-0 tabular-nums",
                         directorEnabled
-                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                            : "bg-gray-800 text-gray-500"
+                            ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
+                            : "bg-[var(--atelier-sunken)] text-[var(--atelier-text-muted)] border border-[var(--atelier-border)]"
                     )}>
-                        {directorEnabled ? `Active • T${tension}/5` : 'Paused'}
+                        {directorEnabled ? `Active · T${tension}/5` : 'Paused'}
                     </span>
-                    <ChevronDown size={14} className="shrink-0 text-gray-500 transition-transform group-open:rotate-180" />
+                    <ChevronDown size={14} className="shrink-0 text-[var(--atelier-text-muted)] transition-transform group-open:rotate-180" />
                 </span>
             </summary>
 
-            <div className="px-4 pb-4 -mt-1 space-y-3 text-xs">
+            <div className="px-3.5 pb-3.5 space-y-3 text-xs">
                 {actionFeedback && (
                     <div className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-2xs font-medium">
                         {actionFeedback}
                     </div>
                 )}
 
-                {/* 1. Cohesive World Clock & Fast-Travel (Playable First) */}
-                <div className="bg-black/30 rounded-lg p-2.5 border border-cyan-500/20 space-y-2">
+                {/* 1. World Clock & Fast-Travel (hidden when World tab owns it) */}
+                {!hideClockAndTravel && (
+                <div className="bg-[var(--atelier-sunken)] rounded-xl p-3 border border-[var(--atelier-border)] space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                        <span className="text-2xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1">
-                            <Clock size={11} /> World Clock &amp; Fast-Travel
+                        <span className="text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--atelier-text-muted)] flex items-center gap-1 whitespace-nowrap shrink-0">
+                            <Clock size={11} className="text-[var(--atelier-accent)]" /> Clock
                         </span>
-                        <span className="text-2xs font-mono text-cyan-200">
+                        <span className="text-2xs font-mono text-[var(--atelier-text)] whitespace-nowrap truncate tabular-nums">
                             {formatWorldClock(clockCal, worldClock?.day || 1, worldClock?.tick ?? null, chat.story_time || worldClock?.time_of_day || 'Evening')}
                         </span>
                     </div>
 
                     {chronologyLog.length > 0 && (
-                        <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
+                        <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5 custom-scrollbar">
                             {chronologyLog.slice(-3).map((ev, idx) => (
-                                <div key={idx} className="text-2xs text-gray-300 bg-white/5 rounded px-2 py-1 flex items-start gap-1.5">
-                                    <span className="text-cyan-400 font-mono shrink-0">D{ev.day || 1}</span>
-                                    <span className="truncate" title={ev.event}>{ev.event}</span>
+                                <div key={idx} className="text-2xs text-[var(--atelier-text-secondary)] bg-[var(--atelier-surface)] rounded-lg px-2.5 py-1.5 flex items-start gap-2 border border-[var(--atelier-border)]/60">
+                                    <span className="text-[var(--atelier-accent)] font-mono font-semibold shrink-0 tabular-nums">D{ev.day || 1}</span>
+                                    <span className="line-clamp-2 leading-snug" title={ev.event}>{ev.event}</span>
                                 </div>
                             ))}
                         </div>
                     )}
 
                     {worldLocations.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                            {worldLocations.slice(0, 6).map((loc) => (
-                                <button
-                                    key={loc.id}
-                                    type="button"
-                                    onClick={() => handleFastTravel(loc.id, loc.name)}
-                                    disabled={fastTravel.isPending}
-                                    className={clsx(
-                                        "px-2 py-0.5 rounded text-2xs border transition-colors flex items-center gap-1",
-                                        chat.location_id === loc.id || chat.story_location === loc.name
-                                            ? "bg-cyan-500/25 border-cyan-400/50 text-cyan-200 font-semibold"
-                                            : "bg-gray-800/70 border-white/10 text-gray-300 hover:border-cyan-500/40"
-                                    )}
-                                    title={`Fast-travel to ${loc.name}`}
-                                >
-                                    <MapPin size={9} />
-                                    <span className="truncate max-w-[115px]">{loc.name}</span>
-                                </button>
-                            ))}
+                        <div className="space-y-1 pt-0.5">
+                            <div className="text-3xs font-semibold uppercase tracking-[0.14em] text-[var(--atelier-text-muted)] px-0.5">
+                                Fast-Travel
+                            </div>
+                            <div className="space-y-1">
+                                {worldLocations.slice(0, 6).map((loc) => {
+                                    const isHere = chat.location_id === loc.id || chat.story_location === loc.name;
+                                    return (
+                                        <button
+                                            key={loc.id}
+                                            type="button"
+                                            onClick={() => handleFastTravel(loc.id, loc.name)}
+                                            disabled={fastTravel.isPending}
+                                            className={clsx(
+                                                "no-touch-padding w-full px-2.5 py-1.5 rounded-lg text-2xs border transition-colors flex items-center justify-between gap-2 text-left cursor-pointer",
+                                                isHere
+                                                    ? "bg-[var(--atelier-accent-soft)] border-[var(--atelier-accent)]/40 text-[var(--atelier-text)] font-medium"
+                                                    : "bg-[var(--atelier-surface)] border-[var(--atelier-border)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] hover:border-[var(--atelier-border-strong)]"
+                                            )}
+                                            title={`Fast-travel to ${loc.name}`}
+                                        >
+                                            <span className="flex items-center gap-1.5 min-w-0">
+                                                <MapPin size={10} className={isHere ? "text-[var(--atelier-accent)] shrink-0" : "opacity-60 shrink-0"} />
+                                                <span className="truncate">{loc.name}</span>
+                                            </span>
+                                            {isHere && <span className="text-3xs uppercase tracking-wider text-[var(--atelier-accent)] shrink-0">Here</span>}
+                                        </button>
+                                    );
+                                })}
+                            </div>
                         </div>
                     )}
 
@@ -1479,27 +1540,28 @@ function DirectorStatekeeperSection({ chat, onSave, calendar, macroCtx = {} }) {
                             e.preventDefault();
                             if (fastTravelLocInput.trim()) handleFastTravel(null, fastTravelLocInput.trim());
                         }}
-                        className="flex gap-1"
+                        className="flex gap-1.5 pt-0.5"
                     >
                         <input
                             type="text"
                             value={fastTravelLocInput}
                             onChange={(e) => setFastTravelLocInput(e.target.value)}
-                            placeholder="Fast-travel to location..."
-                            className="flex-1 bg-gray-800/60 border border-white/5 rounded px-2 py-1 text-2xs text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyan-500/40"
+                            placeholder="Travel to custom location…"
+                            className="flex-1 min-w-0 bg-[var(--atelier-surface)] border border-[var(--atelier-border)] rounded-lg px-2.5 py-1.5 text-2xs text-[var(--atelier-text)] placeholder-[var(--atelier-text-muted)] focus:outline-none focus:border-[var(--atelier-accent)]"
                         />
                         <button
                             type="submit"
                             disabled={fastTravel.isPending}
-                            className="px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-2xs text-cyan-200 flex items-center gap-1"
+                            className="no-touch-padding px-2.5 py-1.5 rounded-lg bg-[var(--atelier-accent-soft)] hover:brightness-110 border border-[var(--atelier-accent)]/30 text-2xs font-medium text-[var(--atelier-accent)] inline-flex items-center gap-1 shrink-0 cursor-pointer"
                         >
                             <Compass size={10} /> Go
                         </button>
                     </form>
                 </div>
+                )}
 
                 {/* 2. Scene Tension, Tone & Pacing Controls */}
-                <div className="bg-black/30 rounded-lg p-2.5 border border-white/5 space-y-2">
+                <div className="bg-[var(--atelier-sunken)] rounded-xl p-3 border border-[var(--atelier-border)] space-y-2.5">
                     <div className="flex items-center justify-between text-2xs">
                         <span className="text-gray-400 uppercase tracking-wider font-bold flex items-center gap-1.5">
                             <Activity size={11} /> Scene Tension

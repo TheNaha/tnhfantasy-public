@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import SystemHubNav from '../components/system/SystemHubNav';
 import {
     Clock,
     Play,
@@ -224,15 +225,16 @@ export default function BackgroundTasks() {
     const currentProgress = resyncProgress || (isResyncActive ? resyncStatus : null);
 
     return (
-        <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-8 animate-fade-in">
+        <div className="max-w-7xl mx-auto space-y-5 animate-fade-in">
+            <SystemHubNav />
             {/* Header */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-800 pb-6">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--atelier-border)] pb-5">
                 <div>
-                    <h1 className="text-2xl md:text-3xl font-bold text-white flex items-center gap-3">
-                        <Clock className="text-blue-400" size={32} />
+                    <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[var(--atelier-text)] flex items-center gap-2.5">
+                        <Clock className="text-[var(--atelier-accent)]" size={24} />
                         Background Tasks Control Center
                     </h1>
-                    <p className="text-sm text-gray-400 mt-1">
+                    <p className="text-xs text-[var(--atelier-text-secondary)] mt-1">
                         Monitor, force-run, and dynamically tune background recurring jobs and asynchronous workers.
                     </p>
                 </div>

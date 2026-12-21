@@ -53,6 +53,8 @@ import DecisionTraceTab from '../components/llm/DecisionTraceTab';
 import FallbackTargetsEditor from '../components/llm/FallbackTargetsEditor';
 import ModelPicker from '../components/llm/ModelPicker';
 import EffectiveRuntimePanel from '../components/llm/EffectiveRuntimePanel';
+import LLMStudioTabs from '../components/llm/LLMStudioTabs';
+import SystemHubNav from '../components/system/SystemHubNav';
 
 const GATE_CATEGORY_STYLES = {
     affect: { icon: Activity, color: 'text-pink-400 border-pink-500/20 bg-pink-500/5' },
@@ -1111,161 +1113,29 @@ export default function LLMStudio() {
     };
 
     return (
-        <div className="flex-1 min-h-0 flex flex-col bg-[#0B0E14] text-gray-100 overflow-y-auto custom-scrollbar p-4 md:p-8">
-            {/* Page Header */}
-            <div className="max-w-7xl w-full mx-auto space-y-6">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-white/5">
-                    {/* The title column is capped, not free.
-
-                    It used to be an unconstrained flex child, so the tab strip
-                    could take the whole row and leave the title a column two
-                    characters wide — "LLM / Studio & / Multi- / Agent /
-                    Workflow" — with the subtitle under it in a 140px ribbon.
-                    The cap gives the title its natural width and hands the
-                    rest of the row to the tabs, which then scroll.
-                    */}
-                    <div className="min-w-0 md:max-w-lg">
-                        <div className="flex items-center gap-2.5">
-                            <span className="shrink-0 p-2 rounded-xl bg-gradient-to-tr from-blue-600/20 to-purple-600/20 border border-blue-500/30 text-blue-400">
-                                <Cpu size={22} />
-                            </span>
-                            <div className="min-w-0">
-                                <h1 className="text-2xl font-bold tracking-tight text-white">
-                                    <span className="truncate block">LLM Studio &amp; Multi-Agent Workflow</span>
-                                </h1>
-                                <p className="text-xs text-gray-400">
-                                    Manage modular agents, 16-gate Statekeeper thresholds, model cluster routing, and workflow pipeline execution.
-                                </p>
-                            </div>
+        <div className="flex-1 min-h-0 flex flex-col atelier-canvas overflow-y-auto custom-scrollbar">
+            <div className="max-w-7xl w-full mx-auto space-y-5">
+                <SystemHubNav />
+                <div className="space-y-3 pb-4 border-b border-[var(--atelier-border)]">
+                    <div className="flex items-center gap-3 min-w-0">
+                        <span className="shrink-0 flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--atelier-accent-soft)] border border-[color-mix(in_oklch,var(--atelier-accent)_28%,transparent)] text-[var(--atelier-accent)]">
+                            <Cpu size={19} />
+                        </span>
+                        <div className="min-w-0">
+                            <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--atelier-text)] truncate">
+                                LLM Studio &amp; Multi-Agent Workflow
+                            </h1>
+                            <p className="text-xs text-[var(--atelier-text-secondary)]">
+                                Modular agents, 16-gate Statekeeper thresholds, model cluster routing, and runtime controls.
+                            </p>
                         </div>
                     </div>
 
-                    {/* Navigation Tabs
-
-                    `shrink-0` and `overflow-x-auto` were on the same element,
-                    and `shrink-0` won: the strip refused to give up any
-                    width, so it kept its full intrinsic width, overflowed the
-                    page, and the last tab was cut off with no way to reach
-                    it. The `overflow-x-auto` was there to scroll and never
-                    could.
-
-                    It scrolls now — but a strip with five of its nine tabs
-                    hidden behind a scroll is a strip nobody can find
-                    anything on, so it wraps instead. Every tab is on the
-                    page, and the page never scrolls sideways.
-                    */}
-                    <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-gray-900/80 border border-white/10 min-w-0 flex-1">
-                        <button
-                            type="button"
-                            onClick={() => handleTabChange('workflow')}
-                            className={clsx(
-                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
-                                activeTab === 'workflow' ? "bg-blue-600 text-white shadow-md shadow-blue-500/20" : "text-gray-400 hover:text-gray-200 hover:bg-white/5"
-                            )}
-                        >
-                            <GitBranch size={14} />
-                            <span>Workflow</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleTabChange('agents')}
-                            className={clsx(
-                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
-                                activeTab === 'agents' ? "bg-indigo-600 text-white shadow-md shadow-indigo-500/20" : "text-gray-400 hover:text-gray-200 hover:bg-white/5"
-                            )}
-                        >
-                            <Bot size={14} />
-                            <span>Agent Studio ({agents.length})</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleTabChange('library')}
-                            className={clsx(
-                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
-                                activeTab === 'library' ? "bg-fuchsia-600 text-white shadow-md shadow-fuchsia-500/20" : "text-gray-400 hover:text-gray-200 hover:bg-white/5"
-                            )}
-                        >
-                            <Library size={14} />
-                            <span>Prompt Library</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleTabChange('gates')}
-                            className={clsx(
-                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
-                                activeTab === 'gates' ? "bg-purple-600 text-white shadow-md shadow-purple-500/20" : "text-gray-400 hover:text-gray-200 hover:bg-white/5"
-                            )}
-                        >
-                            <Shield size={14} />
-                            <span>16-Gate Studio</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleTabChange('questions')}
-                            className={clsx(
-                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
-                                activeTab === 'questions' ? "bg-pink-600 text-white shadow-md shadow-pink-500/20" : "text-gray-400 hover:text-gray-200 hover:bg-white/5"
-                            )}
-                        >
-                            <HelpCircle size={14} />
-                            <span>Laya Questions</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleTabChange('traces')}
-                            className={clsx(
-                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
-                                activeTab === 'traces' ? "bg-cyan-600 text-white shadow-md shadow-cyan-500/20" : "text-gray-400 hover:text-gray-200 hover:bg-white/5"
-                            )}
-                        >
-                            <Activity size={14} />
-                            <span>Decision Traces</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleTabChange('embeddings')}
-                            className={clsx(
-                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
-                                activeTab === 'embeddings' ? "bg-sky-600 text-white shadow-md shadow-sky-500/20" : "text-gray-400 hover:text-gray-200 hover:bg-white/5"
-                            )}
-                        >
-                            <Database size={14} />
-                            <span>Embeddings &amp; Reranker</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleTabChange('cluster')}
-                            className={clsx(
-                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
-                                activeTab === 'cluster' ? "bg-emerald-600 text-white shadow-md shadow-emerald-500/20" : "text-gray-400 hover:text-gray-200 hover:bg-white/5"
-                            )}
-                        >
-                            <Server size={14} />
-                            <span>Model Cluster</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleTabChange('runtime')}
-                            className={clsx(
-                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
-                                activeTab === 'runtime' ? "bg-teal-600 text-white shadow-md shadow-teal-500/20" : "text-gray-400 hover:text-gray-200 hover:bg-white/5"
-                            )}
-                        >
-                            <Sliders size={14} />
-                            <span>Inference &amp; Runtime</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleTabChange('simulator')}
-                            className={clsx(
-                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all shrink-0",
-                                activeTab === 'simulator' ? "bg-amber-600 text-white shadow-md shadow-amber-500/20" : "text-gray-400 hover:text-gray-200 hover:bg-white/5"
-                            )}
-                        >
-                            <Play size={14} />
-                            <span>Workflow Simulator</span>
-                        </button>
-                    </div>
+                    <LLMStudioTabs
+                        activeTab={activeTab}
+                        onChange={handleTabChange}
+                        agentCount={agents.length}
+                    />
                 </div>
 
                 {/* Tab 0: Workflow Pipeline */}

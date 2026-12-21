@@ -109,6 +109,8 @@ export default defineConfig({
           // the split, at the cost of a ~0.5 kB gzip chunk for one function.
           'vendor-clsx': ['clsx'],
           'vendor-charts': ['recharts'],
+          'vendor-ui': ['radix-ui', 'vaul', 'cmdk'],
+          'vendor-editor': ['@tiptap/react', '@tiptap/starter-kit'],
           // Blurhash for progressive images
           'vendor-blurhash': ['blurhash', 'react-blurhash'],
           // Lucide icons (tree-shakeable, but still sizeable)

@@ -5,6 +5,7 @@ sentence-transformers models (default: BAAI/bge-small-en-v1.5, 384-dim).
 
 from __future__ import annotations
 
+import hashlib
 import os
 import random
 import threading
@@ -16,6 +17,9 @@ import httpx
 import structlog
 
 logger = structlog.get_logger(__name__)
+
+_QUERY_CACHE_MAX = 256
+_QUERY_CACHE_TTL_S = 300.0
 
 DEFAULT_LOCAL_EMBEDDING_MODEL = os.environ.get("COMFY_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
 
@@ -76,7 +80,13 @@ class EmbeddingService:
                 cls._instance._model_name = DEFAULT_LOCAL_EMBEDDING_MODEL
                 cls._instance._dimension = None
                 cls._instance._model_lock = threading.Lock()
+                cls._instance._query_cache = OrderedDict()
+                cls._instance._cache_lock = threading.Lock()
         return cls._instance
+
+    def clear_query_cache(self) -> None:
+        with self._cache_lock:
+            self._query_cache.clear()
 
     def _get_local_model(self, model_name: str | None = None):
         target = model_name or self._model_name
@@ -124,9 +134,31 @@ class EmbeddingService:
         """Generate a single local CPU embedding vector (backwards-compatible default)."""
         if not text or not text.strip():
             return []
+        target = model_name or self._model_name
+        h = hashlib.sha256()
+        h.update(target.encode("utf-8", errors="ignore"))
+        h.update(b"\x00")
+        h.update(text.encode("utf-8", errors="ignore"))
+        key = h.hexdigest()
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._query_cache.get(key)
+            if cached is not None:
+                ts, cached_vec = cached
+                if now - ts < _QUERY_CACHE_TTL_S:
+                    self._query_cache.move_to_end(key)
+                    return list(cached_vec)
+                del self._query_cache[key]
+
         model = self._get_local_model(model_name)
         embedding = model.encode(text, normalize_embeddings=True)
-        return embedding.tolist()
+        vec = embedding.tolist()
+        with self._cache_lock:
+            self._query_cache[key] = (time.monotonic(), vec)
+            self._query_cache.move_to_end(key)
+            while len(self._query_cache) > _QUERY_CACHE_MAX:
+                self._query_cache.popitem(last=False)
+        return list(vec)
 
     def generate_embeddings(self, texts: list[str], *, model_name: str | None = None) -> list[list[float]]:
         """Generate a batch of local CPU embedding vectors.
@@ -276,18 +308,44 @@ class EmbeddingService:
         if not texts:
             return []
         backend = getattr(space, "backend", "local_sentence_transformers")
-        model_name = getattr(space, "model_name", DEFAULT_LOCAL_EMBEDDING_MODEL)
+        provider_id = str(getattr(space, "provider_id", "") or "")
+        model_name = str(getattr(space, "model_name", DEFAULT_LOCAL_EMBEDDING_MODEL))
+        cache_key: str | None = None
+        if len(texts) == 1 and texts[0] and texts[0].strip():
+            h = hashlib.sha256()
+            h.update(f"{backend}\x00{provider_id}\x00{model_name}\x00".encode("utf-8", errors="ignore"))
+            h.update(texts[0].encode("utf-8", errors="ignore"))
+            cache_key = h.hexdigest()
+            now = time.monotonic()
+            with self._cache_lock:
+                cached = self._query_cache.get(cache_key)
+                if cached is not None:
+                    ts, cached_vec = cached
+                    if now - ts < _QUERY_CACHE_TTL_S:
+                        self._query_cache.move_to_end(cache_key)
+                        return [list(cached_vec)]
+                    del self._query_cache[cache_key]
+
         if backend == "openai_compatible":
-            return self.generate_remote_embeddings(
+            vecs = self.generate_remote_embeddings(
                 session,
-                provider_id=str(getattr(space, "provider_id", "") or ""),
-                model_name=str(model_name),
+                provider_id=provider_id,
+                model_name=model_name,
                 texts=texts,
                 timeout=timeout if timeout is not None else 60.0,
                 max_retries=5 if max_retries is None else max_retries,
                 retry_base_delay=1.0 if retry_base_delay is None else retry_base_delay,
             )
-        return self.generate_embeddings(list(texts), model_name=str(model_name))
+        else:
+            vecs = self.generate_embeddings(list(texts), model_name=model_name)
+
+        if cache_key is not None and len(vecs) == 1 and vecs[0]:
+            with self._cache_lock:
+                self._query_cache[cache_key] = (time.monotonic(), list(vecs[0]))
+                self._query_cache.move_to_end(cache_key)
+                while len(self._query_cache) > _QUERY_CACHE_MAX:
+                    self._query_cache.popitem(last=False)
+        return vecs
 
     @property
     def dimension(self) -> int:

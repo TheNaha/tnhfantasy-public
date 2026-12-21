@@ -48,25 +48,33 @@ export default function InspectorShell({ open, onClose, tabs = [], activeTab, on
     const body = isMulti ? children[activeTab] : children;
 
     const tabBar = tabs.length > 1 && (
-        <div className="flex items-center gap-1 border-b border-white/5 px-2 pt-2" role="tablist" aria-label={title}>
-            {tabs.map(({ id, label, icon: Icon }) => (
-                <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === id}
-                    onClick={() => onTabChange?.(id)}
-                    className={clsx(
-                        'inline-flex items-center gap-1.5 rounded-t-lg px-3 py-2 text-xs font-semibold transition-colors',
-                        activeTab === id
-                            ? 'bg-white/10 text-cyan-200'
-                            : 'text-gray-400 hover:bg-white/5 hover:text-gray-200',
-                    )}
-                >
-                    {Icon && <Icon size={13} aria-hidden="true" />}
-                    {label}
-                </button>
-            ))}
+        <div
+            className="flex shrink-0 items-center border-b border-[var(--atelier-border)] bg-[var(--atelier-surface)] px-2"
+            role="tablist"
+            aria-label={title}
+        >
+            {tabs.map(({ id, label, icon: Icon }) => {
+                const isActive = activeTab === id;
+                return (
+                    <button
+                        key={id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        data-testid={`inspector-tab-${id}`}
+                        onClick={() => onTabChange?.(id)}
+                        className={clsx(
+                            'no-touch-padding flex-1 inline-flex items-center justify-center gap-1.5 border-b-2 px-1 py-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer',
+                            isActive
+                                ? 'border-[var(--atelier-accent)] text-[var(--atelier-text)]'
+                                : 'border-transparent text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text-secondary)]',
+                        )}
+                    >
+                        {Icon && <Icon size={13} className={isActive ? 'text-[var(--atelier-accent)] shrink-0' : 'shrink-0'} aria-hidden="true" />}
+                        <span>{label}</span>
+                    </button>
+                );
+            })}
         </div>
     );
 
@@ -84,13 +92,13 @@ export default function InspectorShell({ open, onClose, tabs = [], activeTab, on
                 data-testid="inspector-shell"
                 style={onWidthChange ? { '--inspector-w': `${width}px` } : undefined}
                 className={clsx(
-                    'relative flex flex-col overflow-hidden bg-gray-900',
+                    'relative flex flex-col overflow-hidden bg-[var(--atelier-surface)]',
                     // Mobile: bottom sheet.
-                    'fixed inset-x-0 bottom-0 z-40 max-h-[78vh] rounded-t-3xl border-t border-white/10 shadow-2xl',
+                    'fixed inset-x-0 bottom-0 z-40 max-h-[80vh] rounded-t-3xl border-t border-[var(--atelier-border)] shadow-2xl',
                     // Desktop: in-flow rail (resizable when onWidthChange is provided).
                     onWidthChange
-                        ? 'lg:static lg:z-auto lg:max-h-none lg:w-[var(--inspector-w)] lg:shrink-0 lg:rounded-none lg:border-l lg:border-t-0 lg:border-white/5 lg:bg-gray-900/70'
-                        : 'lg:static lg:z-auto lg:max-h-none lg:w-[360px] lg:shrink-0 lg:rounded-none lg:border-l lg:border-t-0 lg:border-white/5 lg:bg-gray-900/70',
+                        ? 'lg:static lg:z-auto lg:max-h-none lg:w-[var(--inspector-w)] lg:shrink-0 lg:rounded-none lg:border-l lg:border-t-0 lg:border-[var(--atelier-border)]'
+                        : 'lg:static lg:z-auto lg:max-h-none lg:w-[360px] lg:shrink-0 lg:rounded-none lg:border-l lg:border-t-0 lg:border-[var(--atelier-border)]',
                 )}
             >
                 {onWidthChange && (
@@ -100,20 +108,20 @@ export default function InspectorShell({ open, onClose, tabs = [], activeTab, on
                         aria-label={`Resize ${title}`}
                         title="Drag to resize panel"
                         onMouseDown={handleResizeMouseDown}
-                        className="hidden lg:block absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize z-20 hover:bg-cyan-400/40 active:bg-cyan-400/70 transition-colors"
+                        className="hidden lg:block absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize z-20 hover:bg-[var(--atelier-accent)]/35 active:bg-[var(--atelier-accent)]/60 transition-colors"
                     />
                 )}
-                <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/5 bg-gray-900/60 px-4 backdrop-blur-md lg:h-14">
-                    <h3 className="flex items-center gap-2 text-sm font-semibold text-gray-200">{title}</h3>
+                <div className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--atelier-border)] bg-[var(--atelier-surface)] px-3.5 lg:h-12">
+                    <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--atelier-text-secondary)]">{title}</h3>
                     <div className="flex items-center gap-1">
                         <button
                             type="button"
                             onClick={onClose}
                             aria-label={`Close ${title}`}
                             title={`Close ${title}`}
-                            className="rounded-xl p-1.5 text-gray-400 hover:bg-white/10 hover:text-white transition-colors"
+                            className="no-touch-padding rounded-lg p-1.5 text-[var(--atelier-text-muted)] hover:bg-[var(--atelier-sunken)] hover:text-[var(--atelier-text)] transition-colors cursor-pointer"
                         >
-                            <X size={16} />
+                            <X size={15} />
                         </button>
                     </div>
                 </div>

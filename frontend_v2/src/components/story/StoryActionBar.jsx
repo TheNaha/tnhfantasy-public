@@ -50,9 +50,9 @@ export default React.memo(function StoryActionBar({
 
     return (
         <div className="max-w-4xl min-w-0 mx-auto flex flex-col gap-2">
-            {/* Row 1: Primary Author Instruments */}
-            <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {/* Row 1: Primary Author Instruments (single scrollable strip on mobile) */}
+            <div className="flex items-center justify-between gap-1.5 min-w-0">
+                <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 min-w-0 overflow-x-auto custom-scrollbar pb-0.5 sm:pb-0">
                     <button
                         type="button"
                         onClick={onContinue}
@@ -191,7 +191,7 @@ export default React.memo(function StoryActionBar({
             {/* Row 2: Unified Smart Beat / Steer Bar */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 w-full min-w-0">
                 {/* Mode Toggle: Beat vs Steer */}
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto custom-scrollbar shrink-0">
                     {onAiDirectiveChange && (
                         <div className="inline-flex rounded-lg border border-white/10 bg-gray-900/70 p-0.5 shrink-0" role="group" aria-label="Composer mode">
                             <button

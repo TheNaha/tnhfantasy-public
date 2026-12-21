@@ -15,6 +15,7 @@ from .world_hub import router as world_hub_router
 from .locations import router as locations_router
 from .timeline import router as timeline_router
 from .timelines import router as timelines_router
+from .chronicle import router as chronicle_router
 from .graph_layout import router as graph_layout_router
 from .graph_edges import router as graph_edges_router
 from .util import router as util_router
@@ -38,6 +39,7 @@ router.include_router(world_hub_router, prefix="/world-vault", tags=["World Vaul
 router.include_router(locations_router, prefix="/locations", tags=["Locations"])
 router.include_router(timeline_router, tags=["Timeline"])
 router.include_router(timelines_router, tags=["Timelines"])
+router.include_router(chronicle_router, tags=["Unified Chronicle"])
 # The LLM configuration and agent routers are mounted ONCE.
 #
 # They used to be mounted a second time under `/world-vault/llm` and

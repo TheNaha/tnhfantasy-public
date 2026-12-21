@@ -31,6 +31,8 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { ChatRouteGuard, StoryRouteGuard } from './components/RouteQueryGuard';
 import useSettingsStore from './store/settingsStore';
 import { useShallow } from 'zustand/react/shallow';
+import { TooltipProvider } from './components/ui/Popover';
+import { applyAtelierTheme } from './utils/viewTransition';
 import { migrateLegacyCollections } from './hooks/useCollections';
 import { useViewportHeight } from './hooks/useViewportHeight';
 import { useJobsRealtime } from './hooks/useJobsRealtime';
@@ -51,6 +53,7 @@ const Providers = lazy(() => import('./pages/Providers'));
 const ChatWorkspace = lazy(() => import('./pages/ChatWorkspace'));
 const StorySandbox = lazy(() => import('./pages/StorySandbox'));
 const StoryReader = lazy(() => import('./pages/StoryReader'));
+const ChronicleReader = lazy(() => import('./pages/ChronicleReader'));
 const Personas = lazy(() => import('./pages/Personas'));
 const Voices = lazy(() => import('./pages/Voices'));
 const WorldVaultHub = lazy(() => import('./pages/WorldVaultHub'));
@@ -160,9 +163,11 @@ function AnimatedRoutes() {
 <Route path="/relationship-timeline" element={<Boundary routeKey={routeKey}><RelationshipTimeline /></Boundary>} />
                 <Route path="/prompts" element={<Boundary routeKey={routeKey}><Prompts /></Boundary>} />
                 <Route path="/read/story/:token" element={<Boundary routeKey={routeKey}><StoryReader /></Boundary>} />
+                <Route path="/read/chronicle/:token" element={<Boundary routeKey={routeKey}><ChronicleReader /></Boundary>} />
                 <Route path="/models/discover" element={<Boundary routeKey={routeKey}><DiscoverModels /></Boundary>} />
                 <Route path="/models/installed" element={<Boundary routeKey={routeKey}><InstalledModels /></Boundary>} />
                 <Route path="/models" element={<Navigate to="/models/installed" replace />} />
+                <Route path="/system" element={<Navigate to="/providers" replace />} />
                 <Route path="/providers" element={<Boundary routeKey={routeKey}><Providers /></Boundary>} />
                 <Route path="/llm-studio" element={<Boundary routeKey={routeKey}><LLMStudio /></Boundary>} />
                 <Route path="/statistics" element={<Boundary routeKey={routeKey}><Statistics /></Boundary>} />
@@ -254,6 +259,10 @@ function GlobalHooks() {
 
 function App() {
     const queryUiSettings = useSettingsStore((state) => state.settings.ui);
+    const activeTheme = queryUiSettings?.theme || 'obsidian';
+    useEffect(() => {
+        applyAtelierTheme(activeTheme);
+    }, [activeTheme]);
     // Settings > UI > "Animation Duration": the only global handle on how fast
     // Framer Motion animates, since every page transition reads the default
     // transition rather than declaring its own.
@@ -363,13 +372,14 @@ function App() {
         <ErrorBoundary>
             <MotionConfig transition={{ duration: animationDuration / 1000 }}>
                 <LucideIconProvider strokeWidth={1.75} size={18}>
+                    <TooltipProvider>
                     <QueryClientProvider client={queryClient}>
                     <GlobalHooks />
                     <Router>
                         <Layout>
                             <Suspense fallback={
-                                <div className="flex items-center justify-center h-screen bg-gray-900">
-                                    <Loader2 className="animate-spin text-blue-500" size={48} />
+                                <div className="flex items-center justify-center h-screen bg-[var(--atelier-canvas)]">
+                                    <Loader2 className="animate-spin text-[var(--atelier-accent)]" size={40} />
                                 </div>
                             }>
                                 <AnimatedRoutes />
@@ -379,30 +389,32 @@ function App() {
                     <ConfirmationHost />
                     <Toaster
                         position={isMobile ? "top-left" : "top-right"}
+                        containerStyle={{ top: isMobile ? 16 : 64 }}
                         toastOptions={{
                             className: '',
                             style: {
-                                background: '#1f2937',
-                                color: '#f3f4f6',
-                                border: '1px solid #374151',
+                                background: 'var(--atelier-elevated)',
+                                color: 'var(--atelier-text)',
+                                border: '1px solid var(--atelier-border-strong)',
                             },
                             success: {
                                 duration: toastDurations.success,
                                 iconTheme: {
-                                    primary: '#10b981',
-                                    secondary: '#1f2937',
+                                    primary: 'var(--atelier-success)',
+                                    secondary: 'var(--atelier-elevated)',
                                 },
                             },
                             error: {
                                 duration: toastDurations.error,
                                 iconTheme: {
-                                    primary: '#ef4444',
-                                    secondary: '#1f2937',
+                                    primary: 'var(--atelier-danger)',
+                                    secondary: 'var(--atelier-elevated)',
                                 },
                             },
                         }}
                     />
                 </QueryClientProvider>
+                </TooltipProvider>
             </LucideIconProvider>
         </MotionConfig>
     </ErrorBoundary>

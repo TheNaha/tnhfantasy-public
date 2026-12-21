@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { AnimatePresence, motion } from 'framer-motion';
 import clsx from 'clsx';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { MessageSquare, Activity, Settings, ImageIcon, X, GitBranch, Volume2, CloudRain, Compass, Flame, Clock, Heart, Shield, Terminal, Sparkles } from 'lucide-react';
+import { MessageSquare, Activity, Settings, ImageIcon, X, Volume2, CloudRain, Compass, Flame, Clock, Heart, Shield, Terminal, Sparkles, Users, BookOpen } from 'lucide-react';
 import { api } from '../api';
 import { settingsApi, TTS_ENABLE_PAYLOAD } from '../api/settingsApi';
 import useSettingsStore, { useUpdateSettings } from '../store/settingsStore';
@@ -20,10 +20,16 @@ import ChatSidebar from '../components/chat/ChatSidebar';
 import ChatWorkspaceHeader from '../components/chat/ChatWorkspaceHeader';
 import ChatInputContainer from '../components/chat/ChatInputContainer';
 import ChatContextPanel from '../components/chat/ChatContextPanel';
-import TimelineSpine from '../components/chat/TimelineSpine';
 import MessageTimeline from '../components/chat/MessageTimeline';
 import WorldLedgerDrawer from '../components/chat/WorldLedgerDrawer';
 import InterfaceStageCard from '../components/chat/InterfaceStageCard';
+import ChronicleBookView from '../components/chronicle/ChronicleBookView';
+import PreviouslyOnCard from '../components/chronicle/PreviouslyOnCard';
+import ProseFocusEditorModal from '../components/chronicle/ProseFocusEditorModal';
+import ChapterOutlineDrawer from '../components/chronicle/ChapterOutlineDrawer';
+import { chronicleApi } from '../api/chronicleApi';
+import { setStreamingJob } from '../hooks/useStreamingJobs';
+import { JOB_STATUS } from '../utils/jobStatus';
 import MacroText from '../components/common/MacroText';
 import { buildMacroCtx } from '../utils/macroTokens';
 import { resolveWorldMood } from '../utils/worldMood';
@@ -33,6 +39,7 @@ import { QueryErrorState } from '../components/common/QueryState';
 import StageModeView from '../components/chat/StageModeView';
 import { ChatWorkspaceProvider, useChatWorkspace } from '../contexts/ChatWorkspaceContext';
 import { useLocations } from '../hooks/useLocations';
+import { useStories } from '../hooks/useStories';
 import { useWorldDashboard, useWorldTimelines } from '../hooks/useWorlds';
 import ModalOverlay from '../components/common/ModalOverlay';
 import InspectorShell from '../components/common/InspectorShell';
@@ -58,10 +65,30 @@ function ChatWorkspaceLayout() {
     // already takes as a prop. Deliberately not in the ~210-dependency context
     // memo: nothing in the open chat reads it.
     const { data: locations = [] } = useLocations();
+    const { data: legacyStoriesData = [] } = useStories();
+    const legacyStories = useMemo(
+        () => (Array.isArray(legacyStoriesData) ? legacyStoriesData : legacyStoriesData?.stories || []),
+        [legacyStoriesData]
+    );
     const { updateSetting } = useUpdateSettings();
     const ttsEnabled = useSettingsStore((s) => s.settings?.ai?.ttsEnabled);
     const [ttsBannerDismissed, setTtsBannerDismissed] = useState(false);
     const [isStageMode, setIsStageMode] = useState(false);
+    const [bookViewOpen, setBookViewOpen] = useState(false);
+    const [dismissedRecaps, setDismissedRecaps] = useState({});
+    const [chapterOutlineOpen, setChapterOutlineOpen] = useState(false);
+    const [focusEditorMessage, setFocusEditorMessage] = useState(null);
+    const [composerModeOverride, setComposerModeOverride] = useState(null);
+    const urlComposerMode = searchParams.get('mode') === 'write'
+        ? 'write'
+        : searchParams.get('mode') === 'direct'
+            ? 'direct'
+            : null;
+    const initialComposerMode = composerModeOverride || urlComposerMode;
+    const wizardInitialMode =
+        searchParams.get('mode') === 'write' || location.state?.startMode === 'prose' || location.state?.startMode === 'write'
+            ? 'write'
+            : 'speak';
 
     const queryClient = useQueryClient();
     const enableTtsMutation = useMutation({
@@ -100,7 +127,7 @@ function ChatWorkspaceLayout() {
         chatCollection = null, handleSaveImageToCollection = () => {}, collectionsList = [],
         avatarModalSrc = null, setAvatarModalSrc = () => {}, contextCollapsed = false, setContextCollapsed = () => {},
         timelineVisible = false, selectChat = () => {}, inspectorTab = 'state', setInspectorTab = () => {},
-        contextPanelTab = 'scene', setContextPanelTab = () => {}, openContextTab = () => {},
+        setContextPanelTab = () => {}, openContextTab = () => {},
         setMessage = () => {}, textareaRef = { current: null },
         queryErrors = {},
     } = context || {};
@@ -131,18 +158,23 @@ function ChatWorkspaceLayout() {
     useEffect(() => {
         if (searchParams.get('new') === '1') {
             setShowNewChatModal(true);
-            setSearchParams({}, { replace: true });
+            const next = new URLSearchParams(searchParams);
+            next.delete('new');
+            setSearchParams(next, { replace: true });
         }
     }, [searchParams, activeChatId, setShowNewChatModal, setSearchParams]);
-    // Worlds page "New Chat" lands here with {newChat: true, worldId}: open
-    // the wizard preseeded to that world instead of dropping the intent.
+    // Worlds page "New Run" / "Write Prose" lands here with {newChat: true, worldId, startMode}.
     useEffect(() => {
         if (location.state?.newChat) {
-            setNewChatPreseed({ characterId: null, worldId: location.state.worldId || null });
+            setNewChatPreseed({
+                characterId: null,
+                worldId: location.state.worldId || null,
+                startMode: location.state.startMode || null,
+            });
             setShowNewChatModal(true);
-            navigate(location.pathname, { replace: true, state: null });
+            navigate(location.pathname + location.search, { replace: true, state: null });
         }
-    }, [location.state, location.pathname, navigate, setNewChatPreseed, setShowNewChatModal]);
+    }, [location.state, location.pathname, location.search, navigate, setNewChatPreseed, setShowNewChatModal]);
 
     useEffect(() => {
         const onKeyDown = (e) => {
@@ -239,6 +271,7 @@ function ChatWorkspaceLayout() {
         if (activeChatId) {
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHATS, activeChatId) });
             queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.MESSAGES, activeChatId) });
+            queryClient.invalidateQueries({ queryKey: ['chronicle-book', activeChatId] });
         }
         if (context?.activeChat?.world_id) {
             queryClient.invalidateQueries({
@@ -251,6 +284,58 @@ function ChatWorkspaceLayout() {
         queryClient.invalidateQueries({ queryKey: buildQueryKey(QUERY_KEYS.CHARACTERS) });
         invalidateVaultAggregates(queryClient);
     }, [activeChatId, context?.activeChat?.world_id, queryClient]);
+
+    const chapterCount = useMemo(
+        () => (Array.isArray(messages) ? messages.filter((m) => m.kind === 'chapter_divider').length : 0),
+        [messages]
+    );
+
+    const handleProseJobCreated = useCallback((res) => {
+        if (res?.job_id && activeChatId) {
+            setStreamingJob(queryClient, res.job_id, {
+                text: '',
+                status: JOB_STATUS.SENT_TO_PROVIDER,
+                chatId: activeChatId,
+                type: 'llm',
+            });
+        }
+        refreshRunData();
+    }, [activeChatId, queryClient, refreshRunData]);
+
+    const handleContinueFromProse = useCallback(async (msg) => {
+        if (!activeChatId || !msg) return;
+        const meta = msg.message_metadata || {};
+        try {
+            const res = await chronicleApi.createProse(activeChatId, {
+                mode: 'continue',
+                prose_pov: meta.prose_pov || 'third_person',
+                is_cutaway: Boolean(meta.is_cutaway),
+                cutaway_location_id: meta.cutaway_location_id || undefined,
+                cutaway_location_label: meta.cutaway_location_label || undefined,
+                cutaway_character_ids: Array.isArray(meta.cutaway_character_ids) ? meta.cutaway_character_ids : [],
+            });
+            toast.success('Continuing Chronicle prose…');
+            handleProseJobCreated(res);
+        } catch (err) {
+            toast.error(err?.message || 'Failed to continue prose');
+        }
+    }, [activeChatId, handleProseJobCreated]);
+
+    const handleJumpToMessage = useCallback((msgId) => {
+        if (!msgId) return;
+        setBookViewOpen(false);
+        const items = context?.listItems || [];
+        const idx = items.findIndex((entry) => entry?.item?.id === msgId);
+        if (idx >= 0 && context?.rowVirtualizer?.scrollToIndex) {
+            setTimeout(() => {
+                try {
+                    context.rowVirtualizer.scrollToIndex(idx, { align: 'start' });
+                } catch {
+                    /* ignore */
+                }
+            }, 40);
+        }
+    }, [context?.listItems, context?.rowVirtualizer]);
     const phaseLower = String(livePhaseLabel || '').toLowerCase();
     const phaseTintClass = phaseLower.includes('night')
         ? 'from-indigo-950/80 via-[#0B0E14]/70 to-[#0B0E14]/92'
@@ -365,7 +450,7 @@ function ChatWorkspaceLayout() {
 
     return (
         <motion.div 
-            className="h-full flex flex-col bg-[#0B0E14] overflow-hidden font-sans"
+            className="h-full flex flex-col atelier-canvas overflow-hidden font-sans"
             style={worldMood.cssVars}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -375,6 +460,8 @@ function ChatWorkspaceLayout() {
                 {!focusMode && (
                     <ChatSidebar
                         {...context}
+                        legacyStories={legacyStories}
+                        onOpenLegacyStory={(storyId) => navigate(`/story/${storyId}`)}
                         sidebarWidth={sidebarWidth}
                         onSidebarWidthChange={updateSidebarWidth}
                     />
@@ -425,6 +512,10 @@ function ChatWorkspaceLayout() {
                             canGenerateSceneArt={Boolean(activeLocationObj && !activeLocationObj.image_path)}
                             generatingSceneArt={generatingSceneArt}
                             onGenerateSceneArt={handleGenerateSceneArt}
+                            bookViewOpen={bookViewOpen}
+                            onToggleBookView={() => setBookViewOpen((v) => !v)}
+                            onOpenChapterOutline={() => setChapterOutlineOpen(true)}
+                            chapterCount={chapterCount}
                         />
                     </div>
                     )}
@@ -460,7 +551,16 @@ function ChatWorkspaceLayout() {
                         )}
                     </AnimatePresence>
 
-                    {/* Adaptive Visual Novel Stage Body: Portrait (living) | Interface Console (system) | Scene Card (narrator) + Dialogue Stream */}
+                    {/* Adaptive Visual Novel Stage Body OR Typeset Chronicle Book View */}
+                    {bookViewOpen && activeChatId ? (
+                        <div className="relative z-10 flex-1 flex flex-col min-h-0 overflow-hidden bg-[var(--atelier-canvas)]">
+                            <ChronicleBookView
+                                chatId={activeChatId}
+                                onExitBookView={() => setBookViewOpen(false)}
+                            />
+                        </div>
+                    ) : (
+                    <>
                     <div className="relative z-10 flex-1 flex min-h-0 overflow-hidden">
                         {!focusMode && activeChatId && !portraitCollapsed && (isInterfacePrimary || isNarratorPrimary || (linkedCharacter?.avatar_path && !portraitFailed)) && (
                             <>
@@ -618,9 +718,9 @@ function ChatWorkspaceLayout() {
                                         <EmptyState
                                             type="roleplay"
                                             icon={MessageSquare}
-                                            title="Welcome to Roleplay"
-                                            description="Select a chat or create a new one to begin your roleplay."
-                                            primaryLabel="New chat"
+                                            title="Welcome to Chronicles"
+                                            description="Open a living Chronicle to speak in dialogue, write literary prose, weave cutaways, and read it as a book."
+                                            primaryLabel="New Chronicle"
                                             primaryAction={() => setShowNewChatModal(true)}
                                             secondaryLabel="Browse worlds"
                                             secondaryAction={() => navigate('/worlds')}
@@ -641,7 +741,21 @@ function ChatWorkspaceLayout() {
                                         )}
                                     </div>
                                 ) : (
-                                    <MessageTimeline fontSize={chatFontSize} />
+                                    <>
+                                        {activeChatId && messages.length >= 2 && !dismissedRecaps[activeChatId] && (
+                                            <PreviouslyOnCard
+                                                chatId={activeChatId}
+                                                onDismiss={() => setDismissedRecaps((prev) => ({ ...prev, [activeChatId]: true }))}
+                                                onOpenBookView={() => setBookViewOpen(true)}
+                                            />
+                                        )}
+                                        <MessageTimeline
+                                            fontSize={chatFontSize}
+                                            onOpenFocusEditor={(msg) => setFocusEditorMessage(msg)}
+                                            onContinueFromProse={handleContinueFromProse}
+                                            onChronicleRefresh={refreshRunData}
+                                        />
+                                    </>
                                 )}
                             </div>
                         </div>
@@ -652,67 +766,94 @@ function ChatWorkspaceLayout() {
                             {...context}
                             maxWidthCls={chatColumnMaxWidthCls}
                             onOpenFullSettings={() => openContextTab('generation')}
-                            onNarrativeBeatCreated={refreshRunData}
+                            onNarrativeBeatCreated={handleProseJobCreated}
+                            locations={locations}
+                            onChronicleRefresh={refreshRunData}
+                            initialComposerMode={initialComposerMode}
                         />
                     </div>
+                    </>
+                    )}
                 </PlayShell>
                 
                 <InspectorShell
                     open={!focusMode && (!contextCollapsed || timelineVisible || mobileTab === 'context')}
                     onClose={() => { setMobileTab('chat'); setTimelineVisible(false); setContextCollapsed(true); }}
-                    title="World"
+                    title="Inspector"
                     width={inspectorWidth}
                     onWidthChange={updateInspectorWidth}
                     tabs={[
-                        { id: 'ledger', label: 'World', icon: Compass },
-                        { id: 'timeline', label: 'Timeline', icon: GitBranch },
-                        { id: 'state', label: 'GM & AI', icon: Settings },
+                        { id: 'world', label: 'World', icon: Compass },
+                        { id: 'cast', label: 'Cast', icon: Users },
+                        { id: 'lore', label: 'Lore', icon: BookOpen },
+                        { id: 'gm', label: 'GM', icon: Sparkles },
                     ]}
-                    activeTab={timelineVisible ? 'timeline' : (inspectorTab === 'state' ? 'state' : 'ledger')}
-                    onTabChange={(id) => { setInspectorTab(id); setTimelineVisible(id === 'timeline'); }}
+                    activeTab={
+                        timelineVisible
+                            ? 'lore'
+                            : (inspectorTab === 'cast' || inspectorTab === 'lore' || inspectorTab === 'gm')
+                                ? inspectorTab
+                                : (inspectorTab === 'state' ? 'gm' : 'world')
+                    }
+                    onTabChange={(id) => {
+                        setInspectorTab(id);
+                        setTimelineVisible(false);
+                        if (id === 'cast') setContextPanelTab('cast');
+                        else if (id === 'lore') setContextPanelTab('lore');
+                        else if (id === 'gm') setContextPanelTab('generation');
+                    }}
                 >
                     {{
-                        ledger: activeChatId ? (
+                        world: activeChatId ? (
                             <WorldLedgerDrawer
+                                hideSubTabs
                                 activeChat={context?.activeChat}
                                 activeWorld={activeWorldObj}
                                 linkedCharacter={linkedCharacter}
                                 onRefreshRun={refreshRunData}
                                 onUpdateChat={context?.handleChatUpdate}
+                                onOpenBookView={() => setBookViewOpen(true)}
+                                onSwitchToWriteMode={() => {
+                                    setBookViewOpen(false);
+                                    setComposerModeOverride('write');
+                                    setMobileTab('chat');
+                                }}
                             />
                         ) : (
-                            <div className="p-6 text-center text-gray-500 text-sm">Select a World Run to view its Ledger.</div>
+                            <div className="p-6 text-center text-[var(--atelier-text-muted)] text-sm">Select a Chronicle to view its World.</div>
                         ),
-                        state: activeChatId ? (
-                            <div className="space-y-3">
-                                <ChatContextPanel
-                                    activeChatId={activeChatId}
-                                    activeTab={contextPanelTab}
-                                    onTabChange={setContextPanelTab}
-                                />
-                            </div>
+                        cast: activeChatId ? (
+                            <ChatContextPanel
+                                hideTabs
+                                hideClockAndTravel
+                                activeChatId={activeChatId}
+                                activeTab="cast"
+                                onTabChange={setContextPanelTab}
+                            />
                         ) : (
-                            <div className="p-6 text-center text-sm text-gray-500">
-                                Select a chat to view context
-                            </div>
+                            <div className="p-6 text-center text-[var(--atelier-text-muted)] text-sm">Select a Chronicle to view its Cast.</div>
                         ),
-                        timeline: activeChatId ? (
-                            <div className="p-4">
-                                <TimelineSpine
-                                    kind="chat"
-                                    ownerId={activeChatId}
-                                    onForkCreated={(data) => {
-                                        if (data?.chat_id) {
-                                            selectChat(data.chat_id, data.branch_id);
-                                            setTimelineVisible(false);
-                                        }
-                                    }}
-                                />
-                            </div>
+                        lore: activeChatId ? (
+                            <ChatContextPanel
+                                hideTabs
+                                hideClockAndTravel
+                                activeChatId={activeChatId}
+                                activeTab="lore"
+                                onTabChange={setContextPanelTab}
+                            />
                         ) : (
-                            <div className="p-6 text-center text-sm text-gray-500">
-                                Select a chat to view its timeline
-                            </div>
+                            <div className="p-6 text-center text-[var(--atelier-text-muted)] text-sm">Select a Chronicle to view its Lore &amp; Timeline.</div>
+                        ),
+                        gm: activeChatId ? (
+                            <ChatContextPanel
+                                hideTabs
+                                hideClockAndTravel
+                                activeChatId={activeChatId}
+                                activeTab="gm"
+                                onTabChange={setContextPanelTab}
+                            />
+                        ) : (
+                            <div className="p-6 text-center text-[var(--atelier-text-muted)] text-sm">Select a Chronicle to configure GM &amp; AI.</div>
                         ),
                     }}
                 </InspectorShell>
@@ -722,16 +863,19 @@ function ChatWorkspaceLayout() {
             <AnimatePresence>
                 {showNewChatModal && (
                     <EnterWorldModal
+                        key="enter-world-modal"
                         isOpen={showNewChatModal}
                         onClose={closeNewChatWizard}
                         initialWorldId={newChatPreseed?.worldId || null}
-                        initialMode="chat"
+                        initialMode={newChatPreseed?.startMode || wizardInitialMode}
                         onLaunched={(res) => {
-                            if (res?.mode === 'story' && res.story_id) {
-                                setShowNewChatModal(false);
-                                navigate(`/story/${res.story_id}`);
-                            } else if (res?.chat_id) {
+                            if (res?.chat_id) {
+                                const openWrite = res.opening_mode === 'write';
+                                setComposerModeOverride(openWrite ? 'write' : 'speak');
                                 selectChat(res.chat_id);
+                                if (openWrite) {
+                                    navigate(`/chat/${res.chat_id}?mode=write`, { replace: true });
+                                }
                                 setMobileTab('chat');
                             }
                         }}
@@ -739,6 +883,7 @@ function ChatWorkspaceLayout() {
                 )}
                 {showCharacterDetails && (
                     <CharacterDetailsModal
+                        key="character-details-modal"
                         character={linkedCharacter}
                         onClose={() => setShowCharacterDetails(false)}
                     />
@@ -748,11 +893,13 @@ function ChatWorkspaceLayout() {
                     place and the same way `StorySandbox` mounts its own, so the
                     chat and story surfaces cannot drift apart again. */}
                 <LorebookModal
+                    key="lorebook-modal"
                     isOpen={showLorebookModal}
                     onClose={closeLorebookModal}
                     lorebook={editingLorebook}
                 />
                 <LocationModal
+                    key="location-modal"
                     isOpen={showLocationModal}
                     onClose={closeLocationModal}
                     location={editingLocation}
@@ -762,6 +909,7 @@ function ChatWorkspaceLayout() {
                     branch of the tree. */}
                 {editingCharacter && (
                     <CharacterModal
+                        key="character-modal"
                         isOpen
                         onClose={() => setEditingCharacter(null)}
                         character={editingCharacter}
@@ -770,6 +918,7 @@ function ChatWorkspaceLayout() {
                 )}
                 {greetingModal && (
                     <GreetingPickerModal
+                        key="greeting-picker-modal"
                         character={greetingModal.character}
                         onSelect={greetingModal.onCreate}
                         onClose={() => { setGreetingModal(null); if(hasCreatedChatRef) hasCreatedChatRef.current = false; }}
@@ -895,6 +1044,23 @@ function ChatWorkspaceLayout() {
                 onSendMessage={context.handleSendMessage}
                 onGenerateTTS={context.handleGenerateTTS}
                 ttsEnabled={ttsEnabled}
+            />
+
+            <ProseFocusEditorModal
+                open={Boolean(focusEditorMessage)}
+                onOpenChange={(open) => { if (!open) setFocusEditorMessage(null); }}
+                message={focusEditorMessage}
+                chatId={activeChatId}
+                onSaved={() => refreshRunData()}
+            />
+
+            <ChapterOutlineDrawer
+                open={chapterOutlineOpen}
+                onOpenChange={setChapterOutlineOpen}
+                chatId={activeChatId}
+                messages={messages}
+                onJumpToMessage={handleJumpToMessage}
+                onChapterCreated={() => refreshRunData()}
             />
 
             <BottomTabBar

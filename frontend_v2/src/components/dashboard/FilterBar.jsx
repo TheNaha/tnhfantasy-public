@@ -1,31 +1,26 @@
 import { useState, useEffect, useId, memo } from 'react';
-import { Search, X, SlidersHorizontal } from 'lucide-react';
+import { Search, X, SlidersHorizontal, Shuffle } from 'lucide-react';
 import { useDebouncedValue } from '../../hooks/useDebounce';
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage';
-// ⚡ Bolt: Wrap FilterBar in React.memo to prevent unnecessary re-renders when parent dashboard updates
-export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isInsightsOpen, onToggleInsights, activeFilterCount = 0, totalMatched }) {
+
+export const FilterBar = memo(function FilterBar({
+    filters,
+    onFilterChange,
+    isInsightsOpen,
+    onToggleInsights,
+    activeFilterCount = 0,
+    totalMatched
+}) {
     const [localFilters, setLocalFilters] = useState(filters);
     const [prevFilters, setPrevFilters] = useState(filters);
-    // ⚡ Bolt: Derived state during render to avoid cascading re-renders and react-hooks/set-state-in-effect error
     if (filters !== prevFilters) {
         setPrevFilters(filters);
         setLocalFilters(filters);
     }
 
     const searchId = useId();
-
-    // Debounced search value - waits 400ms after user stops typing.
-    //
-    // The `cancel` handle is load-bearing, not defensive. "Clear search" writes
-    // straight to the parent, so without cancelling, the timer that was armed by
-    // the last keystroke still held the old term and fired it back 400 ms later:
-    // `onFilterChange` was called with `{search: ""}` and then again with
-    // `{search: "sunset"}`, the input visibly repopulated with the term it had
-    // just been told to delete, and the filter was never cleared. Measured on
-    // the component before this change.
     const [debouncedSearch, cancelDebouncedSearch] = useDebouncedValue(localFilters.search, 400);
 
-    // Apply debounced search to parent
     useEffect(() => {
         if (debouncedSearch !== filters.search) {
             onFilterChange({ ...filters, search: debouncedSearch });
@@ -40,34 +35,33 @@ export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isIn
     };
 
     return (
-        <div className="relative mb-6">
-            <div className="flex flex-col md:flex-row gap-2">
-                {/* Search Input */}
-                <div className="relative w-full md:flex-1">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" size={18} />
+        <div className="relative">
+            <div className="flex flex-col sm:flex-row gap-1.5">
+                <div className="relative w-full sm:flex-1">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--atelier-text-muted)]" size={15} />
                     <input
                         id={searchId}
                         type="text"
                         aria-label="Search filters"
-                        placeholder="Search images, prompts, models, parameters..."
+                        placeholder="Search prompts, models, LoRAs, seeds…"
                         value={localFilters.search || ''}
                         onChange={(e) => setLocalFilters(prev => ({ ...prev, search: e.target.value }))}
-                        className="w-full bg-gray-800 border border-gray-700 rounded-xl pl-10 pr-10 py-2.5 text-white focus:ring-2 focus:ring-blue-500 outline-none"
+                        className="w-full h-9 bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] rounded-xl pl-9 pr-8 text-sm text-[var(--atelier-text)] placeholder:text-[var(--atelier-text-muted)] focus:border-[var(--atelier-accent)] focus:ring-2 focus:ring-[var(--atelier-accent-soft)] outline-none transition-colors"
                     />
                     {filters.search && (
                         <button
+                            type="button"
                             onClick={handleClear}
                             aria-label="Clear search"
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-white transition-colors"
+                            className="no-touch-padding absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] transition-colors cursor-pointer"
                         >
-                            <X size={16} />
+                            <X size={14} />
                         </button>
                     )}
                 </div>
-                
-                {/* Sort Dropdown */}
-                <div className="flex items-center gap-2 w-full md:w-auto">
-                    <div className="flex-1 md:flex-none md:w-48">
+
+                <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                    <div className="flex-1 sm:flex-none sm:w-36">
                         <select
                             aria-label="Sort images"
                             value={localFilters.sort?.startsWith('random') ? 'random' : (localFilters.sort || 'date_desc')}
@@ -83,16 +77,17 @@ export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isIn
                                 setLocalFilters(newFilters);
                                 onFilterChange(newFilters);
                             }}
-                            className="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-2.5 text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none"
+                            className="w-full h-9 bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] rounded-xl px-3 text-xs font-medium text-[var(--atelier-text)] focus:border-[var(--atelier-accent)] outline-none cursor-pointer"
                         >
                             <option value="date_desc">Newest First</option>
                             <option value="date_asc">Oldest First</option>
                             <option value="random">Random</option>
                         </select>
                     </div>
+
                     {localFilters.sort?.startsWith('random') && (
-                        <div className="flex items-center gap-1 bg-gray-800 border border-gray-700 rounded-xl p-1 h-[42px] flex-1 md:flex-none">
-                            <input 
+                        <div className="flex items-center gap-1 bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] rounded-xl px-1.5 h-9 flex-1 sm:flex-none">
+                            <input
                                 type="text"
                                 aria-label="Random seed"
                                 placeholder="Seed"
@@ -104,9 +99,10 @@ export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isIn
                                     setLocalFilters(newFilters);
                                     onFilterChange(newFilters);
                                 }}
-                                className="w-full md:w-24 min-w-0 bg-transparent border-none text-sm text-gray-300 px-2 outline-none focus:ring-0"
+                                className="w-full sm:w-20 min-w-0 bg-transparent border-none text-xs font-mono text-[var(--atelier-text-secondary)] px-1 outline-none"
                             />
                             <button
+                                type="button"
                                 onClick={() => {
                                     const newSeed = Math.random().toString(36).substring(2, 10);
                                     safeSetItem('gallery_random_seed', newSeed);
@@ -115,11 +111,10 @@ export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isIn
                                     onFilterChange(newFilters);
                                 }}
                                 title="Re-roll random seed"
-                                className="p-1.5 text-gray-400 hover:text-white rounded-lg hover:bg-gray-700 transition-colors"
+                                aria-label="Re-roll random seed"
+                                className="no-touch-padding p-1 text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] rounded-lg transition-colors cursor-pointer"
                             >
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                                </svg>
+                                <Shuffle size={13} />
                             </button>
                         </div>
                     )}
@@ -130,22 +125,22 @@ export const FilterBar = memo(function FilterBar({ filters, onFilterChange, isIn
                             onClick={onToggleInsights}
                             aria-expanded={Boolean(isInsightsOpen)}
                             data-testid="toggle-gallery-insights"
-                            className={`px-3 py-2.5 rounded-xl border text-sm font-medium flex items-center gap-2 transition-colors shrink-0 ${
+                            className={`no-touch-padding h-9 px-3 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer ${
                                 isInsightsOpen || activeFilterCount > 0
-                                    ? 'bg-blue-600/20 border-blue-500/40 text-blue-300'
-                                    : 'bg-gray-800 border-gray-700 text-gray-300 hover:bg-gray-700 hover:text-white'
+                                    ? 'bg-[var(--atelier-accent-soft)] border-[color-mix(in_oklch,var(--atelier-accent)_35%,transparent)] text-[var(--atelier-accent)]'
+                                    : 'bg-[var(--atelier-sunken)] border-[var(--atelier-border)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] hover:border-[var(--atelier-border-strong)]'
                             }`}
                             title="Toggle timeline histogram and model/tag filters"
                         >
-                            <SlidersHorizontal size={16} aria-hidden="true" />
+                            <SlidersHorizontal size={14} aria-hidden="true" />
                             <span>Filters</span>
                             {activeFilterCount > 0 ? (
-                                <span className="px-1.5 py-0.5 rounded-full bg-blue-500 text-white text-2xs font-bold">
+                                <span className="px-1.5 py-0.5 rounded-full bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)] text-2xs font-bold tabular-nums">
                                     {activeFilterCount}
                                 </span>
                             ) : typeof totalMatched === 'number' ? (
-                                <span className="hidden sm:inline text-2xs text-gray-400">
-                                    ({totalMatched.toLocaleString()})
+                                <span className="hidden md:inline text-2xs text-[var(--atelier-text-muted)] tabular-nums">
+                                    {totalMatched.toLocaleString()}
                                 </span>
                             ) : null}
                         </button>

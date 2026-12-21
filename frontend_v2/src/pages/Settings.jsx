@@ -12,6 +12,9 @@ import { useGeneratorStore } from '../store/generatorStore';
 import { useBranding, useSaveBranding } from '../hooks/useBranding';
 import { QueryErrorState } from '../components/common/QueryState';
 import { useLLMProviderStatus, useLLMRouting, useLLMCatalog } from '../hooks/useLLMProviderStatus';
+import SystemHubNav from '../components/system/SystemHubNav';
+import AppearanceSettingsSection from '../components/settings/AppearanceSettingsSection';
+import { Slider } from '../components/ui/Slider';
 import React, { useCallback, useEffect, useRef } from 'react';
 
 
@@ -152,6 +155,7 @@ export default function Settings() {
     const queryClient = useQueryClient();
 
     const [activeTab, setActiveTab] = useState('ui');
+    const [settingsSearch, setSettingsSearch] = useState('');
     const [resetting, setResetting] = useState(false);
 
     // `generator.default_checkpoint` and `generator.prompt_shortcuts` live on
@@ -221,15 +225,18 @@ export default function Settings() {
     };
 
     const tabs = [
-        { id: 'ai', label: 'AI / LLM', icon: Brain },
-        { id: 'branding', label: 'Branding', icon: SettingsIcon },
-        { id: 'ui', label: 'UI / UX', icon: SettingsIcon },
-        { id: 'gallery', label: 'Gallery', icon: SettingsIcon },
-        { id: 'models', label: 'Models', icon: SettingsIcon },
-        { id: 'generator', label: 'Generator', icon: SettingsIcon },
-        { id: 'backend', label: 'Backend', icon: Server },
+        { id: 'ui', label: 'Appearance & UI', icon: SettingsIcon, keywords: 'theme dark light obsidian grid columns toast animation cache rail' },
+        { id: 'ai', label: 'AI / LLM', icon: Brain, keywords: 'prompts tts rag temperature context idle simulation' },
+        { id: 'gallery', label: 'Gallery', icon: SettingsIcon, keywords: 'items refresh auto silent' },
+        { id: 'generator', label: 'Generator', icon: Sparkles, keywords: 'checkpoint seed preview redirect shortcuts' },
+        { id: 'models', label: 'Models', icon: SettingsIcon, keywords: 'pagination manager' },
+        { id: 'branding', label: 'Branding', icon: SettingsIcon, keywords: 'logo title favicon app name' },
+        { id: 'backend', label: 'Backend', icon: Server, keywords: 'jobs concurrency timeout retries thumbnail cors gzip roleplay' },
     ];
 
+    const filteredTabs = settingsSearch.trim()
+        ? tabs.filter((t) => `${t.label} ${t.keywords}`.toLowerCase().includes(settingsSearch.trim().toLowerCase()))
+        : tabs;
 
     return (
         <motion.div
@@ -238,52 +245,65 @@ export default function Settings() {
             exit={{ opacity: 0 }}
             className="w-full"
         >
-            <div className="max-w-6xl mx-auto space-y-4 md:space-y-8">
-                {/* Header */}
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 glass-panel p-4 md:p-6 rounded-3xl border border-white/5 shadow-2xl">
-                    <div className="flex items-center gap-5">
-                        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-500/20 to-purple-500/20 border border-white/10 shadow-inner">
-                            <SettingsIcon className="text-blue-400 drop-shadow-[0_0_10px_rgba(59,130,246,0.5)]" size={32} />
-                        </div>
-                        <div>
-                            <h1 className="text-2xl md:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-purple-500 tracking-tight drop-shadow-md">
-                                Settings
-                            </h1>
-                            <p className="text-gray-400 font-medium tracking-wide mt-1">Customize your ComfyUI experience</p>
-                        </div>
+            <div className="max-w-7xl mx-auto space-y-5">
+                <SystemHubNav />
+
+                {/* Clean Atelier Settings Header */}
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4 pb-4 border-b border-[var(--atelier-border)]">
+                    <div>
+                        <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--atelier-text)]">
+                            Settings
+                        </h1>
+                        <p className="text-xs text-[var(--atelier-text-secondary)] mt-1">
+                            Appearance, studio defaults, AI preferences, and backend runtime configuration.
+                        </p>
                     </div>
 
-                    <button
-                        onClick={handleResetAll}
-                        disabled={resetting}
-                        className="px-6 py-3 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 hover:border-red-500/40 rounded-xl text-red-400 hover:text-red-300 font-bold tracking-wide flex items-center gap-3 transition-all duration-300 shadow-inner group disabled:opacity-50"
-                    >
-                        <RotateCcw size={20} className="group-hover:-rotate-180 transition-transform duration-500" />
-                        {resetting ? 'Resetting…' : 'Reset All'}
-                    </button>
+                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                        <input
+                            type="search"
+                            value={settingsSearch}
+                            onChange={(e) => setSettingsSearch(e.target.value)}
+                            aria-label="Filter settings categories"
+                            placeholder="Filter settings…"
+                            className="flex-1 sm:w-52 h-9 rounded-xl bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] px-3 text-xs text-[var(--atelier-text)] placeholder:text-[var(--atelier-text-muted)] focus:outline-none focus:border-[var(--atelier-accent)]"
+                        />
+                        <button
+                            type="button"
+                            onClick={handleResetAll}
+                            disabled={resetting}
+                            className="no-touch-padding h-9 px-3.5 bg-[color-mix(in_oklch,var(--atelier-danger)_12%,transparent)] hover:bg-[color-mix(in_oklch,var(--atelier-danger)_20%,transparent)] border border-[color-mix(in_oklch,var(--atelier-danger)_28%,transparent)] rounded-xl text-[var(--atelier-danger)] text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 shrink-0 cursor-pointer"
+                        >
+                            <RotateCcw size={14} />
+                            {resetting ? 'Resetting…' : 'Reset All'}
+                        </button>
+                    </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
-                    {/* Sidebar Tabs */}
-                    <div className="md:col-span-3 space-y-2 glass-panel p-4 rounded-3xl border border-white/5 shadow-2xl h-fit sticky top-8">
-                        <div className="px-4 py-2 mb-2 text-xs font-bold uppercase tracking-widest text-gray-500">Categories</div>
-                        {tabs.map(tab => (
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+                    {/* Linear-Style Sidebar Category Nav */}
+                    <div className="md:col-span-3 space-y-1 atelier-surface p-2.5 rounded-2xl h-fit md:sticky md:top-4">
+                        <div className="px-3 py-1.5 text-2xs font-semibold uppercase tracking-[0.14em] text-[var(--atelier-text-muted)]">
+                            Categories
+                        </div>
+                        {filteredTabs.map(tab => (
                             <button
                                 key={tab.id}
+                                type="button"
                                 onClick={() => setActiveTab(tab.id)}
-                                className={`w-full flex items-center gap-4 px-5 py-4 rounded-2xl font-bold tracking-wide transition-all duration-300 shadow-inner ${activeTab === tab.id
-                                    ? 'bg-gradient-to-r from-blue-600/20 to-violet-600/20 border border-blue-500/30 text-white shadow-[0_0_15px_rgba(59,130,246,0.1)]'
-                                    : 'bg-white/5 border border-transparent text-gray-400 hover:bg-white/10 hover:text-white'
+                                className={`no-touch-padding w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${activeTab === tab.id
+                                    ? 'bg-[var(--atelier-accent-soft)] border border-[color-mix(in_oklch,var(--atelier-accent)_30%,transparent)] text-[var(--atelier-text)]'
+                                    : 'border border-transparent text-[var(--atelier-text-secondary)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_5%,transparent)] hover:text-[var(--atelier-text)]'
                                     }`}
                             >
-                                <tab.icon size={20} className={activeTab === tab.id ? 'text-blue-400' : 'text-gray-500'} />
-                                {tab.label}
+                                <tab.icon size={15} className={activeTab === tab.id ? 'text-[var(--atelier-accent)]' : 'text-[var(--atelier-text-muted)]'} />
+                                <span className="truncate">{tab.label}</span>
                             </button>
                         ))}
                     </div>
 
                     {/* Content Area */}
-                    <div className="md:col-span-9 glass-panel rounded-3xl border border-white/5 shadow-2xl p-8 min-h-[60vh]">
+                    <div className="md:col-span-9 atelier-surface rounded-2xl p-5 sm:p-6 min-h-[60vh]">
                         {activeTab === 'ai' && (<AISettings />)}
 
                         {activeTab === 'branding' && (<BrandingSettings />)}
@@ -964,28 +984,26 @@ function BrandingSettings() {
 // UI Settings Component
 function UISettings({ settings, onUpdate, onReset }) {
     return (
-        <div className="space-y-4 md:space-y-8 animate-in fade-in duration-500">
-            <div className="flex justify-between items-end pb-6 border-b border-white/5">
-                <h2 className="text-2xl font-bold tracking-wide text-white">UI / UX Settings</h2>
-                <button onClick={onReset} className="px-5 py-2.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-gray-300 hover:text-white font-bold tracking-wide flex items-center gap-2 transition-all duration-300 shadow-inner">
-                    <RotateCcw size={16} /> Reset
+        <div className="space-y-6 animate-in fade-in duration-300">
+            <div className="flex justify-between items-center pb-4 border-b border-[var(--atelier-border)]">
+                <div>
+                    <h2 className="font-display text-xl font-semibold text-[var(--atelier-text)]">Appearance &amp; UI</h2>
+                    <p className="text-xs text-[var(--atelier-text-muted)] mt-0.5">Theme presets, gallery defaults, motion, and cache timings.</p>
+                </div>
+                <button
+                    type="button"
+                    onClick={onReset}
+                    className="no-touch-padding h-8 px-3 bg-[var(--atelier-sunken)] hover:border-[var(--atelier-border-strong)] border border-[var(--atelier-border)] rounded-xl text-xs font-medium text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                    <RotateCcw size={13} /> Reset
                 </button>
             </div>
 
-            <div className="grid gap-6">
-                {/* Default View Mode */}
+            <AppearanceSettingsSection settings={settings} onUpdate={onUpdate} />
+
+            <div className="grid gap-5">
                 <SettingGroup title="Default View Mode" description="Choose the default view mode for the gallery">
                     <select
-                        /* The value is coerced into the vocabulary before it
-                           reaches the DOM. A `<select>` whose value has no
-                           matching `<option>` renders *blank* — which is what
-                           happened here: the live gallery mode and this
-                           preference were the same key, the live mode could be
-                           `session` (reachable from the Dashboard toggle, with
-                           no option for it anywhere), and a user landing on this
-                           select while in the session view saw an empty
-                           dropdown. Deriving the options from the one
-                           vocabulary also stops the two lists drifting again. */
                         value={
                             GALLERY_VIEW_MODES.includes(settings.defaultViewMode)
                                 ? settings.defaultViewMode
@@ -993,7 +1011,7 @@ function UISettings({ settings, onUpdate, onReset }) {
                         }
                         onChange={(e) => onUpdate('defaultViewMode', e.target.value)}
                         aria-label="Default view mode"
-                        className="w-full lg:w-64 max-w-full min-w-0 bg-[#0B0E14]/80 border border-white/10 rounded-xl p-3 text-white font-medium focus:ring-2 focus:ring-blue-500/50 shadow-inner glow-focus outline-none"
+                        className="w-full lg:w-64 max-w-full min-w-0 h-9 bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] rounded-xl px-3 text-sm text-[var(--atelier-text)] font-medium focus:border-[var(--atelier-accent)] focus:ring-2 focus:ring-[var(--atelier-accent-soft)] outline-none"
                     >
                         {GALLERY_VIEW_MODES.map((mode) => (
                             <option key={mode} value={mode}>
@@ -1003,39 +1021,40 @@ function UISettings({ settings, onUpdate, onReset }) {
                     </select>
                 </SettingGroup>
 
-                {/* Default Grid Columns */}
                 <SettingGroup title="Default Grid Columns" description="Number of columns in grid view">
-                    <div className="flex items-center gap-5">
-                        <input
-                            type="range"
-                            aria-label="Default gallery grid columns"
-                            min="2"
-                            max="8"
+                    <div className="flex items-center gap-4 w-full sm:w-64">
+                        <Slider
+                            ariaLabel="Default gallery grid columns"
+                            min={2}
+                            max={8}
+                            step={1}
                             value={settings.defaultGridColumns}
-                            onChange={(e) => onUpdate('defaultGridColumns', parseInt(e.target.value))}
-                            className="w-full md:w-64 accent-blue-500"
+                            onValueChange={(v) => onUpdate('defaultGridColumns', v)}
+                            className="flex-1"
                         />
-                        <span className="text-white font-bold text-lg w-8 text-center bg-white/5 py-1 rounded-lg border border-white/5">{settings.defaultGridColumns}</span>
+                        <span className="text-[var(--atelier-text)] font-mono text-xs font-semibold w-12 text-center bg-[var(--atelier-sunken)] py-1.5 rounded-lg border border-[var(--atelier-border)] tabular-nums shrink-0">
+                            {settings.defaultGridColumns}
+                        </span>
                     </div>
                 </SettingGroup>
 
-                {/* Toast Duration */}
                 <SettingGroup
                     title="Toast Success Duration"
                     description="How long success toasts stay visible (milliseconds)"
                 >
-                    <div className="flex items-center gap-5">
-                        <input
-                            type="range"
-                            aria-label="Success toast duration"
-                            min="1000"
-                            max="10000"
-                            step="500"
+                    <div className="flex items-center gap-4 w-full sm:w-64">
+                        <Slider
+                            ariaLabel="Success toast duration"
+                            min={1000}
+                            max={10000}
+                            step={500}
                             value={settings.toastSuccessDuration}
-                            onChange={(e) => onUpdate('toastSuccessDuration', parseInt(e.target.value))}
-                            className="w-full md:w-64 accent-green-500"
+                            onValueChange={(v) => onUpdate('toastSuccessDuration', v)}
+                            className="flex-1"
                         />
-                        <span className="text-white font-bold text-sm w-20 text-center bg-white/5 py-1.5 rounded-lg border border-white/5">{settings.toastSuccessDuration}ms</span>
+                        <span className="text-[var(--atelier-text)] font-mono text-xs font-semibold w-20 text-center bg-[var(--atelier-sunken)] py-1.5 rounded-lg border border-[var(--atelier-border)] tabular-nums shrink-0">
+                            {settings.toastSuccessDuration}ms
+                        </span>
                     </div>
                 </SettingGroup>
 
@@ -1043,66 +1062,70 @@ function UISettings({ settings, onUpdate, onReset }) {
                     title="Toast Error Duration"
                     description="How long error toasts stay visible (milliseconds)"
                 >
-                    <div className="flex items-center gap-5">
-                        <input
-                            type="range"
-                            aria-label="Error toast duration"
-                            min="1000"
-                            max="10000"
-                            step="500"
+                    <div className="flex items-center gap-4 w-full sm:w-64">
+                        <Slider
+                            ariaLabel="Error toast duration"
+                            min={1000}
+                            max={10000}
+                            step={500}
                             value={settings.toastErrorDuration}
-                            onChange={(e) => onUpdate('toastErrorDuration', parseInt(e.target.value))}
-                            className="w-full md:w-64 accent-red-500"
+                            onValueChange={(v) => onUpdate('toastErrorDuration', v)}
+                            className="flex-1"
                         />
-                        <span className="text-white font-bold text-sm w-20 text-center bg-white/5 py-1.5 rounded-lg border border-white/5">{settings.toastErrorDuration}ms</span>
+                        <span className="text-[var(--atelier-text)] font-mono text-xs font-semibold w-20 text-center bg-[var(--atelier-sunken)] py-1.5 rounded-lg border border-[var(--atelier-border)] tabular-nums shrink-0">
+                            {settings.toastErrorDuration}ms
+                        </span>
                     </div>
                 </SettingGroup>
 
-                {/* Animation Duration */}
                 <SettingGroup title="Animation Duration" description="Speed of page transition and modal animations (milliseconds)">
-                    <div className="flex items-center gap-5">
-                        <input
-                            type="range"
-                            aria-label="Animation duration"
-                            min="0"
-                            max="500"
-                            step="50"
+                    <div className="flex items-center gap-4 w-full sm:w-64">
+                        <Slider
+                            ariaLabel="Animation duration"
+                            min={0}
+                            max={500}
+                            step={50}
                             value={settings.animationDuration}
-                            onChange={(e) => onUpdate('animationDuration', parseInt(e.target.value))}
-                            className="w-full md:w-64 accent-purple-500"
+                            onValueChange={(v) => onUpdate('animationDuration', v)}
+                            className="flex-1"
                         />
-                        <span className="text-white font-bold text-sm w-20 text-center bg-white/5 py-1.5 rounded-lg border border-white/5">{settings.animationDuration}ms</span>
+                        <span className="text-[var(--atelier-text)] font-mono text-xs font-semibold w-20 text-center bg-[var(--atelier-sunken)] py-1.5 rounded-lg border border-[var(--atelier-border)] tabular-nums shrink-0">
+                            {settings.animationDuration}ms
+                        </span>
                     </div>
                 </SettingGroup>
 
-                {/* Query Cache Times */}
                 <SettingGroup title="Data Stale Time" description="How long data is considered fresh before refetching (minutes)">
-                    <div className="flex items-center gap-5">
-                        <input
-                            type="range"
-                            aria-label="Query stale time"
-                            min="1"
-                            max="30"
+                    <div className="flex items-center gap-4 w-full sm:w-64">
+                        <Slider
+                            ariaLabel="Query stale time"
+                            min={1}
+                            max={30}
+                            step={1}
                             value={settings.queryStaleTime / 60000}
-                            onChange={(e) => onUpdate('queryStaleTime', parseInt(e.target.value) * 60000)}
-                            className="w-full md:w-64 accent-blue-500"
+                            onValueChange={(v) => onUpdate('queryStaleTime', v * 60000)}
+                            className="flex-1"
                         />
-                        <span className="text-white font-bold text-sm w-20 text-center bg-white/5 py-1.5 rounded-lg border border-white/5">{settings.queryStaleTime / 60000} min</span>
+                        <span className="text-[var(--atelier-text)] font-mono text-xs font-semibold w-20 text-center bg-[var(--atelier-sunken)] py-1.5 rounded-lg border border-[var(--atelier-border)] tabular-nums shrink-0">
+                            {settings.queryStaleTime / 60000} min
+                        </span>
                     </div>
                 </SettingGroup>
 
                 <SettingGroup title="Cache Time" description="How long data is kept in cache (minutes)">
-                    <div className="flex items-center gap-5">
-                        <input
-                            type="range"
-                            aria-label="Query cache time"
-                            min="1"
-                            max="60"
+                    <div className="flex items-center gap-4 w-full sm:w-64">
+                        <Slider
+                            ariaLabel="Query cache time"
+                            min={1}
+                            max={60}
+                            step={1}
                             value={settings.queryCacheTime / 60000}
-                            onChange={(e) => onUpdate('queryCacheTime', parseInt(e.target.value) * 60000)}
-                            className="w-full md:w-64 accent-blue-500"
+                            onValueChange={(v) => onUpdate('queryCacheTime', v * 60000)}
+                            className="flex-1"
                         />
-                        <span className="text-white font-bold text-sm w-20 text-center bg-white/5 py-1.5 rounded-lg border border-white/5">{settings.queryCacheTime / 60000} min</span>
+                        <span className="text-[var(--atelier-text)] font-mono text-xs font-semibold w-20 text-center bg-[var(--atelier-sunken)] py-1.5 rounded-lg border border-[var(--atelier-border)] tabular-nums shrink-0">
+                            {settings.queryCacheTime / 60000} min
+                        </span>
                     </div>
                 </SettingGroup>
             </div>
@@ -1485,21 +1508,13 @@ function GeneratorSettings({ settings, onUpdate, onReset, onMirrorDefaultCheckpo
 // Reusable Setting Group Component
 function SettingGroup({ title, description, children, action }) {
     return (
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6 pb-6 border-b border-white/5 last:border-0 last:pb-0">
-            {/* `lg:` not `md:` on the parent, and `min-w-0` on both halves, are
-                both load-bearing. A <select>'s automatic minimum width is its
-                longest option, so flex-shrink cannot bring a 256px control
-                inside a 768px tablet row however much `min-w-0` is added, and
-                the label block's own automatic minimum is its longest word. The
-                app root clips the excess with `overflow-x-hidden`, so the
-                control was 11px outside the viewport and unreachable. Stacking
-                below `lg` also reads better on a tablet. */}
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-5 border-b border-[var(--atelier-border)] last:border-0 last:pb-0">
             <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-3">
-                    <h3 className="font-bold text-white tracking-wide">{title}</h3>
+                <div className="flex items-center gap-2.5">
+                    <h3 className="text-sm font-semibold text-[var(--atelier-text)]">{title}</h3>
                     {action}
                 </div>
-                <p className="text-sm font-medium text-gray-400 mt-1">{description}</p>
+                <p className="text-xs text-[var(--atelier-text-secondary)] mt-0.5">{description}</p>
             </div>
             <div className="lg:shrink-0 min-w-0 max-w-full w-full lg:w-auto lg:max-w-md">
                 {children}

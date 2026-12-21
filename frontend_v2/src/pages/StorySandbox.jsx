@@ -14,6 +14,7 @@ import EmptyState from '../components/EmptyState';
 import { useConfirmation } from '../store/confirmationStore';
 import { useCollections } from '../hooks/useCollections';
 import { addImagesToCollection } from '../api/collectionsApi';
+import { chronicleApi } from '../api/chronicleApi';
 import { buildQueryKey, QUERY_KEYS } from '../constants/queryKeys';
 import { resolveWorldMood } from '../utils/worldMood';
 import PlayShell from '../components/workspace/PlayShell';
@@ -1194,6 +1195,26 @@ export default function StorySandbox() {
      
     }, [activeStoryId, activeChapterId, editorContent, isStreaming, updateChapter]);
 
+    const [isUpgradingChronicle, setIsUpgradingChronicle] = useState(false);
+
+    const handleUpgradeToChronicle = useCallback(async () => {
+        if (!activeStoryId || isUpgradingChronicle) return;
+        setIsUpgradingChronicle(true);
+        const toastId = toast.loading('Upgrading Story into a Unified Chronicle…');
+        try {
+            const res = await chronicleApi.upgradeStoryToChronicle(activeStoryId);
+            toast.success(
+                `Upgraded ${res.chapter_count} chapter${res.chapter_count === 1 ? '' : 's'} into a Unified Chronicle!`,
+                { id: toastId }
+            );
+            navigate(`/chat/${res.chat_id}`);
+        } catch (err) {
+            toast.error(err?.message || 'Failed to upgrade story', { id: toastId });
+        } finally {
+            setIsUpgradingChronicle(false);
+        }
+    }, [activeStoryId, isUpgradingChronicle, navigate]);
+
     const handleStartChat = useCallback(async () => {
         if (!activeStoryId) return;
         try {
@@ -1459,6 +1480,8 @@ export default function StorySandbox() {
                                     onExport={handleExportStory}
                                     onStartChat={handleStartChat}
                                     isStartingChat={startChat.isPending}
+                                    onUpgradeToChronicle={handleUpgradeToChronicle}
+                                    isUpgradingChronicle={isUpgradingChronicle}
                                     onOpenOriginChat={(chatId) => navigate(`/chat/${chatId}`)}
                                     onScanWorldbuilding={handleScanWorldbuilding}
                                     isDiscoveringWorld={discoverWorldbuilding.isPending}
@@ -1467,6 +1490,26 @@ export default function StorySandbox() {
                                     isPublished={activeStory?.is_published}
                                     onOpenRevisions={activeChapterId ? () => setRevisionsOpen(true) : undefined}
                                 />
+                                {activeStory && (
+                                    <div
+                                        data-testid="legacy-story-banner"
+                                        className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-[color-mix(in_oklch,var(--atelier-warning)_25%,var(--atelier-border))] bg-[color-mix(in_oklch,var(--atelier-surface)_90%,var(--atelier-warning)_5%)] text-xs"
+                                    >
+                                        <span className="text-[var(--atelier-text-secondary)]">
+                                            <strong className="font-semibold text-[var(--atelier-warning)]">Legacy Story</strong>
+                                            {' '}— New sessions use the Unified Chronicle (dialogue, prose, cutaways &amp; Book View together).
+                                        </span>
+                                        <button
+                                            type="button"
+                                            disabled={isUpgradingChronicle}
+                                            onClick={handleUpgradeToChronicle}
+                                            className="no-touch-padding inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)] text-2xs font-semibold hover:brightness-110 disabled:opacity-50 transition-all cursor-pointer shrink-0"
+                                        >
+                                            <Sparkles size={11} aria-hidden="true" />
+                                            {isUpgradingChronicle ? 'Upgrading…' : 'Upgrade copy to Chronicle'}
+                                        </button>
+                                    </div>
+                                )}
                                 <StoryEditor
                                     isSourceMode={isSourceMode}
                                     onToggleSourceMode={() => setIsSourceMode((v) => !v)}

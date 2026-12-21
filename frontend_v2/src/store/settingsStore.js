@@ -43,6 +43,9 @@ export const SESSION_VIEW_MODE = 'session';
 
 const DEFAULT_SETTINGS = {
     ui: {
+        theme: 'obsidian',           // 'obsidian' | 'midnight' | 'charcoal' | 'daylight'
+        ambientWorldTint: true,      // subtly tint ambient backdrop from active world cover
+        railExpanded: false,         // desktop icon rail expanded (220px) vs slim (56px)
         defaultViewMode: 'grid',    // one of GALLERY_VIEW_MODES
         defaultGridColumns: 4,       // columns shown in grid view
         // The live gallery view, written by every in-page view toggle and read

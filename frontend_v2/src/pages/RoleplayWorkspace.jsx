@@ -19,6 +19,7 @@ import clsx from 'clsx';
 import { useChats } from '../hooks/useChats';
 import { useStories } from '../hooks/useStories';
 import { useWorlds } from '../hooks/useWorlds';
+import { useCharacters } from '../hooks/useCharacters';
 import { useWorldVaultDashboard } from '../hooks/useWorldVaultSearch';
 import { useProvidersHealth } from '../hooks/useLLMProviderStatus';
 import OnboardingWizard from '../components/onboarding/OnboardingWizard';
@@ -30,6 +31,8 @@ import { bucketWorldId } from '../components/workspace/worldScope';
 import { isSetupComplete, markSetupComplete } from '../utils/setupComplete';
 import { EXPERT_TOOLS } from '../constants/navigation';
 import { resolveArtUrl } from '../utils/assetUrl';
+import { useWorldAmbientTint } from '../utils/worldAmbient';
+import { withViewTransition } from '../utils/viewTransition';
 
 const charAvatarUrl = (charId) => (charId ? `/api/v2/characters/${charId}/avatar` : null);
 
@@ -49,7 +52,14 @@ const formatUpdated = (value) => {
 const worldAccent = (name) => {
     let hash = 0;
     for (let i = 0; i < (name || '').length; i += 1) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-    return ['#22d3ee', '#f59e0b', '#34d399', '#f472b6', '#a78bfa', '#fb923c'][hash % 6];
+    return [
+        'oklch(0.74 0.14 210)',
+        'oklch(0.78 0.15 75)',
+        'oklch(0.76 0.15 155)',
+        'oklch(0.74 0.16 340)',
+        'oklch(0.72 0.16 285)',
+        'oklch(0.76 0.15 48)',
+    ][hash % 6];
 };
 
 export default function RoleplayWorkspace() {
@@ -79,6 +89,14 @@ export default function RoleplayWorkspace() {
     const { data: storyData, isLoading: storiesLoading } = storiesQuery;
     const { data: worldData } = worldsQuery;
     const { data: vault } = vaultQuery;
+    const { data: allCharacters = [] } = useCharacters();
+    const charHasAvatar = useMemo(() => {
+        const set = new Set();
+        for (const ch of Array.isArray(allCharacters) ? allCharacters : []) {
+            if (ch?.id && ch?.avatar_path) set.add(ch.id);
+        }
+        return set;
+    }, [allCharacters]);
 
     // This is the app's only front door (`/` redirects here), and it had no
     // `isError` branch on any of its four queries. A failed fetch rendered
@@ -112,6 +130,14 @@ export default function RoleplayWorkspace() {
 
     const heroSession = sessions[0] || null;
     const recentSessions = sessions.slice(1, 7);
+    const activeHeroWorld = useMemo(
+        () => (heroSession ? worlds.find((w) => w.id === (heroSession.world_id || bucketId)) : null),
+        [heroSession, worlds, bucketId]
+    );
+    const activeHeroBanner = resolveArtUrl(
+        activeHeroWorld?.resolved_cover_image_path || activeHeroWorld?.cover_image_path
+    );
+    useWorldAmbientTint(activeHeroBanner, activeHeroWorld?.name || '');
 
     // World-first grouping: every world gets a card; its latest session (chat
     // or story) supplies the ribbon clock. The bucket sorts last.
@@ -184,25 +210,32 @@ export default function RoleplayWorkspace() {
                 {!isLoading && !sessionsError && heroSession && (() => {
                     const heroWorld = worlds.find((w) => w.id === (heroSession.world_id || bucketId));
                     const heroBanner = resolveArtUrl(heroWorld?.resolved_cover_image_path || heroWorld?.cover_image_path);
-                    const heroAvatar = charAvatarUrl(heroSession.character_id);
+                    const heroAvatar = charHasAvatar.has(heroSession.character_id)
+                        ? charAvatarUrl(heroSession.character_id)
+                        : null;
                     return (
                         <section
                             aria-label="Continue where you left off"
-                            className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-purple-950/50 via-slate-950/75 to-cyan-950/40 p-6 sm:p-8 shadow-2xl"
+                            className="relative overflow-hidden rounded-3xl border border-[var(--atelier-border-strong)] atelier-surface p-6 sm:p-8 shadow-2xl"
                         >
                             {heroBanner && (
                                 <img
                                     src={heroBanner}
                                     alt=""
-                                    className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-25 blur-[1px]"
+                                    className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30 blur-[1px]"
                                     onError={(e) => { e.currentTarget.style.display = 'none'; }}
                                 />
                             )}
-                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0B0E14]/90 via-[#0B0E14]/70 to-[#0B0E14]/45" />
-                            <div className="absolute -right-16 -top-24 h-64 w-64 rounded-full bg-cyan-500/15 blur-3xl" />
+                            <div
+                                className="pointer-events-none absolute inset-0"
+                                style={{
+                                    background:
+                                        'linear-gradient(to right, color-mix(in oklch, var(--atelier-canvas) 92%, transparent), color-mix(in oklch, var(--atelier-canvas) 72%, transparent) 55%, color-mix(in oklch, var(--atelier-canvas) 45%, transparent))',
+                                }}
+                            />
                             <div className="relative flex flex-col gap-5 sm:flex-row sm:items-center">
                                 {heroAvatar && (
-                                    <div className="h-20 w-20 sm:h-24 sm:w-24 shrink-0 rounded-2xl overflow-hidden border border-white/15 bg-slate-900/80 shadow-xl">
+                                    <div className="h-20 w-20 sm:h-24 sm:w-24 shrink-0 rounded-2xl overflow-hidden border border-[var(--atelier-border-strong)] bg-[var(--atelier-sunken)] shadow-xl">
                                         <img
                                             src={heroAvatar}
                                             alt=""
@@ -212,24 +245,24 @@ export default function RoleplayWorkspace() {
                                     </div>
                                 )}
                                 <div className="min-w-0 flex-1">
-                                    <div className="mb-1 flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300">
-                                        Continue · {heroSession.kind}
+                                    <div className="mb-1 flex flex-wrap items-center gap-2 text-2xs font-semibold uppercase tracking-[0.18em] text-[var(--atelier-accent)]">
+                                        Continue · {heroSession.kind === 'chat' ? 'Chronicle' : 'Legacy Story'}
                                         {clockLabelFor(heroSession) && (
-                                            <span className="normal-case tracking-normal text-slate-300">· {clockLabelFor(heroSession)}</span>
+                                            <span className="normal-case tracking-normal text-[var(--atelier-text-secondary)]">· {clockLabelFor(heroSession)}</span>
                                         )}
                                     </div>
-                                    <h2 className="truncate text-2xl font-bold text-white sm:text-3xl">
+                                    <h2 className="truncate font-display text-2xl font-semibold text-[var(--atelier-text)] sm:text-3xl">
                                         {heroSession.name || heroSession.title || 'Untitled session'}
                                     </h2>
-                                    <p className="mt-1 text-sm text-slate-400">
+                                    <p className="mt-1 text-sm text-[var(--atelier-text-secondary)]">
                                         {heroSession.story_location ? `${heroSession.story_location} · ` : ''}
                                         Last touched {formatUpdated(heroSession.updated_at || heroSession.created_at)}
                                     </p>
                                 </div>
                                 <button
                                     type="button"
-                                    onClick={() => navigate(heroSession.to)}
-                                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-cyan-500 px-5 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 shadow-lg"
+                                    onClick={() => withViewTransition(() => navigate(heroSession.to))}
+                                    className="no-touch-padding inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--atelier-accent-solid)] px-5 py-3 text-sm font-semibold text-[var(--atelier-accent-text)] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atelier-accent)] shadow-lg cursor-pointer"
                                 >
                                     <MessageSquare size={17} aria-hidden="true" />
                                     Continue — {heroSession.name || heroSession.title || 'session'}
@@ -291,10 +324,10 @@ export default function RoleplayWorkspace() {
                     </section>
                 )}
 
-                {/* Quick actions — one row, replacing three duplicated shortcut rows. */}
+                {/* Quick actions — unified Chronicle entry points. */}
                 <section aria-label="Quick actions" className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-                    <QuickAction icon={PenLine} label="New chat" onClick={() => navigate('/chat?new=1')} primary />
-                    <QuickAction icon={BookOpen} label="New story" onClick={() => navigate('/story')} />
+                    <QuickAction icon={PenLine} label="New Chronicle" onClick={() => navigate('/chat?new=1')} primary />
+                    <QuickAction icon={BookOpen} label="Write Prose" onClick={() => navigate('/chat?new=1&mode=write')} />
                     <QuickAction
                         icon={Upload}
                         label="Import a card"
@@ -317,8 +350,8 @@ export default function RoleplayWorkspace() {
                             <button type="button" onClick={() => navigate('/worlds')} className="hidden py-1 text-sm text-slate-400 hover:text-white sm:block">
                                 Scenarios
                             </button>
-                            <button type="button" onClick={() => navigate('/world-vault')} className="py-1 text-sm text-cyan-300 hover:text-cyan-200">
-                                Search everything <ArrowRight size={14} className="inline" aria-hidden="true" />
+                            <button type="button" onClick={() => navigate('/world-vault')} className="whitespace-nowrap shrink-0 py-1 text-sm text-[var(--atelier-accent)] hover:underline">
+                                Search everything <ArrowRight size={14} className="inline ml-0.5" aria-hidden="true" />
                             </button>
                         </div>
                     </div>
@@ -345,18 +378,21 @@ export default function RoleplayWorkspace() {
                                 const clock = clockLabelFor(card.latest);
                                 const worldCover = resolveArtUrl(w.resolved_cover_image_path || w.cover_image_path);
                                 const latestCharId = card.latest?.character_id || card.sessions.find((s) => s.character_id)?.character_id;
-                                const fallbackPortrait = charAvatarUrl(latestCharId);
-                                const uniqueCharIds = [...new Set(card.sessions.map((s) => s.character_id).filter(Boolean))].slice(0, 4);
+                                const avatarCharId = charHasAvatar.has(latestCharId)
+                                    ? latestCharId
+                                    : card.sessions.find((s) => charHasAvatar.has(s.character_id))?.character_id;
+                                const fallbackPortrait = avatarCharId ? charAvatarUrl(avatarCharId) : null;
+                                const uniqueCharIds = [...new Set(card.sessions.map((s) => s.character_id).filter((cid) => cid && charHasAvatar.has(cid)))].slice(0, 4);
                                 return (
                                     <article
                                         key={w.id}
-                                        className="rounded-2xl border border-white/10 bg-white/[0.04] overflow-hidden transition hover:border-white/25 hover:shadow-xl hover:shadow-black/40 flex flex-col"
+                                        className="rounded-2xl border border-[var(--atelier-border)] atelier-surface overflow-hidden transition hover:border-[var(--atelier-border-strong)] hover:shadow-xl flex flex-col"
                                         data-testid={`landing-world-${w.id}`}
                                     >
                                         {/* Visual World Cover / Atmospheric Header */}
                                         <div
-                                            className="relative h-28 w-full overflow-hidden border-b border-white/5"
-                                            style={{ background: `linear-gradient(135deg, ${accent}22 0%, rgba(15,23,42,0.92) 70%)` }}
+                                            className="on-dark-scrim relative h-28 w-full overflow-hidden border-b border-[var(--atelier-border)]"
+                                            style={{ background: `linear-gradient(135deg, ${accent}33 0%, #0f172a 75%)` }}
                                         >
                                             {(worldCover || fallbackPortrait) && (
                                                 <img
@@ -364,12 +400,17 @@ export default function RoleplayWorkspace() {
                                                     alt=""
                                                     className={clsx(
                                                         'h-full w-full object-cover transition-transform duration-500',
-                                                        worldCover ? 'object-[50%_24%] opacity-70' : 'object-[50%_24%] opacity-35 blur-[1px] scale-105'
+                                                        worldCover ? 'object-[50%_24%] opacity-75' : 'object-[50%_24%] opacity-40 blur-[1px] scale-105'
                                                     )}
                                                     onError={(e) => { e.currentTarget.style.display = 'none'; }}
                                                 />
                                             )}
-                                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/50 to-transparent" />
+                                            <div
+                                                className="pointer-events-none absolute inset-0"
+                                                style={{
+                                                    background: 'linear-gradient(to top, rgba(11,14,20,0.92), rgba(11,14,20,0.45) 55%, transparent)',
+                                                }}
+                                            />
                                             {uniqueCharIds.length > 0 && (
                                                 <div className="absolute top-2.5 right-3 flex -space-x-2">
                                                     {uniqueCharIds.map((cid) => (
@@ -403,27 +444,27 @@ export default function RoleplayWorkspace() {
                                                 <button
                                                     type="button"
                                                     onClick={() => navigate(card.latest.to)}
-                                                    className="group w-full rounded-xl border border-white/5 bg-black/25 px-3 py-2 text-left transition hover:bg-black/40"
+                                                    className="group w-full rounded-xl border border-[var(--atelier-border)] bg-[var(--atelier-sunken)] px-3 py-2 text-left transition hover:border-[var(--atelier-border-strong)]"
                                                 >
                                                     <span className="flex items-center gap-2">
                                                         <span className="flex items-center gap-1" aria-hidden="true">
                                                             {Array.from({ length: Math.max(2, Math.min(10, card.sessions.length + 2)) }, (_, i) => (
-                                                                <span key={i} className={`block w-1.5 h-1.5 rounded-full ${i >= card.sessions.length + 1 ? 'bg-cyan-300' : 'bg-gray-500'}`} />
+                                                                <span key={i} className={`block w-1.5 h-1.5 rounded-full ${i >= card.sessions.length + 1 ? 'bg-[var(--atelier-accent)]' : 'bg-[var(--atelier-text-muted)] opacity-50'}`} />
                                                             ))}
                                                         </span>
                                                         <span className="min-w-0 flex-1">
-                                                            <span className="block truncate text-sm font-medium text-gray-100">
+                                                            <span className="block truncate text-sm font-medium text-[var(--atelier-text)]">
                                                                 {card.latest.name || card.latest.title || 'Latest session'}
                                                             </span>
-                                                            <span className="block truncate text-2xs text-slate-500">
+                                                            <span className="block truncate text-2xs text-[var(--atelier-text-muted)]">
                                                                 {clock || formatUpdated(card.latest.updated_at || card.latest.created_at)}
                                                             </span>
                                                         </span>
-                                                        <ArrowRight size={14} className="shrink-0 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-cyan-300" aria-hidden="true" />
+                                                        <ArrowRight size={14} className="shrink-0 text-[var(--atelier-text-muted)] transition group-hover:translate-x-0.5 group-hover:text-[var(--atelier-accent)]" aria-hidden="true" />
                                                     </span>
                                                 </button>
                                             ) : (
-                                                <p className="rounded-xl border border-dashed border-white/10 px-3 py-2 text-xs text-slate-500">
+                                                <p className="rounded-xl border border-dashed border-[var(--atelier-border)] px-3 py-2 text-xs text-[var(--atelier-text-muted)]">
                                                     Nothing lived here yet.
                                                 </p>
                                             )}
@@ -431,7 +472,7 @@ export default function RoleplayWorkspace() {
                                                 <button
                                                     type="button"
                                                     onClick={() => resumeInWorld(card)}
-                                                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 border border-cyan-400/30 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
+                                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--atelier-accent-soft)] border border-[color-mix(in_oklch,var(--atelier-accent)_32%,transparent)] px-2.5 py-1.5 text-xs font-semibold text-[var(--atelier-accent)] transition hover:brightness-110"
                                                 >
                                                     <MessageSquare size={13} aria-hidden="true" />
                                                     {card.latest ? 'Resume' : 'Start a chat'}
@@ -439,18 +480,24 @@ export default function RoleplayWorkspace() {
                                                 <button
                                                     type="button"
                                                     onClick={() => navigate(`/worlds/${w.id}`)}
-                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10"
+                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--atelier-border)] bg-[var(--atelier-sunken)] px-2.5 py-1.5 text-xs font-medium text-[var(--atelier-text-secondary)] transition hover:text-[var(--atelier-text)] hover:border-[var(--atelier-border-strong)]"
                                                 >
                                                     <Globe2 size={13} aria-hidden="true" />
                                                     Open world
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    onClick={() => navigate('/story', { state: { newStory: true, worldId: w.id } })}
-                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10"
+                                                    onClick={() => {
+                                                        if (card.latest?.kind === 'chat') {
+                                                            navigate(`/chat/${card.latest.id}?mode=write`);
+                                                        } else {
+                                                            navigate('/chat?mode=write', { state: { newChat: true, worldId: w.id, startMode: 'prose' } });
+                                                        }
+                                                    }}
+                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--atelier-border)] bg-[var(--atelier-sunken)] px-2.5 py-1.5 text-xs font-medium text-[var(--atelier-text-secondary)] transition hover:text-[var(--atelier-text)] hover:border-[var(--atelier-border-strong)]"
                                                 >
                                                     <BookOpen size={13} aria-hidden="true" />
-                                                    New story
+                                                    Write prose
                                                 </button>
                                             </div>
                                         </div>
@@ -485,7 +532,7 @@ export default function RoleplayWorkspace() {
                                         className="group flex items-center gap-4 rounded-2xl border border-white/10 bg-white/5 p-4 text-left transition hover:border-white/25 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                                     >
                                         <span className={clsx('relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/5 overflow-hidden border border-white/10', session.color)}>
-                                            {session.character_id ? (
+                                            {session.character_id && charHasAvatar.has(session.character_id) ? (
                                                 <img
                                                     src={charAvatarUrl(session.character_id)}
                                                     alt=""
@@ -498,8 +545,8 @@ export default function RoleplayWorkspace() {
                                         </span>
                                         <span className="min-w-0 flex-1">
                                             <span className="block truncate font-medium text-white">{session.name || session.title || 'Untitled session'}</span>
-                                            <span className="mt-1 flex items-center gap-2 text-xs capitalize text-slate-500">
-                                                <span>{session.kind}</span>
+                                            <span className="mt-1 flex items-center gap-2 text-xs text-slate-500">
+                                                <span className="capitalize">{session.kind === 'chat' ? 'Chronicle' : 'Legacy Story'}</span>
                                                 <span>·</span>
                                                 <span>{clock || formatUpdated(session.updated_at || session.created_at)}</span>
                                             </span>
@@ -516,8 +563,8 @@ export default function RoleplayWorkspace() {
                 {!worldError && (
                     <section aria-label="Vault counts" className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm text-slate-400">
                         <Stat icon={Users} label="Characters" value={counts.characters || 0} onClick={() => navigate('/worlds', { state: { tab: 'cast' } })} />
-                        <Stat icon={MessageSquare} label="Chats" value={counts.chats || 0} onClick={() => navigate('/chat')} />
-                        <Stat icon={BookOpen} label="Stories" value={counts.stories || 0} onClick={() => navigate('/story')} />
+                        <Stat icon={MessageSquare} label="Chronicles" value={counts.chats || 0} onClick={() => navigate('/chat')} />
+                        <Stat icon={BookOpen} label="Legacy Stories" value={counts.stories || 0} onClick={() => navigate('/story')} />
                         <Stat icon={ScrollText} label="Lorebooks" value={counts.lorebooks || 0} onClick={() => navigate('/worlds', { state: { tab: 'lore' } })} />
                         <Stat icon={MapPin} label="Locations" value={counts.locations || 0} onClick={() => navigate('/worlds', { state: { tab: 'atlas' } })} />
                         <Stat icon={Globe2} label="Worlds" value={worlds.length} onClick={() => navigate('/worlds')} />
@@ -589,10 +636,10 @@ function QuickAction({ icon: Icon, label, onClick, primary = false }) {
             type="button"
             onClick={onClick}
             className={clsx(
-                'inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300',
+                'no-touch-padding inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atelier-accent)] cursor-pointer',
                 primary
-                    ? 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
-                    : 'border border-white/15 bg-white/5 text-white hover:bg-white/10',
+                    ? 'bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)] hover:brightness-110 shadow-sm'
+                    : 'border border-[var(--atelier-border)] bg-[var(--atelier-surface)] text-[var(--atelier-text)] hover:border-[var(--atelier-border-strong)]',
             )}
         >
             <Icon size={16} aria-hidden="true" />

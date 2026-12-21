@@ -46,6 +46,8 @@ export default React.memo(function StoryHeader({
     onPublish,
     isPublished = false,
     onOpenRevisions,
+    onUpgradeToChronicle,
+    isUpgradingChronicle = false,
 }) {
     const serverTitle = activeStory?.title || '';
     const [draftTitle, setDraftTitle] = useState(serverTitle);
@@ -134,11 +136,12 @@ export default React.memo(function StoryHeader({
                                         toast.error(err?.message || 'Timeline sync failed');
                                     }
                                 }}
-                                className="text-2xs text-emerald-300/90 hover:text-emerald-200 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-400/25 transition-colors shrink-0"
+                                className="text-2xs text-emerald-300/90 hover:text-emerald-200 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-400/25 transition-colors shrink-0 whitespace-nowrap"
                                 title="Extract time, location, and consequence updates from this chapter into the shared timeline"
                             >
                                 <Check size={10} />
-                                <span>Sync Timeline</span>
+                                <span className="hidden sm:inline">Sync Timeline</span>
+                                <span className="sm:hidden">Sync</span>
                             </button>
                         )}
                     </div>
@@ -184,6 +187,20 @@ export default React.memo(function StoryHeader({
                         ) : (
                             <><Check size={12} /><span className="hidden sm:inline">Saved</span></>
                         )}
+                    </button>
+                )}
+
+                {onUpgradeToChronicle && activeStory && (
+                    <button
+                        type="button"
+                        onClick={onUpgradeToChronicle}
+                        disabled={isUpgradingChronicle}
+                        data-testid="upgrade-to-chronicle-btn"
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)] border border-[color-mix(in_oklch,var(--atelier-accent)_35%,transparent)] rounded-lg hover:opacity-90 transition-opacity disabled:opacity-40 shrink-0"
+                        title="Create a Unified Chronicle copy of this Story with chapter dividers, interleaved dialogue, cutaways, and Book View"
+                    >
+                        {isUpgradingChronicle ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                        <span className="hidden xl:inline">Upgrade to Chronicle</span>
                     </button>
                 )}
 

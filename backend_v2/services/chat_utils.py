@@ -469,6 +469,11 @@ def strip_reasoning_leak(text: str | None) -> str | None:
     if not text or not isinstance(text, str):
         return text
     cleaned = re.sub(r"<(think|thinking|reasoning|analysis)>.*?</\1>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    # Handle orphan closing </think> (models like DeepSeek that omit the opening tag and stream reasoning first).
+    if re.search(r"</(think|thinking|reasoning|analysis)>", cleaned, flags=re.IGNORECASE):
+        _after_close = re.split(r"</(?:think|thinking|reasoning|analysis)>", cleaned, flags=re.IGNORECASE)[-1]
+        if _after_close.strip():
+            cleaned = _after_close
     # Handle unclosed leading <think> block by dropping up to the last closing tag or keeping post-preamble
     if re.match(r"^\s*<(think|thinking|reasoning)>", cleaned, flags=re.IGNORECASE):
         cleaned = re.sub(r"^\s*<(think|thinking|reasoning)>[\s\S]*?(?:\n\s*\n|$)", "", cleaned, count=1, flags=re.IGNORECASE)

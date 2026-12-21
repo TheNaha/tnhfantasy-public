@@ -15,13 +15,17 @@ vi.mock('./GlobalCommandPalette', () => ({ default: () => null }));
 vi.mock('./KeyboardShortcutsModal', () => ({ default: () => null }));
 
 function renderLayout() {
-    return render(
+    const utils = render(
         <MemoryRouter>
             <Layout>
                 <div>Content</div>
             </Layout>
         </MemoryRouter>
     );
+    // UI v5 starts in slim icon-rail mode; expand to inspect inline status panel
+    const expandBtn = screen.queryByRole('button', { name: 'Expand sidebar' });
+    if (expandBtn) fireEvent.click(expandBtn);
+    return utils;
 }
 
 describe('ProviderStatusPanel in Layout', () => {

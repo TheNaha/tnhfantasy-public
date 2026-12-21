@@ -1,0 +1,24 @@
+{
+  "name": "TNHFantasy",
+  "short_name": "TNHFantasy",
+  "description": "Living-world roleplay, interactive stories, and AI image generation studio.",
+  "start_url": "/worlds",
+  "display": "standalone",
+  "background_color": "#0b0d14",
+  "theme_color": "#0b0d14",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/android-chrome-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/android-chrome-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -991,7 +991,11 @@ def create_chat(
         else (
             anchor_commit.clock_tick
             if anchor_commit and anchor_commit.clock_tick is not None
-            else (source_timeline.start_tick if source_timeline else None)
+            else (
+                source_timeline.start_tick
+                if source_timeline and source_timeline.start_tick is not None
+                else (getattr(scenario, "start_tick", None) if scenario else None)
+            )
         )
     )
     resolved_start_phase = (
@@ -1000,9 +1004,18 @@ def create_chat(
         else (
             anchor_commit.clock_phase
             if anchor_commit and anchor_commit.clock_phase
-            else (source_timeline.start_phase if source_timeline else None)
+            else (
+                source_timeline.start_phase
+                if source_timeline and source_timeline.start_phase
+                else (getattr(scenario, "start_phase", None) if scenario else None)
+            )
         )
     )
+    if resolved_start_tick is None and resolved_start_phase and _world_row is not None:
+        _cal_init = _timeline_service.resolve_calendar(_world_row)
+        _phase_tick = _timeline_service.tick_of_phase(_cal_init, resolved_start_phase)
+        if _phase_tick is not None:
+            resolved_start_tick = _phase_tick
 
     story_location = (
         req.story_location
@@ -1728,23 +1741,61 @@ def _add_message_prep_sync(
             eff_content = f"{_roll_tag}\n{eff_content}".strip() if eff_content.strip() else _roll_tag
 
         if _outcome in ("Failure", "Critical Failure!"):
-            from services.timeline_state import merge_state_deltas
+            from services.timeline_state import extract_whereabouts_map, merge_state_deltas
             from services.updater_service import snapshot_copy
 
             _snap = snapshot_copy(chat.state_snapshot)
             _cur_tension = float(_snap.get("scene_tension") or 2.0)
             _bump = 1.2 if _outcome == "Critical Failure!" else 0.6
             _snap["scene_tension"] = round(min(5.0, _cur_tension + _bump), 1)
-            _present_chars = _load_characters_ordered(session, chat.character_id, chat.additional_character_ids or [])
-            _wits = [
-                c.name
-                for c in _present_chars
-                if c.name
-                and str(getattr(c, "presence_kind", "") or "").strip().lower()
-                not in ("entity", "interface", "object", "place", "setting")
-            ][:6]
             _wc = _snap.get("world_clock") if isinstance(_snap.get("world_clock"), dict) else {}
             _loc_label = chat.story_location or _wc.get("location") or "current scene"
+            _present_chars = _load_characters_ordered(session, chat.character_id, chat.additional_character_ids or [])
+            _wb_map = extract_whereabouts_map(_snap)
+            _present_ids_at_loc: set[str] | None = None
+            if chat.world_id and chat.location_id:
+                try:
+                    from services.living_world_service import resolve_world_presence as _rwp
+
+                    _pres = _rwp(
+                        session,
+                        chat.world_id,
+                        tick=_wc.get("tick") if isinstance(_wc.get("tick"), int) else None,
+                        phase=_wc.get("time_of_day") if isinstance(_wc.get("time_of_day"), str) else None,
+                        state_snapshot=_snap,
+                    )
+                    _here = (_pres.get("by_location") or {}).get(chat.location_id) or []
+                    if _here:
+                        _present_ids_at_loc = {c.get("character_id") for c in _here if c.get("character_id")}
+                except Exception:
+                    _present_ids_at_loc = None
+            _cur_loc_low = _loc_label.strip().lower()
+            _msg_low = (eff_content or "").lower()
+            _wits: list[str] = []
+            for _c in _present_chars:
+                if not _c.name:
+                    continue
+                if str(getattr(_c, "presence_kind", "") or "").strip().lower() in (
+                    "entity",
+                    "interface",
+                    "object",
+                    "place",
+                    "setting",
+                ):
+                    continue
+                _is_primary = bool(chat.character_id and _c.id == chat.character_id)
+                if not _is_primary:
+                    _wb_entry = _wb_map.get(_c.name.strip().lower())
+                    if isinstance(_wb_entry, dict) and _wb_entry.get("location"):
+                        _wb_loc_low = str(_wb_entry["location"]).strip().lower()
+                        if _cur_loc_low and _wb_loc_low and _wb_loc_low not in _cur_loc_low and _cur_loc_low not in _wb_loc_low:
+                            continue
+                    elif _present_ids_at_loc is not None and _c.id not in _present_ids_at_loc:
+                        _first = _c.name.strip().split()[0].lower()
+                        if not (_first and len(_first) >= 3 and _first in _msg_low):
+                            continue
+                _wits.append(_c.name)
+            _wits = _wits[:6]
             _severity = "Critically failed" if _outcome == "Critical Failure!" else "Failed"
             _snap = merge_state_deltas(
                 _snap,
@@ -2965,25 +3016,22 @@ async def regenerate_reply(
     """
     Re-run the last user message: delete every message after it, then dispatch
     a fresh reply job mirroring the previous job's agentic settings.
+
+    Context building (embedding + CPU CrossEncoder reranking, ~5s warm) runs
+    BEFORE opening the write transaction that nulls `TimelineCommit.message_id`
+    and deletes trailing messages, so row locks are held for ~15ms instead of
+    seconds and a context-build error never deletes user history.
     """
-    # The delete + history load is synchronous session work and the context
-    # build below is awaited, so the whole prologue runs in a worker thread.
     (
         chat,
+        anchor_key,
         anchor_character_id,
         anchor_branch_id,
-        deleted,
         prev_agentic,
         prev_checkpoint,
         remaining,
         ctx_overrides,
     ) = await asyncio.to_thread(_regenerate_prep_sync, session, chat_repo, chat_id, req.message_id)
-
-    # Before the new job is created, or it would cancel itself. `_regenerate_prep_sync`
-    # has already deleted the messages the previous reply was going to answer, so
-    # leaving that job running means it completes against a tail that no longer
-    # exists and appends a duplicate of the reply we are about to regenerate.
-    await _cancel_inflight_chat_jobs(session, chat_id, reason="chat regenerate")
 
     if req.directive and req.directive.strip():
         ctx_overrides["user_directive"] = req.directive.strip()
@@ -3040,6 +3088,16 @@ async def regenerate_reply(
         metadata["context_trace"] = context_trace
 
     try:
+        deleted = await asyncio.to_thread(
+            _regenerate_delete_tail_sync,
+            session,
+            chat_id,
+            anchor_key,
+            anchor_branch_id,
+        )
+        # Before the new job is created, or it would cancel itself. Any job
+        # answering the now-deleted tail must stop before we append a replacement.
+        await _cancel_inflight_chat_jobs(session, chat_id, reason="chat regenerate")
         await asyncio.to_thread(session.commit)
         job = await submit_llm_job(session, workflow, metadata)
     except ComfyError:
@@ -3052,14 +3110,44 @@ async def regenerate_reply(
     return {"job_id": job.id, "removed_messages": deleted}
 
 
+def _regenerate_delete_tail_sync(
+    session: Session,
+    chat_id: str,
+    anchor_key: tuple[Any, str],
+    anchor_branch_id: str | None,
+) -> int:
+    """Clear TimelineCommit FK pointers and delete trailing messages after `anchor_key`."""
+    from core.entities import TimelineCommit as _TCModel
+    from sqlalchemy import tuple_, update as _sql_update
+
+    branch_clause = (
+        Message.branch_id == anchor_branch_id
+        if anchor_branch_id is not None
+        else Message.branch_id.is_(None)
+    )
+    _del_ids = select(Message.id).where(
+        Message.chat_id == chat_id,
+        tuple_(Message.created_at, Message.id) > anchor_key,
+        branch_clause,
+    )
+    session.execute(_sql_update(_TCModel).where(_TCModel.message_id.in_(_del_ids)).values(message_id=None))
+    delete_result = session.execute(
+        delete(Message).where(
+            Message.chat_id == chat_id,
+            tuple_(Message.created_at, Message.id) > anchor_key,
+            branch_clause,
+        )
+    )
+    return delete_result.rowcount
+
+
 def _regenerate_prep_sync(
     session: Session, chat_repo: ChatRepository, chat_id: str, message_id: str | None
-) -> tuple[Chat, str | None, str | None, int, bool, object, list[Message], dict]:
-    """Drop everything after the anchor message and assemble its context.
+) -> tuple[Chat, tuple[Any, str], str | None, str | None, bool, object, list[Message], dict]:
+    """Read-only prologue for regenerate: resolve anchor, history window, and overrides.
 
-    Synchronous on purpose: the context build and the job enqueue are awaited,
-    so the route stays `async def` and these deletes/reads would otherwise run
-    on the event loop.
+    Kept free of UPDATE/DELETE statements so row locks are never held across
+    `build_context`'s embedding and CPU reranker calls.
     """
     chat = chat_repo.get(chat_id)
     if not chat:
@@ -3110,29 +3198,9 @@ def _regenerate_prep_sync(
     if not anchor:
         raise ValidationError("No user message to regenerate")
 
-    # Delete trailing messages at the SQL level. Cut by (created_at, id) so
-    # batch-inserted rows sharing the anchor's timestamp (image batches) are
-    # deleted deterministically instead of surviving into the context tail.
-    # Clear TimelineCommit.message_id pointers first so regenerate after
-    # world pulses / travel never raises a ForeignKeyViolation (500).
-    from core.entities import TimelineCommit as _TCModel
-    from sqlalchemy import tuple_, update as _sql_update
+    from sqlalchemy import tuple_
 
     anchor_key = (anchor.created_at, anchor.id)
-    _del_ids = select(Message.id).where(
-        Message.chat_id == chat_id,
-        tuple_(Message.created_at, Message.id) > anchor_key,
-        *_branch_scope(anchor),
-    )
-    session.execute(_sql_update(_TCModel).where(_TCModel.message_id.in_(_del_ids)).values(message_id=None))
-    delete_result = session.execute(
-        delete(Message).where(
-            Message.chat_id == chat_id,
-            tuple_(Message.created_at, Message.id) > anchor_key,
-            *_branch_scope(anchor),
-        )
-    )
-    deleted = delete_result.rowcount
 
     # Mirror the previous chat_reply job's agentic settings if available.
     prev_agentic = False
@@ -3172,9 +3240,9 @@ def _regenerate_prep_sync(
     }
     return (
         chat,
+        anchor_key,
         getattr(anchor, "character_id", None),
         getattr(anchor, "branch_id", None),
-        deleted,
         prev_agentic,
         prev_checkpoint,
         remaining,

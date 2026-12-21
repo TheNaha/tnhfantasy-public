@@ -561,6 +561,51 @@ def merge_state_deltas(
         snap["world_flags"] = merged_flags[-25:]
 
     # 5. consequence_threads — structured causal consequences/rumors with scope & witnesses
+    _STOPWORDS = frozenset({
+        "the", "a", "an", "of", "in", "at", "to", "is", "was", "were", "are", "for", "on", "and", "or",
+        "with", "from", "that", "this", "by", "as", "her", "his", "its", "their", "who", "what", "be",
+        "been", "has", "have", "had", "not", "into", "over", "under", "about", "while", "after", "before",
+        "during", "also", "still", "possibly", "raising", "leaving", "openly", "finds", "found", "held",
+        "kept", "made", "used", "being", "them", "they", "she", "he", "it",
+    })
+
+    def _content_tokens(text: str) -> set[str]:
+        import re as _re
+
+        return {
+            w for w in _re.findall(r"[a-z0-9]{3,}", (text or "").lower())
+            if w not in _STOPWORDS
+        }
+
+    def _find_similar_thread(existing: list[dict[str, Any]], summary: str, tid: str) -> int | None:
+        toks = _content_tokens(summary)
+        id_toks = _content_tokens(tid.replace("_", " "))
+        all_toks = toks | id_toks
+        if not all_toks:
+            return None
+        best_idx = None
+        best_score = 0.0
+        for i, prev in enumerate(existing):
+            if str(prev.get("status") or "").lower() == "resolved":
+                continue
+            ptoks = _content_tokens(str(prev.get("summary") or "")) | _content_tokens(
+                str(prev.get("id") or "").replace("_", " ")
+            )
+            if not ptoks:
+                continue
+            shared = len(all_toks & ptoks)
+            if shared < 3:
+                continue
+            union = len(all_toks | ptoks)
+            jaccard = shared / union if union else 0.0
+            overlap = shared / min(len(all_toks), len(ptoks))
+            if jaccard >= 0.42 or overlap >= 0.65:
+                score = max(jaccard, overlap * 0.9)
+                if score > best_score:
+                    best_score = score
+                    best_idx = i
+        return best_idx
+
     raw_threads = deltas.get("consequence_threads")
     if isinstance(raw_threads, list) and raw_threads:
         merged_threads = normalize_consequence_threads(snap)
@@ -596,21 +641,61 @@ def merge_state_deltas(
                     status = "active"
                 raw_wit = item.get("witnesses") or []
                 witnesses = [str(w).strip()[:60] for w in raw_wit if str(w).strip()][:8] if isinstance(raw_wit, list) else []
+                raw_known = item.get("known_by") or []
+                known_by = [str(w).strip()[:60] for w in raw_known if str(w).strip()][:12] if isinstance(raw_known, list) else []
+                visibility = str(item.get("visibility") or "").strip().lower()
+                if visibility not in ("offscreen_cutaway", "on_scene", "public"):
+                    visibility = ""
                 existing_match = None
                 _prev_idx = by_id.get(tid.lower())
+                if _prev_idx is None:
+                    _prev_idx = by_sum.get(summary.lower())
+                if _prev_idx is None:
+                    _prev_idx = _find_similar_thread(merged_threads, summary, tid)
                 if _prev_idx is not None:
                     existing_match = merged_threads[_prev_idx]
+                    # Reuse the existing ID so evolving facts update in place
+                    # instead of spawning duplicate pills on WorldHub.
+                    tid = existing_match["id"]
                     # Keep thread scope monotonic so an LLM update never
                     # downgrades a faction/world thread back to local.
                     prev_scope = str(existing_match.get("scope") or "local").strip().lower()
                     if _SCOPE_RANK.get(prev_scope, 0) > _SCOPE_RANK.get(scope, 0):
                         scope = prev_scope
+                    # Merge witnesses without duplicates.
+                    merged_wit: list[str] = []
+                    seen_w: set[str] = set()
+                    for w in list(existing_match.get("witnesses") or []) + witnesses:
+                        wl = str(w).strip().lower()
+                        if wl and wl not in seen_w:
+                            seen_w.add(wl)
+                            merged_wit.append(str(w).strip()[:60])
+                    witnesses = merged_wit[:8]
+                    # Merge epistemic known_by set without duplicates.
+                    merged_kb: list[str] = []
+                    seen_kb: set[str] = set()
+                    for w in list(existing_match.get("known_by") or []) + known_by + witnesses:
+                        wl = str(w).strip().lower()
+                        if wl and wl not in seen_kb:
+                            seen_kb.add(wl)
+                            merged_kb.append(str(w).strip()[:60])
+                    known_by = merged_kb[:12]
+                    prev_vis = str(existing_match.get("visibility") or "").strip().lower()
+                    if not visibility:
+                        visibility = prev_vis
+                    # Don't downgrade escalating back to active unless resolved.
+                    if existing_match.get("status") == "escalating" and status == "active":
+                        status = "escalating"
+                elif not known_by and witnesses:
+                    known_by = list(witnesses)
                 rec = {
                     "id": tid,
                     "summary": summary,
                     "scope": scope,
                     "location": str(item.get("location") or (snap.get("world_clock") or {}).get("location") or "").strip()[:80],
                     "witnesses": witnesses,
+                    **({"known_by": known_by} if known_by else {}),
+                    **({"visibility": visibility} if visibility else {}),
                     "status": status,
                     "updated_day": item.get("updated_day") if isinstance(item.get("updated_day"), int) else eff_day,
                     "updated_phase": str(item.get("updated_phase") or eff_phase or "").strip()[:40],
@@ -621,8 +706,15 @@ def merge_state_deltas(
             idx = by_id.get(rec["id"].lower())
             if idx is None:
                 idx = by_sum.get(rec["summary"].lower())
+            if idx is None:
+                idx = _find_similar_thread(merged_threads, rec["summary"], rec["id"])
             if idx is not None:
+                old_sum = merged_threads[idx].get("summary", "").lower()
+                if old_sum in by_sum and by_sum[old_sum] == idx:
+                    del by_sum[old_sum]
                 merged_threads[idx] = rec
+                by_id[rec["id"].lower()] = idx
+                by_sum[rec["summary"].lower()] = idx
             else:
                 by_id[rec["id"].lower()] = len(merged_threads)
                 by_sum[rec["summary"].lower()] = len(merged_threads)
@@ -801,12 +893,17 @@ def normalize_consequence_threads(state_snapshot: dict[str, Any] | None) -> list
             status = "active"
         raw_wit = item.get("witnesses") or []
         witnesses = [str(w).strip()[:60] for w in raw_wit if str(w).strip()][:8] if isinstance(raw_wit, list) else []
+        raw_kb = item.get("known_by") or []
+        known_by = [str(w).strip()[:60] for w in raw_kb if str(w).strip()][:12] if isinstance(raw_kb, list) else list(witnesses)
+        visibility = str(item.get("visibility") or "").strip().lower()
         entry = {
             "id": tid,
             "summary": summary,
             "scope": scope,
             "location": str(item.get("location") or "").strip()[:80],
             "witnesses": witnesses,
+            **({"known_by": known_by} if known_by else {}),
+            **({"visibility": visibility} if visibility in ("offscreen_cutaway", "on_scene", "public") else {}),
             "status": status,
             "updated_day": item.get("updated_day") if isinstance(item.get("updated_day"), int) else 1,
             "updated_phase": str(item.get("updated_phase") or "").strip()[:40],

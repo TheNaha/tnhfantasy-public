@@ -1,18 +1,23 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
-    Home, Wand2, Settings, HardDrive, Menu, X, Settings2, BarChart3, Server,
+    Home, Wand2, Settings2, HardDrive, Menu, X, BarChart3, Server,
     Globe, MessageSquare, BookOpen, Images, Sparkles, ChevronDown, Layers3,
     Command, HelpCircle, FileText, ImagePlus, Paintbrush, Image as ImageIcon,
-    PanelLeftClose, PanelLeft, Cpu, Clock
+    PanelLeftClose, PanelLeft, Cpu, Clock, Activity
 } from 'lucide-react';
 import { useMemo, useState, memo, useEffect, useRef } from 'react';
 import clsx from 'clsx';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import KeyboardShortcutsModal from './KeyboardShortcutsModal';
 import GlobalCommandPalette from './GlobalCommandPalette';
+import LiveQueuePill from './shell/LiveQueuePill';
+import ThemeSwitcher from './shell/ThemeSwitcher';
+import { Popover, PopoverTrigger, PopoverContent } from './ui/Popover';
 import { EXPERT_TOOLS } from '../constants/navigation';
 import { useBranding } from '../hooks/useBranding';
 import useProvidersPageData from '../hooks/useProvidersPageData';
+import useSettingsStore from '../store/settingsStore';
+import { withViewTransition } from '../utils/viewTransition';
 import {
     providerBadgeToneClass,
     providerDotToneClass,
@@ -20,9 +25,27 @@ import {
     summarizeProviderStatus,
 } from '../utils/providerStatus';
 
-const NavItem = ({ to, icon: Icon, label, onNavigate, isCollapsed, accent }) => {
+const PILLAR_MATCHERS = {
+    worlds: /^\/(roleplay|worlds|world-architect|world-vault|personas|voices|chat|story|relationship-timeline|image-to-story|batch-story)(\/|$)/,
+    create: /^\/(generate|img2img|inpaint|batch-generate|advanced|prompts)(\/|$)/,
+    gallery: /^\/gallery(\/|$)/,
+    system: /^\/(system|providers|llm-studio|models|statistics|activity|tasks|settings)(\/|$)/,
+};
+
+function getActivePillar(pathname) {
+    if (PILLAR_MATCHERS.create.test(pathname)) return 'create';
+    if (PILLAR_MATCHERS.gallery.test(pathname)) return 'gallery';
+    if (PILLAR_MATCHERS.system.test(pathname)) return 'system';
+    return 'worlds';
+}
+
+const NavItem = ({ to, icon: Icon, label, onNavigate, isCollapsed, matchPrefix }) => {
     const location = useLocation();
-    const isActive = to === '/' ? location.pathname === '/' : location.pathname.startsWith(to);
+    const isActive = matchPrefix
+        ? matchPrefix.test(location.pathname)
+        : to === '/'
+            ? location.pathname === '/'
+            : location.pathname === to || location.pathname.startsWith(`${to}/`);
 
     return (
         <Link
@@ -32,18 +55,26 @@ const NavItem = ({ to, icon: Icon, label, onNavigate, isCollapsed, accent }) => 
             title={label}
             aria-current={isActive ? 'page' : undefined}
             className={clsx(
-                "group flex items-center rounded-xl transition-all duration-300 focus-visible:ring-2 focus-visible:ring-blue-500 outline-none",
-                isCollapsed ? "lg:justify-center lg:px-0 lg:w-10 lg:h-10 mx-auto gap-3 px-4 py-2" : "gap-3 px-4 py-2",
+                'no-touch-padding group relative flex items-center rounded-xl transition-all duration-150 focus-visible:ring-2 focus-visible:ring-[var(--atelier-accent)] outline-none',
+                isCollapsed
+                    ? 'lg:justify-center lg:px-0 lg:w-10 lg:h-10 lg:mx-auto gap-3 px-3 py-2'
+                    : 'gap-3 px-3 py-2',
                 isActive
-                    ? "nav-active text-white font-medium shadow-[0_0_15px_rgba(59,130,246,0.15)]"
-                    : "text-gray-400 hover:bg-white/5 hover:text-gray-200"
+                    ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-text)] font-medium border border-[color-mix(in_oklch,var(--atelier-accent)_28%,transparent)]'
+                    : 'text-[var(--atelier-text-secondary)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_6%,transparent)] hover:text-[var(--atelier-text)] border border-transparent'
             )}
         >
-            <Icon size={20} className={clsx(
-                "transition-all duration-300 shrink-0",
-                isActive ? "text-blue-400 drop-shadow-[0_0_8px_rgba(59,130,246,0.5)]" : accent ? `${accent} group-hover:text-gray-300` : "text-gray-500 group-hover:text-gray-300"
-            )} aria-hidden="true" />
-            <span className={clsx("font-medium tracking-wide text-sm truncate", isCollapsed && "lg:hidden")}>{label}</span>
+            <Icon
+                size={18}
+                className={clsx(
+                    'transition-colors duration-150 shrink-0',
+                    isActive
+                        ? 'text-[var(--atelier-accent)]'
+                        : 'text-[var(--atelier-text-muted)] group-hover:text-[var(--atelier-text)]'
+                )}
+                aria-hidden="true"
+            />
+            <span className={clsx('text-sm truncate', isCollapsed && 'lg:hidden')}>{label}</span>
         </Link>
     );
 };
@@ -74,8 +105,6 @@ const ProviderStatusPanel = memo(function ProviderStatusPanel({ isCollapsed }) {
     const enabledProviderEntries = providerEntries.filter((entry) => !entry.summary.isDisabled);
     const disabledProviderCount = providerEntries.length - enabledProviderEntries.length;
 
-    // Collapsed by default: this is diagnostics, not navigation, and at ~200px it
-    // was permanently eating the nav column on a 900px-tall viewport.
     const [expanded, setExpanded] = useState(false);
 
     // Failures ONLY apply to enabled (active) providers. An intentionally paused provider is not a failure.
@@ -87,12 +116,12 @@ const ProviderStatusPanel = memo(function ProviderStatusPanel({ isCollapsed }) {
     );
 
     const statusDotTone = hasFailure
-        ? 'text-red-400 bg-red-400'
+        ? 'text-[var(--atelier-danger)] bg-[var(--atelier-danger)]'
         : hasWarning
-            ? 'text-amber-400 bg-amber-400'
+            ? 'text-[var(--atelier-warning)] bg-[var(--atelier-warning)]'
             : runningProviderCount > 0
-                ? 'text-green-400 bg-green-400'
-                : 'text-gray-500 bg-gray-500';
+                ? 'text-[var(--atelier-success)] bg-[var(--atelier-success)]'
+                : 'text-[var(--atelier-text-muted)] bg-[var(--atelier-text-muted)]';
 
     const statusText = useMemo(() => {
         if (isLoading) return 'Checking providers…';
@@ -109,33 +138,76 @@ const ProviderStatusPanel = memo(function ProviderStatusPanel({ isCollapsed }) {
 
     if (isCollapsed) {
         return (
-            <div className="shrink-0 p-2 border-t border-white/5 hidden lg:flex justify-center">
-                <Link
-                    to="/providers"
-                    className="relative p-2 rounded-xl text-gray-400 hover:text-gray-200 hover:bg-white/5 transition-colors"
-                    title={`Providers: ${statusText}`}
-                    aria-label={`Providers: ${statusText}`}
-                >
-                    <Server size={18} />
-                    <span className={`absolute top-1 right-1 w-2 h-2 rounded-full ${statusDotTone}`} />
-                </Link>
+            <div className="shrink-0 p-2 border-t border-[var(--atelier-border)] hidden lg:flex justify-center">
+                <Popover>
+                    <PopoverTrigger asChild>
+                        <button
+                            type="button"
+                            className="no-touch-padding relative p-2 rounded-xl text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_6%,transparent)] transition-colors cursor-pointer"
+                            title={`Providers: ${statusText}`}
+                            aria-label={`Providers: ${statusText}${hasFailure ? ' · needs attention' : ''}`}
+                        >
+                            <Server size={17} />
+                            <span className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ${statusDotTone}`} />
+                        </button>
+                    </PopoverTrigger>
+                    <PopoverContent align="end" side="right" className="w-72 p-3">
+                        <div className="flex items-center justify-between mb-2">
+                            <span className="text-2xs font-semibold uppercase tracking-wider text-[var(--atelier-text-muted)]">System Status</span>
+                            <Link to="/providers" className="no-touch-padding text-2xs text-[var(--atelier-accent)] hover:underline">
+                                Manage
+                            </Link>
+                        </div>
+                        <p className="text-xs text-[var(--atelier-text-secondary)] mb-2 flex items-center gap-1.5">
+                            <span className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${statusDotTone}`} />
+                            <span>{statusText}</span>
+                            {hasFailure && <span className="text-2xs font-medium text-[var(--atelier-danger)]">needs attention</span>}
+                        </p>
+                        {providerEntries.length > 0 ? (
+                            <div className="space-y-1 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                                {providerEntries.map(({ provider, summary }) => (
+                                    <div key={provider.id} className="flex items-center gap-1.5">
+                                        <span className={`provider-dot ${providerDotToneClass(summary.dotTone)}`} />
+                                        <span className={`text-xs truncate font-medium ${providerTextToneClass(summary.stage)}`}>
+                                            {provider.id}
+                                        </span>
+                                        <span className={`inline-flex items-center rounded border px-1 py-0.5 text-2xs font-semibold uppercase tracking-wide bg-[var(--atelier-surface)] ${providerBadgeToneClass(summary.stage)}`}>
+                                            {summary.label}
+                                        </span>
+                                        {summary.isDisabled && (
+                                            <span className="text-2xs text-[var(--atelier-text-muted)] ml-auto font-medium">
+                                                paused
+                                            </span>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        ) : (
+                            <p className="text-xs text-[var(--atelier-text-muted)]">No providers connected</p>
+                        )}
+                        <div className="mt-2 pt-2 border-t border-[var(--atelier-border)] text-2xs font-medium text-[var(--atelier-text-muted)] flex justify-between">
+                            <span>Active Pool</span>
+                            <span className="text-[var(--atelier-text-secondary)] tabular-nums">
+                                {runningProviderCount}/{enabledProviderEntries.length} online
+                                {disabledProviderCount > 0 && (
+                                    <span className="text-[var(--atelier-text-muted)] ml-1">({disabledProviderCount} paused)</span>
+                                )}
+                            </span>
+                        </div>
+                    </PopoverContent>
+                </Popover>
             </div>
         );
     }
 
     return (
-        // `shrink-0` is load-bearing. Without it this panel is a flex child with
-        // the default shrink:1, so in a constrained column it was compressed
-        // below its own content height — and since nothing clips it, the content
-        // painted straight over the navigation scrolling above it. Five nav items
-        // were unreadable behind it.
-        <div className="shrink-0 p-3 border-t border-white/5">
-            <div className="glass-panel rounded-xl border border-white/10 overflow-hidden">
+        <div className="shrink-0 p-2.5 border-t border-[var(--atelier-border)]">
+            <div className="rounded-xl bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] overflow-hidden">
                 <button
                     type="button"
                     onClick={() => setExpanded((open) => !open)}
                     aria-expanded={expanded}
-                    className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-white/5 transition-colors"
+                    className="no-touch-padding w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-[color-mix(in_oklch,var(--atelier-text)_4%,transparent)] transition-colors cursor-pointer"
                     title={
                         hasFailure
                             ? 'One or more active providers report errors or failures'
@@ -144,13 +216,13 @@ const ProviderStatusPanel = memo(function ProviderStatusPanel({ isCollapsed }) {
                                 : `${runningProviderCount} of ${providerEntries.length} providers online`
                     }
                 >
-                    <span className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full shadow-[0_0_6px_currentColor] ${statusDotTone}`} />
-                    <span className="text-xs font-medium text-gray-300 whitespace-nowrap">
+                    <span className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${statusDotTone}`} />
+                    <span className="text-xs font-medium text-[var(--atelier-text-secondary)] whitespace-nowrap tabular-nums">
                         {statusText}
                     </span>
                     {hasFailure && (
                         <span
-                            className="text-2xs font-medium text-red-400 truncate"
+                            className="text-2xs font-medium text-[var(--atelier-danger)] truncate"
                             title="Active provider is offline or reporting errors"
                         >
                             needs attention
@@ -159,69 +231,63 @@ const ProviderStatusPanel = memo(function ProviderStatusPanel({ isCollapsed }) {
                     <ChevronDown
                         size={14}
                         aria-hidden="true"
-                        className={`ml-auto text-gray-500 transition-transform ${expanded ? 'rotate-180' : ''}`}
+                        className={`ml-auto text-[var(--atelier-text-muted)] transition-transform ${expanded ? 'rotate-180' : ''}`}
                     />
                 </button>
-                {!expanded && (
-                    <p className="px-3 pb-2 text-xs text-gray-500">
-                        Details are on the{' '}
-                        <Link to="/providers" className="text-blue-400 hover:text-blue-300 underline underline-offset-2">
-                            Providers
-                        </Link>{' '}
-                        page.
-                    </p>
-                )}
                 {expanded && (
-                    <div className="px-3 pb-3 border-t border-white/5 pt-2">
+                    <div className="px-3 pb-3 border-t border-[var(--atelier-border)] pt-2">
                         <div className="flex items-center justify-between mb-2">
-                            <span className="text-xs font-semibold uppercase tracking-wider text-gray-400">System Status</span>
+                            <span className="text-2xs font-semibold uppercase tracking-wider text-[var(--atelier-text-muted)]">System Status</span>
+                            <Link to="/providers" className="no-touch-padding text-2xs text-[var(--atelier-accent)] hover:underline">
+                                Manage
+                            </Link>
                         </div>
-                {providerEntries.length > 0 ? (
-                    <div className="space-y-1 max-h-52 overflow-y-auto custom-scrollbar pr-1">
-                        {providerEntries.map(({ provider, summary }) => {
-                            const statusMeta = [
-                                summary.jobsAssigned > 0 ? `${summary.jobsAssigned} jobs` : null,
-                                summary.downloadsActive > 0 ? `${summary.downloadsActive} dl` : null,
-                                summary.downloadsQueued > 0 ? `${summary.downloadsQueued} queued` : null,
-                            ].filter(Boolean).join(' · ');
-                            const subtitle = summary.isDisabled
-                                ? 'Intentionally paused — excluded from load balancer routing'
-                                : [summary.message, statusMeta].filter(Boolean).join(' · ');
+                        {providerEntries.length > 0 ? (
+                            <div className="space-y-1 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                                {providerEntries.map(({ provider, summary }) => {
+                                    const statusMeta = [
+                                        summary.jobsAssigned > 0 ? `${summary.jobsAssigned} jobs` : null,
+                                        summary.downloadsActive > 0 ? `${summary.downloadsActive} dl` : null,
+                                        summary.downloadsQueued > 0 ? `${summary.downloadsQueued} queued` : null,
+                                    ].filter(Boolean).join(' · ');
+                                    const subtitle = summary.isDisabled
+                                        ? 'Intentionally paused — excluded from load balancer routing'
+                                        : [summary.message, statusMeta].filter(Boolean).join(' · ');
 
-                            return (
-                                <div
-                                    key={provider.id}
-                                    className="flex items-center gap-1.5 group"
-                                    title={subtitle}
-                                >
-                                    <span className={`provider-dot shadow-[0_0_4px_currentColor] ${providerDotToneClass(summary.dotTone)}`} />
-                                    <span className={`text-xs truncate font-medium ${providerTextToneClass(summary.stage)}`}>
-                                        {provider.id}
-                                    </span>
-                                    <span className={`inline-flex items-center rounded border px-1 py-0.5 text-2xs font-semibold uppercase tracking-wide bg-white/5 ${providerBadgeToneClass(summary.stage)}`}>
-                                        {summary.label}
-                                    </span>
-                                    {summary.isDisabled && (
-                                        <span
-                                            className="text-2xs text-gray-400 ml-auto font-medium"
-                                            title="Paused by user — excluded from load balancer"
+                                    return (
+                                        <div
+                                            key={provider.id}
+                                            className="flex items-center gap-1.5 group"
+                                            title={subtitle}
                                         >
-                                            paused
-                                        </span>
-                                    )}
-                                </div>
-                            );
-                        })}
-                    </div>
-                ) : (
-                    <p className="text-xs text-gray-500">No providers connected</p>
-                )}
-                        <div className="mt-2 pt-2 border-t border-white/5 text-xs font-medium text-gray-500 flex justify-between">
+                                            <span className={`provider-dot ${providerDotToneClass(summary.dotTone)}`} />
+                                            <span className={`text-xs truncate font-medium ${providerTextToneClass(summary.stage)}`}>
+                                                {provider.id}
+                                            </span>
+                                            <span className={`inline-flex items-center rounded border px-1 py-0.5 text-2xs font-semibold uppercase tracking-wide bg-[var(--atelier-surface)] ${providerBadgeToneClass(summary.stage)}`}>
+                                                {summary.label}
+                                            </span>
+                                            {summary.isDisabled && (
+                                                <span
+                                                    className="text-2xs text-[var(--atelier-text-muted)] ml-auto font-medium"
+                                                    title="Paused by user — excluded from load balancer"
+                                                >
+                                                    paused
+                                                </span>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <p className="text-xs text-[var(--atelier-text-muted)]">No providers connected</p>
+                        )}
+                        <div className="mt-2 pt-2 border-t border-[var(--atelier-border)] text-2xs font-medium text-[var(--atelier-text-muted)] flex justify-between">
                             <span>Active Pool</span>
-                            <span className="text-gray-300">
+                            <span className="text-[var(--atelier-text-secondary)] tabular-nums">
                                 {runningProviderCount}/{enabledProviderEntries.length} online
                                 {disabledProviderCount > 0 && (
-                                    <span className="text-gray-500 ml-1">({disabledProviderCount} paused)</span>
+                                    <span className="text-[var(--atelier-text-muted)] ml-1">({disabledProviderCount} paused)</span>
                                 )}
                             </span>
                         </div>
@@ -233,479 +299,380 @@ const ProviderStatusPanel = memo(function ProviderStatusPanel({ isCollapsed }) {
 });
 
 export default function Layout({ children }) {
+    const railExpandedStore = useSettingsStore((s) => s.settings.ui?.railExpanded);
+    const updateSetting = useSettingsStore((s) => s.updateSetting);
+
+    // Preserve localStorage compatibility while exposing clean slim/expanded rail control.
     const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
         try {
-            return localStorage.getItem('tnh_sidebar_collapsed') === 'true';
+            const legacy = localStorage.getItem('tnh_sidebar_collapsed');
+            if (legacy !== null) return legacy === 'true';
         } catch {
-            /* ignore storage quota/security error */
-            return false;
+            /* ignore storage error */
         }
+        return railExpandedStore === false ? true : false;
     });
 
     const toggleSidebarCollapse = () => {
-        setIsSidebarCollapsed((prev) => {
-            const next = !prev;
-            try {
-                localStorage.setItem('tnh_sidebar_collapsed', String(next));
-            } catch {
-                /* ignore storage quota/security error */
-            }
-            return next;
-        });
+        const next = !isSidebarCollapsed;
+        setIsSidebarCollapsed(next);
+        try {
+            localStorage.setItem('tnh_sidebar_collapsed', String(next));
+        } catch {
+            /* ignore storage error */
+        }
+        updateSetting('ui', 'railExpanded', !next);
     };
 
     const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
     const [showRoleplayTools, setShowRoleplayTools] = useState(false);
     const [showShortcutsModal, setShowShortcutsModal] = useState(false);
     const [showCommandPalette, setShowCommandPalette] = useState(false);
-    const [showPlayToolsMenu, setShowPlayToolsMenu] = useState(false);
     const { data: branding } = useBranding();
-    const safeBranding = branding || { appName: 'TNHFantasy', logoUrl: '/logo.png', faviconUrl: '/favicon.ico' };
+    const rawName = branding?.appName;
+    const brandName = !rawName || rawName === 'TNH-Comfy' ? 'TNHFantasy' : rawName;
+    const safeBranding = {
+        appName: brandName,
+        logoUrl: branding?.logoUrl || '/logo.png',
+        faviconUrl: branding?.faviconUrl || '/favicon.ico',
+    };
+
     const location = useLocation();
     const navigate = useNavigate();
-    // Only on the gallery, which is where the floating button used to live. The
-    // button itself is gone: see the header markup below.
-    const showGeneratorShortcut = location.pathname === '/gallery' || location.pathname === '/';
+    const activePillar = getActivePillar(location.pathname);
+
     const isFullBleed = /^\/(chat|story|characters)/.test(location.pathname);
-    // Play Mode Shell: hides the 240px ComfyUI/Admin sidebar on all living-world
-    // roleplay routes so stepping into a world feels like a game/VN, not a CMS.
-    const isPlayShell = /^\/(roleplay|worlds|world-architect|world-vault|personas|voices|activity|chat|story)(\/|$)/.test(location.pathname);
+    const isImmersiveMobile = /^\/(chat|story)\/[^/]+/.test(location.pathname);
+    const isEdgeToEdge = isFullBleed || /^\/(gallery|generate|img2img|inpaint|batch-generate|advanced)/.test(location.pathname);
+    const showGeneratorShortcut = location.pathname === '/gallery' || location.pathname === '/';
     const mainScrollRef = useRef(null);
 
-    // Reset the scroll position on navigation.
-    //
-    // This <main> is rendered OUTSIDE `AnimatedRoutes`, so it is the same DOM
-    // node for every page — and at `lg+` the window never scrolls, this pane
-    // does. Nothing else reset it, so scrolling 2000px down the Gallery and
-    // clicking "Settings" in the sidebar opened Settings 2000px down. Every
-    // page pair inherited the previous page's offset.
-    //
-    // Deliberately not react-router's <ScrollRestoration/>: that is a data
-    // router API and would also mean saving and restoring per-entry positions,
-    // which is the opposite of what a settings page wants. Scrolling to the top
-    // on a *pathname* change is the behaviour every other page-to-page
-    // navigation in the app already has via the window.
     useEffect(() => {
         const el = mainScrollRef.current;
         if (el) el.scrollTop = 0;
-        // Mobile: the pane is not the scroller below lg, the window is.
         window.scrollTo(0, 0);
     }, [location.pathname]);
 
-    // Initialize global keyboard shortcuts
     useKeyboardShortcuts({
         onShowHelp: () => setShowShortcutsModal(true),
         onEscape: () => setShowShortcutsModal(false),
     });
 
-    // Cmd/Ctrl+K opens the global command palette (ignored while typing in an input)
+    // Global Cmd/Ctrl+K (command palette) and `[` (toggle rail)
     useEffect(() => {
         const onKeyDown = (e) => {
-            if (e.key.toLowerCase() !== 'k' || !(e.ctrlKey || e.metaKey)) return;
             const target = e.target;
             const typing =
                 target instanceof HTMLElement &&
                 (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
             if (typing) return;
-            e.preventDefault();
-            setShowCommandPalette((open) => !open);
+
+            if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                setShowCommandPalette((open) => !open);
+                return;
+            }
+            if (e.key === '[' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                setIsSidebarCollapsed((prev) => {
+                    const next = !prev;
+                    try {
+                        localStorage.setItem('tnh_sidebar_collapsed', String(next));
+                    } catch {
+                        /* ignore */
+                    }
+                    return next;
+                });
+            }
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
     }, []);
 
-    if (isPlayShell) {
-        const playNavItems = [
-            { to: '/roleplay', label: 'Home', icon: Home },
-            { to: '/worlds', label: 'Worlds', icon: Globe },
-            { to: '/chat', label: 'Play', icon: MessageSquare },
-        ];
-        return (
-            <div className={clsx(
-                'flex flex-col bg-[#070A10] text-gray-100 overflow-x-hidden font-sans selection:bg-cyan-500/30 relative',
-                isFullBleed ? 'h-[100dvh] overflow-hidden' : 'min-h-screen lg:h-screen lg:overflow-hidden'
-            )}>
-                <a
-                    href="#main-scroll-container"
-                    className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:inline-flex focus:items-center focus:rounded-lg focus:bg-cyan-600 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"
-                >
-                    Skip to main content
-                </a>
+    const mobileTabs = [
+        { id: 'worlds', to: '/worlds', label: 'Worlds', icon: Globe },
+        { id: 'create', to: '/generate', label: 'Create', icon: Wand2 },
+        { id: 'gallery', to: '/gallery', label: 'Gallery', icon: Images },
+        { id: 'system', to: '/providers', label: 'System', icon: Server },
+    ];
 
-                {/* Subtle atmospheric Play Mode Topbar (replaces 240px ComfyUI sidebar) */}
-                <header className="h-12 shrink-0 bg-[#0B0F19]/85 backdrop-blur-xl border-b border-white/[0.07] px-2.5 sm:px-5 flex items-center justify-between gap-1.5 sm:gap-2 z-40">
-                    <div className="flex items-center gap-1.5 sm:gap-4 min-w-0">
-                        <Link
-                            to="/roleplay"
-                            className="no-touch-padding flex items-center gap-2 text-white hover:opacity-90 transition-opacity shrink-0"
-                        >
-                            <img src={safeBranding.logoUrl} alt="" className="w-6 h-6 shrink-0" />
-                            <span className="text-sm font-bold tracking-tight bg-gradient-to-r from-cyan-300 via-sky-200 to-purple-300 bg-clip-text text-transparent hidden sm:inline">
-                                TNHFantasy
-                            </span>
-                        </Link>
-                        <nav className="flex items-center gap-0.5 sm:gap-1 min-w-0 overflow-x-auto" aria-label="Play navigation">
-                            {playNavItems.map(({ to, label, icon: Icon }) => {
-                                const active = location.pathname === to || location.pathname.startsWith(`${to}/`);
-                                return (
-                                    <Link
-                                        key={to}
-                                        to={to}
-                                        aria-current={active ? 'page' : undefined}
-                                        className={clsx(
-                                            'no-touch-padding inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all shrink-0',
-                                            active
-                                                ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-400/30 shadow-[0_0_12px_rgba(34,211,238,0.12)]'
-                                                : 'text-gray-400 hover:text-gray-100 hover:bg-white/5 border border-transparent'
-                                        )}
-                                    >
-                                        <Icon size={14} aria-hidden="true" />
-                                        <span className="hidden xs:inline sm:inline">{label}</span>
-                                    </Link>
-                                );
-                            })}
-                        </nav>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                        <div className="relative">
-                            <button
-                                type="button"
-                                onClick={() => setShowPlayToolsMenu((v) => !v)}
-                                aria-expanded={showPlayToolsMenu}
-                                className={clsx(
-                                    'no-touch-padding inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors',
-                                    showPlayToolsMenu
-                                        ? 'bg-white/10 border-white/20 text-white'
-                                        : 'bg-white/[0.03] border-white/10 text-gray-300 hover:bg-white/10 hover:text-white'
-                                )}
-                                title="World Architect, Personas, Voices, LLM Studio"
-                            >
-                                <Layers3 size={13} />
-                                <span className="hidden md:inline">Tools</span>
-                                <ChevronDown size={12} className={showPlayToolsMenu ? 'rotate-180 transition-transform' : 'transition-transform'} />
-                            </button>
-                            {showPlayToolsMenu && (
-                                <div
-                                    className="absolute right-0 mt-1.5 w-60 rounded-xl bg-[#0F1422]/98 backdrop-blur-2xl border border-white/15 p-1.5 shadow-2xl z-50 space-y-0.5"
-                                    onMouseLeave={() => setShowPlayToolsMenu(false)}
-                                >
-                                    <div className="px-2.5 py-1 text-2xs font-semibold uppercase tracking-wider text-gray-500">
-                                        World &amp; Roleplay Tools
-                                    </div>
-                                    {EXPERT_TOOLS.map(({ to, icon: Icon, label, color }) => (
-                                        <Link
-                                            key={to}
-                                            to={to}
-                                            onClick={() => setShowPlayToolsMenu(false)}
-                                            className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-gray-200 hover:bg-white/10 transition-colors"
-                                        >
-                                            <Icon size={14} className={color} />
-                                            <span>{label}</span>
-                                        </Link>
-                                    ))}
-                                    <div className="my-1 border-t border-white/10" />
-                                    <Link
-                                        to="/providers"
-                                        onClick={() => setShowPlayToolsMenu(false)}
-                                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-gray-300 hover:bg-white/10 transition-colors"
-                                    >
-                                        <Server size={14} className="text-sky-300" />
-                                        <span>Providers &amp; Workers</span>
-                                    </Link>
-                                    <Link
-                                        to="/settings"
-                                        onClick={() => setShowPlayToolsMenu(false)}
-                                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-gray-300 hover:bg-white/10 transition-colors"
-                                    >
-                                        <Settings2 size={14} className="text-gray-400" />
-                                        <span>Settings</span>
-                                    </Link>
-                                </div>
-                            )}
-                        </div>
-
-                        <Link
-                            to="/gallery"
-                            className="no-touch-padding inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium bg-purple-500/15 hover:bg-purple-500/25 border border-purple-400/25 text-purple-200 transition-colors"
-                            title="Switch to Image Generation & ComfyUI Studio"
-                        >
-                            <Images size={13} />
-                            <span className="hidden sm:inline">Studio</span>
-                        </Link>
-
-                        <button
-                            type="button"
-                            onClick={() => setShowCommandPalette(true)}
-                            className="hidden sm:inline-flex p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 transition-colors"
-                            aria-label="Open command palette"
-                            title="Quick search (Cmd/Ctrl+K)"
-                        >
-                            <Command size={15} />
-                        </button>
-                    </div>
-                </header>
-
-                <main
-                    id="main-scroll-container"
-                    ref={mainScrollRef}
-                    tabIndex={-1}
-                    className={clsx(
-                        'flex-1 min-h-0 relative z-10',
-                        isFullBleed
-                            ? 'flex flex-col overflow-hidden'
-                            : 'overflow-y-auto px-3 py-4 sm:px-6 lg:px-10'
-                    )}
-                >
-                    {children}
-                </main>
-
-                <KeyboardShortcutsModal
-                    isOpen={showShortcutsModal}
-                    onClose={() => setShowShortcutsModal(false)}
-                />
-                {showCommandPalette && (
-                    <GlobalCommandPalette onClose={() => setShowCommandPalette(false)} />
-                )}
-            </div>
-        );
-    }
+    const goMobileTab = (to) => {
+        setIsMobileMenuOpen(false);
+        withViewTransition(() => navigate(to));
+    };
 
     return (
-        <div className="flex min-h-screen lg:h-screen bg-[#0B0E14] text-gray-100 lg:overflow-hidden overflow-x-hidden font-sans selection:bg-blue-500/30 relative">
-            {/* Skip link. The sidebar is 17 nav items in a scrollable column
-                that sits *before* <main> in the DOM, so on every one of the 25
-                routes a keyboard or switch user had to tab through the whole
-                navigation — and past the provider status panel and the ⌘K
-                footer — to reach the page they navigated to. It is the first
-                element in the tab order, invisible until focused, and the
-                target is the scroll container every page already renders into
-                (`mainScrollRef`), so the focus lands where the content is. */}
+        <div className="flex min-h-screen lg:h-screen atelier-canvas atelier-ambient-bg lg:overflow-hidden overflow-x-hidden font-sans selection:bg-[var(--atelier-accent-soft)] relative">
             <a
                 href="#main-scroll-container"
-                className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-20 lg:focus:top-4 focus:z-[60] focus:inline-flex focus:items-center focus:rounded-lg focus:bg-blue-600 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"
+                className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-16 lg:focus:top-4 focus:z-[60] focus:inline-flex focus:items-center focus:rounded-xl focus:bg-[var(--atelier-accent-solid)] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-[var(--atelier-accent-text)] focus:shadow-lg"
             >
                 Skip to main content
             </a>
 
-            {/* Global Ambient Background Gradients */}
-            <div className="hidden md:block fixed top-[-20%] right-[-10%] w-[800px] h-[800px] bg-blue-600/10 rounded-full blur-[120px] pointer-events-none z-0" />
-            <div className="hidden md:block fixed bottom-[-20%] left-[-10%] w-[800px] h-[800px] bg-purple-600/10 rounded-full blur-[120px] pointer-events-none z-0" />
-
-            {/* Mobile Header */}
-            <div className="lg:hidden fixed top-0 left-0 right-0 h-16 glass-panel border-b border-white/5 flex items-center px-4 z-40">
-                <button
-                    onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-                    className="p-2 text-gray-400 hover:text-white focus-visible:ring-2 focus-visible:ring-blue-500 outline-none rounded-lg"
-                    aria-label="Toggle mobile menu"
-                    aria-expanded={isMobileMenuOpen}
-                    aria-controls="mobile-sidebar"
-                >
-                    <Menu size={24} aria-hidden="true" />
-                </button>
-                {/* `min-w-0` + `truncate` on the title block. Three icon buttons
-                    plus a long app name no longer fit a 360px header, and without
-                    a zero minimum the `<h1>` wrapped to two lines — "TNH-" /
-                    "Comfy" — which made the header twice as tall and visibly
-                    broken. The name is branding, not content, so it gives way
-                    before the controls do. */}
-                <div className="ml-4 flex items-center gap-2 min-w-0 flex-1">
-                    <img src={safeBranding.logoUrl} alt="Logo" className="w-6 h-6 shrink-0" />
-                    <h1 className="text-lg font-bold text-gradient-primary truncate font-display">
-                        {safeBranding.appName}
-                    </h1>
-                </div>
-                <div className="ml-auto flex items-center gap-1">
-                    {/* The generator shortcut lives here rather than floating over
-                        the gallery. As a `fixed` circle at `bottom-6 right-6` it
-                        sat on top of scrolling content, and measured across a full
-                        scroll of /gallery at 360px it covered "Add to favorites"
-                        **100%** — the control was completely unreachable — plus 18%
-                        of "Sort images", 15% of the date rail and 13% of the LoRA
-                        filter. A FAB over a scrolling page is always over
-                        something; the header is not. Shown on mobile only, because
-                        the sidebar already carries it on desktop. */}
-                    {showGeneratorShortcut && (
+            {/* Compact Mobile Top Bar (hidden only inside active immersive chat/story sessions which render their own header) */}
+            {!isImmersiveMobile && (
+                <header className="lg:hidden fixed top-0 left-0 right-0 h-13 atelier-glass border-b border-[var(--atelier-border)] flex items-center px-3 z-40">
+                    <button
+                        type="button"
+                        onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+                        className="no-touch-padding p-2 text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] focus-visible:ring-2 focus-visible:ring-[var(--atelier-accent)] outline-none rounded-xl"
+                        aria-label="Toggle mobile menu"
+                        aria-expanded={isMobileMenuOpen}
+                        aria-controls="mobile-sidebar"
+                    >
+                        <Menu size={20} aria-hidden="true" />
+                    </button>
+                    <div className="ml-2 flex items-center gap-2 min-w-0 flex-1">
+                        <img src={safeBranding.logoUrl} alt="Logo" className="w-6 h-6 shrink-0" />
+                        <h1 className="text-base font-bold text-gradient-primary truncate font-display">
+                            {safeBranding.appName}
+                        </h1>
+                    </div>
+                    <div className="ml-auto flex items-center gap-1">
+                        <LiveQueuePill compact side="bottom" />
+                        {showGeneratorShortcut && (
+                            <button
+                                type="button"
+                                onClick={() => withViewTransition(() => navigate('/generate'))}
+                                className="no-touch-padding lg:hidden p-2 text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] focus-visible:ring-2 focus-visible:ring-[var(--atelier-accent)] outline-none rounded-xl"
+                                aria-label="Go to Generator"
+                                title="Go to Generator"
+                            >
+                                <ImageIcon size={18} aria-hidden="true" />
+                            </button>
+                        )}
+                        <ThemeSwitcher compact side="bottom" />
                         <button
-                            onClick={() => navigate('/generate')}
-                            className="lg:hidden p-2 text-gray-400 hover:text-white focus-visible:ring-2 focus-visible:ring-blue-500 outline-none rounded-lg"
-                            aria-label="Go to Generator"
-                            title="Go to Generator"
+                            type="button"
+                            onClick={() => setShowCommandPalette(true)}
+                            className="no-touch-padding p-2 text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] focus-visible:ring-2 focus-visible:ring-[var(--atelier-accent)] outline-none rounded-xl"
+                            aria-label="Open command palette"
+                            title="Command palette (Cmd/Ctrl+K)"
                         >
-                            <ImageIcon size={20} aria-hidden="true" />
+                            <Command size={18} aria-hidden="true" />
                         </button>
-                    )}
-                    <button
-                        onClick={() => setShowCommandPalette(true)}
-                        className="p-2 text-gray-400 hover:text-white focus-visible:ring-2 focus-visible:ring-blue-500 outline-none rounded-lg"
-                        aria-label="Open command palette"
-                        title="Command palette (Cmd/Ctrl+K)"
-                    >
-                        <Command size={20} aria-hidden="true" />
-                    </button>
-                    <button
-                        onClick={() => setShowShortcutsModal(true)}
-                        className="p-2 text-gray-400 hover:text-white focus-visible:ring-2 focus-visible:ring-blue-500 outline-none rounded-lg"
-                        aria-label="Keyboard shortcuts"
-                        title="Keyboard shortcuts (?)"
-                    >
-                        <HelpCircle size={20} aria-hidden="true" />
-                    </button>
-                </div>
-            </div>
+                    </div>
+                </header>
+            )}
 
-            {/* Mobile Overlay */}
+            {/* Mobile Drawer Backdrop */}
             {isMobileMenuOpen && (
                 <div
-                    className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 lg:hidden"
+                    className="fixed inset-0 bg-black/65 backdrop-blur-xs z-40 lg:hidden"
                     onClick={() => setIsMobileMenuOpen(false)}
                 />
             )}
 
-            {/* Sidebar */}
-            <div id="mobile-sidebar" className={clsx(
-                "fixed inset-y-0 left-0 z-40 bg-[#0B0E14]/95 backdrop-blur-xl border-r border-white/5 flex flex-col transition-all duration-300 lg:static lg:translate-x-0 shadow-2xl shadow-black/50",
-                isMobileMenuOpen ? "translate-x-0" : "-translate-x-full",
-                isSidebarCollapsed ? "w-64 lg:w-16" : "w-64"
-            )}>
-                <div className={clsx(
-                    "p-4 flex items-center border-b border-white/5 h-16 transition-all",
-                    isSidebarCollapsed ? "lg:p-2 lg:justify-center justify-between" : "md:p-6 justify-between"
-                )}>
-                    <div className="flex items-center gap-3 min-w-0">
-                        <img src={safeBranding.logoUrl} alt="Logo" className="w-8 h-8 shrink-0 drop-shadow-[0_0_10px_rgba(59,130,246,0.3)]" />
-                    <h1 className={clsx("text-xl font-bold text-gradient-primary tracking-tight truncate font-display", isSidebarCollapsed && "lg:hidden")}>
+            {/* Unified Desktop Icon Rail / Expandable Sidebar + Mobile Drawer */}
+            <aside
+                id="mobile-sidebar"
+                aria-label="Primary navigation"
+                className={clsx(
+                    'fixed inset-y-0 left-0 z-50 lg:z-30 bg-[var(--atelier-surface)]/95 lg:bg-[var(--atelier-surface)]/80 backdrop-blur-xl border-r border-[var(--atelier-border)] flex flex-col transition-all duration-200 lg:static lg:translate-x-0',
+                    isMobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full',
+                    isSidebarCollapsed ? 'w-64 lg:w-16' : 'w-64 lg:w-60'
+                )}
+            >
+                {/* Brand Header */}
+                <div
+                    className={clsx(
+                        'h-14 shrink-0 flex items-center border-b border-[var(--atelier-border)] transition-all',
+                        isSidebarCollapsed ? 'px-4 lg:px-2 lg:justify-center justify-between' : 'px-4 justify-between'
+                    )}
+                >
+                    <Link
+                        to="/worlds"
+                        onClick={() => setIsMobileMenuOpen(false)}
+                        className="no-touch-padding flex items-center gap-2.5 min-w-0 group"
+                    >
+                        <img src={safeBranding.logoUrl} alt="Logo" className="w-7 h-7 shrink-0" />
+                        <span
+                            className={clsx(
+                                'text-base font-bold font-display tracking-tight text-[var(--atelier-text)] truncate',
+                                isSidebarCollapsed && 'lg:hidden'
+                            )}
+                        >
                             {safeBranding.appName}
-                        </h1>
-                    </div>
+                        </span>
+                    </Link>
 
-                    {/* Collapse toggle button on desktop (shown when expanded) */}
                     <button
                         type="button"
                         onClick={toggleSidebarCollapse}
                         className={clsx(
-                            "hidden lg:flex items-center justify-center p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/5 transition-colors",
-                            isSidebarCollapsed && "hidden"
+                            'no-touch-padding hidden lg:flex items-center justify-center p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_6%,transparent)] transition-colors cursor-pointer',
+                            isSidebarCollapsed && 'hidden'
                         )}
                         aria-label="Collapse sidebar"
-                        title="Collapse sidebar"
+                        title="Collapse sidebar ([)"
                     >
-                        <PanelLeftClose size={18} />
+                        <PanelLeftClose size={17} />
                     </button>
 
-                    {/* Close button only for mobile overlay mode */}
                     <button
+                        type="button"
                         onClick={() => setIsMobileMenuOpen(false)}
-                        className="lg:hidden text-gray-400 hover:text-white bg-white/5 rounded-full p-1.5"
+                        className="no-touch-padding lg:hidden text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] bg-[var(--atelier-sunken)] rounded-full p-1.5"
                         aria-label="Close mobile menu"
                     >
-                        <X size={20} aria-hidden="true" />
+                        <X size={18} aria-hidden="true" />
                     </button>
                 </div>
 
-                {/* When collapsed on desktop, show expand button */}
                 {isSidebarCollapsed && (
-                    <div className="hidden lg:flex justify-center py-2 border-b border-white/5">
+                    <div className="hidden lg:flex justify-center py-2 border-b border-[var(--atelier-border)]">
                         <button
                             type="button"
                             onClick={toggleSidebarCollapse}
-                            className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/5 transition-colors"
+                            className="no-touch-padding p-1.5 rounded-lg text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_6%,transparent)] transition-colors cursor-pointer"
                             aria-label="Expand sidebar"
-                            title="Expand sidebar"
+                            title="Expand sidebar ([)"
                         >
-                            <PanelLeft size={18} />
+                            <PanelLeft size={17} />
                         </button>
                     </div>
                 )}
 
-                {/* `flex-1 min-h-0` is what makes this actually scroll: without
-                    `min-h-0` a flex child refuses to shrink below its content, so
-                    the column overflowed the viewport instead of scrolling.
-                    The mask fades the final row so a scrollable nav reads as
-                    scrollable — at 900px tall there are more items below. */}
+                {/* Navigation Column (single canonical link tree — zero duplicate DOM links) */}
                 <nav
                     className={clsx(
-                        "flex-1 min-h-0 pt-4 pb-8 space-y-1 overflow-y-auto custom-scrollbar transition-all",
-                        isSidebarCollapsed ? "lg:px-2 px-4" : "px-4"
+                        'flex-1 min-h-0 py-3 space-y-1 overflow-y-auto custom-scrollbar',
+                        isSidebarCollapsed ? 'lg:px-2 px-3' : 'px-3'
                     )}
-                    // A 16px fade left the last item looking greyed-out — people read
-                    // it as "disabled" rather than "scroll". 40px plus a short hold
-                    // reads unmistakably as content continuing past the edge.
-                    style={{
-                        maskImage: 'linear-gradient(to bottom, black calc(100% - 44px), transparent 100%)',
-                        WebkitMaskImage: 'linear-gradient(to bottom, black calc(100% - 44px), transparent 100%)',
-                    }}
                 >
-                    <div className={clsx("text-2xs font-semibold text-gray-500 uppercase tracking-wider mb-2 px-4", isSidebarCollapsed && "lg:hidden")}>Roleplay</div>
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/roleplay" icon={Home} label="Home" isCollapsed={isSidebarCollapsed} accent="text-sky-300" />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/chat" icon={MessageSquare} label="Play" isCollapsed={isSidebarCollapsed} accent="text-violet-300" />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/story" icon={BookOpen} label="Stories" isCollapsed={isSidebarCollapsed} accent="text-amber-300" />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/worlds" icon={Globe} label="World" isCollapsed={isSidebarCollapsed} accent="text-emerald-300" />
-                    {!isSidebarCollapsed ? (
+                    <div className={clsx('text-2xs font-semibold text-[var(--atelier-text-muted)] uppercase tracking-[0.14em] mb-1.5 px-3', isSidebarCollapsed && 'lg:hidden')}>
+                        Worlds &amp; Roleplay
+                    </div>
+                    <NavItem
+                        onNavigate={() => setIsMobileMenuOpen(false)}
+                        to="/worlds"
+                        icon={Globe}
+                        label="World"
+                        isCollapsed={isSidebarCollapsed}
+                        matchPrefix={isSidebarCollapsed ? PILLAR_MATCHERS.worlds : undefined}
+                    />
+                    <div className={clsx(isSidebarCollapsed && 'lg:hidden', 'space-y-1')}>
+                        <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/roleplay" icon={Home} label="Home" isCollapsed={false} />
+                    </div>
+                    <NavItem
+                        onNavigate={() => setIsMobileMenuOpen(false)}
+                        to="/chat"
+                        icon={MessageSquare}
+                        label="Chronicles"
+                        isCollapsed={isSidebarCollapsed}
+                        matchPrefix={/^\/(chat|story)(\/|$)/}
+                    />
+
+                    {!isSidebarCollapsed && (
                         <>
                             <button
                                 type="button"
                                 onClick={() => setShowRoleplayTools((open) => !open)}
                                 aria-expanded={showRoleplayTools}
-                                className="mt-2 flex w-[calc(100%_-_2rem)] items-center gap-3 rounded-xl px-4 py-2.5 text-left text-xs font-medium text-gray-500 transition hover:bg-white/5 hover:text-gray-200"
+                                className="no-touch-padding mt-1 flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--atelier-text-muted)] transition hover:bg-[color-mix(in_oklch,var(--atelier-text)_5%,transparent)] hover:text-[var(--atelier-text)] cursor-pointer"
                             >
-                                <Layers3 size={17} aria-hidden="true" />
+                                <Layers3 size={16} aria-hidden="true" />
                                 <span className="flex-1">Expert tools</span>
-                                <ChevronDown size={14} className={showRoleplayTools ? 'rotate-180 transition-transform' : 'transition-transform'} aria-hidden="true" />
+                                <ChevronDown
+                                    size={14}
+                                    className={showRoleplayTools ? 'rotate-180 transition-transform' : 'transition-transform'}
+                                    aria-hidden="true"
+                                />
                             </button>
                             {showRoleplayTools && (
-                                <div className="mt-1 space-y-1 border-l border-white/10 pl-3 ml-4">
-                                    {EXPERT_TOOLS.map(({ to, icon: Icon, label, color }) => (
-                                        <NavItem key={to} onNavigate={() => setIsMobileMenuOpen(false)} to={to} icon={Icon} label={label} isCollapsed={isSidebarCollapsed} accent={color} />
+                                <div className="mt-1 space-y-0.5 border-l border-[var(--atelier-border-strong)] pl-2.5 ml-3.5">
+                                    {EXPERT_TOOLS.filter((t) => t.to !== '/llm-studio').map(({ to, icon: Icon, label }) => (
+                                        <NavItem key={to} onNavigate={() => setIsMobileMenuOpen(false)} to={to} icon={Icon} label={label} isCollapsed={false} />
                                     ))}
                                 </div>
                             )}
                         </>
-                    ) : (
-                        <div className="hidden lg:block my-2 border-t border-white/5" />
                     )}
 
-                    <div className={clsx("mt-4 mb-1.5 px-4 text-2xs font-semibold text-gray-500 uppercase tracking-wider", isSidebarCollapsed && "lg:hidden")}>Image generation</div>
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/gallery" icon={Images} label="Gallery" isCollapsed={isSidebarCollapsed} accent="text-cyan-300" />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/generate" icon={Wand2} label="Simple Generate" isCollapsed={isSidebarCollapsed} accent="text-blue-300" />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/batch-generate" icon={Sparkles} label="Batch Generate" isCollapsed={isSidebarCollapsed} accent="text-purple-300" />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/prompts" icon={FileText} label="Prompt Library" isCollapsed={isSidebarCollapsed} accent="text-rose-300" />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/img2img" icon={ImagePlus} label="Img2Img" isCollapsed={isSidebarCollapsed} accent="text-pink-300" />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/inpaint" icon={Paintbrush} label="Inpaint" isCollapsed={isSidebarCollapsed} accent="text-fuchsia-300" />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/advanced" icon={Settings} label="Advanced" isCollapsed={isSidebarCollapsed} accent="text-indigo-300" />
+                    <div className={clsx('pt-3 pb-1 px-3 text-2xs font-semibold text-[var(--atelier-text-muted)] uppercase tracking-[0.14em]', isSidebarCollapsed && 'lg:hidden')}>
+                        Studio &amp; Gallery
+                    </div>
+                    {isSidebarCollapsed && <div className="hidden lg:block w-7 mx-auto my-1.5 border-t border-[var(--atelier-border)]" />}
+                    <NavItem
+                        onNavigate={() => setIsMobileMenuOpen(false)}
+                        to="/generate"
+                        icon={Wand2}
+                        label="Create"
+                        isCollapsed={isSidebarCollapsed}
+                        matchPrefix={isSidebarCollapsed ? PILLAR_MATCHERS.create : undefined}
+                    />
+                    <NavItem
+                        onNavigate={() => setIsMobileMenuOpen(false)}
+                        to="/gallery"
+                        icon={Images}
+                        label="Gallery"
+                        isCollapsed={isSidebarCollapsed}
+                        matchPrefix={isSidebarCollapsed ? PILLAR_MATCHERS.gallery : undefined}
+                    />
+                    <div className={clsx(isSidebarCollapsed && 'lg:hidden', 'space-y-1')}>
+                        <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/img2img" icon={ImagePlus} label="Img2Img" isCollapsed={false} />
+                        <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/inpaint" icon={Paintbrush} label="Inpaint" isCollapsed={false} />
+                        <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/batch-generate" icon={Sparkles} label="Batch" isCollapsed={false} />
+                        <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/prompts" icon={FileText} label="Prompts" isCollapsed={false} />
+                    </div>
 
-                    <div className={clsx("mt-4 mb-1.5 px-4 text-2xs font-semibold text-gray-500 uppercase tracking-wider", isSidebarCollapsed && "lg:hidden")}>Resources</div>
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/models/installed" icon={HardDrive} label="Installed Models" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/models/discover" icon={Globe} label="Discover Models" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/providers" icon={Server} label="Providers" isCollapsed={isSidebarCollapsed} />
+                    <div className={clsx('pt-3 pb-1 px-3 text-2xs font-semibold text-[var(--atelier-text-muted)] uppercase tracking-[0.14em]', isSidebarCollapsed && 'lg:hidden')}>
+                        System
+                    </div>
+                    {isSidebarCollapsed && <div className="hidden lg:block w-7 mx-auto my-1.5 border-t border-[var(--atelier-border)]" />}
+                    <NavItem
+                        onNavigate={() => setIsMobileMenuOpen(false)}
+                        to="/providers"
+                        icon={Server}
+                        label="Providers"
+                        isCollapsed={isSidebarCollapsed}
+                        matchPrefix={isSidebarCollapsed ? /^\/(providers|activity|statistics|tasks)(\/|$)/ : undefined}
+                    />
                     <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/llm-studio" icon={Cpu} label="LLM Studio" isCollapsed={isSidebarCollapsed} />
-                    <div className={clsx("mt-4 mb-1.5 px-4 text-2xs font-semibold text-gray-500 uppercase tracking-wider", isSidebarCollapsed && "lg:hidden")}>System</div>
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/tasks" icon={Clock} label="Background Tasks" isCollapsed={isSidebarCollapsed} />
-                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/statistics" icon={BarChart3} label="Statistics" isCollapsed={isSidebarCollapsed} />
+                    <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/models/installed" icon={HardDrive} label="Models" isCollapsed={isSidebarCollapsed} />
+                    <div className={clsx(isSidebarCollapsed && 'lg:hidden', 'space-y-1')}>
+                        <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/activity" icon={Activity} label="Activity" isCollapsed={false} />
+                        <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/statistics" icon={BarChart3} label="Statistics" isCollapsed={false} />
+                        <NavItem onNavigate={() => setIsMobileMenuOpen(false)} to="/tasks" icon={Clock} label="Tasks" isCollapsed={false} />
+                    </div>
                 </nav>
+
+                {/* Live Queue & Provider Health */}
+                <div className={clsx('shrink-0 px-2 py-1.5 border-t border-[var(--atelier-border)]', isSidebarCollapsed && 'lg:flex lg:justify-center')}>
+                    <LiveQueuePill compact={isSidebarCollapsed} side="right" />
+                </div>
 
                 <ProviderStatusPanel isCollapsed={isSidebarCollapsed} />
 
-                <div className={clsx("flex items-center p-2 border-t border-white/5", isSidebarCollapsed ? "lg:flex-col lg:gap-2 justify-center" : "gap-1")}>
+                {/* Bottom Utilities */}
+                <div
+                    className={clsx(
+                        'shrink-0 flex items-center p-2 border-t border-[var(--atelier-border)]',
+                        isSidebarCollapsed ? 'lg:flex-col lg:gap-1.5 justify-center' : 'gap-1'
+                    )}
+                >
                     <button
+                        type="button"
                         onClick={() => setShowCommandPalette(true)}
                         className={clsx(
-                            "flex items-center rounded-xl text-gray-400 hover:text-gray-200 hover:bg-white/5 transition-colors text-xs font-medium",
-                            isSidebarCollapsed ? "lg:justify-center lg:p-2 lg:w-10 lg:h-10 gap-2 px-3 py-2 w-full" : "gap-2 px-3 py-2 flex-1 min-w-0"
+                            'no-touch-padding flex items-center rounded-xl text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_6%,transparent)] transition-colors text-xs font-medium cursor-pointer',
+                            isSidebarCollapsed ? 'lg:justify-center lg:p-2 lg:w-9 lg:h-9 gap-2 px-3 py-2 w-full' : 'gap-2 px-2.5 py-2 flex-1 min-w-0'
                         )}
                         aria-label="Open command palette"
                         title="Quick search (Cmd/Ctrl+K)"
                     >
                         <Command size={15} aria-hidden="true" className="shrink-0" />
-                        <span className={clsx("truncate", isSidebarCollapsed && "lg:hidden")}>Quick search</span>
-                        <kbd className={clsx("kbd ml-auto shrink-0", isSidebarCollapsed && "lg:hidden")}>⌘K</kbd>
+                        <span className={clsx('truncate', isSidebarCollapsed && 'lg:hidden')}>Search</span>
+                        <kbd className={clsx('kbd ml-auto shrink-0', isSidebarCollapsed && 'lg:hidden')}>⌘K</kbd>
                     </button>
+                    <ThemeSwitcher compact side="right" />
                     <Link
                         to="/settings"
                         onClick={() => setIsMobileMenuOpen(false)}
                         className={clsx(
-                            "p-2 rounded-xl text-gray-400 hover:text-gray-200 hover:bg-white/5 transition-colors shrink-0",
-                            location.pathname === '/settings' && "text-blue-400 bg-blue-500/10"
+                            'no-touch-padding p-2 rounded-xl text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_6%,transparent)] transition-colors shrink-0',
+                            location.pathname === '/settings' && 'text-[var(--atelier-accent)] bg-[var(--atelier-accent-soft)]'
                         )}
                         aria-label="Settings"
                         title="Settings"
@@ -713,62 +680,78 @@ export default function Layout({ children }) {
                         <Settings2 size={16} aria-hidden="true" />
                     </Link>
                     <button
+                        type="button"
                         onClick={() => setShowShortcutsModal(true)}
-                        className="p-2 rounded-xl text-gray-400 hover:text-gray-200 hover:bg-white/5 transition-colors shrink-0"
+                        className="no-touch-padding p-2 rounded-xl text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_6%,transparent)] transition-colors shrink-0 cursor-pointer"
                         aria-label="Keyboard shortcuts"
                         title="Keyboard shortcuts (?)"
                     >
                         <HelpCircle size={16} aria-hidden="true" />
                     </button>
                 </div>
-            </div>
+            </aside>
 
-            {/* Main Content */}
-            <div className={clsx(
-                "flex-1 flex flex-col min-w-0 pt-16 lg:pt-0 relative z-10",
-                // Full-bleed routes (/chat, /story) get a fixed viewport height on mobile too,
-                // so their internal flex layout (sticky bottom tab bar, internal scroll areas) works.
-                isFullBleed ? "h-[calc(var(--vh,1vh)*100)] overflow-hidden" : "lg:overflow-hidden"
-            )}>
-                {/* Full-bleed routes (/chat, /story) get no padding so they fill edge-to-edge */}
+            {/* Main Viewport Stage */}
+            <div
+                className={clsx(
+                    'flex-1 flex flex-col min-w-0 relative z-10',
+                    !isImmersiveMobile && 'pt-13 lg:pt-0 pb-16 lg:pb-0',
+                    isFullBleed ? 'h-[100dvh] lg:h-screen overflow-hidden' : 'lg:overflow-hidden'
+                )}
+            >
                 <main
                     id="main-scroll-container"
                     ref={mainScrollRef}
-                    // `tabIndex={-1}` is what makes the skip link work. A
-                    // fragment link scrolls to the target but leaves focus on
-                    // the link itself unless the target can take focus, so the
-                    // next Tab would carry on from the top of the nav. -1 puts
-                    // <main> in the tab order without adding a stop for
-                    // everyone else.
                     tabIndex={-1}
                     className={clsx(
-                        "flex-1 relative z-10",
+                        'flex-1 relative z-10 outline-none',
                         isFullBleed
-                            // `overflow-x-auto` is not optional here. This was
-                            // `overflow-hidden` on both axes, so the story beats
-                            // toolbar — which is a `flex gap-2 shrink-0` row of
-                            // Narrate / Export / Publish / Add — was clipped at
-                            // the viewport edge with no way to reach it. Measured
-                            // at 768x1024: 220px clipped, 6 controls entirely
-                            // outside the viewport, "Narrate" cut mid-word.
-                            // Vertical scroll stays exactly as it was.
-                            ? "flex flex-col overflow-y-auto overflow-x-auto"
-                            : "lg:overflow-y-auto px-2 py-3 sm:p-4 lg:p-8"
+                            ? 'flex flex-col overflow-y-auto overflow-x-auto'
+                            : isEdgeToEdge
+                                ? 'lg:overflow-y-auto px-2 py-2 sm:px-4 sm:py-3 lg:px-5 lg:py-4'
+                                : 'lg:overflow-y-auto px-3 py-4 sm:px-5 lg:px-8 lg:py-6'
                     )}
                 >
                     {children}
                 </main>
             </div>
 
+            {/* Mobile Frosted 4-Tab Bottom Navigation Bar */}
+            {!isImmersiveMobile && (
+                <nav
+                    aria-label="Mobile navigation"
+                    className="lg:hidden fixed bottom-0 inset-x-0 z-40 atelier-glass-strong border-t border-[var(--atelier-border)] pb-safe"
+                >
+                    <div className="grid grid-cols-4 h-14 px-2">
+                        {mobileTabs.map(({ id, to, label, icon: Icon }) => {
+                            const active = activePillar === id;
+                            return (
+                                <button
+                                    key={id}
+                                    type="button"
+                                    onClick={() => goMobileTab(to)}
+                                    aria-current={active ? 'page' : undefined}
+                                    className={clsx(
+                                        'no-touch-padding flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors cursor-pointer',
+                                        active
+                                            ? 'text-[var(--atelier-accent)]'
+                                            : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
+                                    )}
+                                >
+                                    <Icon size={19} aria-hidden="true" />
+                                    <span className="text-2xs font-medium">{label}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                </nav>
+            )}
 
-
-            {/* Keyboard Shortcuts Modal */}
             <KeyboardShortcutsModal
                 isOpen={showShortcutsModal}
                 onClose={() => setShowShortcutsModal(false)}
             />
 
-            {/* Global Command Palette (Cmd/Ctrl+K) — conditionally mounted so state resets per open */}
             {showCommandPalette && (
                 <GlobalCommandPalette
                     onClose={() => setShowCommandPalette(false)}

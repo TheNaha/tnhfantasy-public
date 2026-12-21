@@ -82,3 +82,22 @@ def test_seed_registry_capabilities(session):
 
 def test_unknown_model_returns_none(session):
     assert get_model_capability(session, "prov", "definitely-not-a-model-xyz") is None
+
+
+def test_parse_inferhub_input_token_limit():
+    parsed = parse_capability_entry(
+        "inferhub",
+        {
+            "id": "alicn/deepseek-v4.1-flash",
+            "input_token_limit": 1000000,
+            "max_output_tokens": 393216,
+        },
+    )
+    assert parsed["context_window"] == 1000000
+    assert parsed["max_output_tokens"] == 393216
+
+    parsed_alt = parse_capability_entry(
+        "custom",
+        {"id": "m-alt", "limits": {"max_input_tokens": 262144}},
+    )
+    assert parsed_alt["context_window"] == 262144

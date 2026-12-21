@@ -78,6 +78,9 @@ export default function WorldLedgerDrawer({
     linkedCharacter,
     onRefreshRun,
     onUpdateChat,
+    onOpenBookView,
+    onSwitchToWriteMode,
+    hideSubTabs = false,
 }) {
     const navigate = useNavigate();
     const [subTab, setSubTab] = useState('world'); // 'world' | 'persona' | 'lenses'
@@ -234,41 +237,43 @@ export default function WorldLedgerDrawer({
     };
 
     return (
-        <div className="p-3.5 space-y-4">
-            {/* Compact Sub-tabs */}
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/10">
-                {[
-                    { id: 'world', label: 'World', icon: Compass },
-                    { id: 'persona', label: 'You', icon: User },
-                    { id: 'lenses', label: 'Play Style', icon: Sparkles },
-                ].map(({ id, label, icon: Icon }) => (
-                    <button
-                        key={id}
-                        type="button"
-                        data-testid={`ledger-tab-${id}`}
-                        onClick={() => setSubTab(id)}
-                        className={clsx(
-                            'flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-medium transition-all',
-                            subTab === id
-                                ? 'bg-cyan-500/20 text-cyan-100 border border-cyan-400/35'
-                                : 'text-gray-400 hover:text-gray-200'
-                        )}
-                    >
-                        <Icon size={12} />
-                        <span>{label}</span>
-                    </button>
-                ))}
-            </div>
+        <div className="p-3.5 space-y-3.5">
+            {/* Compact Sub-tabs (hidden inside the flattened 4-tab Atelier Inspector) */}
+            {!hideSubTabs && (
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--atelier-sunken)] border border-[var(--atelier-border)]">
+                    {[
+                        { id: 'world', label: 'World', icon: Compass },
+                        { id: 'persona', label: 'You', icon: User },
+                        { id: 'lenses', label: 'Play Style', icon: Sparkles },
+                    ].map(({ id, label, icon: Icon }) => (
+                        <button
+                            key={id}
+                            type="button"
+                            data-testid={`ledger-tab-${id}`}
+                            onClick={() => setSubTab(id)}
+                            className={clsx(
+                                'no-touch-padding flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer',
+                                subTab === id
+                                    ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-text)] border border-[var(--atelier-accent)]/35'
+                                    : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text-secondary)] border border-transparent'
+                            )}
+                        >
+                            <Icon size={12} />
+                            <span>{label}</span>
+                        </button>
+                    ))}
+                </div>
+            )}
 
-            {subTab === 'world' && (
-                <div className="space-y-4">
+            {(hideSubTabs || subTab === 'world') && (
+                <div className="space-y-3.5">
                     {/* Clock & World Pulse Controls */}
-                    <div className="rounded-xl border border-cyan-400/20 bg-cyan-950/15 p-3 space-y-2.5">
+                    <div className="rounded-2xl border border-[var(--atelier-border)] bg-[var(--atelier-sunken)] p-3 space-y-2.5">
                         <div className="space-y-1">
-                            <span className="text-2xs font-semibold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5 whitespace-nowrap">
+                            <span className="text-2xs font-semibold uppercase tracking-[0.14em] text-[var(--atelier-accent)] flex items-center gap-1.5 whitespace-nowrap">
                                 <Clock size={12} className="shrink-0" /> Living World Clock
                             </span>
-                            <div className="text-xs font-semibold text-white leading-snug">{formattedClock}</div>
+                            <div className="text-xs font-semibold text-[var(--atelier-text)] leading-snug">{formattedClock}</div>
                         </div>
                         {activeChat?.story_location && (
                             <div className="text-xs text-gray-300 flex items-center gap-1.5">
@@ -310,7 +315,32 @@ export default function WorldLedgerDrawer({
                                 Pass Time
                             </button>
                         </div>
-                        {timelineId && (
+                        {timelineId && (onOpenBookView || onSwitchToWriteMode) ? (
+                            <div className="grid grid-cols-2 gap-1.5">
+                                {onSwitchToWriteMode && (
+                                    <button
+                                        type="button"
+                                        data-testid="ledger-write-mode-btn"
+                                        onClick={onSwitchToWriteMode}
+                                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--atelier-accent-soft)] border border-[color-mix(in_oklch,var(--atelier-accent)_35%,transparent)] text-2xs font-semibold text-[var(--atelier-accent)] hover:brightness-110 transition-all cursor-pointer"
+                                    >
+                                        <BookOpen size={11} />
+                                        <span>Write Mode</span>
+                                    </button>
+                                )}
+                                {onOpenBookView && (
+                                    <button
+                                        type="button"
+                                        data-testid="ledger-book-view-btn"
+                                        onClick={onOpenBookView}
+                                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] text-2xs font-semibold text-[var(--atelier-text)] hover:border-[var(--atelier-accent)] transition-colors cursor-pointer"
+                                    >
+                                        <BookOpen size={11} />
+                                        <span>Book View</span>
+                                    </button>
+                                )}
+                            </div>
+                        ) : timelineId ? (
                             <button
                                 type="button"
                                 data-testid="continue-as-story-btn"
@@ -321,7 +351,7 @@ export default function WorldLedgerDrawer({
                                 {handingOff ? <Loader2 size={11} className="animate-spin" /> : <BookOpen size={11} />}
                                 <span>Switch to Narrative Story (Shared Timeline)</span>
                             </button>
-                        )}
+                        ) : null}
                     </div>
 
                     {/* Clickable Connected Exits (spatial travel straight from Chat) */}
@@ -819,7 +849,39 @@ export default function WorldLedgerDrawer({
                 </div>
             )}
 
-            {subTab === 'lenses' && (
+            {(hideSubTabs || subTab === 'lenses') && (
+                hideSubTabs ? (
+                    <details className="rounded-2xl border border-[var(--atelier-border)] bg-[var(--atelier-sunken)] p-3">
+                        <summary className="text-2xs font-semibold uppercase tracking-[0.14em] text-[var(--atelier-text-muted)] cursor-pointer select-none flex items-center gap-1.5">
+                            <Sparkles size={11} className="text-[var(--atelier-accent)]" /> Play Style &amp; Lenses
+                        </summary>
+                        <div className="space-y-2 pt-2.5">
+                            {LENS_META.map(({ id, label, icon: Icon, desc }) => {
+                                const active = effectiveLenses.includes(id);
+                                return (
+                                    <button
+                                        key={id}
+                                        type="button"
+                                        disabled={togglingLens === id}
+                                        onClick={() => handleToggleLens(id)}
+                                        className={clsx(
+                                            'no-touch-padding w-full flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left border transition-colors cursor-pointer disabled:opacity-50',
+                                            active
+                                                ? 'bg-[var(--atelier-accent-soft)] border-[var(--atelier-accent)]/35 text-[var(--atelier-text)]'
+                                                : 'bg-[var(--atelier-surface)] border-[var(--atelier-border)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)]'
+                                        )}
+                                    >
+                                        <Icon size={13} className={active ? 'text-[var(--atelier-accent)] shrink-0 mt-0.5' : 'shrink-0 mt-0.5 opacity-70'} />
+                                        <div className="min-w-0">
+                                            <div className="text-xs font-semibold">{label}</div>
+                                            <div className="text-2xs text-[var(--atelier-text-muted)] leading-snug">{desc}</div>
+                                        </div>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </details>
+                ) : (
                 <div className="space-y-4">
                     <div className="space-y-2">
                         <div className="text-2xs font-semibold uppercase tracking-wider text-gray-400">
@@ -974,6 +1036,7 @@ export default function WorldLedgerDrawer({
                         </div>
                     )}
                 </div>
+                )
             )}
         </div>
     );

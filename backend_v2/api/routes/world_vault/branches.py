@@ -354,6 +354,7 @@ def fork_chat_at(session: Session, chat, *, anchor_message=None, anchor_commit=N
         "character",
         "name",
         "active_branch_id",
+        "share_token",
     }
     fork_fields = {
         name: _copy.deepcopy(getattr(chat, name))

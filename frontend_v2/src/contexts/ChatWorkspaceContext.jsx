@@ -465,15 +465,29 @@ export function ChatWorkspaceProvider({ children }) {
     );
 
     const listItems = useMemo(() => {
-        const isRoutinePulse = (entry) => {
+        const isCollapsibleMarker = (entry) => {
             const m = entry?.item;
             if (!m) return false;
             const meta = m.message_metadata || {};
+            if (meta.timeline_time_jump && (m.role === 'system' || m.kind === 'system')) return true;
             if (m.kind !== 'narrator' && meta.source !== 'narrator') return false;
             if (meta.entry_mode !== 'world_pulse') return false;
             if (Array.isArray(meta.thread_updates) && meta.thread_updates.length > 0) return false;
             if (/Escalated:/i.test(m.content || '')) return false;
             return true;
+        };
+        const markerClockLabel = (entry) => {
+            const m = entry?.item;
+            const meta = m?.message_metadata || {};
+            if (meta.formatted_clock) return String(meta.formatted_clock);
+            const tj = meta.timeline_time_jump;
+            if (tj?.clock_day != null) {
+                const raw = String(m?.content || '');
+                const nounMatch = raw.match(/to\s+([A-Za-z]+)\s+\d+/i);
+                const noun = nounMatch ? nounMatch[1] : 'Day';
+                return `${noun} ${tj.clock_day}${tj.clock_phase ? ` · ${tj.clock_phase}` : ''}`;
+            }
+            return '';
         };
         const grouped = [];
         let run = [];
@@ -490,19 +504,25 @@ export function ChatWorkspaceProvider({ children }) {
                     });
                     for (const entry of run) grouped.push(entry);
                 } else {
-                    const totalMinutes = run.reduce(
-                        (sum, e) => sum + Number(e.item.message_metadata?.minutes_elapsed || 0),
-                        0
-                    );
-                    const firstClock = String(run[0].item.message_metadata?.formatted_clock || '');
-                    const lastClock = String(run[run.length - 1].item.message_metadata?.formatted_clock || '');
+                    const totalMinutes = run.reduce((sum, e) => {
+                        const meta = e.item.message_metadata || {};
+                        return sum + Number(meta.minutes_elapsed || 0);
+                    }, 0);
+                    const firstDay = run[0].item.message_metadata?.timeline_time_jump?.clock_day;
+                    const lastDay = run[run.length - 1].item.message_metadata?.timeline_time_jump?.clock_day;
+                    const daySpan =
+                        totalMinutes === 0 && firstDay != null && lastDay != null && lastDay > firstDay
+                            ? (lastDay - firstDay) * 1440
+                            : totalMinutes;
+                    const firstClock = markerClockLabel(run[0]);
+                    const lastClock = markerClockLabel(run[run.length - 1]);
                     grouped.push({
                         _key: gid,
                         pulseGroup: {
                             id: gid,
                             count: run.length,
                             items: run,
-                            totalMinutes,
+                            totalMinutes: daySpan,
                             startClock: firstClock,
                             endClock: lastClock,
                             expanded: false,
@@ -513,7 +533,7 @@ export function ChatWorkspaceProvider({ children }) {
             run = [];
         };
         for (const entry of timelineMessages) {
-            if (isRoutinePulse(entry)) {
+            if (isCollapsibleMarker(entry)) {
                 run.push(entry);
             } else {
                 flushRun();
@@ -597,6 +617,25 @@ export function ChatWorkspaceProvider({ children }) {
         el.addEventListener('scroll', onScroll, { passive: true });
         return () => el.removeEventListener('scroll', onScroll);
     }, []);
+
+    const hasInitialScrolledChatRef = useRef(null);
+
+    useEffect(() => {
+        if (!activeChatId || listItems.length === 0) return undefined;
+        if (hasInitialScrolledChatRef.current === activeChatId) return undefined;
+        hasInitialScrolledChatRef.current = activeChatId;
+        const jumpToBottom = () => {
+            rowVirtualizer.scrollToIndex(listItems.length - 1, { align: 'end' });
+            messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+        };
+        jumpToBottom();
+        const raf1 = requestAnimationFrame(jumpToBottom);
+        const timer = setTimeout(jumpToBottom, 160);
+        return () => {
+            cancelAnimationFrame(raf1);
+            clearTimeout(timer);
+        };
+    }, [activeChatId, listItems.length, rowVirtualizer]);
 
     useEffect(() => {
         // `activeStreamEntries` changes identity per streamed token, so this

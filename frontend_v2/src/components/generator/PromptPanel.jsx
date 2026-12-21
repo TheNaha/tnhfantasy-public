@@ -57,65 +57,64 @@ export default function PromptPanel({ onInterrogateClick }) {
     };
 
     return (
-        <div className="glass-panel p-5 rounded-2xl border border-white/5 shadow-xl space-y-4 mb-4">
-            <div className="flex justify-between items-center">
-                <h3 className="text-base lg:text-lg font-bold flex items-center gap-2 text-white">
-                    <Wand2 size={20} className="text-blue-400 drop-shadow-[0_0_8px_rgba(59,130,246,0.6)]" />
-                    Prompts
+        <div className="atelier-surface p-4 sm:p-5 rounded-2xl shadow-lg space-y-3.5">
+            <div className="flex flex-wrap justify-between items-center gap-2">
+                <h3 className="font-display text-base font-semibold flex items-center gap-2 text-[var(--atelier-text)]">
+                    <Wand2 size={17} className="text-[var(--atelier-accent)]" />
+                    Prompt Studio
                 </h3>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                     <button
                         onClick={onInterrogateClick || (() => setShowInterrogate(true))}
-                        className="px-3 py-2 bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 hover:text-white border border-emerald-500/30 text-xs lg:text-sm rounded-xl flex items-center gap-1.5 transition-all shadow-[0_0_10px_rgba(16,185,129,0.1)] hover:shadow-[0_0_15px_rgba(16,185,129,0.3)] hover:-translate-y-0.5"
+                        className="no-touch-padding h-8 px-2.5 bg-[var(--atelier-sunken)] hover:border-[var(--atelier-border-strong)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] border border-[var(--atelier-border)] text-xs rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer"
                         aria-label="Interrogate Image"
                         type="button"
                         title="Extract prompt and tags from an image"
                     >
-                        <ScanEye size={16} aria-hidden="true" />
-                        <span className="hidden sm:inline font-semibold tracking-wide">Interrogate</span>
+                        <ScanEye size={14} className="text-[var(--atelier-success)]" aria-hidden="true" />
+                        <span className="hidden sm:inline font-medium">Interrogate</span>
                     </button>
                     <button
                         onClick={handleMagicPrompt}
                         disabled={isMagicLoading || !prompt.trim()}
-                        className="px-4 py-2 bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 hover:text-white border border-purple-500/30 text-xs lg:text-sm rounded-xl flex items-center gap-2 transition-all shadow-[0_0_10px_rgba(168,85,247,0.1)] hover:shadow-[0_0_15px_rgba(168,85,247,0.3)] hover:-translate-y-0.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="no-touch-padding h-8 px-2.5 bg-[var(--atelier-sunken)] hover:border-[var(--atelier-border-strong)] text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] border border-[var(--atelier-border)] text-xs rounded-xl flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                         aria-label="Magic Prompt"
                         type="button"
                     >
-                        {isMagicLoading ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} aria-hidden="true" />}
-                        <span className="hidden sm:inline font-semibold tracking-wide">Magic</span>
+                        {isMagicLoading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} className="text-[var(--atelier-accent)]" aria-hidden="true" />}
+                        <span className="hidden sm:inline font-medium">Magic</span>
                     </button>
                     <button
                         onClick={() => setShowPromptLibrary(true)}
-                        className="px-4 py-2 bg-blue-600/20 hover:bg-blue-600/40 text-blue-300 hover:text-white border border-blue-500/30 text-xs lg:text-sm rounded-xl flex items-center gap-2 transition-all shadow-[0_0_10px_rgba(59,130,246,0.1)] hover:shadow-[0_0_15px_rgba(59,130,246,0.3)] hover:-translate-y-0.5"
+                        className="no-touch-padding h-8 px-2.5 bg-[var(--atelier-accent-soft)] hover:brightness-110 text-[var(--atelier-accent)] border border-[color-mix(in_oklch,var(--atelier-accent)_30%,transparent)] text-xs rounded-xl flex items-center gap-1.5 transition-all cursor-pointer"
                         aria-label="Open prompt library"
                         type="button"
                     >
-                        <BookOpen size={16} aria-hidden="true" />
-                        <span className="hidden sm:inline font-semibold tracking-wide">Library</span>
-                        <span className="sm:hidden font-semibold">Library</span>
+                        <BookOpen size={14} aria-hidden="true" />
+                        <span className="font-medium">Library</span>
                     </button>
                 </div>
             </div>
             
             <div className="space-y-1.5 group">
-                <label className="block text-2xs font-bold text-blue-400 uppercase tracking-widest mb-1 px-1">Positive Prompt</label>
+                <label className="block text-2xs font-semibold text-[var(--atelier-text-muted)] uppercase tracking-[0.14em] px-0.5">Positive Prompt</label>
                 <textarea
                     ref={promptRef}
-                    className="w-full bg-[#0B0E14]/80 border border-white/10 rounded-xl p-3 lg:p-4 text-sm text-white min-h-[4rem] lg:min-h-[8rem] focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 outline-none resize-y overflow-hidden transition-all shadow-inner glow-focus placeholder-gray-600"
+                    className="w-full bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] rounded-xl p-3 sm:p-3.5 text-sm text-[var(--atelier-text)] min-h-[4.5rem] lg:min-h-[7.5rem] focus:ring-2 focus:ring-[var(--atelier-accent-soft)] focus:border-[var(--atelier-accent)] outline-none resize-y overflow-hidden transition-colors glow-focus placeholder:text-[var(--atelier-text-muted)]"
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}
-                    placeholder="Describe what you want to create..."
+                    placeholder="Describe the scene, lighting, composition, and mood…"
                 />
             </div>
             
             <div className="space-y-1.5 group">
-                <label className="block text-2xs font-bold text-pink-400 uppercase tracking-widest mb-1 px-1">Negative Prompt</label>
+                <label className="block text-2xs font-semibold text-[var(--atelier-text-muted)] uppercase tracking-[0.14em] px-0.5">Negative Prompt</label>
                 <textarea
                     ref={negPromptRef}
-                    className="w-full bg-[#0B0E14]/80 border border-white/10 rounded-xl p-3 lg:p-4 text-sm text-white min-h-[3rem] lg:min-h-[5rem] focus:ring-2 focus:ring-pink-500/50 focus:border-pink-500/50 outline-none resize-y overflow-hidden transition-all shadow-inner glow-focus placeholder-gray-600"
+                    className="w-full bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] rounded-xl p-3 text-sm text-[var(--atelier-text)] min-h-[3rem] lg:min-h-[4.5rem] focus:ring-2 focus:ring-[var(--atelier-accent-soft)] focus:border-[var(--atelier-accent)] outline-none resize-y overflow-hidden transition-colors glow-focus placeholder:text-[var(--atelier-text-muted)]"
                     value={negativePrompt}
                     onChange={(e) => setNegativePrompt(e.target.value)}
-                    placeholder="What to avoid..."
+                    placeholder="Artifacts or elements to exclude…"
                 />
             </div>
             

@@ -28,6 +28,7 @@ from core.entities import (
     Location,
     LorebookEntry,
     Message,
+    MessageKind,
     MessageRole,
     Scenario,
     Story,
@@ -142,8 +143,26 @@ def _resolve_monotonic_clock(
     ticks_per_day = cal["ticks_per_day"]
     prior_valid = isinstance(prior_tick, int) and not isinstance(prior_tick, bool) and 0 <= prior_tick < ticks_per_day
     if explicit_tick is not None:
+        # Only treat an earlier explicit tick as a midnight wrap when crossing
+        # from the late band (>= 75% of day, e.g. 18:00+) into the early band
+        # (< 25% of day, e.g. < 06:00). A slightly earlier tick in the same
+        # phase (e.g. 12:52 arriving after 13:02 from a concurrent Statekeeper)
+        # is a stale regression, NOT a +24 hour day jump.
         if prior_valid and new_day == prior_day and explicit_tick < prior_tick:
-            new_day = prior_day + 1
+            is_midnight_wrap = (
+                prior_tick >= int(ticks_per_day * 0.75)
+                and 0 <= explicit_tick < int(ticks_per_day * 0.25)
+            )
+            if is_midnight_wrap:
+                new_day = prior_day + 1
+            else:
+                logger.warning(
+                    "clock_explicit_tick_rollback_ignored",
+                    prior_day=prior_day,
+                    prior_tick=prior_tick,
+                    explicit_tick=explicit_tick,
+                )
+                return new_day, prior_tick, phase_at_tick(cal, prior_tick)
         return new_day, explicit_tick, phase_at_tick(cal, explicit_tick)
     assert phase_label is not None
     if prior_valid and phase_at_tick(cal, prior_tick) == phase_label:
@@ -694,6 +713,18 @@ def seed_initial_state_snapshot(
             from services.timeline_service import tick_of_phase as _tick_of
 
             seed_tick = _tick_of(_resolve_cal(None), time_label)
+        elif isinstance(start_tick, int) and start_tick >= 0 and _seed_world_id and session is not None:
+            # Explicit start_tick is authoritative: derive the Turn-0 phase
+            # label from the world's calendar so e.g. tick=360 displays "dusk"
+            # rather than defaulting to the first phase ("morning").
+            from services.timeline_service import phase_at_tick as _seed_phase_at
+            from services.timeline_service import resolve_calendar as _seed_resolve_cal
+
+            _sw = session.get(World, _seed_world_id)
+            if _sw is not None:
+                _scal = _seed_resolve_cal(_sw)
+                if 0 <= seed_tick < _scal["ticks_per_day"]:
+                    time_label = _seed_phase_at(_scal, seed_tick)
         snap["world_clock"] = {
             "day": seed_day,
             "tick": seed_tick,
@@ -829,7 +860,7 @@ def build_state_updater_prompt(
         )
     if "consequence_threads" in allowed:
         schema_lines.append(
-            '  "consequence_threads": [{"id": "short_snake_id", "summary": "1 sentence consequence or rumor created/evolved (ALWAYS emit one when a secret is shared, a roll fails, an authority spots evidence, or a confrontation erupts)", "scope": "local|faction|world", "location": "where it happened", "witnesses": ["ONLY names physically present when this happened"], "status": "active|escalating|resolved", "due_day": "optional integer day if time-limited", "due_tick": "optional integer minute-tick of day when deadline expires", "deadline_label": "optional short label e.g. Lien doubles at 15:00"}]'
+            '  "consequence_threads": [{"id": "short_snake_id", "summary": "1 sentence consequence or rumor created/evolved (REUSE the exact existing id when updating a clue, roll failure, or discovery — NEVER invent a new id for the same fact)", "scope": "local|faction|world", "location": "where it happened", "witnesses": ["ONLY names physically present when this happened"], "status": "active|escalating|resolved", "due_day": "optional integer day if time-limited", "due_tick": "optional integer minute-tick of day when deadline expires", "deadline_label": "optional short label e.g. Lien doubles at 15:00"}]'
         )
     if "factions" in allowed:
         schema_lines.append(
@@ -1082,10 +1113,21 @@ def _updater_read_phase(session: Session, chat_id: str, character_id: Optional[s
     for msg in reversed(recent_msgs):
         if msg.role == MessageRole.SYSTEM:
             continue
-        speaker = user_name if msg.role == MessageRole.USER else char_name
+        if getattr(msg, "kind", None) in (MessageKind.CHAPTER_DIVIDER, MessageKind.CHAPTER_DIVIDER.value):
+            continue
+        meta = msg.message_metadata if isinstance(getattr(msg, "message_metadata", None), dict) else {}
         content = (msg.content or "").strip()
-        if content:
-            recent_lines.append(f"{speaker}: {content}")
+        if not content:
+            continue
+        if meta.get("is_cutaway") or meta.get("visibility") == "offscreen_cutaway":
+            cut_loc = meta.get("cutaway_location_label") or "elsewhere"
+            recent_lines.append(
+                f"[OFF-SCREEN CUTAWAY at {cut_loc} — {user_name} and on-scene characters are NOT here; "
+                f"DO NOT update story_location, outfit, or inventory from this passage]: {content}"
+            )
+            continue
+        speaker = user_name if msg.role == MessageRole.USER else char_name
+        recent_lines.append(f"{speaker}: {content}")
 
     if not recent_lines:
         return None
@@ -1102,6 +1144,9 @@ async def enqueue_state_updater_if_needed(
     force: bool = False,
     pending_chain: Optional[Dict[str, Any]] = None,
     branch_id: Optional[str] = None,
+    cutaway_mode: bool = False,
+    cutaway_character_names: Optional[List[str]] = None,
+    cutaway_location_label: Optional[str] = None,
 ) -> Optional[str]:
     """Enqueue a background `state_updater` LLM job on the `util` role if gates fired.
 
@@ -1136,7 +1181,7 @@ async def enqueue_state_updater_if_needed(
         _tl_bind = _ts_bind.timeline_for_chat(session, chat)
         if _tl_bind is not None:
             _head_bind = _ts_bind.head_commit(session, _tl_bind)
-            if _head_bind is not None and _head_bind.kind == "chat_turn":
+            if _head_bind is not None and _head_bind.kind in ("chat_turn", "prose_beat", "cutaway_beat"):
                 _commit_id = _head_bind.id
     except Exception as _bind_exc:
         logger.warning("state_updater_commit_bind_failed", chat_id=chat_id, error=str(_bind_exc))
@@ -1200,6 +1245,9 @@ async def enqueue_state_updater_if_needed(
         extra_metadata={
             "commit_id": _commit_id,
             "triggered_gates": triggered,
+            **({"cutaway_mode": True} if cutaway_mode else {}),
+            **({"cutaway_character_names": list(cutaway_character_names)} if cutaway_character_names else {}),
+            **({"cutaway_location_label": cutaway_location_label} if cutaway_location_label else {}),
             **({"pending_chain": pending_chain} if pending_chain else {}),
         },
     )
@@ -1250,6 +1298,9 @@ def apply_updater_result(
     raw_text: str,
     triggered_gates: Optional[List[str]] = None,
     commit_id: Optional[str] = None,
+    cutaway_mode: bool = False,
+    cutaway_character_names: Optional[List[str]] = None,
+    cutaway_location_label: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Apply the Statekeeper's deltas, rolling the session back if anything raises.
 
@@ -1274,6 +1325,9 @@ def apply_updater_result(
             raw_text=raw_text,
             triggered_gates=triggered_gates,
             commit_id=commit_id,
+            cutaway_mode=cutaway_mode,
+            cutaway_character_names=cutaway_character_names,
+            cutaway_location_label=cutaway_location_label,
         )
     except Exception:
         try:
@@ -1395,6 +1449,9 @@ def _apply_updater_result(
     raw_text: str,
     triggered_gates: Optional[List[str]] = None,
     commit_id: Optional[str] = None,
+    cutaway_mode: bool = False,
+    cutaway_character_names: Optional[List[str]] = None,
+    cutaway_location_label: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Apply parsed Statekeeper JSON deltas to `Chat`, `CharacterMemory`, and `LorebookEntry`."""
     deltas = parse_updater_json(raw_text)
@@ -1424,6 +1481,20 @@ def _apply_updater_result(
             )
             deltas = {key: value for key, value in deltas.items() if key in allowed_fields}
 
+    # Cutaway state lock: off-screen scenes may advance world clock, weather,
+    # consequence threads, off-screen NPC whereabouts, and memories, but MUST NOT
+    # teleport {{user}} or overwrite {{user}}'s personal outfit/inventory/skills.
+    if cutaway_mode:
+        _cutaway_locked = {
+            "story_location",
+            "character_outfit",
+            "inventory",
+            "inventory_add",
+            "inventory_remove",
+            "user_skills_add",
+        }
+        deltas = {k: v for k, v in deltas.items() if k not in _cutaway_locked}
+
     # 1. World State (location & time) + Auto-Materialize Location in World Vault
     new_loc = deltas.get("story_location")
     if isinstance(new_loc, str) and new_loc.strip() and new_loc.strip().lower() != "null":
@@ -1447,9 +1518,10 @@ def _apply_updater_result(
                     select(Location).where(func.lower(Location.name) == loc_clean.lower()).limit(1)
                 ).first()
             if matched_loc is None and chat.world_id:
-                # If Statekeeper emitted a sub-area like "Fog Wharf — base of the crane",
-                # keep `chat.location_id` anchored to the existing graph-connected parent
-                # Location instead of spawning an orphan node that breaks Travel routing.
+                # If Statekeeper emitted a sub-area like "Fog Wharf — base of the crane"
+                # or an abbreviated mashup like "Baggage Van — The Gilded Pheasant",
+                # snap back to the canonical graph-connected Location instead of
+                # spawning duplicate orphan nodes that break Travel routing.
                 _wlocs = session.exec(select(Location).where(Location.world_id == chat.world_id)).all()
                 _lc_low = loc_clean.lower()
                 for _wl in _wlocs:
@@ -1469,40 +1541,107 @@ def _apply_updater_result(
                         else:
                             snapshot["world_clock"] = {"sub_location": loc_clean}
                         break
+                if matched_loc is None:
+                    _prefix = re.split(r"\s*[—–]\s*", loc_clean, maxsplit=1)[0].strip()
+                    _loc_stop = {"the", "and", "of", "at", "in", "to"}
+                    _ptoks = {
+                        w for w in re.findall(r"[a-z0-9]{2,}", _prefix.lower())
+                        if w not in _loc_stop
+                    }
+                    if _ptoks:
+                        def _tok_match(a: str, b: str) -> bool:
+                            if a == b:
+                                return True
+                            shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+                            return len(shorter) >= 4 and longer.startswith(shorter)
+
+                        _best_wl = None
+                        _best_overlap = 0.0
+                        for _wl in _wlocs:
+                            if not _wl.name or "auto-discovered" in (_wl.tags or []):
+                                continue
+                            _wtoks = {
+                                w for w in re.findall(r"[a-z0-9]{2,}", _wl.name.lower())
+                                if w not in _loc_stop
+                            }
+                            if not _wtoks:
+                                continue
+                            _shared = sum(1 for pt in _ptoks if any(_tok_match(pt, wt) for wt in _wtoks))
+                            # Match against the shorter canonical name so phrases like
+                            # "Adventurer's Guildhall, Bellmarket Plaza" snap cleanly
+                            # onto canonical "The Adventurer's Guild".
+                            _denom = min(len(_ptoks), len(_wtoks))
+                            _overlap = _shared / _denom
+                            if _shared >= 2 and _overlap >= 0.75 and _overlap > _best_overlap:
+                                _best_overlap = _overlap
+                                _best_wl = _wl
+                        if _best_wl is not None:
+                            matched_loc = _best_wl
+                            if isinstance(snapshot.get("world_clock"), dict):
+                                snapshot["world_clock"] = {
+                                    **snapshot["world_clock"],
+                                    "sub_location": loc_clean,
+                                }
+                            else:
+                                snapshot["world_clock"] = {"sub_location": loc_clean}
+                            loc_clean = _best_wl.name
+                            chat.story_location = _best_wl.name
+                            world_updates["location"] = _best_wl.name
             if matched_loc is None and snapshot.get("auto_create_locations", True):
-                # Materialize a new Location row in the World Vault automatically
-                _weather_note = str(deltas.get("weather") or snapshot.get("weather") or "").strip()
-                _time_note = str(deltas.get("story_time") or chat.story_time or "").strip()
-                _summary_raw = str(deltas.get("scene_summary") or "").strip()
-                _loc_desc = (
-                    f"{loc_clean} is a newly visited setting in this world. "
-                    + (
-                        f"First encountered during {_time_note.lower()}"
-                        if _time_note
-                        else "First encountered during active roleplay"
+                # Never pollute the shared World Vault `locations` table with
+                # verbose prose scene descriptions (e.g. "Back alley off Café
+                # Meridian — wreckage of shattered brick..."). Keep those on
+                # `chat.story_location` (and still link any canonical parent
+                # prefix) while only materializing short, canonical names.
+                _loc_is_canonical = (
+                    2 <= len(loc_clean) <= 64
+                    and "—" not in loc_clean
+                    and "–" not in loc_clean
+                    and loc_clean.count(",") <= 1
+                    and not loc_clean.endswith(".")
+                    and len(loc_clean.split()) <= 8
+                )
+                if not _loc_is_canonical:
+                    logger.info(
+                        "state_updater_skipped_noncanonical_location_create",
+                        chat_id=chat_id,
+                        loc_len=len(loc_clean),
+                        loc_preview=loc_clean[:64],
                     )
-                    + (f" under {_weather_note.lower()} conditions. " if _weather_note else ". ")
-                    + (_summary_raw if _summary_raw else f"An emerging part of the world around {chat.name}.")
-                )
-                _loc_tags = ["auto-discovered"]
-                if chat.world_id:
-                    _wlocs = session.exec(select(Location).where(Location.world_id == chat.world_id)).all()
-                    _lc_low = loc_clean.lower()
-                    for _wl in _wlocs:
-                        if _wl.name and len(_wl.name) >= 4 and _wl.name.strip().lower() in _lc_low and "auto-discovered" not in (_wl.tags or []):
-                            _loc_tags.append(f"parent:{_wl.id}")
-                            break
-                matched_loc = Location(
-                    name=loc_clean,
-                    description=_loc_desc,
-                    atmosphere=_weather_note or _time_note or "Atmospheric roleplay setting",
-                    tags=_loc_tags,
-                    world_id=chat.world_id,
-                    created_at=now,
-                    updated_at=now,
-                )
-                session.add(matched_loc)
-                session.flush()
+                else:
+                    # Materialize a new Location row in the World Vault automatically
+                    _weather_note = str(deltas.get("weather") or snapshot.get("weather") or "").strip()
+                    _time_note = str(deltas.get("story_time") or chat.story_time or "").strip()
+                    _summary_raw = str(deltas.get("scene_summary") or "").strip()
+                    _loc_desc = (
+                        f"{loc_clean} is a newly visited setting in this world. "
+                        + (
+                            f"First encountered during {_time_note.lower()}"
+                            if _time_note
+                            else "First encountered during active roleplay"
+                        )
+                        + (f" under {_weather_note.lower()} conditions. " if _weather_note else ". ")
+                        + (_summary_raw if _summary_raw else f"An emerging part of the world around {chat.name}.")
+                    )
+                    _loc_tags = ["auto-discovered"]
+                    if chat.world_id:
+                        _wlocs = session.exec(select(Location).where(Location.world_id == chat.world_id)).all()
+                        _lc_low = loc_clean.lower()
+                        for _wl in _wlocs:
+                            if _wl.name and len(_wl.name) >= 4 and _wl.name.strip().lower() in _lc_low and "auto-discovered" not in (_wl.tags or []):
+                                _loc_tags.append(f"parent:{_wl.id}")
+                                break
+                    matched_loc = Location(
+                        name=loc_clean,
+                        description=_loc_desc,
+                        atmosphere=_weather_note or _time_note or "Atmospheric roleplay setting",
+                        tags=_loc_tags,
+                        world_id=chat.world_id,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    session.add(matched_loc)
+                    session.flush()
             if matched_loc is not None:
                 chat.location_id = matched_loc.id
                 world_updates["location_id"] = matched_loc.id
@@ -1579,6 +1718,30 @@ def _apply_updater_result(
     except (TypeError, ValueError, OverflowError):
         minutes_delta = 0
     minutes_delta = max(0, min(minutes_delta, 720))
+    # Reject phantom day increments inside short same-scene turns: an LLM
+    # returning clock_day_delta=1 while minutes_delta < 360 silently inflated
+    # Leg 1 -> Leg 4 and Orbit 1 -> Orbit 2. Only treat explicit_t < prior_tick
+    # as a genuine midnight wrap when crossing from the late band into the
+    # early band (e.g. >= 1080 -> < 360), never on stale regressions (420 -> 385).
+    if day_delta == 1 and minutes_delta < 360:
+        _explicit_t = deltas.get("clock_tick")
+        _tpd = _clock_cal["ticks_per_day"]
+        _is_midnight_wrap = (
+            isinstance(_explicit_t, int)
+            and not isinstance(_explicit_t, bool)
+            and _prior_tick_valid
+            and _prior_tick >= int(_tpd * 0.75)
+            and 0 <= _explicit_t < int(_tpd * 0.25)
+        )
+        if not _is_midnight_wrap:
+            logger.info(
+                "state_updater_suppressed_phantom_day_delta",
+                chat_id=chat_id,
+                minutes_delta=minutes_delta,
+                prior_tick=_prior_tick,
+                explicit_tick=_explicit_t,
+            )
+            day_delta = 0
     if day_delta > 0:
         cur_day += day_delta
     _new_day = max(_prior_day, max(1, cur_day))
@@ -1591,6 +1754,25 @@ def _apply_updater_result(
         _live_tl = session.get(_TlModel, chat.timeline_id)
         if _live_tl is not None:
             _live_head = _tl_svc.head_commit(session, _live_tl)
+            if _live_head is not None and _live_head.kind == "travel":
+                # If a travel commit just set HEAD's canonical location and this
+                # updater's delta came from an older turn, keep HEAD's location
+                # instead of reverting to the prior car.
+                _head_loc = (_live_head.clock_location_label or "").strip()
+                _head_ts = getattr(_live_head, "created_at", None)
+                if (
+                    _head_loc
+                    and chat.story_location != _head_loc
+                    and _head_ts is not None
+                    and _live_head.clock_day == _prior_day
+                ):
+                    _delta_loc = str(deltas.get("story_location") or "").strip()
+                    if _delta_loc and _delta_loc.lower() != _head_loc.lower():
+                        chat.story_location = _head_loc
+                        if _live_head.clock_location_id:
+                            chat.location_id = _live_head.clock_location_id
+                        world_updates.pop("location", None)
+                        world_updates.pop("location_id", None)
             if _live_head is not None and isinstance(_live_head.clock_day, int) and _live_head.clock_day > _new_day:
                 logger.warning(
                     "state_updater_prevented_clock_regression",
@@ -1949,9 +2131,10 @@ def _apply_updater_result(
             logger.warning("state_updater_world_marker_failed", chat_id=chat_id, error=str(exc))
 
     # 4. Durable Character Memories
+    # Off-screen Cutaways must NOT stamp memories onto an absent on-scene character.
     memories_created = 0
     new_memories = deltas.get("new_memories")
-    if character_id and isinstance(new_memories, list):
+    if character_id and not cutaway_mode and isinstance(new_memories, list):
         clean_memories = [str(m).strip() for m in new_memories if isinstance(m, str) and str(m).strip()]
         if clean_memories:
             try:
@@ -2139,6 +2322,25 @@ def _apply_updater_result(
         "factions",
     )
     _lw_deltas = {k: deltas[k] for k in _lw_delta_keys if k in deltas and deltas[k]}
+    if cutaway_mode and isinstance(_lw_deltas.get("consequence_threads"), list):
+        _cut_cast = [str(n).strip() for n in (cutaway_character_names or []) if str(n).strip()]
+        _scoped_threads = []
+        for _t in _lw_deltas["consequence_threads"]:
+            if isinstance(_t, dict):
+                _nt = dict(_t)
+                _nt["visibility"] = "offscreen_cutaway"
+                _wit = [str(w).strip() for w in (_nt.get("witnesses") or []) if str(w).strip()]
+                _kb = [str(w).strip() for w in (_nt.get("known_by") or []) if str(w).strip()]
+                _combined = list(dict.fromkeys(_cut_cast + _wit + _kb))
+                if _combined:
+                    _nt["witnesses"] = _combined[:8]
+                    _nt["known_by"] = _combined[:12]
+                if cutaway_location_label and not str(_nt.get("location") or "").strip():
+                    _nt["location"] = cutaway_location_label
+                _scoped_threads.append(_nt)
+            else:
+                _scoped_threads.append(_t)
+        _lw_deltas["consequence_threads"] = _scoped_threads
     if _lw_deltas:
         from services.timeline_state import merge_state_deltas
 

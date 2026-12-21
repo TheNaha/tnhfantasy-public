@@ -36,10 +36,12 @@
     "@xyflow/react": "^12.11.1",
     "blurhash": "^2.0.5",
     "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
     "dompurify": "^3.4.17",
     "framer-motion": "^14.6.0",
     "idb-keyval": "^6.2.5",
     "lucide-react": "^1.61.0",
+    "radix-ui": "^1.9.1",
     "react": "^19.3.1",
     "react-blurhash": "^0.3.0",
     "react-dom": "^19.3.1",
@@ -53,6 +55,7 @@
     "socket.io-client": "^4.8.4",
     "textarea-caret": "^3.1.0",
     "tiptap-markdown": "^0.9.0",
+    "vaul": "^1.1.2",
     "zustand": "^5.0.16"
   },
   "devDependencies": {

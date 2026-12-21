@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     PanelLeftOpen, PanelLeftClose, PanelRightOpen, MessageSquare, Sparkles,
-    Loader2, Download, FileJson, BookOpen, GitBranch, Search,
+    Loader2, Download, FileJson, BookOpen, BookMarked, GitBranch, Search,
     X, UserPlus, Tv, MoreHorizontal, ArrowLeft, Clock, Flame, Eye, EyeOff, Type, RotateCcw, Maximize2, Minimize2
 } from 'lucide-react';
 import clsx from 'clsx';
@@ -53,6 +53,10 @@ export default function ChatWorkspaceHeader({
     canGenerateSceneArt = false,
     generatingSceneArt = false,
     onGenerateSceneArt,
+    bookViewOpen = false,
+    onToggleBookView,
+    onOpenChapterOutline,
+    chapterCount = 0,
 }) {
     const [showCompanionModal, setShowCompanionModal] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
@@ -77,7 +81,7 @@ export default function ChatWorkspaceHeader({
         onSearchChange?.(value);
     };
     return (
-        <div className="h-12 lg:h-14 border-b border-white/[0.07] flex items-center justify-between px-2.5 sm:px-4 shrink-0 bg-[#0B0E14]/80 backdrop-blur-xl z-20 gap-2 relative">
+        <div className="h-12 lg:h-14 border-b border-[var(--atelier-border)] flex items-center justify-between px-2 sm:px-4 shrink-0 atelier-glass-strong z-20 gap-1.5 sm:gap-2 relative">
             <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 overflow-hidden">
                 <button
                     type="button"
@@ -122,7 +126,7 @@ export default function ChatWorkspaceHeader({
                         }
                     </button>
 
-                    {/* Additional Companion Avatars */}
+                    {/* Additional Companion Avatars (hidden on narrow mobile to keep title legible) */}
                     {activeChat?.additional_character_ids?.map((companionId) => {
                         const companion = characters.find(c => c.id === companionId);
                         if (!companion) return null;
@@ -131,19 +135,20 @@ export default function ChatWorkspaceHeader({
                             <button
                                 key={companion.id}
                                 type="button"
+                                aria-label={`Target companion ${companion.name}`}
                                 onClick={() => setTargetCharacterId?.(isTargeted ? '' : companion.id)}
                                 className={clsx(
-                                    "w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gray-800 border flex items-center justify-center shrink-0 overflow-hidden transition-all",
+                                    "hidden sm:flex w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[var(--atelier-sunken)] border items-center justify-center shrink-0 overflow-hidden transition-all",
                                     isTargeted
                                         ? "ring-2 ring-purple-500 border-purple-400 z-10"
-                                        : "border-white/10 opacity-75 hover:opacity-100"
+                                        : "border-[var(--atelier-border)] opacity-75 hover:opacity-100"
                                 )}
                                 title={`${companion.name} (Companion — Click to target)`}
                             >
                                 {companion.avatar_path && !failedAvatars[companion.id] ? (
                                     <img src={getAvatarUrl(companion.id)} alt="" onError={() => markAvatarFailed(companion.id)} className="w-full h-full object-cover object-top" />
                                 ) : (
-                                    <span className="text-2xs font-bold text-gray-200">{companion.name.charAt(0).toUpperCase()}</span>
+                                    <span className="text-2xs font-bold text-[var(--atelier-text)]">{companion.name.charAt(0).toUpperCase()}</span>
                                 )}
                             </button>
                         );
@@ -154,15 +159,16 @@ export default function ChatWorkspaceHeader({
                         <button
                             type="button"
                             onClick={() => setShowCompanionModal(true)}
-                            className="w-7 h-7 rounded-full border border-dashed border-white/20 hover:border-cyan-400/60 bg-white/5 hover:bg-cyan-500/10 text-gray-400 hover:text-cyan-300 flex items-center justify-center transition-all ml-1 shrink-0"
+                            aria-label="Manage companions in party"
+                            className="hidden sm:flex w-7 h-7 rounded-full border border-dashed border-[var(--atelier-border-strong)] hover:border-[var(--atelier-accent)] bg-[var(--atelier-sunken)] text-[var(--atelier-text-muted)] hover:text-[var(--atelier-accent)] items-center justify-center transition-all ml-1 shrink-0"
                             title="Manage companions in party"
                         >
                             <UserPlus size={12} />
                         </button>
                     )}
                 </div>
-                <div className="min-w-0 flex-1">
-                    <h2 className="font-semibold text-gray-100 flex items-center gap-1.5 text-sm leading-tight">
+                <div className="min-w-[120px] flex-1">
+                    <h2 className="font-semibold text-[var(--atelier-text)] flex items-center gap-1.5 text-sm leading-tight">
                         <span className="truncate">{activeChat?.name || 'Roleplay Session'}</span>
                         <button
                             type="button"
@@ -208,8 +214,58 @@ export default function ChatWorkspaceHeader({
                         ownerKind="chat"
                         ownerId={activeChatId}
                         onMentionCharacter={onMentionCharacter}
-                        className="hidden md:inline-flex max-w-[420px]"
+                        className="hidden xl:inline-flex max-w-[240px] 2xl:max-w-[380px]"
                     />
+                )}
+                {activeChatId && onToggleBookView && (
+                    <div
+                        className="inline-flex items-center rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] p-0.5 shrink-0"
+                        role="group"
+                        aria-label="Chronicle view mode"
+                    >
+                        <button
+                            type="button"
+                            onClick={() => bookViewOpen && onToggleBookView()}
+                            data-testid="chronicle-play-view-btn"
+                            className={clsx(
+                                'px-2 py-1 rounded-md text-2xs font-medium transition-colors',
+                                !bookViewOpen
+                                    ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)]'
+                                    : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
+                            )}
+                            title="Interactive Play & Chronicle timeline"
+                        >
+                            Play
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => !bookViewOpen && onToggleBookView()}
+                            data-testid="chronicle-book-view-btn"
+                            className={clsx(
+                                'inline-flex items-center gap-1 px-2 py-1 rounded-md text-2xs font-medium transition-colors',
+                                bookViewOpen
+                                    ? 'bg-[var(--atelier-accent-soft)] text-[var(--atelier-accent)]'
+                                    : 'text-[var(--atelier-text-muted)] hover:text-[var(--atelier-text)]'
+                            )}
+                            title="Typeset Book View & Chapter Novelization"
+                        >
+                            <BookOpen size={11} />
+                            <span className="hidden sm:inline">Book</span>
+                        </button>
+                    </div>
+                )}
+                {activeChatId && onOpenChapterOutline && (
+                    <button
+                        type="button"
+                        onClick={onOpenChapterOutline}
+                        data-testid="chronicle-chapters-btn"
+                        aria-label="Open chapter outline"
+                        title="Chapter Outline & Dividers"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] text-2xs font-medium text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] hover:border-[var(--atelier-accent)] transition-colors shrink-0"
+                    >
+                        <BookMarked size={12} className="text-[var(--atelier-accent)]" />
+                        {chapterCount > 0 && <span className="hidden sm:inline">{chapterCount}</span>}
+                    </button>
                 )}
                 {activeChatId && onOpenLedger && (
                     <button
@@ -377,15 +433,27 @@ export default function ChatWorkspaceHeader({
                                     </button>
                                 )}
                                 <div className="my-1 border-t border-white/10" />
-                                <button
-                                    type="button"
-                                    onClick={() => { setMenuOpen(false); handleExportToStory(); }}
-                                    disabled={!activeChatId || !messages.length || exportToStoryMutation?.isPending}
-                                    className="w-full px-3 py-2 text-left flex items-center gap-2 text-indigo-300 hover:bg-white/5 disabled:opacity-40"
-                                >
-                                    {exportToStoryMutation?.isPending ? <Loader2 size={13} className="animate-spin" /> : <BookOpen size={13} />}
-                                    Open copy in Story Sandbox
-                                </button>
+                                {onToggleBookView ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setMenuOpen(false); onToggleBookView(); }}
+                                        disabled={!activeChatId}
+                                        className="w-full px-3 py-2 text-left flex items-center gap-2 text-[var(--atelier-accent)] hover:bg-[color-mix(in_oklch,var(--atelier-text)_6%,transparent)] disabled:opacity-40"
+                                    >
+                                        <BookOpen size={13} />
+                                        {bookViewOpen ? 'Return to Interactive Timeline' : 'Open Typeset Book View'}
+                                    </button>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setMenuOpen(false); handleExportToStory(); }}
+                                        disabled={!activeChatId || !messages.length || exportToStoryMutation?.isPending}
+                                        className="w-full px-3 py-2 text-left flex items-center gap-2 text-indigo-300 hover:bg-white/5 disabled:opacity-40"
+                                    >
+                                        {exportToStoryMutation?.isPending ? <Loader2 size={13} className="animate-spin" /> : <BookOpen size={13} />}
+                                        Open copy in Story Sandbox
+                                    </button>
+                                )}
                                 <button
                                     type="button"
                                     onClick={() => { setMenuOpen(false); handleExportChat(); }}

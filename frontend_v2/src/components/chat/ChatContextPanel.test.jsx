@@ -383,10 +383,10 @@ describe('ChatContextPanel — tab navigation', () => {
         expect(screen.getByTestId('context-tab-generation')).toBeInTheDocument();
 
         fireEvent.click(screen.getByTestId('context-tab-generation'));
-        expect(screen.getByTestId('context-tab-generation')).toHaveClass('bg-purple-600/30');
+        expect(screen.getByTestId('context-tab-generation')).toHaveClass('border-[var(--atelier-accent)]');
 
         fireEvent.click(screen.getByTestId('context-tab-cast'));
-        expect(screen.getByTestId('context-tab-cast')).toHaveClass('bg-purple-600/30');
+        expect(screen.getByTestId('context-tab-cast')).toHaveClass('border-[var(--atelier-accent)]');
     });
 });
 

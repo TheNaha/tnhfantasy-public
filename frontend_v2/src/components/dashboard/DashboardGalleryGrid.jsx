@@ -85,8 +85,13 @@ export default memo(function DashboardGalleryGrid({
 
     if (isLoading) {
         return (
-            <div className="flex justify-center items-center h-64">
-                <Loader2 className="animate-spin text-blue-500" size={32} />
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 pt-2" aria-busy="true" aria-label="Loading gallery">
+                {Array.from({ length: 8 }).map((_, idx) => (
+                    <div
+                        key={idx}
+                        className="aspect-[3/4] rounded-2xl bg-[var(--atelier-surface)] border border-[var(--atelier-border)] animate-pulse"
+                    />
+                ))}
             </div>
         );
     }
