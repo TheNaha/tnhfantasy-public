@@ -40,29 +40,31 @@ describe('Layout sidebar — where "World" goes', () => {
         expect(world.getAttribute('href')).not.toContain('world-vault');
     });
 
-    it('can collapse and expand the sidebar via toggle button', async () => {
+    it('can expand and collapse the slim desktop rail via toggle button', async () => {
         const { fireEvent } = await import('@testing-library/react');
         renderLayout();
-        const collapseBtn = screen.getByRole('button', { name: 'Collapse sidebar' });
-        expect(collapseBtn).toBeInTheDocument();
-
-        fireEvent.click(collapseBtn);
+        // UI v5 defaults to the slim 64px icon rail on desktop
         const expandBtn = screen.getByRole('button', { name: 'Expand sidebar' });
         expect(expandBtn).toBeInTheDocument();
 
-        // Accessible link still resolves cleanly when collapsed
+        fireEvent.click(expandBtn);
+        const collapseBtn = screen.getByRole('button', { name: 'Collapse sidebar' });
+        expect(collapseBtn).toBeInTheDocument();
+
+        // Accessible link still resolves cleanly when expanded
         expect(screen.getByRole('link', { name: 'World' })).toHaveAttribute('href', '/worlds');
 
-        fireEvent.click(expandBtn);
-        expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument();
+        fireEvent.click(collapseBtn);
+        expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument();
     });
 
-    it('lists LLM Studio once and links the World Vault hub', async () => {
+    it('lists LLM Studio once and links the World Vault hub when expanded', async () => {
         const { fireEvent } = await import('@testing-library/react');
         renderLayout();
 
         expect(screen.getAllByRole('link', { name: 'LLM Studio' })).toHaveLength(1);
 
+        fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
         fireEvent.click(screen.getByRole('button', { name: /Expert tools/i }));
         expect(screen.getByRole('link', { name: 'World Vault' })).toHaveAttribute('href', '/world-vault');
     });

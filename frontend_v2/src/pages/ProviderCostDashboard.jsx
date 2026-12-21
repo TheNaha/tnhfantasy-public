@@ -7,6 +7,7 @@ import {
 import { api } from '../api/client';
 import EmptyState from '../components/EmptyState';
 import { QueryErrorState } from '../components/common/QueryState';
+import SystemHubNav from '../components/system/SystemHubNav';
 
 const COST_FORMATTER = new Intl.NumberFormat('en-US', {
     style: 'currency',
@@ -79,11 +80,12 @@ export default function ProviderCostDashboard() {
     }
 
     return (
-        <div className="flex h-full flex-col bg-gray-900 text-white">
-            <header className="flex items-center justify-between px-4 py-3 border-b border-white/5 bg-gray-800/50 shrink-0">
-                <div className="flex items-center gap-2">
-                    <DollarSign size={18} className="text-green-400" />
-                    <h1 className="text-lg font-semibold">Provider Cost Dashboard</h1>
+        <div className="max-w-7xl mx-auto flex h-full flex-col">
+            <SystemHubNav />
+            <header className="flex items-center justify-between pb-4 mb-4 border-b border-[var(--atelier-border)] shrink-0">
+                <div className="flex items-center gap-2.5">
+                    <DollarSign size={20} className="text-[var(--atelier-success)]" />
+                    <h1 className="font-display text-2xl font-semibold text-[var(--atelier-text)]">Provider Cost Dashboard</h1>
                 </div>
                 <div className="flex items-center gap-2">
                     <button

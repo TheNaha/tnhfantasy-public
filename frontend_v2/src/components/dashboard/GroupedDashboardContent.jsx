@@ -391,7 +391,7 @@ const GridSingleImageCard = memo(function GridSingleImageCard({ item, selected, 
         // tree. It also had no `tabIndex`, so opening the lightbox was
         // mouse-only. See `common/ClickableCard.jsx`.
         <ClickableCard
-            className={`group relative aspect-square bg-[#0B0E14] rounded-2xl overflow-hidden transition-all duration-500 ease-out hover:shadow-2xl hover:shadow-blue-500/10 hover:-translate-y-1 ${selected ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-[#0B0E14]' : ''}`}
+            className={`group relative aspect-square bg-[var(--atelier-sunken)] rounded-xl overflow-hidden transition-all duration-300 ease-out hover:shadow-2xl hover:shadow-black/40 ${selected ? 'ring-2 ring-[var(--atelier-accent)] ring-offset-2 ring-offset-[var(--atelier-canvas)]' : ''}`}
             onActivate={onCardClick}
             ariaLabel={cardPrompt ? `AI generated image: ${cardPrompt.slice(0, 100)}${cardPrompt.length > 100 ? '...' : ''}` : `Generated image ${item.name}`}
         >

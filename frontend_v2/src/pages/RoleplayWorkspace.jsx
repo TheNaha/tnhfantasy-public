@@ -30,6 +30,8 @@ import { bucketWorldId } from '../components/workspace/worldScope';
 import { isSetupComplete, markSetupComplete } from '../utils/setupComplete';
 import { EXPERT_TOOLS } from '../constants/navigation';
 import { resolveArtUrl } from '../utils/assetUrl';
+import { useWorldAmbientTint } from '../utils/worldAmbient';
+import { withViewTransition } from '../utils/viewTransition';
 
 const charAvatarUrl = (charId) => (charId ? `/api/v2/characters/${charId}/avatar` : null);
 
@@ -49,7 +51,14 @@ const formatUpdated = (value) => {
 const worldAccent = (name) => {
     let hash = 0;
     for (let i = 0; i < (name || '').length; i += 1) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-    return ['#22d3ee', '#f59e0b', '#34d399', '#f472b6', '#a78bfa', '#fb923c'][hash % 6];
+    return [
+        'oklch(0.74 0.14 210)',
+        'oklch(0.78 0.15 75)',
+        'oklch(0.76 0.15 155)',
+        'oklch(0.74 0.16 340)',
+        'oklch(0.72 0.16 285)',
+        'oklch(0.76 0.15 48)',
+    ][hash % 6];
 };
 
 export default function RoleplayWorkspace() {
@@ -112,6 +121,14 @@ export default function RoleplayWorkspace() {
 
     const heroSession = sessions[0] || null;
     const recentSessions = sessions.slice(1, 7);
+    const activeHeroWorld = useMemo(
+        () => (heroSession ? worlds.find((w) => w.id === (heroSession.world_id || bucketId)) : null),
+        [heroSession, worlds, bucketId]
+    );
+    const activeHeroBanner = resolveArtUrl(
+        activeHeroWorld?.resolved_cover_image_path || activeHeroWorld?.cover_image_path
+    );
+    useWorldAmbientTint(activeHeroBanner, activeHeroWorld?.name || '');
 
     // World-first grouping: every world gets a card; its latest session (chat
     // or story) supplies the ribbon clock. The bucket sorts last.
@@ -188,21 +205,26 @@ export default function RoleplayWorkspace() {
                     return (
                         <section
                             aria-label="Continue where you left off"
-                            className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-purple-950/50 via-slate-950/75 to-cyan-950/40 p-6 sm:p-8 shadow-2xl"
+                            className="relative overflow-hidden rounded-3xl border border-[var(--atelier-border-strong)] atelier-surface p-6 sm:p-8 shadow-2xl"
                         >
                             {heroBanner && (
                                 <img
                                     src={heroBanner}
                                     alt=""
-                                    className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-25 blur-[1px]"
+                                    className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30 blur-[1px]"
                                     onError={(e) => { e.currentTarget.style.display = 'none'; }}
                                 />
                             )}
-                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0B0E14]/90 via-[#0B0E14]/70 to-[#0B0E14]/45" />
-                            <div className="absolute -right-16 -top-24 h-64 w-64 rounded-full bg-cyan-500/15 blur-3xl" />
+                            <div
+                                className="pointer-events-none absolute inset-0"
+                                style={{
+                                    background:
+                                        'linear-gradient(to right, color-mix(in oklch, var(--atelier-canvas) 92%, transparent), color-mix(in oklch, var(--atelier-canvas) 72%, transparent) 55%, color-mix(in oklch, var(--atelier-canvas) 45%, transparent))',
+                                }}
+                            />
                             <div className="relative flex flex-col gap-5 sm:flex-row sm:items-center">
                                 {heroAvatar && (
-                                    <div className="h-20 w-20 sm:h-24 sm:w-24 shrink-0 rounded-2xl overflow-hidden border border-white/15 bg-slate-900/80 shadow-xl">
+                                    <div className="h-20 w-20 sm:h-24 sm:w-24 shrink-0 rounded-2xl overflow-hidden border border-[var(--atelier-border-strong)] bg-[var(--atelier-sunken)] shadow-xl">
                                         <img
                                             src={heroAvatar}
                                             alt=""
@@ -212,24 +234,24 @@ export default function RoleplayWorkspace() {
                                     </div>
                                 )}
                                 <div className="min-w-0 flex-1">
-                                    <div className="mb-1 flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-300">
+                                    <div className="mb-1 flex flex-wrap items-center gap-2 text-2xs font-semibold uppercase tracking-[0.18em] text-[var(--atelier-accent)]">
                                         Continue · {heroSession.kind}
                                         {clockLabelFor(heroSession) && (
-                                            <span className="normal-case tracking-normal text-slate-300">· {clockLabelFor(heroSession)}</span>
+                                            <span className="normal-case tracking-normal text-[var(--atelier-text-secondary)]">· {clockLabelFor(heroSession)}</span>
                                         )}
                                     </div>
-                                    <h2 className="truncate text-2xl font-bold text-white sm:text-3xl">
+                                    <h2 className="truncate font-display text-2xl font-semibold text-[var(--atelier-text)] sm:text-3xl">
                                         {heroSession.name || heroSession.title || 'Untitled session'}
                                     </h2>
-                                    <p className="mt-1 text-sm text-slate-400">
+                                    <p className="mt-1 text-sm text-[var(--atelier-text-secondary)]">
                                         {heroSession.story_location ? `${heroSession.story_location} · ` : ''}
                                         Last touched {formatUpdated(heroSession.updated_at || heroSession.created_at)}
                                     </p>
                                 </div>
                                 <button
                                     type="button"
-                                    onClick={() => navigate(heroSession.to)}
-                                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-cyan-500 px-5 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 shadow-lg"
+                                    onClick={() => withViewTransition(() => navigate(heroSession.to))}
+                                    className="no-touch-padding inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--atelier-accent-solid)] px-5 py-3 text-sm font-semibold text-[var(--atelier-accent-text)] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atelier-accent)] shadow-lg cursor-pointer"
                                 >
                                     <MessageSquare size={17} aria-hidden="true" />
                                     Continue — {heroSession.name || heroSession.title || 'session'}
@@ -589,10 +611,10 @@ function QuickAction({ icon: Icon, label, onClick, primary = false }) {
             type="button"
             onClick={onClick}
             className={clsx(
-                'inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300',
+                'no-touch-padding inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atelier-accent)] cursor-pointer',
                 primary
-                    ? 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
-                    : 'border border-white/15 bg-white/5 text-white hover:bg-white/10',
+                    ? 'bg-[var(--atelier-accent-solid)] text-[var(--atelier-accent-text)] hover:brightness-110 shadow-sm'
+                    : 'border border-[var(--atelier-border)] bg-[var(--atelier-surface)] text-[var(--atelier-text)] hover:border-[var(--atelier-border-strong)]',
             )}
         >
             <Icon size={16} aria-hidden="true" />

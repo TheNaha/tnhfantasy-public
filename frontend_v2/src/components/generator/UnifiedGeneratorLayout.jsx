@@ -255,7 +255,7 @@ export default function UnifiedGeneratorLayout({
                         {rightColumnExtra}
 
                         <div className="hidden md:block sticky bottom-4 z-20 pt-2">
-                            <div className="p-2.5 rounded-2xl bg-[#0B0E14]/90 backdrop-blur-xl border border-white/10 shadow-2xl">
+                            <div className="p-2.5 rounded-2xl atelier-glass-strong shadow-2xl">
                                 {rightColumnBottom}
                             </div>
                         </div>
@@ -284,23 +284,18 @@ export default function UnifiedGeneratorLayout({
                 Docking it removes the overlap entirely, keeps it one tap from the
                 gallery mid-generation, and puts it under the thumb beside the
                 other actions. `md:hidden` because the sidebar already has it. */}
-            <div className="fixed bottom-0 left-0 right-0 p-3 bg-gray-900/95 backdrop-blur-xl border-t border-gray-800 md:hidden z-30 pb-safe">
-                {/* Navigation sits at the far RIGHT, after Generate rather than
-                    before it. Reading order in a thumb-reached bar is: the thing
-                    you came here to do (Generate) first, then the escape hatch
-                    (back to the gallery). It was leading the row, which read as
-                    if it were part of the generate flow. */}
+            <div className="fixed bottom-14 left-0 right-0 p-2.5 atelier-glass-strong border-t border-[var(--atelier-border)] md:hidden z-30">
                 <div className="flex items-center gap-2">
                     <div className="flex-1 min-w-0">
                         {mobileActionBar || rightColumnBottom}
                     </div>
                     <button
                         onClick={() => navigate('/gallery')}
-                        className="shrink-0 h-14 w-12 rounded-xl bg-purple-600 hover:bg-purple-500 active:scale-95 text-white flex items-center justify-center transition-all"
+                        className="no-touch-padding shrink-0 h-12 w-12 rounded-xl bg-[var(--atelier-accent-soft)] hover:brightness-110 active:scale-95 text-[var(--atelier-accent)] border border-[color-mix(in_oklch,var(--atelier-accent)_32%,transparent)] flex items-center justify-center transition-all"
                         title="Go to Gallery"
                         aria-label="Go to Gallery"
                     >
-                        <FolderOpen size={20} />
+                        <FolderOpen size={18} />
                     </button>
                 </div>
             </div>

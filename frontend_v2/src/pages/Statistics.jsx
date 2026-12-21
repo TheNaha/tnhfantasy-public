@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 import { motion } from 'framer-motion';
+import SystemHubNav from '../components/system/SystemHubNav';
 import {
     TrendingUp, Image, Clock, Sparkles, BarChart3,
     PieChart as PieChartIcon, Activity, Zap, Hash, MessageSquare, Loader2,
@@ -297,22 +298,23 @@ const Statistics = () => {
     ];
 
     return (
-        <div className="min-h-screen relative p-4 md:p-8">
-            <motion.div 
+        <div className="min-h-screen relative">
+            <motion.div
                 key={timeRange}
                 variants={containerVariants}
                 initial="hidden"
                 animate="show"
-                className="max-w-7xl mx-auto space-y-4 md:space-y-8 relative z-10"
+                className="max-w-7xl mx-auto space-y-5 relative z-10"
                 style={{ opacity: 1 }}
             >
-                <motion.div variants={itemVariants} className="flex flex-col md:flex-row md:items-end justify-between gap-6 glass-panel p-8 rounded-3xl border border-white/5 shadow-2xl">
+                <SystemHubNav />
+                <motion.div variants={itemVariants} className="flex flex-col md:flex-row md:items-end justify-between gap-4 atelier-surface p-5 sm:p-6 rounded-2xl">
                     <div>
-                        <h1 className="text-2xl md:text-3xl font-black mb-2 tracking-tight bg-gradient-to-r from-blue-400 to-purple-500 bg-clip-text text-transparent drop-shadow-md">
-                            Telemetry & Insights
+                        <h1 className="font-display text-2xl sm:text-3xl font-semibold mb-1 tracking-tight text-[var(--atelier-text)]">
+                            Telemetry &amp; Insights
                         </h1>
-                        <p className="text-gray-400 font-medium tracking-wide">
-                            Synthesized from <span className="text-white font-bold px-2 py-0.5 bg-white/10 rounded-md border border-white/5">{data.total_images ?? 0}</span> generations
+                        <p className="text-xs text-[var(--atelier-text-secondary)]">
+                            Synthesized from <span className="text-[var(--atelier-text)] font-mono font-semibold px-1.5 py-0.5 bg-[var(--atelier-sunken)] rounded-md border border-[var(--atelier-border)] tabular-nums">{data.total_images ?? 0}</span> generations
                         </p>
                     </div>
                     

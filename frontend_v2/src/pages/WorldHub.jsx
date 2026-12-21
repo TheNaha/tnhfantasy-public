@@ -34,6 +34,7 @@ import { api } from '../api';
 import { assetUrl } from '../utils/assetUrl';
 import { resolveCalendar, tickOfPhase } from '../utils/worldClock';
 import { resolveWorldMood } from '../utils/worldMood';
+import { useWorldAmbientTint } from '../utils/worldAmbient';
 import { QueryErrorState } from '../components/common/QueryState';
 import MacroText from '../components/common/MacroText';
 import { buildMacroCtx } from '../utils/macroTokens';
@@ -123,6 +124,8 @@ export default function WorldHub() {
     const availableTimelines = dashboard?.available_timelines || [];
     const worldFlags = dashboard?.world_flags || [];
     const world = dashboard?.world || null;
+    const ambientCover = world?.resolved_cover_image_path || world?.cover_image_path || null;
+    useWorldAmbientTint(ambientCover ? assetUrl(ambientCover) : null, world?.name || '');
     const cal = useMemo(() => resolveCalendar(world), [world]);
     const activeTimelineTick = useMemo(() => {
         const clk = activeView?.world_clock || activeView?.clock;
@@ -400,7 +403,7 @@ export default function WorldHub() {
                                 {' · '}{locations.length} {locations.length === 1 ? 'location' : 'locations'} · {(timelinesData?.timelines || []).length} {(timelinesData?.timelines || []).length === 1 ? 'run' : 'runs'}
                             </span>
                         </div>
-                        <h1 className="text-2xl md:text-3xl font-bold text-white drop-shadow">{world.name}</h1>
+                        <h1 className="font-display text-2xl md:text-3xl font-semibold text-white drop-shadow">{world.name}</h1>
                         {world.description && (
                             <p className="text-sm text-gray-300 max-w-3xl line-clamp-2">
                                 <MacroText text={world.description} ctx={buildMacroCtx({})} />

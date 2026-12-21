@@ -25,6 +25,7 @@ import { SAMPLERS, SCHEDULERS } from '../constants/generation';
 import { withCurrentOption } from '../constants/options';
 import NumberInput from '../components/common/NumberInput';
 import BatchPresetEditor from '../components/generator/BatchPresetEditor';
+import GeneratorTabs from '../components/generator/GeneratorTabs';
 import {
     BATCH_SIZE_OPTIONS,
     MAX_BATCH_WORKFLOWS,
@@ -567,12 +568,17 @@ export default function BatchGenerate() {
     const canEditPrompts = bakedType === 'custom' || Boolean(activePreset);
 
     return (
-        <div className="p-6 max-w-5xl mx-auto">
-            <div className="flex items-center justify-between mb-6">
-                <div>
-                    <h1 className="text-2xl font-bold text-white mb-1">Batch Generation Studio</h1>
-                    <p className="text-gray-400 text-sm">Generate character sheets, scene variations, and concept grids</p>
+        <div className="w-full max-w-[1600px] mx-auto pb-20 space-y-4">
+            <div className="sticky top-0 z-20 atelier-glass rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-md">
+                <div className="min-w-0">
+                    <h1 className="font-display text-lg sm:text-xl font-semibold tracking-tight text-[var(--atelier-text)]">
+                        Batch Generation Studio
+                    </h1>
+                    <p className="text-xs text-[var(--atelier-text-muted)]">
+                        Generate character sheets, scene variations, and concept grids
+                    </p>
                 </div>
+                <GeneratorTabs />
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

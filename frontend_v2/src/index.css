@@ -147,8 +147,220 @@
    Setting it here fixes every present and future portal rather than patching
    the three elements that happened to be reported. */
 @layer base {
+  :root,
+  [data-theme="obsidian"] {
+    color-scheme: dark;
+    --atelier-hue: 262;
+    --atelier-canvas: oklch(0.13 0.008 265);
+    --atelier-sunken: oklch(0.10 0.007 265);
+    --atelier-surface: oklch(0.165 0.010 265);
+    --atelier-elevated: oklch(0.205 0.012 265);
+    --atelier-glass: oklch(0.155 0.012 265 / 0.78);
+    --atelier-glass-strong: oklch(0.145 0.012 265 / 0.92);
+    --atelier-border: oklch(0.98 0.005 265 / 0.08);
+    --atelier-border-strong: oklch(0.98 0.005 265 / 0.16);
+    --atelier-text: oklch(0.955 0.006 265);
+    --atelier-text-secondary: oklch(0.75 0.012 265);
+    --atelier-text-muted: oklch(0.62 0.012 265);
+    --atelier-accent: oklch(0.70 0.16 262);
+    --atelier-accent-hover: oklch(0.76 0.16 262);
+    --atelier-accent-solid: oklch(0.55 0.19 262);
+    --atelier-accent-soft: oklch(0.68 0.16 262 / 0.14);
+    --atelier-accent-text: oklch(0.98 0.005 265);
+    --atelier-success: oklch(0.76 0.16 152);
+    --atelier-warning: oklch(0.82 0.15 80);
+    --atelier-danger: oklch(0.70 0.19 22);
+    --color-surface: var(--atelier-canvas);
+    --color-sunken: var(--atelier-sunken);
+    --color-raised: var(--atelier-surface);
+    --color-overlay: var(--atelier-elevated);
+    --color-primary: var(--atelier-text);
+    --color-secondary: var(--atelier-text-secondary);
+    --color-tertiary: var(--atelier-text-muted);
+    --color-hairline: var(--atelier-border);
+    --color-edge: var(--atelier-border-strong);
+    --color-accent: var(--atelier-accent);
+    --color-action: var(--atelier-accent-solid);
+  }
+
+  [data-theme="midnight"] {
+    color-scheme: dark;
+    --atelier-hue: 210;
+    --atelier-canvas: oklch(0.135 0.018 248);
+    --atelier-sunken: oklch(0.105 0.015 248);
+    --atelier-surface: oklch(0.175 0.020 248);
+    --atelier-elevated: oklch(0.22 0.022 246);
+    --atelier-glass: oklch(0.16 0.022 248 / 0.80);
+    --atelier-glass-strong: oklch(0.15 0.022 248 / 0.93);
+    --atelier-border: oklch(0.95 0.015 220 / 0.09);
+    --atelier-border-strong: oklch(0.95 0.015 220 / 0.18);
+    --atelier-text: oklch(0.96 0.008 230);
+    --atelier-text-secondary: oklch(0.76 0.016 230);
+    --atelier-text-muted: oklch(0.63 0.018 235);
+    --atelier-accent: oklch(0.74 0.14 208);
+    --atelier-accent-hover: oklch(0.80 0.14 208);
+    --atelier-accent-solid: oklch(0.56 0.16 212);
+    --atelier-accent-soft: oklch(0.74 0.14 208 / 0.15);
+    --atelier-accent-text: oklch(0.98 0.005 220);
+  }
+
+  [data-theme="charcoal"] {
+    color-scheme: dark;
+    --atelier-hue: 65;
+    --atelier-canvas: oklch(0.145 0.009 55);
+    --atelier-sunken: oklch(0.115 0.008 55);
+    --atelier-surface: oklch(0.185 0.010 55);
+    --atelier-elevated: oklch(0.23 0.012 55);
+    --atelier-glass: oklch(0.17 0.010 55 / 0.82);
+    --atelier-glass-strong: oklch(0.16 0.010 55 / 0.94);
+    --atelier-border: oklch(0.96 0.015 70 / 0.09);
+    --atelier-border-strong: oklch(0.96 0.015 70 / 0.18);
+    --atelier-text: oklch(0.955 0.010 75);
+    --atelier-text-secondary: oklch(0.76 0.014 68);
+    --atelier-text-muted: oklch(0.63 0.014 64);
+    --atelier-accent: oklch(0.76 0.14 68);
+    --atelier-accent-hover: oklch(0.82 0.14 68);
+    --atelier-accent-solid: oklch(0.60 0.15 58);
+    --atelier-accent-soft: oklch(0.76 0.14 68 / 0.15);
+    --atelier-accent-text: oklch(0.14 0.01 55);
+  }
+
+  [data-theme="daylight"] {
+    color-scheme: light;
+    --atelier-hue: 262;
+    --atelier-canvas: oklch(0.975 0.006 85);
+    --atelier-sunken: oklch(0.945 0.008 85);
+    --atelier-surface: oklch(0.995 0.003 85);
+    --atelier-elevated: oklch(0.96 0.007 85);
+    --atelier-glass: oklch(0.99 0.004 85 / 0.84);
+    --atelier-glass-strong: oklch(0.99 0.004 85 / 0.95);
+    --atelier-border: oklch(0.20 0.01 260 / 0.09);
+    --atelier-border-strong: oklch(0.20 0.01 260 / 0.18);
+    --atelier-text: oklch(0.19 0.012 260);
+    --atelier-text-secondary: oklch(0.42 0.014 260);
+    --atelier-text-muted: oklch(0.52 0.012 260);
+    --atelier-accent: oklch(0.49 0.17 262);
+    --atelier-accent-hover: oklch(0.43 0.17 262);
+    --atelier-accent-solid: oklch(0.46 0.18 262);
+    --atelier-accent-soft: oklch(0.50 0.17 262 / 0.11);
+    --atelier-accent-text: oklch(0.99 0.003 85);
+    --atelier-success: oklch(0.52 0.15 152);
+    --atelier-warning: oklch(0.60 0.16 70);
+    --atelier-danger: oklch(0.54 0.20 25);
+  }
+
   body {
-    color: var(--color-primary);
+    background-color: var(--atelier-canvas);
+    color: var(--atelier-text);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Light-theme safety adapter — placed in @layer utilities so it cleanly adapts legacy dark utility classes in Daylight Paper */
+}
+
+@layer utilities {
+  [data-theme="daylight"] .text-white {
+    color: var(--atelier-text);
+  }
+  [data-theme="daylight"] .text-gray-100,
+  [data-theme="daylight"] .text-gray-200 {
+    color: var(--atelier-text);
+  }
+  [data-theme="daylight"] .text-gray-300,
+  [data-theme="daylight"] .text-gray-400 {
+    color: var(--atelier-text-secondary);
+  }
+  [data-theme="daylight"] .text-gray-500 {
+    color: var(--atelier-text-muted);
+  }
+  [data-theme="daylight"] .bg-gray-900,
+  [data-theme="daylight"] .bg-gray-950,
+  [data-theme="daylight"] .bg-slate-900,
+  [data-theme="daylight"] .bg-slate-950 {
+    background-color: var(--atelier-surface);
+  }
+  [data-theme="daylight"] .border-white\/5,
+  [data-theme="daylight"] .border-white\/10,
+  [data-theme="daylight"] .border-white\/15 {
+    border-color: var(--atelier-border);
+  }
+}
+
+/* View Transitions API — smooth progressive morphs */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root),
+  ::view-transition-group(*) {
+    animation-duration: 0.01ms !important;
+  }
+}
+
+@layer components {
+  .atelier-canvas {
+    background-color: var(--atelier-canvas);
+    color: var(--atelier-text);
+  }
+
+  .atelier-surface {
+    background-color: var(--atelier-surface);
+    border: 1px solid var(--atelier-border);
+  }
+
+  .atelier-elevated {
+    background-color: var(--atelier-elevated);
+    border: 1px solid var(--atelier-border-strong);
+  }
+
+  .atelier-glass {
+    background-color: var(--atelier-glass);
+    backdrop-filter: blur(20px) saturate(1.25);
+    -webkit-backdrop-filter: blur(20px) saturate(1.25);
+    border: 1px solid var(--atelier-border);
+  }
+
+  .atelier-glass-strong {
+    background-color: var(--atelier-glass-strong);
+    backdrop-filter: blur(24px) saturate(1.3);
+    -webkit-backdrop-filter: blur(24px) saturate(1.3);
+    border: 1px solid var(--atelier-border-strong);
+  }
+
+  .atelier-ambient-bg {
+    background-image: radial-gradient(
+      900px 480px at 50% -120px,
+      oklch(0.62 0.14 var(--world-ambient-hue, var(--atelier-hue)) / 0.11),
+      transparent 70%
+    );
+  }
+
+  .atelier-card {
+    background-color: var(--atelier-surface);
+    border: 1px solid var(--atelier-border);
+    border-radius: 1rem;
+    transition: border-color 160ms ease, background-color 160ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .atelier-card:hover {
+    border-color: var(--atelier-border-strong);
+  }
+
+  .atelier-popover-motion {
+    transition: opacity 140ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    @starting-style {
+      opacity: 0;
+      transform: translateY(4px) scale(0.98);
+    }
+  }
+
+  .atelier-container {
+    container-type: inline-size;
   }
 }
 

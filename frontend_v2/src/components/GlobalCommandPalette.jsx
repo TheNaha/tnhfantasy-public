@@ -1,155 +1,191 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
+import { useEffect, useRef } from 'react';
+import { Command as Cmdk } from 'cmdk';
 import { useNavigate } from 'react-router-dom';
-import { Search, Command } from 'lucide-react';
+import {
+    Search, Command, Globe, Wand2, Images, Server, Cpu, Settings2,
+    MessageSquare, BookOpen, Palette, Sparkles, Plus, BarChart3, Clock,
+    HardDrive, FileText, ImagePlus, Paintbrush, Layers3, Activity
+} from 'lucide-react';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { EXPERT_TOOLS } from '../constants/navigation';
-
-// Flat, searchable destinations. The expert rows are derived from
-// EXPERT_TOOLS so this list cannot drift from the sidebar again; the remaining
-// rows keep their own labels because those are search aliases for pages whose
-// own titles differ (e.g. "Advanced Generator" for the "Advanced" page).
-// There is deliberately no `{ label: 'Home', to: '/' }` row: `/` redirects to
-// `/roleplay`, so it would be a second name for the row below.
-const NAV_ITEMS = [
-    { label: 'Gallery', to: '/gallery' },
-    { label: 'Simple Generate', to: '/generate' },
-    { label: 'Img2Img', to: '/img2img' },
-    { label: 'Inpaint', to: '/inpaint' },
-    { label: 'Advanced Generator', to: '/advanced' },
-    { label: 'Batch Generate', to: '/batch-generate' },
-    { label: 'Roleplay Home', to: '/roleplay' },
-    { label: 'Play', to: '/chat' },
-    { label: 'Stories', to: '/story' },
-    // `/worlds` used to have a hand-written row here as well as the one
-    // `EXPERT_TOOLS` contributes two lines below. Rows are keyed by
-    // `${kind}:${label}` (`:122`), so that was a duplicate key and a duplicate
-    // entry in the palette. `commandPaletteInvariants.test.js` now fails on any
-    // repeated label.
-    { label: 'Search everything', to: '/world-vault' },
-    ...EXPERT_TOOLS.map(({ label, to }) => ({ label, to })),
-    { label: 'Prompt Library', to: '/prompts' },
-    { label: 'Installed Models', to: '/models/installed' },
-    { label: 'Discover Models', to: '/models/discover' },
-    { label: 'Providers', to: '/providers' },
-    { label: 'Background Tasks', to: '/tasks' },
-    { label: 'Statistics', to: '/statistics' },
-    { label: 'Settings', to: '/settings' },
-];
+import useSettingsStore from '../store/settingsStore';
+import { ATELIER_THEMES, withViewTransition } from '../utils/viewTransition';
 
 const QUICK_ACTIONS = [
-    { label: 'New Chat', to: '/chat?new=1' },
-    { label: 'New Story', to: '/story' },
+    { label: 'New Roleplay Chat', to: '/chat?new=1', icon: MessageSquare, keywords: 'play start session' },
+    { label: 'New Story', to: '/story', icon: BookOpen, keywords: 'write sandbox chapter' },
+    { label: 'New Image Generation', to: '/generate', icon: Sparkles, keywords: 'create txt2img art' },
+    { label: 'Architect a World', to: '/world-architect', icon: Plus, keywords: 'import sillytavern card create world' },
+];
+
+const PRIMARY_DESTINATIONS = [
+    { label: 'Worlds & Roleplay Home', to: '/worlds', icon: Globe, keywords: 'home roleplay worlds' },
+    { label: 'Create Workbench (Txt2Img)', to: '/generate', icon: Wand2, keywords: 'simple generate image studio' },
+    { label: 'Gallery', to: '/gallery', icon: Images, keywords: 'outputs masonry feed collections' },
+    { label: 'Img2Img Mode', to: '/img2img', icon: ImagePlus, keywords: 'image to image remix' },
+    { label: 'Inpaint Mode', to: '/inpaint', icon: Paintbrush, keywords: 'mask edit canvas' },
+    { label: 'Batch Generate', to: '/batch-generate', icon: Layers3, keywords: 'bulk grid prompts' },
+    { label: 'Advanced Workflow', to: '/advanced', icon: Cpu, keywords: 'comfyui nodes graph' },
+    { label: 'Prompt Library', to: '/prompts', icon: FileText, keywords: 'saved styles tags' },
+    { label: 'Play Chat', to: '/chat', icon: MessageSquare, keywords: 'roleplay chat' },
+    { label: 'Stories', to: '/story', icon: BookOpen, keywords: 'story sandbox' },
+];
+
+const SYSTEM_DESTINATIONS = [
+    { label: 'Providers & Compute', to: '/providers', icon: Server, keywords: 'modal beam workers gpu' },
+    { label: 'Provider Cost Dashboard', to: '/providers/cost', icon: BarChart3, keywords: 'billing spend' },
+    { label: 'Installed Models', to: '/models/installed', icon: HardDrive, keywords: 'checkpoints loras vae' },
+    { label: 'Discover Models', to: '/models/discover', icon: Globe, keywords: 'civitai huggingface download' },
+    { label: 'Activity Feed', to: '/activity', icon: Activity, keywords: 'timeline events' },
+    { label: 'Background Tasks', to: '/tasks', icon: Clock, keywords: 'queue jobs' },
+    { label: 'Statistics', to: '/statistics', icon: BarChart3, keywords: 'analytics charts' },
+    { label: 'Settings', to: '/settings', icon: Settings2, keywords: 'preferences config' },
 ];
 
 export default function GlobalCommandPalette({ onClose }) {
     const navigate = useNavigate();
-    const [query, setQuery] = useState('');
-    const [highlighted, setHighlighted] = useState(0);
     const inputRef = useRef(null);
-
-    const items = useMemo(() => {
-        const q = query.trim().toLowerCase();
-        const all = [
-            ...QUICK_ACTIONS.map((a) => ({ ...a, kind: 'action' })),
-            ...NAV_ITEMS.map((n) => ({ ...n, kind: 'nav' })),
-        ];
-        if (!q) return all;
-        return all.filter((item) => item.label.toLowerCase().includes(q));
-    }, [query]);
+    const updateSetting = useSettingsStore((s) => s.updateSetting);
+    const currentTheme = useSettingsStore((s) => s.settings.ui?.theme || 'obsidian');
 
     useEscapeKey(onClose);
 
-    // Navigation keys only. Escape deliberately does NOT live here: every
-    // `useEscapeKey` handler is a listener on the same `window` target in the
-    // bubble phase, so `stopPropagation()` cannot disarm this one — and this
-    // handler used to call `preventDefault()` without `stopPropagation()`, which
-    // `useEscapeKey` does check, so it kept running underneath whatever dialog
-    // the palette was opened over. One Escape closed the palette *and* the
-    // dialog underneath it.
     useEffect(() => {
         inputRef.current?.focus();
-        const onKeyDown = (e) => {
-            if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setHighlighted((h) => Math.min(h + 1, items.length - 1));
-            } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setHighlighted((h) => Math.max(h - 1, 0));
-            } else if (e.key === 'Enter') {
-                e.preventDefault();
-                const item = items[highlighted];
-                if (item) {
-                    navigate(item.to);
-                    onClose();
-                }
-            }
-        };
-        window.addEventListener('keydown', onKeyDown);
-        return () => window.removeEventListener('keydown', onKeyDown);
-    }, [items, highlighted, navigate, onClose]);
+    }, []);
+
+    const go = (to) => {
+        onClose();
+        withViewTransition(() => navigate(to));
+    };
+
+    const pickTheme = (themeId) => {
+        updateSetting('ui', 'theme', themeId);
+        onClose();
+    };
+
+    const itemClass =
+        'flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-[var(--atelier-text-secondary)] cursor-pointer select-none transition-colors ' +
+        'data-[selected=true]:bg-[var(--atelier-accent-soft)] data-[selected=true]:text-[var(--atelier-text)]';
+
+    const groupHeadingClass =
+        '[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-2xs ' +
+        '[&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[0.14em] ' +
+        '[&_[cmdk-group-heading]]:text-[var(--atelier-text-muted)]';
 
     return (
         <div
-            className="fixed inset-0 z-50 flex items-start justify-center p-4 pt-[15vh] bg-black/70 backdrop-blur-sm"
+            className="fixed inset-0 z-[85] flex items-start justify-center p-4 pt-[12vh] bg-black/70 backdrop-blur-sm"
             onMouseDown={(e) => {
                 if (e.target === e.currentTarget) onClose();
             }}
         >
-            <motion.div
-                initial={{ scale: 0.96, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.96, opacity: 0 }}
-                transition={{ duration: 0.15 }}
-                className="w-full max-w-lg bg-gray-900 border border-white/10 rounded-3xl shadow-2xl overflow-hidden"
+            <Cmdk
+                label="Command palette"
+                className="atelier-glass-strong atelier-popover-motion w-full max-w-xl rounded-2xl shadow-2xl overflow-hidden"
             >
-                <div className="flex items-center gap-3 px-5 py-4 border-b border-white/5">
-                    <Search size={18} className="text-gray-500 shrink-0" />
-                    <input
+                <div className="flex items-center gap-3 px-4 py-3.5 border-b border-[var(--atelier-border)]">
+                    <Search size={17} className="text-[var(--atelier-text-muted)] shrink-0" />
+                    <Cmdk.Input
                         ref={inputRef}
-                        value={query}
-                        onChange={(e) => {
-                            setQuery(e.target.value);
-                            setHighlighted(0);
-                        }}
-                        placeholder="Jump to a page or action…"
-                        className="flex-1 bg-transparent text-gray-200 placeholder-gray-500 outline-none text-sm"
+                        placeholder="Jump to a page or action, world, or theme…"
                         aria-label="Command palette search"
+                        className="flex-1 bg-transparent text-sm text-[var(--atelier-text)] placeholder:text-[var(--atelier-text-muted)] outline-none"
                     />
-                    <span className="flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-gray-500 bg-white/5 border border-white/10 rounded-md px-1.5 py-0.5">
-                        <Command size={11} />
-                        K
+                    <span className="inline-flex items-center gap-1 text-2xs font-semibold uppercase tracking-wider text-[var(--atelier-text-muted)] bg-[var(--atelier-sunken)] border border-[var(--atelier-border)] rounded-md px-1.5 py-0.5">
+                        <Command size={10} />K
                     </span>
                 </div>
-                <div className="max-h-[45vh] overflow-y-auto custom-scrollbar p-2">
-                    {items.map((item, i) => (
-                        <button
-                            key={`${item.kind}:${item.label}`}
-                            onMouseEnter={() => setHighlighted(i)}
-                            onClick={() => {
-                                navigate(item.to);
-                                onClose();
-                            }}
-                            className={`w-full flex items-center justify-between px-4 py-2.5 rounded-xl text-left transition-colors ${
-                                i === highlighted ? 'bg-white/10 text-white' : 'text-gray-300 hover:bg-white/5'
-                            }`}
-                        >
-                            <span className="text-sm font-medium">{item.label}</span>
-                            <span className="text-xs uppercase tracking-wider text-gray-500 font-bold">
-                                {item.kind === 'action' ? 'action' : 'page'}
-                            </span>
-                        </button>
-                    ))}
-                    {items.length === 0 && (
-                        <p className="px-4 py-6 text-center text-sm text-gray-500">No matches for “{query}”</p>
-                    )}
-                </div>
-                <div className="flex items-center gap-4 px-5 py-3 border-t border-white/5 text-xs font-medium text-gray-500">
+
+                <Cmdk.List className="max-h-[55vh] overflow-y-auto custom-scrollbar p-2 space-y-2">
+                    <Cmdk.Empty className="py-10 text-center text-sm text-[var(--atelier-text-muted)]">
+                        No matching pages or actions.
+                    </Cmdk.Empty>
+
+                    <Cmdk.Group heading="Quick Actions" className={groupHeadingClass}>
+                        {QUICK_ACTIONS.map(({ label, to, icon: Icon, keywords }) => (
+                            <Cmdk.Item
+                                key={`action:${label}`}
+                                value={`${label} ${keywords}`}
+                                onSelect={() => go(to)}
+                                className={itemClass}
+                            >
+                                <Icon size={15} className="text-[var(--atelier-accent)] shrink-0" />
+                                <span className="flex-1 font-medium truncate">{label}</span>
+                                <span className="text-2xs text-[var(--atelier-text-muted)]">action</span>
+                            </Cmdk.Item>
+                        ))}
+                    </Cmdk.Group>
+
+                    <Cmdk.Group heading="Studio & Worlds" className={groupHeadingClass}>
+                        {PRIMARY_DESTINATIONS.map(({ label, to, icon: Icon, keywords }) => (
+                            <Cmdk.Item
+                                key={`nav:${label}`}
+                                value={`${label} ${keywords}`}
+                                onSelect={() => go(to)}
+                                className={itemClass}
+                            >
+                                <Icon size={15} className="text-[var(--atelier-text-muted)] shrink-0" />
+                                <span className="flex-1 truncate">{label}</span>
+                                <span className="text-2xs font-mono text-[var(--atelier-text-muted)]">{to}</span>
+                            </Cmdk.Item>
+                        ))}
+                    </Cmdk.Group>
+
+                    <Cmdk.Group heading="World & Roleplay Tools" className={groupHeadingClass}>
+                        {EXPERT_TOOLS.map(({ label, to, icon: Icon, description }) => (
+                            <Cmdk.Item
+                                key={`tool:${label}`}
+                                value={`${label} ${description || ''}`}
+                                onSelect={() => go(to)}
+                                className={itemClass}
+                            >
+                                <Icon size={15} className="text-[var(--atelier-text-muted)] shrink-0" />
+                                <span className="flex-1 truncate">{label}</span>
+                                <span className="text-2xs font-mono text-[var(--atelier-text-muted)]">{to}</span>
+                            </Cmdk.Item>
+                        ))}
+                    </Cmdk.Group>
+
+                    <Cmdk.Group heading="System" className={groupHeadingClass}>
+                        {SYSTEM_DESTINATIONS.map(({ label, to, icon: Icon, keywords }) => (
+                            <Cmdk.Item
+                                key={`sys:${label}`}
+                                value={`${label} ${keywords}`}
+                                onSelect={() => go(to)}
+                                className={itemClass}
+                            >
+                                <Icon size={15} className="text-[var(--atelier-text-muted)] shrink-0" />
+                                <span className="flex-1 truncate">{label}</span>
+                                <span className="text-2xs font-mono text-[var(--atelier-text-muted)]">{to}</span>
+                            </Cmdk.Item>
+                        ))}
+                    </Cmdk.Group>
+
+                    <Cmdk.Group heading="Switch Theme" className={groupHeadingClass}>
+                        {ATELIER_THEMES.map((t) => (
+                            <Cmdk.Item
+                                key={`theme:${t.id}`}
+                                value={`Theme ${t.label} ${t.description}`}
+                                onSelect={() => pickTheme(t.id)}
+                                className={itemClass}
+                            >
+                                <Palette size={15} className="text-[var(--atelier-accent)] shrink-0" />
+                                <span className="flex-1 truncate">{t.label}</span>
+                                {currentTheme === t.id && (
+                                    <span className="text-2xs font-medium text-[var(--atelier-accent)]">active</span>
+                                )}
+                            </Cmdk.Item>
+                        ))}
+                    </Cmdk.Group>
+                </Cmdk.List>
+
+                <div className="flex items-center gap-4 px-4 py-2.5 border-t border-[var(--atelier-border)] text-2xs text-[var(--atelier-text-muted)]">
                     <span><kbd className="kbd">↑</kbd> <kbd className="kbd">↓</kbd> navigate</span>
                     <span><kbd className="kbd">Enter</kbd> open</span>
                     <span><kbd className="kbd">Esc</kbd> close</span>
                 </div>
-            </motion.div>
+            </Cmdk>
         </div>
     );
 }

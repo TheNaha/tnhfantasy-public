@@ -55,6 +55,7 @@ import {
 } from '../utils/reuseParameters';
 import { buildSessionGroupedEntries } from '../utils/dashboardItems';
 import { refetchNewestGalleryPage, invalidateGalleryAggregates } from '../hooks/useGallery';
+import { withViewTransition } from '../utils/viewTransition';
 
 export default function Dashboard() {
     const navigate = useNavigate();
@@ -252,8 +253,10 @@ export default function Dashboard() {
     const [lightboxSiblings, setLightboxSiblings] = useState(null);
 
     const handleImageClick = useCallback((image, siblings = null) => {
-        setLightboxSiblings(siblings);
-        selectImage(image);
+        withViewTransition(() => {
+            setLightboxSiblings(siblings);
+            selectImage(image);
+        });
     }, [selectImage]);
 
     // Data Fetching
@@ -698,7 +701,7 @@ export default function Dashboard() {
                 isPulling={isPulling}
                 threshold={80}
             />
-            <div className="max-w-7xl mx-auto space-y-4 md:space-y-8">
+            <div className="w-full max-w-[1800px] mx-auto space-y-3">
                 <QueueVisualization onJobClick={handleJobClick} />
                 <FailedJobsPanel />
 

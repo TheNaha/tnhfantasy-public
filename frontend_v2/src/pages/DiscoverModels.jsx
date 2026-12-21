@@ -1,28 +1,35 @@
-import { Globe } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Globe, HardDrive } from 'lucide-react';
 import { DiscoverTab } from '../components/model-manager';
+import SystemHubNav from '../components/system/SystemHubNav';
 
 export default function DiscoverModels() {
     return (
         <div className="relative w-full">
-            <div className="max-w-7xl mx-auto space-y-4 md:space-y-6">
-                {/* Header */}
-                <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+            <div className="max-w-7xl mx-auto space-y-5">
+                <SystemHubNav />
+
+                <div className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[var(--atelier-border)]">
                     <div>
-                        <h1 className="text-2xl md:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-purple-500 flex items-center gap-3 drop-shadow-md tracking-tight">
-                            <Globe size={32} className="text-blue-400 drop-shadow-[0_0_10px_rgba(59,130,246,0.6)]" />
+                        <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--atelier-text)] flex items-center gap-2.5">
+                            <Globe size={24} className="text-[var(--atelier-accent)]" />
                             Discover Models
                         </h1>
-                        <p className="text-gray-400 mt-1.5 font-medium tracking-wide">Search and import models from CivitAI or HuggingFace</p>
+                        <p className="text-xs text-[var(--atelier-text-secondary)] mt-1">
+                            Search and import checkpoints and LoRAs from CivitAI or HuggingFace.
+                        </p>
                     </div>
+                    <Link
+                        to="/models/installed"
+                        className="no-touch-padding h-9 px-3.5 rounded-xl bg-[var(--atelier-surface)] border border-[var(--atelier-border)] hover:border-[var(--atelier-border-strong)] text-xs font-medium text-[var(--atelier-text-secondary)] hover:text-[var(--atelier-text)] inline-flex items-center gap-1.5 transition-colors"
+                    >
+                        <HardDrive size={14} className="text-[var(--atelier-accent)]" />
+                        Installed Models
+                    </Link>
                 </div>
 
-                {/* Content */}
-                <div className="glass-panel rounded-3xl border border-white/5 min-h-[600px] p-4 md:p-6 shadow-2xl relative overflow-hidden">
-                    <div className="absolute top-0 right-0 w-96 h-96 bg-blue-500/10 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2 pointer-events-none" />
-                    <div className="absolute bottom-0 left-0 w-96 h-96 bg-purple-500/10 rounded-full blur-3xl translate-y-1/2 -translate-x-1/2 pointer-events-none" />
-                    <div className="relative z-10">
-                        <DiscoverTab />
-                    </div>
+                <div className="atelier-surface rounded-2xl min-h-[600px] p-4 sm:p-6">
+                    <DiscoverTab />
                 </div>
             </div>
         </div>

@@ -97,43 +97,43 @@ export default function SimpleGenerator() {
     };
 
     return (
-        <div className="max-w-6xl mx-auto">
+        <div className="w-full max-w-[1600px] mx-auto">
             {/* Checkpoint hint when no model is selected */}
             {!selectedCheckpoint?.name && (
-                <div className="mb-4 p-3 bg-amber-900/20 border border-amber-500/30 rounded-lg">
+                <div className="mb-3 p-3 rounded-xl bg-[color-mix(in_oklch,var(--atelier-warning)_12%,transparent)] border border-[color-mix(in_oklch,var(--atelier-warning)_30%,transparent)]">
                     <div className="flex items-start gap-2">
-                        <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                        <AlertCircle className="w-4 h-4 text-[var(--atelier-warning)] shrink-0 mt-0.5" />
                         <div>
-                            <p className="text-sm text-amber-200 font-medium">No checkpoint selected</p>
-                            <p className="text-xs text-amber-300 mt-0.5 leading-relaxed">
-                                Select a model in the <strong>Models</strong> card below before generating. The Generate button stays disabled until a checkpoint is chosen.
+                            <p className="text-xs text-[var(--atelier-text)] font-medium">No checkpoint selected</p>
+                            <p className="text-xs text-[var(--atelier-text-secondary)] mt-0.5 leading-relaxed">
+                                Select a model in the <strong>Models</strong> section below before generating.
                             </p>
                         </div>
                     </div>
                 </div>
             )}
 
-            {/* Simple / Advanced mode toggle */}
-            <div className="mb-4 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                    <Settings2 className="w-4 h-4 text-gray-400" />
-                    <span className="text-sm font-medium text-gray-300">
-                        {isSimpleMode ? 'Simple mode' : 'Advanced mode'}
-                    </span>
-                </div>
+            {/* Simple / Advanced parameter depth toggle */}
+            <div className="mb-3 flex items-center justify-end gap-2.5">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--atelier-text-secondary)]">
+                    <Settings2 className="w-3.5 h-3.5 text-[var(--atelier-text-muted)]" />
+                    {isSimpleMode ? 'Simple mode' : 'Advanced mode'}
+                </span>
                 <button
                     type="button"
                     role="switch"
                     aria-checked={!isSimpleMode}
                     aria-label={`Switch to ${isSimpleMode ? 'advanced' : 'simple'} mode`}
                     onClick={() => setIsSimpleMode(prev => !prev)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ${
-                        !isSimpleMode ? 'bg-blue-600' : 'bg-gray-700'
+                    className={`no-touch-padding relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atelier-accent)] ${
+                        !isSimpleMode
+                            ? 'bg-[var(--atelier-accent-solid)] border-transparent'
+                            : 'bg-[var(--atelier-sunken)] border-[var(--atelier-border-strong)]'
                     }`}
                 >
                     <span
-                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                            !isSimpleMode ? 'translate-x-5' : 'translate-x-0'
+                        className={`pointer-events-none inline-block h-4 w-4 mt-0.5 rounded-full bg-[var(--atelier-text)] shadow-sm transition-transform duration-150 ${
+                            !isSimpleMode ? 'translate-x-5' : 'translate-x-1'
                         }`}
                         aria-hidden="true"
                     />
