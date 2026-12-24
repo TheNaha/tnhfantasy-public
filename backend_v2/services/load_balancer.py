@@ -391,7 +391,8 @@ class LoadBalancer:
 
             state.round_robin_index = snapshot["round_robin_index"]
             state.provider_failures = snapshot["provider_failures"]
-            state.provider_job_counts = snapshot["provider_job_counts"]
+            # Active job counts are transient; startup recomputes them from RUNNING jobs.
+            state.provider_job_counts = {}
             state.updated_at = datetime.now(timezone.utc)
             session.commit()
         except Exception as e:

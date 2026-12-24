@@ -14,7 +14,7 @@ def providers(session: Session):
         {"id": "provider-2", "type": "modal", "enabled": True, "priority": 2},
         {"id": "provider-3", "type": "modal", "enabled": False, "priority": 3},
     ]
-    
+
     created = []
     for data in providers_data:
         provider = Provider(
@@ -39,60 +39,60 @@ class TestLoadBalancer:
         LoadBalancer.reset_state()
         yield
         LoadBalancer.reset_state()
-    
+
     async def test_round_robin_distribution(self, session: Session, providers):
         """Test round-robin distributes across all enabled providers."""
         lb = LoadBalancer(session, strategy="round-robin")
-        
+
         # Get providers in sequence
         provider1 = await lb.get_next_provider()
         provider2 = await lb.get_next_provider()
         provider3 = await lb.get_next_provider()  # Should wrap to first
-        
+
         assert provider1 is not None
         assert provider2 is not None
         assert provider3 is not None
-        
+
         # Should cycle through enabled providers (not disabled provider-3)
         assert provider1.id != provider2.id
         assert provider3.id == provider1.id  # Wrapped around
-    
+
     async def test_priority_selection(self, session: Session, providers):
         """Test priority selects highest priority (lowest number)."""
         lb = LoadBalancer(session, strategy="priority")
-        
+
         provider = await lb.get_next_provider()
-        
+
         assert provider is not None
         assert provider.priority == 1  # Lowest priority number = highest priority
-    
+
     async def test_random_selection(self, session: Session, providers):
         """Test random selects from enabled providers."""
         lb = LoadBalancer(session, strategy="random")
-        
+
         results = set()
         for _ in range(10):
             provider = await lb.get_next_provider()
             if provider:
                 results.add(provider.id)
-        
+
         # Should only include enabled providers
         assert "provider-3" not in results  # Disabled
         assert len(results) >= 1  # At least one provider selected
-    
+
     async def test_preferred_provider(self, session: Session, providers):
         """Test preferred provider is returned when specified and available."""
         lb = LoadBalancer(session, strategy="round-robin")
-        
+
         provider = await lb.get_next_provider(preferred_provider_id="provider-2")
-        
+
         assert provider is not None
         assert provider.id == "provider-2"
 
         stats = await lb.get_stats()
         provider_stats = {item["id"]: item for item in stats["provider_stats"]}
         assert provider_stats["provider-2"]["jobs_assigned"] == 1
-    
+
     async def test_get_next_provider_excludes_exhausted(self, session: Session, providers):
         lb = LoadBalancer(session, strategy="round-robin")
 
@@ -101,9 +101,7 @@ class TestLoadBalancer:
         assert provider is not None
         assert provider.id == "provider-2"
 
-    async def test_pinned_provider_exhaustion_falls_over(
-        self, session: Session, providers, monkeypatch
-    ):
+    async def test_pinned_provider_exhaustion_falls_over(self, session: Session, providers, monkeypatch):
         """A pinned provider that just failed must not fail the whole job.
 
         job_runner adds the failed provider to `exhausted_providers` and calls
@@ -125,9 +123,7 @@ class TestLoadBalancer:
             exclude_provider_ids={"provider-1"},
         )
 
-        assert provider is not None, (
-            "pinned-and-exhausted must fail over, not report the pool as exhausted"
-        )
+        assert provider is not None, "pinned-and-exhausted must fail over, not report the pool as exhausted"
         assert provider.id == "provider-2"
 
     async def test_pinned_provider_exhaustion_with_nothing_left_returns_none(
@@ -147,31 +143,31 @@ class TestLoadBalancer:
     async def test_no_enabled_providers(self, session: Session):
         """Test returns None when no providers are enabled."""
         lb = LoadBalancer(session, strategy="round-robin")
-        
+
         provider = await lb.get_next_provider()
-        
+
         assert provider is None
-    
+
     async def test_success_resets_failure_count(self, session: Session, providers):
         """Test reporting success resets failure count."""
         lb = LoadBalancer(session, strategy="round-robin")
-        
+
         # Simulate failures then success
         await lb.report_failure("provider-1")
         await lb.report_failure("provider-1")
         await lb.report_success("provider-1")
-        
+
         # Provider should still be available
         stats = await lb.get_stats()
         # Failure count should be reset or minimal
         assert stats is not None
-    
+
     async def test_get_stats(self, session: Session, providers):
         """Test stats returns provider information."""
         lb = LoadBalancer(session, strategy="round-robin")
-        
+
         stats = await lb.get_stats()
-        
+
         assert "strategy" in stats
         assert "provider_stats" in stats
         assert "by_modality" in stats
@@ -186,12 +182,14 @@ class TestLoadBalancer:
         await lb.get_next_provider()
         await lb.get_next_provider()
         await lb.report_failure("provider-1")
+        lb.runtime_state.provider_job_counts["provider-1"] = 3
         LoadBalancer.save_state_to_db(session)
 
         persisted = session.get(LoadBalancerState, 1)
         assert persisted is not None
         assert persisted.round_robin_index == 2
         assert persisted.provider_failures["provider-1"] == 1
+        assert persisted.provider_job_counts == {}
 
         LoadBalancer.reset_state()
         LoadBalancer.load_state_from_db(session)
@@ -308,10 +306,17 @@ class TestLoadBalancer:
         from services.load_balancer import LLM_FAILURE_STREAK_THRESHOLD
 
         for pid, priority in (("llm-1", 1), ("llm-2", 2), ("llm-3", 3)):
-            session.add(Provider(
-                id=pid, type="modal", enabled=True, priority=priority,
-                worker_type="llm", credentials={}, config={},
-            ))
+            session.add(
+                Provider(
+                    id=pid,
+                    type="modal",
+                    enabled=True,
+                    priority=priority,
+                    worker_type="llm",
+                    credentials={},
+                    config={},
+                )
+            )
         session.commit()
 
         lb = LoadBalancer(session, strategy="priority")
@@ -334,10 +339,17 @@ class TestLoadBalancer:
         from services.load_balancer import LLM_FAILURE_STREAK_THRESHOLD
 
         for pid in ("llm-a", "llm-b"):
-            session.add(Provider(
-                id=pid, type="modal", enabled=True, priority=1,
-                worker_type="llm", credentials={}, config={},
-            ))
+            session.add(
+                Provider(
+                    id=pid,
+                    type="modal",
+                    enabled=True,
+                    priority=1,
+                    worker_type="llm",
+                    credentials={},
+                    config={},
+                )
+            )
         session.commit()
 
         lb = LoadBalancer(session, strategy="priority")
@@ -350,10 +362,17 @@ class TestLoadBalancer:
     async def test_llm_routing_respects_excluded_providers(self, session: Session):
         """LLM routing must still honor exclude_provider_ids (job-runner failover)."""
         for pid, priority in (("llm-x", 1), ("llm-y", 2)):
-            session.add(Provider(
-                id=pid, type="modal", enabled=True, priority=priority,
-                worker_type="llm", credentials={}, config={},
-            ))
+            session.add(
+                Provider(
+                    id=pid,
+                    type="modal",
+                    enabled=True,
+                    priority=priority,
+                    worker_type="llm",
+                    credentials={},
+                    config={},
+                )
+            )
         session.commit()
 
         lb = LoadBalancer(session, strategy="priority")
@@ -401,9 +420,7 @@ class TestModalityIsolation:
         yield
         LoadBalancer.reset_state()
 
-    async def test_a_tts_failure_does_not_take_a_provider_out_of_image_rotation(
-        self, session: Session
-    ):
+    async def test_a_tts_failure_does_not_take_a_provider_out_of_image_rotation(self, session: Session):
         from services.load_balancer_factory import create_load_balancer
 
         # One provider that serves both modalities, which is the real shape:
@@ -435,9 +452,7 @@ class TestModalityIsolation:
         selected = await image_lb.get_next_provider(task_type="image")
         assert selected is not None and selected.id == "comfy-box"
 
-    async def test_the_stats_breakdown_reads_each_modality_own_counters(
-        self, session: Session
-    ):
+    async def test_the_stats_breakdown_reads_each_modality_own_counters(self, session: Session):
         from services.load_balancer_factory import create_load_balancer
 
         provider = Provider(
@@ -470,9 +485,7 @@ class TestModalityIsolation:
         assert by_modality["image"]["failing_providers"] == 0
         assert by_modality["tts"]["failing_providers"] == 1
 
-    async def test_degraded_hybrid_provider_is_warm_for_ready_modality(
-        self, session: Session, monkeypatch
-    ):
+    async def test_degraded_hybrid_provider_is_warm_for_ready_modality(self, session: Session, monkeypatch):
         from unittest.mock import AsyncMock
         from services.load_balancer_factory import create_load_balancer
 
