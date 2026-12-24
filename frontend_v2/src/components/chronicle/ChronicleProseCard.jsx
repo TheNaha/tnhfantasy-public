@@ -120,7 +120,7 @@ const ChronicleProseCard = memo(function ChronicleProseCard({
                             <span className="text-[var(--atelier-text-muted)]">{povLabel}</span>
                         </>
                     )}
-                    {onOpenFocusEditor && revisions.length > 0 && (
+                    {onOpenFocusEditor && editable && revisions.length > 0 && (
                         <button
                             type="button"
                             onClick={() => onOpenFocusEditor?.(msg)}

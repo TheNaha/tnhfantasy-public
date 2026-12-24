@@ -11,7 +11,6 @@ from services.timeline_state import (
     COARSE_STATE_DOMAINS,
     effective_character_schedule,
     extract_whereabouts_map,
-    legacy_gates_to_domains,
     merge_state_deltas,
     resolve_world_overlay,
 )
@@ -110,12 +109,8 @@ def test_living_world_presence_respects_dict_whereabouts_and_schedule_overrides(
     assert len(overlay["world_flags"]) == 1
 
 
-def test_coarse_state_domains_and_legacy_mapping():
+def test_coarse_state_domains_and_allowed_fields():
     assert COARSE_STATE_DOMAINS == ("scene_and_time", "characters", "world_and_memory", "illustrate")
-    doms = legacy_gates_to_domains({"gate_world_clock": 0.9, "gate_character_mood": 0.8, "gate_new_lore": 0.2})
-    assert doms["scene_and_time"] is True
-    assert doms["characters"] is True
-    assert doms["world_and_memory"] is False
 
     allowed = allowed_updater_fields(["scene_and_time", "characters", "world_and_memory"])
     assert allowed is not None

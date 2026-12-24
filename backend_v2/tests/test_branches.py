@@ -98,14 +98,11 @@ def test_create_branch(client, session, chat_with_messages):
     assert fork_timeline.play_version == 0
 
 
-def test_get_alternates(client, session, chat_with_messages):
+def test_alternates_route_is_removed(client, session, chat_with_messages):
+    """The UI reads alternates from the message metadata; the endpoint is gone."""
     chat, msg1, msg2 = chat_with_messages
     response = client.get(f"/api/v2/chats/{chat.id}/messages/{msg1.id}/alternates")
-    assert response.status_code == 200
-    data = response.json()
-    # Should return a dict with alternates list
-    assert "alternates" in data
-    assert isinstance(data["alternates"], list)
+    assert response.status_code == 404
 
 
 def _returned_messages(payload):

@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 from core.entities import Character, Chat, Location, Message, TimelineCommit, World
 from services import timeline_service
 from services.living_world_service import apply_automatic_phase_pulse
-from services.timeline_state import normalize_relationship_arcs, normalize_ttrpg_resources
+from services.timeline_state import normalize_relationship_arcs
 
 
 def test_apply_automatic_phase_pulse_escalates_overdue_and_logs_movement(session: Session):
@@ -95,9 +95,7 @@ def test_apply_automatic_phase_pulse_escalates_overdue_and_logs_movement(session
     assert msg.message_metadata.get("entry_mode") == "world_pulse"
     assert msg.message_metadata.get("auto_phase_crossing") is True
 
-    commit = session.exec(
-        select(TimelineCommit).where(TimelineCommit.id == res["commit_id"])
-    ).first()
+    commit = session.exec(select(TimelineCommit).where(TimelineCommit.id == res["commit_id"])).first()
     assert commit is not None
     assert commit.kind == "world_pulse"
     assert commit.sealed_at is not None
@@ -106,7 +104,7 @@ def test_apply_automatic_phase_pulse_escalates_overdue_and_logs_movement(session
     assert threads[0]["status"] == "escalating"
 
 
-def test_relationship_arcs_and_ttrpg_resources_normalize_and_clamp():
+def test_relationship_arcs_normalize_and_clamp():
     snap = {
         "relationships": [
             {
@@ -137,12 +135,6 @@ def test_relationship_arcs_and_ttrpg_resources_normalize_and_clamp():
     assert arcs[0]["trust"] == 100
     assert arcs[0]["affection"] == 74
     assert arcs[0]["tension"] == 0
-
-    res = normalize_ttrpg_resources(snap)
-    assert res["currency"] == 45
-    assert res["currency_name"] == "silver"
-    assert res["rank"] == "E-Rank"
-    assert res["conditions"] == ["Tired"]
 
 
 def test_presence_endpoint_applies_timeline_whereabouts_override(client, session: Session):

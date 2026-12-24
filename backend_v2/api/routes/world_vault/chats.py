@@ -1308,63 +1308,6 @@ async def get_chat_system_prompt(
     }
 
 
-@router.get("/{chat_id}/episodes")
-def list_chat_episodes(
-    chat_id: str,
-    limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-    session: Session = Depends(get_session),
-    chat_repo: ChatRepository = Depends(get_chat_repo),
-):
-    """List compressed rolling episodic summaries (`TimelineEpisode`) for this chat.
-
-    Paginated (audit A-4): episodes grow ~1 per 12 turns forever, so the
-    old unbounded dump scaled with chat age. Defaults return the first
-    100; `total` lets callers page to the end.
-    """
-    from sqlalchemy import func
-
-    from core.entities import TimelineEpisode
-
-    chat = chat_repo.get(chat_id)
-    if not chat:
-        raise NotFoundError("Chat", chat_id)
-    total = int(
-        session.exec(select(func.count(TimelineEpisode.id)).where(TimelineEpisode.chat_id == chat_id)).one() or 0
-    )
-    episodes = list(
-        session.exec(
-            select(TimelineEpisode)
-            .where(TimelineEpisode.chat_id == chat_id)
-            .order_by(TimelineEpisode.turn_start.asc())
-            .limit(limit)
-            .offset(offset)
-        ).all()
-    )
-    return {
-        "chat_id": chat_id,
-        "episodes": [ep.model_dump() for ep in episodes],
-        "total": total,
-        "limit": limit,
-        "offset": offset,
-    }
-
-
-@router.post("/{chat_id}/compress-episodes")
-async def compress_chat_episodes(
-    chat_id: str,
-    session: Session = Depends(get_session),
-    chat_repo: ChatRepository = Depends(get_chat_repo),
-):
-    """Manually trigger Rolling Episodic Memory compression on the oldest unsummarized turns."""
-    chat = chat_repo.get(chat_id)
-    if not chat:
-        raise NotFoundError("Chat", chat_id)
-    from services.episodic_memory_service import compress_chat_episodes_if_needed
-
-    return await compress_chat_episodes_if_needed(session, chat_id, force=True)
-
-
 @router.patch("/{chat_id}", response_model=Chat)
 def update_chat(
     chat_id: str,

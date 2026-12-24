@@ -84,52 +84,6 @@ COARSE_STATE_DOMAINS: tuple[str, ...] = (
     "illustrate",
 )
 
-# NOTE (audit D-3, 2026-12-14): DOMAIN_TO_UPDATER_FIELDS and its only
-# consumer domains_to_allowed_fields() had zero callers repo-wide
-# (grep-proven) and were deleted. LEGACY_GATE_TO_DOMAIN below stays:
-# legacy_gates_to_domains() is exercised by test_timeline_state_contract.
-
-# Map legacy 16 Laya audit gates into the 4 coarse domains so older prompts or
-# callers continue working seamlessly.
-LEGACY_GATE_TO_DOMAIN: dict[str, str] = {
-    "gate_story_location": "scene_and_time",
-    "gate_story_time": "scene_and_time",
-    "gate_world_clock": "scene_and_time",
-    "gate_scene_summary": "scene_and_time",
-    "gate_character_mood": "characters",
-    "gate_current_activity": "characters",
-    "gate_character_outfit": "characters",
-    "gate_relationship_status": "characters",
-    "gate_relationships": "characters",
-    "gate_inventory": "characters",
-    "gate_character_skills": "characters",
-    "gate_user_skills": "characters",
-    "gate_emotional_tone": "characters",
-    "gate_scene_tension": "characters",
-    "gate_new_memories": "world_and_memory",
-    "gate_new_lore": "world_and_memory",
-}
-
-
-def legacy_gates_to_domains(gates: dict[str, Any] | None, threshold: float = 0.5) -> dict[str, bool]:
-    """Collapse legacy 16 numeric/bool gates (or already-coarse flags) into the 4 domains."""
-    out = {d: False for d in COARSE_STATE_DOMAINS}
-    if not isinstance(gates, dict):
-        return out
-    for dom in COARSE_STATE_DOMAINS:
-        val = gates.get(dom)
-        if isinstance(val, bool):
-            out[dom] = val
-        elif isinstance(val, (int, float)) and val >= threshold:
-            out[dom] = True
-    for gate_key, dom in LEGACY_GATE_TO_DOMAIN.items():
-        val = gates.get(gate_key)
-        if isinstance(val, bool) and val:
-            out[dom] = True
-        elif isinstance(val, (int, float)) and val >= threshold:
-            out[dom] = True
-    return out
-
 
 # ── Normalization Helpers ───────────────────────────────────────────────────
 
@@ -402,25 +356,6 @@ def normalize_relationship_arcs(state_snapshot: dict[str, Any] | None) -> list[d
                 entry[key] = max(0, min(100, int(round(val))))
         out.append(entry)
     return out
-
-
-def normalize_ttrpg_resources(state_snapshot: dict[str, Any] | None) -> dict[str, Any]:
-    """Return normalized TTRPG lens state (currency, rank, conditions, stats)."""
-    if not isinstance(state_snapshot, dict):
-        return {"currency": None, "currency_name": "coin", "rank": None, "conditions": [], "stats": {}}
-    lens = state_snapshot.get("lens_state") if isinstance(state_snapshot.get("lens_state"), dict) else {}
-    ttrpg = lens.get("ttrpg_mechanics") if isinstance(lens.get("ttrpg_mechanics"), dict) else {}
-    conds_raw = ttrpg.get("conditions") or state_snapshot.get("conditions") or []
-    conditions = [str(c).strip()[:60] for c in conds_raw if str(c).strip()] if isinstance(conds_raw, list) else []
-    stats_raw = ttrpg.get("stats") if isinstance(ttrpg.get("stats"), dict) else {}
-    currency = ttrpg.get("currency")
-    return {
-        "currency": currency if isinstance(currency, (int, float)) and not isinstance(currency, bool) else None,
-        "currency_name": str(ttrpg.get("currency_name") or "coin").strip()[:24],
-        "rank": str(ttrpg.get("rank")).strip()[:40] if ttrpg.get("rank") else None,
-        "conditions": conditions[:12],
-        "stats": stats_raw,
-    }
 
 
 def normalize_factions(state_snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:

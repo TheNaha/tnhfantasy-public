@@ -153,12 +153,13 @@ class TestProvidersRouteReconcile:
         response = client.get("/api/v2/providers/nonexistent/reconciliation-status")
         assert response.status_code in (404, 200)
 
-    def test_reconciliation_event_not_found(self, client):
+    def test_reconciliation_event_route_is_removed(self, client):
+        """The container worker it served was deleted; the push route went with it."""
         response = client.post(
             "/api/v2/providers/nonexistent/reconciliation-event",
-            json={"event_type": "test"}
+            json={"status": "reconciling"}
         )
-        assert response.status_code in (404, 200, 422)
+        assert response.status_code == 404
 
     def test_reconcile_provider_conflict_when_already_running(self, client):
         client.post("/api/v2/providers", json={"id": "test-provider", "type": "beam", "label": "Test", "credentials": {"api_key": "test-key"}, "config": {"gpu_url": "https://gpu.example.com", "storage_url": "https://storage.example.com"}})
@@ -183,121 +184,6 @@ class TestProvidersRouteReconcile:
 
         assert response.status_code == 400
 
-    def test_reconciliation_event_persists_backend_state(self, client):
-        mock_service = MagicMock()
-        # Plain MagicMock, not AsyncMock: the route calls this through
-        # `asyncio.to_thread` (it is a synchronous DB merge behind a decorative
-        # `async def`), so it is invoked synchronously in a worker thread.
-        mock_service.upsert_reconciliation_state = MagicMock(
-            return_value={"provider_id": "test-provider", "status": "reconciling"}
-        )
-
-        with patch("api.routes.providers.reconciliation.get_provider_service", return_value=mock_service):
-            response = client.post(
-                "/api/v2/providers/test-provider/reconciliation-event",
-                json={"status": "reconciling", "phase": "downloading", "stats": {}},
-            )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert "reconciliation_state" in data
-        assert data["reconciliation_state"]["status"] == "reconciling"
-
-    def test_reconciliation_event_emits_provider_stats_update(self, client):
-        mock_service = MagicMock()
-        # Plain MagicMock, not AsyncMock: the route calls this through
-        # `asyncio.to_thread` (it is a synchronous DB merge behind a decorative
-        # `async def`), so it is invoked synchronously in a worker thread.
-        mock_service.upsert_reconciliation_state = MagicMock(
-            return_value={"provider_id": "test-provider", "status": "reconciling"}
-        )
-
-        with patch("api.routes.providers.reconciliation.get_provider_service", return_value=mock_service), \
-             patch("api.routes.providers.reconciliation.emit_provider_stats", new=AsyncMock()) as emit_stats:
-            response = client.post(
-                "/api/v2/providers/test-provider/reconciliation-event",
-                json={
-                    "status": "reconciling",
-                    "phase": "downloading",
-                    "stats": {"total_models_in_storage": 9},
-                },
-            )
-
-        assert response.status_code == 200
-        emit_stats.assert_awaited_once_with("test-provider", {"total_models_in_storage": 9})
-
-    def test_reconciliation_event_without_stats_does_not_send_stats_overwrite(self, client):
-        from api.deps import get_provider_service
-        from api.main import app
-        mock_service = MagicMock()
-        # Plain MagicMock, not AsyncMock: the route calls this through
-        # `asyncio.to_thread` (it is a synchronous DB merge behind a decorative
-        # `async def`), so it is invoked synchronously in a worker thread.
-        mock_service.upsert_reconciliation_state = MagicMock(
-            return_value={"provider_id": "test-provider", "status": "reconciling"}
-        )
-
-        app.dependency_overrides[get_provider_service] = lambda session=None: mock_service
-        try:
-            response = client.post(
-                "/api/v2/providers/test-provider/reconciliation-event",
-                json={
-                    "status": "reconciling",
-                    "phase": "validating",
-                },
-            )
-        finally:
-            del app.dependency_overrides[get_provider_service]
-
-        assert response.status_code == 200
-        upsert_args = mock_service.upsert_reconciliation_state.call_args.args
-        assert upsert_args[0] == "test-provider"
-        assert "stats" not in upsert_args[1]
-
-    def test_reconciliation_event_without_stats_preserves_status_card_storage_totals(self, client):
-        provider_id = "status-card-reconciliation-preserve"
-        payload = {
-            "id": provider_id,
-            "type": "modal",
-            "enabled": True,
-            "priority": 1,
-            "credentials": {"token_id": "tok_123", "token_secret": "secret_456"},
-            "config": {},
-        }
-        create_response = client.post("/api/v2/providers", json=payload)
-        assert create_response.status_code == 200
-
-        first_event = client.post(
-            f"/api/v2/providers/{provider_id}/reconciliation-event",
-            json={
-                "status": "reconciling",
-                "phase": "downloading",
-                "stats": {
-                    "total_models_in_storage": 6,
-                    "by_directory": {"checkpoints": 6},
-                },
-            },
-        )
-        assert first_event.status_code == 200
-
-        # The dedicated `/status-card` route is gone; the provider record
-        # carries the same payload.
-        first_card = client.get(f"/api/v2/providers/{provider_id}")
-        assert first_card.status_code == 200
-        assert first_card.json()["storage"]["total"] == 6
-
-        second_event = client.post(
-            f"/api/v2/providers/{provider_id}/reconciliation-event",
-            json={
-                "status": "reconciling",
-                "phase": "validating",
-            },
-        )
-        assert second_event.status_code == 200
-
-        second_card = client.get(f"/api/v2/providers/{provider_id}")
-        assert second_card.status_code == 200
-        assert second_card.json()["storage"]["total"] == 6
 
     def test_deploy_provider_not_found(self, client):
         response = client.post("/api/v2/providers/nonexistent/deploy")
