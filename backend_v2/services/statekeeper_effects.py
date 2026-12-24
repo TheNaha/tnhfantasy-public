@@ -803,7 +803,13 @@ def prepare_bound_update(
     except (ValidationError, WorldConflict):
         return None, {"applied": False, "reason": "needs_review", "world_disposition": "needs_review"}
     if whereabouts:
-        snapshot["npc_whereabouts"] = {**(snapshot.get("npc_whereabouts") or {}), **whereabouts}
+        clock = snapshot.get("world_clock") or {}
+        snapshot = merge_state_deltas(
+            snapshot,
+            {"npc_whereabouts": whereabouts},
+            day=clock.get("day") if type(clock.get("day")) is int else 1,
+            phase=clock.get("time_of_day") if isinstance(clock.get("time_of_day"), str) else None,
+        )
 
     # A weather observation in Meanwhile is attached to its selected adopted
     # place, not copied into the player's current foreground weather.

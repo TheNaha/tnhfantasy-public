@@ -774,3 +774,38 @@ def test_fate_roll_thread_excludes_absent_offscreen_characters(client, session):
     assert len(fate_threads) == 1
     assert "character:" + char.id in fate_threads[0]["witnesses"]
     assert "character:" + rival.id not in fate_threads[0]["witnesses"]
+
+
+def test_public_chronicle_hides_private_audience_messages(client, session):
+    _world, _tavern, _citadel, char, rival, chat = _seed_world_and_chat(session)
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.CHAR,
+            kind=MessageKind.CHAR,
+            character_id=char.id,
+            content="The harbour was quiet.",
+            message_metadata={"audience": ["persona", f"character:{char.id}"]},
+        )
+    )
+    session.add(
+        Message(
+            chat_id=chat.id,
+            role=MessageRole.CHAR,
+            kind=MessageKind.CHAR,
+            character_id=rival.id,
+            content="ORCHID-17 stays private.",
+            message_metadata={"audience": [f"character:{rival.id}"]},
+        )
+    )
+    session.commit()
+    published = client.post(f"/api/v2/chats/{chat.id}/publish")
+    assert published.status_code == 200, published.text
+    token = published.json()["share_token"]
+    public = client.get(f"/api/v2/public/chronicles/{token}")
+    assert public.status_code == 200, public.text
+    assert "harbour was quiet" in public.text
+    assert "ORCHID-17" not in public.text
+    owner = client.get(f"/api/v2/chats/{chat.id}/book")
+    assert owner.status_code == 200, owner.text
+    assert "ORCHID-17" in owner.text

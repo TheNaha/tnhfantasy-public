@@ -4365,14 +4365,6 @@ async def create_narrative_beat(
         session.refresh(steer_msg)
         steer_msg_id = steer_msg.id
 
-    # Mark run as narrative mode so UI remembers the user's mode
-    if getattr(chat, "play_mode", "live") != "narrative":
-        chat.play_mode = "narrative"
-        chat.updated_at = datetime.now(timezone.utc)
-        session.add(chat)
-        session.commit()
-        session.refresh(chat)
-
     max_tokens = _resolve_context_tokens(chat, session=session, kind="chat_reply")
     history = history_at_head(
         session, chat, branch_id=chat.active_branch_id, viewer="persona", limit=history_row_limit(max_tokens)
@@ -4458,6 +4450,14 @@ async def create_narrative_beat(
                     error=str(cleanup_exc),
                 )
         raise
+    # Mark run as narrative mode so UI remembers the user's mode. Only after
+    # the origin is known current: a rejected steer must not flip the mode.
+    if getattr(chat, "play_mode", "live") != "narrative":
+        chat.play_mode = "narrative"
+        chat.updated_at = datetime.now(timezone.utc)
+        session.add(chat)
+        session.commit()
+        session.refresh(chat)
     job = await submit_llm_job(session, workflow, metadata)
     await asyncio.to_thread(session.commit)
     return {

@@ -66,7 +66,7 @@ def pending_summary(revisions: list[WorldEnrichment]) -> dict:
     counts = Counter()
     fills = 0
     for change in revisions:
-        changes = change.changes or {}
+        changes = change.changes if isinstance(change.changes, dict) else {}
         for kind, ids in (changes.get("created") or {}).items():
             counts[kind] += len(ids)
         fills += len(changes.get("filled") or [])

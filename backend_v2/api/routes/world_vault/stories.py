@@ -515,10 +515,11 @@ def create_story(
 
     world_row = session.get(World, effective_world_id)
     anchor_clock = inherited_snapshot.get("world_clock", {})
+    _request_phase = (req.start_phase or "").strip()
     resolved_start_day = req.start_day if req.start_day is not None else anchor_clock.get("day")
-    resolved_start_phase = (req.start_phase or "").strip() or anchor_clock.get("time_of_day")
+    resolved_start_phase = _request_phase or anchor_clock.get("time_of_day")
     resolved_start_tick = req.start_tick
-    if resolved_start_tick is None and not req.start_phase:
+    if resolved_start_tick is None and not _request_phase:
         resolved_start_tick = anchor_clock.get("tick")
     start_loc_id = req.start_location_id or (
         req.location_ids[0] if req.location_ids else anchor_clock.get("location_id")

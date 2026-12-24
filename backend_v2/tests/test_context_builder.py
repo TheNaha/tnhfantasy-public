@@ -515,3 +515,20 @@ def test_chat_context_kwargs_with_overrides(session):
     assert kwargs["lorebook_ids"] == ["override-lb"]
     assert kwargs["max_context_tokens"] == 1024
     assert kwargs["characters"] == []
+
+
+def test_legacy_message_without_audience_stays_visible_to_character_viewers():
+    """Pre-audience rows carry no scope; a character viewer still sees user turns."""
+    from core.entities import Message, MessageRole
+    from services.world_knowledge import allows, message_audience
+
+    legacy_user = Message(chat_id="c", role=MessageRole.USER, content="Hello")
+    assert allows(message_audience(legacy_user), "character:aria")
+    assert allows(message_audience(legacy_user), "persona")
+    scoped_private = Message(
+        chat_id="c",
+        role=MessageRole.CHAR,
+        content="Secret",
+        message_metadata={"audience": ["character:other"]},
+    )
+    assert not allows(message_audience(scoped_private), "character:aria")
