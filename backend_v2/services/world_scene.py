@@ -10,7 +10,7 @@ from services import timeline_service as ts
 from services.chat_utils import history_at_head
 from services.living_world_service import resolve_world_presence, route_in_catalog
 from services.scene_rules import activate_scene, at_location, closed_ids
-from services.timeline_state import normalize_location_states
+from services.timeline_state import location_parent_id, normalize_location_states
 from services.world_architect.additions import catalog_at, outstanding, pending_summary, revision_of
 from services.world_knowledge import allows, message_audience, visible_events, visible_snapshot
 
@@ -123,17 +123,7 @@ def scene_for(session: Session, timeline: Timeline, *, viewer: str, before_seq=N
     cal = ts.resolve_calendar(world)
     location = catalog["locations"].get(wc.get("location_id"))
     local = normalize_location_states(snap).get(location.name.strip().lower(), {}) if location else {}
-    parent = None
-    if location:
-        parent_id = next(
-            (
-                tag.partition(":")[2].strip()
-                for tag in location.tags or []
-                if isinstance(tag, str) and tag.lower().startswith("parent:")
-            ),
-            None,
-        )
-        parent = catalog["locations"].get(parent_id)
+    parent = catalog["locations"].get(location_parent_id(location)) if location else None
     presence = resolve_world_presence(
         session,
         world.id,

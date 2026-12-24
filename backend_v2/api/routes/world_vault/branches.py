@@ -656,27 +656,3 @@ def create_branch(
         "timeline_id": result["timeline"].id,
         "snapshot_approximate": result["snapshot_approximate"],
     }
-
-
-@router.get("/{chat_id}/messages/{message_id}/alternates")
-def get_alternates(
-    chat_id: str,
-    message_id: str,
-    session: Session = Depends(get_session),
-    chat_repo: ChatRepository = Depends(get_chat_repo),
-):
-    """Get all alternate replies for a character message (the swipe alternates)."""
-    msg = session.get(Message, message_id)
-    if not msg or msg.chat_id != chat_id:
-        raise NotFoundError("Message", message_id)
-
-    meta = msg.message_metadata or {}
-    alternates = meta.get("alternates")
-    active = meta.get("active_index", 0)
-
-    return {
-        "message_id": msg.id,
-        "alternates": alternates or [],
-        "active_index": active,
-        "content": msg.content,
-    }

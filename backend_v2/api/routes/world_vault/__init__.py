@@ -16,7 +16,6 @@ from .locations import router as locations_router
 from .timeline import router as timeline_router
 from .timelines import router as timelines_router
 from .chronicle import router as chronicle_router
-from .graph_layout import router as graph_layout_router
 from .graph_edges import router as graph_edges_router
 from .util import router as util_router
 from .onboarding import router as onboarding_router
@@ -49,7 +48,7 @@ router.include_router(chronicle_router, tags=["Unified Chronicle"])
 # reference anywhere was one test. `/world-vault/*` is the World Vault
 # namespace and the LLM Studio is not part of it.
 router.include_router(llm_config_router, prefix="/llm", tags=["LLM Configuration"])
-router.include_router(graph_layout_router, prefix="/world-vault/graph-layout", tags=["Graph Layout"])
+
 router.include_router(graph_edges_router, prefix="/world-vault/graph-edges", tags=["Graph Edges"])
 router.include_router(util_router, prefix="/world-vault", tags=["World Vault"])
 router.include_router(onboarding_router, prefix="/world-vault/onboarding", tags=["World Architect & Onboarding"])

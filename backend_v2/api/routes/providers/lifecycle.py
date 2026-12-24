@@ -18,7 +18,6 @@ from api.deps import (
 )
 from core.entities import Provider
 from core.exceptions import ComfyError, NotFoundError, ServiceUnavailableError, ValidationError
-from infrastructure.http_client import get_http_client
 from infrastructure.logging import api_logger
 from infrastructure.repositories.model_repo_v2 import ModelRepositoryV2
 from infrastructure.repositories.provider_repo import ProviderRepository
@@ -63,67 +62,6 @@ def _invalidate_provider_runtime_caches(provider_id: str | None = None) -> None:
 # Nothing called them: the frontend reads `GET /api/v2/providers/`, and the
 # per-provider payload it needs is still served by `GET /api/v2/providers/{id}`
 # and by `GET /api/v2/providers/{id}/logs`.
-
-
-@router.get("/{provider_id}/live-metrics")
-async def get_provider_live_metrics(provider_id: str, service: ProviderService = Depends(get_provider_service)):
-    """Fetch live metrics from the provider's in-process engine."""
-    import time
-
-    from services.provider_runtime import resolve_provider_runtime_async
-
-    provider = await service.get_provider(provider_id)
-    runtime = await resolve_provider_runtime_async(provider)
-
-    if runtime.mode == "in_process":
-        from services.engines.engine_factory import get_engine
-
-        engine = get_engine(provider_id, provider)
-        if engine is None:
-            return {"status": "offline", "latency_ms": 0, "error": "No in-process engine available"}
-        try:
-            start_t = time.time()
-            health = await engine.check_health()
-            latency = int((time.time() - start_t) * 1000)
-            info = {
-                "provider_id": provider_id,
-                "engine": getattr(engine, "__class__", {}).__name__ or "in_process",
-                "healthy": bool(health.get("ready") or health.get("status") == "healthy"),
-            }
-            return {
-                "status": "online" if info["healthy"] else "degraded",
-                "latency_ms": latency,
-                "info": info,
-            }
-        except Exception as exc:
-            return {
-                "status": "offline",
-                "latency_ms": 0,
-                "error": str(exc),
-            }
-
-    if not runtime.worker_url:
-        return {"status": "offline", "latency_ms": 0, "error": "No worker URL configured"}
-
-    try:
-        http_client = get_http_client()
-        start_t = time.time()
-        res = await http_client.get(f"{runtime.worker_url}/info", timeout=5.0)
-        res.raise_for_status()
-        latency = int((time.time() - start_t) * 1000)
-        info_data = res.json()
-
-        return {
-            "status": "online",
-            "latency_ms": latency,
-            "info": info_data,
-        }
-    except Exception as exc:
-        return {
-            "status": "offline",
-            "latency_ms": 0,
-            "error": str(exc),
-        }
 
 
 @router.get("/{provider_id}/modal-stats")

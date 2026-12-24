@@ -37,7 +37,6 @@ const SRC_DIR = join(process.cwd(), 'src');
 const CANONICAL_TRAILING_SLASH = [
     '/api/v2/providers/',
     '/api/v2/models/',
-    '/api/v2/world-vault/graph-layout/',
 ];
 
 function collectSourceFiles(dir = SRC_DIR, out = []) {

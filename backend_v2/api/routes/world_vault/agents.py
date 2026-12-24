@@ -491,17 +491,6 @@ def create_agent_variant(
     return variant
 
 
-@router.get("/{agent_id}/variants/{variant_id}", response_model=AgentPromptVariant)
-def get_agent_variant(
-    agent_id: str,
-    variant_id: str,
-    session: Session = Depends(get_session),
-) -> AgentPromptVariant:
-    """Get one variant by id or slug."""
-    profile = _get_agent_or_404(session, agent_id)
-    return _get_variant_or_404(session, profile, variant_id)
-
-
 @router.put("/{agent_id}/variants/{variant_id}", response_model=AgentPromptVariant)
 def update_agent_variant(
     agent_id: str,
