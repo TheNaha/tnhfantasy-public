@@ -9,7 +9,6 @@ import {
     MapPin,
     Package,
     UserRound,
-    Users,
     X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -134,6 +133,12 @@ function SceneHistory({ scene, timelineId, view, onRestore, busy }) {
         requestRef.current = null;
         setBeforeSeq(null);
     }, [beforeSeq, query.data, query.isFetching]);
+
+    useEffect(() => {
+        if (!query.isError || beforeSeq == null) return;
+        requestRef.current = null;
+        setBeforeSeq(null);
+    }, [query.isError, beforeSeq]);
 
     const canLoadOlder = olderHasMore == null ? Boolean(scene?.has_older) : olderHasMore;
     const nextBeforeSeq = olderOldestSeq ?? scene?.oldest_seq ?? null;
@@ -344,6 +349,7 @@ function PlayerMap({ scene, timelineId, ownerKey, isCurrentOwner, playVersion, t
     const [excludedCompanions, setExcludedCompanions] = useState(() => new Set());
     const [error, setError] = useState('');
     const [travelingTo, setTravelingTo] = useState(null);
+    const travelLock = useRef(false);
 
     useEffect(() => {
         setExcludedCompanions(new Set());
@@ -356,7 +362,8 @@ function PlayerMap({ scene, timelineId, ownerKey, isCurrentOwner, playVersion, t
         .map((person) => person.character_id);
 
     const handleTravel = async (destination) => {
-        if (!timelineId || !Number.isInteger(playVersion) || !destination?.id || destination.available === false || scene?.needs_link || scene?.rewound || busyAction || travelingTo) return;
+        if (!timelineId || !Number.isInteger(playVersion) || !destination?.id || destination.available === false || scene?.needs_link || scene?.rewound || busyAction || travelingTo || travelLock.current) return;
+        travelLock.current = true;
         const requestOwnerKey = ownerKey;
         setError('');
         setTravelingTo(destination.id);
@@ -374,6 +381,7 @@ function PlayerMap({ scene, timelineId, ownerKey, isCurrentOwner, playVersion, t
         } catch (err) {
             if (isCurrentOwner(requestOwnerKey)) setError(err?.message || `Could not travel to ${destination.name}`);
         } finally {
+            travelLock.current = false;
             if (isCurrentOwner(requestOwnerKey)) setTravelingTo(null);
         }
     };
@@ -497,8 +505,10 @@ function PlayerYou({ scene, timelineId, ownerKey, isCurrentOwner, playVersion, a
     });
     const timeLoop = scene?.time_loop && typeof scene.time_loop === 'object' ? scene.time_loop : null;
 
+    const actionLock = useRef(false);
     const performAction = async (action, object, targetId = null) => {
-        if (!timelineId || !Number.isInteger(playVersion) || !object?.id || busyAction) return;
+        if (!timelineId || !Number.isInteger(playVersion) || !object?.id || busyAction || actionLock.current) return;
+        actionLock.current = true;
         const requestOwnerKey = ownerKey;
         setNotice('');
         setBusyAction(object.id);
@@ -516,6 +526,7 @@ function PlayerYou({ scene, timelineId, ownerKey, isCurrentOwner, playVersion, a
         } catch (err) {
             if (isCurrentOwner(requestOwnerKey)) setNotice(err?.message || `Could not ${action} ${object.name}.`);
         } finally {
+            actionLock.current = false;
             if (isCurrentOwner(requestOwnerKey)) setBusyAction(null);
         }
     };
@@ -647,6 +658,7 @@ export default function WorldLedgerDrawer({
     const playVersion = scene?.play_version;
     const [activeTab, setActiveTab] = useState(() => validTab(initialTab));
     const [busyAction, setBusyAction] = useState(null);
+    const actionLock = useRef(false);
     const [dialogError, setDialogError] = useState('');
     const panelRef = useRef(null);
     const closeButtonRef = useRef(null);
@@ -700,7 +712,7 @@ export default function WorldLedgerDrawer({
     const sceneMissing = Boolean(sceneQuery.isLoading && !providedScene);
 
     const restoreMoment = async (moment, action) => {
-        if (busyAction || !Number.isInteger(playVersion)) return;
+        if (busyAction || actionLock.current || !Number.isInteger(playVersion)) return;
         const loop = action === 'time_loop';
         const branch = action === 'fork';
         const place = moment.location || 'an unlinked place';
@@ -714,6 +726,7 @@ export default function WorldLedgerDrawer({
             confirmText: loop ? 'Start time loop' : branch ? 'Open path' : 'Rewind',
         });
         if (!ok || !isCurrentOwner(ownerKey)) return;
+        actionLock.current = true;
         setDialogError('');
         setBusyAction('rewind');
         let restored;
@@ -733,12 +746,14 @@ export default function WorldLedgerDrawer({
                 (error?.data?.error || error.message || 'Could not change paths.'),
             );
         } finally {
+            actionLock.current = false;
             if (isCurrentOwner(ownerKey)) setBusyAction(null);
         }
     };
 
     const runForkHere = async () => {
-        if (!sceneTimelineId || !Number.isInteger(playVersion) || busyAction) return;
+        if (!sceneTimelineId || !Number.isInteger(playVersion) || busyAction || actionLock.current) return;
+        actionLock.current = true;
         const requestOwnerKey = ownerKey;
         setDialogError('');
         setBusyAction('fork-here');
@@ -749,12 +764,14 @@ export default function WorldLedgerDrawer({
         } catch (error) {
             if (isCurrentOwner(requestOwnerKey)) setDialogError(error?.message || 'Could not continue on a new path.');
         } finally {
+            actionLock.current = false;
             if (isCurrentOwner(requestOwnerKey)) setBusyAction(null);
         }
     };
 
     const runIntroduce = async () => {
-        if (!sceneTimelineId || !Number.isInteger(playVersion) || busyAction) return;
+        if (!sceneTimelineId || !Number.isInteger(playVersion) || busyAction || actionLock.current) return;
+        actionLock.current = true;
         const requestOwnerKey = ownerKey;
         setDialogError('');
         setBusyAction('introduce');
@@ -770,6 +787,7 @@ export default function WorldLedgerDrawer({
         } catch (error) {
             if (isCurrentOwner(requestOwnerKey)) setDialogError(error?.message || 'Could not introduce these world details.');
         } finally {
+            actionLock.current = false;
             if (isCurrentOwner(requestOwnerKey)) setBusyAction(null);
         }
     };

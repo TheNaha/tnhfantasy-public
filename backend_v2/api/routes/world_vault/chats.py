@@ -190,15 +190,6 @@ def _model_for_kind(kind: str, override: str | None, session, chat=None) -> str 
     return None
 
 
-def _trim_word_boundary(text: str, limit: int = 100) -> str:
-    """Trim text to at most `limit` chars without slicing mid-word."""
-    cleaned = " ".join((text or "").split())
-    if len(cleaned) <= limit:
-        return cleaned
-    cut = cleaned[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—")
-    return f"{cut}…" if cut else cleaned[:limit]
-
-
 def _validate_autonomy_level(value: str | None) -> str | None:
     """Reject an autonomy level the pipeline does not know.
 

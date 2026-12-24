@@ -7,7 +7,6 @@ import {
     CloudFog,
     CloudRain,
     CloudSnow,
-    Compass,
     ExternalLink,
     Globe2,
     Loader2,
@@ -84,6 +83,7 @@ export default function WorldStagePill({
 }) {
     const [open, setOpen] = useState(false);
     const [busyAction, setBusyAction] = useState(null);
+    const actionLock = useRef(false);
     const [dialTick, setDialTick] = useState(null);
     const [excludedCompanions, setExcludedCompanions] = useState(() => new Set());
     const rootRef = useRef(null);
@@ -141,6 +141,10 @@ export default function WorldStagePill({
     }, [displayTick, sceneTimelineId]);
 
     useEffect(() => {
+        if (!open) setDialTick(displayTick);
+    }, [open, displayTick]);
+
+    useEffect(() => {
         setExcludedCompanions(new Set());
     }, [sceneTimelineId, sceneLocationId]);
 
@@ -184,7 +188,8 @@ export default function WorldStagePill({
     };
 
     const handlePulse = async (minutes, label) => {
-        if (!requireLiveMoment() || busyAction || scene?.rewound) return;
+        if (!requireLiveMoment() || busyAction || actionLock.current || scene?.rewound) return;
+        actionLock.current = true;
         const requestOwnerKey = ownerKey;
         setBusyAction('pulse');
         try {
@@ -200,12 +205,14 @@ export default function WorldStagePill({
         } catch (error) {
             if (isCurrentRequest(requestOwnerKey)) toast.error(error?.message || 'Could not wait in this scene');
         } finally {
+            actionLock.current = false;
             if (isCurrentRequest(requestOwnerKey)) setBusyAction(null);
         }
     };
 
     const handleTimeJump = async (targetDay, targetTick, label) => {
-        if (view !== 'director' || !requireLiveMoment() || busyAction) return;
+        if (view !== 'director' || !requireLiveMoment() || busyAction || actionLock.current) return;
+        actionLock.current = true;
         const requestOwnerKey = ownerKey;
         setBusyAction('time');
         try {
@@ -223,6 +230,7 @@ export default function WorldStagePill({
         } catch (error) {
             if (isCurrentRequest(requestOwnerKey)) toast.error(error?.message || 'Could not update the scene clock');
         } finally {
+            actionLock.current = false;
             if (isCurrentRequest(requestOwnerKey)) setBusyAction(null);
         }
     };
@@ -239,7 +247,8 @@ export default function WorldStagePill({
     };
 
     const handleTravel = async (destination) => {
-        if (!requireLiveMoment() || busyAction || scene?.rewound || scene?.needs_link || destination?.available === false || !destination?.id) return;
+        if (!requireLiveMoment() || busyAction || actionLock.current || scene?.rewound || scene?.needs_link || destination?.available === false || !destination?.id) return;
+        actionLock.current = true;
         const requestOwnerKey = ownerKey;
         setBusyAction(`travel-${destination.id}`);
         try {
@@ -256,12 +265,14 @@ export default function WorldStagePill({
         } catch (error) {
             if (isCurrentRequest(requestOwnerKey)) toast.error(error?.message || `Could not travel to ${destination.name}`);
         } finally {
+            actionLock.current = false;
             if (isCurrentRequest(requestOwnerKey)) setBusyAction(null);
         }
     };
 
     const handleNewPath = async () => {
-        if (!requireLiveMoment() || busyAction) return;
+        if (!requireLiveMoment() || busyAction || actionLock.current) return;
+        actionLock.current = true;
         const requestOwnerKey = ownerKey;
         setBusyAction('fork-here');
         try {
@@ -272,6 +283,7 @@ export default function WorldStagePill({
         } catch (error) {
             if (isCurrentRequest(requestOwnerKey)) toast.error(error?.message || 'Could not continue on a new path');
         } finally {
+            actionLock.current = false;
             if (isCurrentRequest(requestOwnerKey)) setBusyAction(null);
         }
     };

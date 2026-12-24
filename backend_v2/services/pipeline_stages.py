@@ -78,19 +78,9 @@ def _chat_model(kind: str, chat, session, override: str | None = None) -> str | 
 
 def _origin_is_current(session, origin: Any) -> bool:
     """Check the captured writer token; never replace it with today's token."""
-    if origin is None:
-        return True
-    if session is None or not isinstance(origin, dict):
-        return False
+    from services.play_guard import origin_is_current
 
-    from core.exceptions import WorldConflict
-    from services.play_guard import require_origin
-
-    try:
-        require_origin(session, origin)
-    except WorldConflict:
-        return False
-    return True
+    return origin_is_current(session, origin)
 
 
 def _require_current_origin(ctx: dict[str, Any]) -> bool:

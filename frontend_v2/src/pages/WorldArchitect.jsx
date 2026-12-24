@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
     Sparkles, Upload, FileText, Globe2, Users, MapPin, BookOpen, Shield, Clock,
-    Check, Plus, ArrowRight, Loader2, Eye, Wand2, Layers, Compass, Shirt, User,
+    Check, Plus, ArrowRight, Loader2, Eye, Wand2, Compass, Shirt, User,
     Lock, Unlock, Tag, Heart, Trash2, RotateCcw, MessageSquare, GitBranch, Sliders, Cpu
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -218,6 +218,7 @@ export default function WorldArchitect() {
     const revision = useRef(0);
     const lastChecked = useRef(0);
     const reviewSequence = useRef(0);
+    const reviewLock = useRef(false);
     const [reviewBusy, setReviewBusy] = useState(false);
     const editDraft = (draft) => {
         revision.current += 1;
@@ -236,7 +237,8 @@ export default function WorldArchitect() {
 
     const recheck = async () => {
         const version = revision.current;
-        if (!blueprint || lastChecked.current === version || reviewBusy) return;
+        if (!blueprint || lastChecked.current === version || reviewBusy || reviewLock.current) return;
+        reviewLock.current = true;
         const sequence = ++reviewSequence.current;
         setReviewBusy(true);
         try {
@@ -248,6 +250,7 @@ export default function WorldArchitect() {
         } catch (error) {
             if (version === revision.current) setErrorMsg(error.message || 'The review failed. Check again.');
         } finally {
+            reviewLock.current = false;
             if (version === revision.current) setReviewBusy(false);
         }
     };

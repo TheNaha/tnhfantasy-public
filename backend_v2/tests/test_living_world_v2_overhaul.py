@@ -373,18 +373,6 @@ class TestWorldLedgerPulseAndPromote:
         assert len(normalize_scene_extras(chat.state_snapshot)) == 1
         assert len(normalize_consequence_threads(chat.state_snapshot)) == 1
 
-    def test_trim_word_boundary_avoids_mid_word_cut(self):
-        from api.routes.world_vault.chats import _trim_word_boundary
-
-        s = (
-            "The afternoon turns warm and golden as the three of us walk down Bau Bau Lane "
-            "toward the bakery and unpack moving boxes on the porch."
-        )
-        trimmed = _trim_word_boundary(s, 100)
-        assert trimmed.endswith("…")
-        assert not trimmed.endswith("and …")
-        assert len(trimmed) <= 101
-
     def test_detect_presence_kind_keeps_superhero_person(self):
         from services.world_onboarding_service import _detect_presence_kind
 

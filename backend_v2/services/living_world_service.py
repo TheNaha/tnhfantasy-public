@@ -511,53 +511,6 @@ def execute_world_travel(
     return response
 
 
-def schedule_auto_world_tick(
-    *,
-    world_id: str,
-    timeline_id: str | None = None,
-    active_chat_id: str | None = None,
-    time_advance_label: str = "+1 Phase",
-) -> bool:
-    """Schedule a tracked async off-screen world tick if an event loop is running and auto ticks are enabled."""
-    import asyncio
-    import config as app_config
-
-    try:
-        ai_cfg = (app_config.get_config() or {}).get("ai") or {}
-        if not bool(ai_cfg.get("autoWorldTicks", True)):
-            return False
-    except Exception:
-        return False
-
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        # Sync caller / unit test without an event loop — skip background dispatch cleanly.
-        return False
-
-    from infrastructure.background_tasks import start_background_task
-
-    async def _run_tick() -> None:
-        from infrastructure.database import get_session_sync
-        from services.world_onboarding_service import run_world_tick
-
-        with get_session_sync() as bg_session:
-            await run_world_tick(
-                bg_session,
-                world_id=world_id,
-                time_advance_label=time_advance_label,
-                active_chat_id=active_chat_id,
-                timeline_id=timeline_id,
-            )
-
-    start_background_task(
-        _run_tick(),
-        task_name=f"auto_world_tick:{world_id[:8]}:{timeline_id[:8] if timeline_id else 'world'}",
-        timeout=90.0,
-    )
-    return True
-
-
 async def run_world_pulse(
     session: Session,
     timeline: Timeline,

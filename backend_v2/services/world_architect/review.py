@@ -3755,13 +3755,9 @@ async def preview_world(session: Session, world_id: str, req: PreviewRequest) ->
             try:
                 from services.world_architect.architect_engine import apply_three_wave_enrichment
 
-                if blueprint.get("characters"):
-                    blueprint = await apply_three_wave_enrichment(session, copy.deepcopy(blueprint))
-                else:
-                    # The architect expects a focal draft row. `_base_blueprint`
-                    # supplies a temporary setting row from the existing world,
-                    # never a persistent character.
-                    blueprint = await apply_three_wave_enrichment(session, copy.deepcopy(blueprint))
+                # `_base_blueprint` supplies a temporary setting row from the
+                # existing world, so the architect always has a focal draft row.
+                blueprint = await apply_three_wave_enrichment(session, copy.deepcopy(blueprint))
                 _add_warnings_from_ai(blueprint, warnings)
             except Exception as exc:
                 warnings.append(

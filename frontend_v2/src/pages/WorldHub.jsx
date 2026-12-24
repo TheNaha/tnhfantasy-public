@@ -1461,8 +1461,12 @@ export default function WorldHub() {
                     open={true}
                     onClose={() => setSceneDrawerTab(null)}
                     onOwnerChange={(result) => {
-                        const path = ownerPath(result);
-                        if (path) navigate(path);
+                        // Stay in the Hub unless the turn created a new owner
+                        // (fork/rewind). Otherwise the scene query refreshes.
+                        if (result?.chat_id && result.chat_id !== scene?.chat_id) {
+                            const path = ownerPath(result);
+                            if (path) navigate(path);
+                        }
                     }}
                 />
             )}

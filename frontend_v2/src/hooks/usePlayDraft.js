@@ -33,7 +33,11 @@ export function usePlayDraft(chatId, branchId, mode, version) {
     const acceptDraft = useCallback(() => {
         setRecords(prev => {
             const latest = prev[key] || opened;
-            if (latest.text !== current.text || latest.playVersion !== current.playVersion) return prev;
+            // Any field edited while the request was in flight keeps the draft;
+            // clearing it would silently discard the user's selections.
+            const fields = ['text', 'pov', 'castIds', 'locationId', 'elapsedTicks'];
+            if (fields.some((field) => JSON.stringify(latest[field]) !== JSON.stringify(current[field]))
+                || latest.playVersion !== current.playVersion) return prev;
             return { ...prev, [key]: blank(mode) };
         });
     }, [current, key, mode, opened]);

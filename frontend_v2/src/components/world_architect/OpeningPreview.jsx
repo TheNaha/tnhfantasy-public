@@ -110,7 +110,7 @@ export default function OpeningPreview({ draft, onChange, check, onRecheck, onSa
     const editWorld = (values) => setField('world', { ...draft.world, ...values, origin: 'user' });
     const label = (row) => row.origin === 'user' ? 'Edited' : row.origin === 'card' ? 'Source' : 'Suggested';
     const ready = check?.ready && !busy && !saving;
-    return <section aria-label="World preview" className="space-y-4 text-sm text-slate-300 min-w-0" onBlur={onRecheck}>
+    return <section aria-label="World preview" className="space-y-4 text-sm text-slate-300 min-w-0">
         <div className={panel}>
             <div className="flex gap-2 items-center justify-between flex-wrap">
                 <h2 className="font-serif text-2xl text-white">World preview</h2>
@@ -126,7 +126,7 @@ export default function OpeningPreview({ draft, onChange, check, onRecheck, onSa
                 <blockquote className="rounded-r-xl border-l-2 border-emerald-300/60 bg-black/20 px-4 py-3 leading-relaxed max-h-52 overflow-auto whitespace-pre-wrap break-words text-slate-100">{opening.first_mes}</blockquote>
                 <div className="flex items-center justify-between flex-wrap gap-2">
                     <span className="inline-flex items-center gap-2 text-xs"><MapPin size={14} />{formatWorldClock(cal, opening.start_day, opening.start_tick)}</span>
-                    {opening.is_primary && opening.selected !== false ? <span className="text-emerald-300">Starting here</span> : <button type="button" className={action} onClick={() => setOpenings(openings.map((r) => ({ ...r, is_primary: r === opening, selected: r === opening || r.selected !== false })))}>Start here</button>}
+                    {opening.is_primary && opening.selected !== false ? <span className="text-emerald-300">Starting here</span> : <button type="button" className={action} onClick={() => setField('scenarios', openings.map((r) => ({ ...r, is_primary: r === opening, selected: r === opening || r.selected !== false })))}>Start here</button>}
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                     <Reference label="Play as" choices={people} value={opening.persona_ref} onChange={(persona_ref) => edit({ persona_ref })} />

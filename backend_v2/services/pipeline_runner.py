@@ -38,24 +38,13 @@ USER_STAGE = "user"
 
 def _halt_if_origin_stale(ctx: dict[str, Any]) -> bool:
     """Stop a bound stage walk rather than silently adopting a newer head."""
-    origin = ctx.get("play_origin")
-    if origin is None:
+    from services.play_guard import origin_is_current
+
+    if origin_is_current(ctx.get("session"), ctx.get("play_origin")):
         return False
-    if ctx.get("session") is None or not isinstance(origin, dict):
-        ctx["halt"] = True
-        ctx["halt_reason"] = "superseded"
-        return True
-
-    from core.exceptions import WorldConflict
-    from services.play_guard import require_origin
-
-    try:
-        require_origin(ctx["session"], origin)
-    except WorldConflict:
-        ctx["halt"] = True
-        ctx["halt_reason"] = "superseded"
-        return True
-    return False
+    ctx["halt"] = True
+    ctx["halt_reason"] = "superseded"
+    return True
 
 
 def stage(key: str) -> PipelineStage:

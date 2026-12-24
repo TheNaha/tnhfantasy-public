@@ -49,6 +49,15 @@ def require_origin(session: Session, origin: dict | None) -> None:
         )
 
 
+def origin_is_current(session, origin) -> bool:
+    """True when the token is absent (pre-versioning) or still owns the timeline."""
+    if origin is None:
+        return True
+    if session is None or not isinstance(origin, dict):
+        return False
+    return matches_origin(session, origin)
+
+
 def claim_output(session: Session, timeline: Timeline, origin: dict | None) -> None:
     """Guard the transaction that is about to flush a paid output, never the request that awaits it."""
     if origin is None:
